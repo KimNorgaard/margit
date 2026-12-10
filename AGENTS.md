@@ -10,6 +10,8 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
   If a task needs something that isn't there, stop and ask.
 - Don't start implementing a feature until it has an accepted ADR in `docs/adr/`.
   If there isn't one, write the ADR with the `adr` skill (`.agents/skills/adr/SKILL.md`) as a separate change and stop there.
+- Name the feature's issue in every pull request, with `Part of #N` or, in the last one, `Closes #N`.
+- Move the issue in the [margit project](https://github.com/users/KimNorgaard/projects/2) to ADR when you start an ADR, and to In progress when you start implementing.
 - Follow the accepted ADR.
   If the implementation needs to diverge from it, stop and ask.
   Don't edit an accepted ADR, except to mark it superseded.

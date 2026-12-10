@@ -9,6 +9,11 @@ Pull requests are accepted only for features listed in [docs/features.md](docs/f
 To propose a new feature, open an issue first.
 If it is accepted, it goes into `features.md` before any code is written.
 
+Each feature in `features.md` has an issue, linked in its row.
+Adding a row means opening its issue in the same change.
+Status lives only in the [margit project](https://github.com/users/KimNorgaard/projects/2): Backlog, ADR, Ready, In progress and Done.
+A pull request says `Part of #N` for its feature's issue, and the last one says `Closes #N`.
+
 ## Architecture decision records
 
 Implementation of a feature starts only after its ADR is accepted.
