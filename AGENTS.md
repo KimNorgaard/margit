@@ -39,6 +39,8 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - Use fakes and real servers, never mocks.
 - Run `go test -race ./...` before declaring a change done.
 - A bug fix includes a test that fails without the fix.
+- Every parser at a trust boundary has a fuzz target.
+  `docs/principles.md` lists the parsers.
 
 ## Review
 

@@ -84,6 +84,7 @@ In short:
 - Use fakes and real servers, not mocks.
 - Run tests with `-race`.
 - A bug fix comes with a test that fails without the fix.
+- Parsers at trust boundaries have fuzz tests.
 
 ## Documentation
 

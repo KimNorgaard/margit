@@ -131,6 +131,14 @@ Storage and policy hold data and make security decisions, so they are tested mor
   It can drop a response after the store has applied the write, delay requests and return 5xx errors.
   This tests real store semantics together with failures that real servers can't produce on demand.
 - The fake object store injects the same faults for fast unit tests.
+- Concurrency tests for the WAL, the manifest CAS, leases and GC run many writers through the fault proxy.
+  They record each call with its start time, end time and result.
+  A call whose reply was lost has an unknown result, because it may or may not have taken effect.
+  A linearizability checker verifies the history against a sequential model.
+- Crash tests stop a writer at each point on the write path.
+  That includes the point after the store applied a write and before its reply arrived.
+  After recovery, the state must equal the result of applying every acknowledged push and any subset of the unacknowledged ones, one at a time.
+  The order must put each push before every push that started after it was acknowledged.
 
 ### Other requirements
 

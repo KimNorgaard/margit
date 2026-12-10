@@ -69,6 +69,7 @@ Then add the checklists for the class.
 - Every exported function, method and type in storage and policy has tests.
 - Tests use fakes or real servers, never mocks.
 - A bug fix has a test that fails without the fix.
+- A new or changed parser at a trust boundary (pkt-line, manifest and WAL decoding, the policy language, attestations) has a fuzz target with seed inputs.
 - No new interface outside the seams in `docs/principles.md`.
 
 ### Critical
@@ -88,6 +89,7 @@ From `docs/architecture.md` and `docs/prior-art.md`:
 - Admission, authorization and signature checks fail closed.
   An error or an unknown value means deny.
 - Every signature carries an algorithm and a key ID.
+- A change to the WAL write path, the manifest CAS, leases or GC is covered by the linearizability and crash tests in `docs/principles.md`.
 - Secrets and tokens are never logged.
 - A schema version newer than the code knows is refused.
 - Workflow changes keep read-only permissions, SHA-pinned actions and `persist-credentials: false`.
