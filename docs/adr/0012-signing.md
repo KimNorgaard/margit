@@ -1,6 +1,6 @@
 # 0012. Signing keys and signed WAL entries
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Signing key set and rotation (phase 1), [#16](https://github.com/KimNorgaard/margit/issues/16), and Signed WAL entries (phase 1), [#17](https://github.com/KimNorgaard/margit/issues/17)
 
