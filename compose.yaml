@@ -7,6 +7,10 @@ services:
     environment:
       ROOT_ACCESS_KEY: margit
       ROOT_SECRET_KEY: margit-secret
+      # With O_TMPFILE, an overwrite links the new object under a temporary
+      # name next to the key, and List can return that name. Without it, the
+      # upload is renamed from .sgwtmp, which List skips.
+      VGW_DISABLE_OTMP: "true"
     ports:
       - 127.0.0.1:7070:7070
     healthcheck:
