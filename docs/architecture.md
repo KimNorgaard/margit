@@ -119,7 +119,8 @@ probe/<id>                      startup CAS probe, one per pod start
 ```
 
 - The manifest holds the sequence number, full ref state, repository metadata (visibility, default branch, description), the live pack set, descriptors of the WAL entries above the latest checkpoint, and tombstones.
-  It holds descriptors only (key, hash, size, writer token), never entry bodies or signatures, so it stays small.
+  It holds descriptors only (key, size, SHA-384 hash), never entry bodies or signatures, so it stays small.
+  The formats are in [ADR 0008](adr/0008-protobuf-formats.md).
 - A WAL entry is typed.
   A push entry records the per-ref old and new OIDs, the pack it added (if any), the pusher and the push certificate (if any).
   Other types cover attestations and repository admin actions.
@@ -235,7 +236,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - Every uploaded object gets a fresh ULID in its key, and keys are never overwritten or reused.
   The manifest records each object's hash and size, and readers verify both.
 - A timeout or 5xx on a conditional write means the outcome is unknown.
-  The writer reads the manifest back and looks for its own entry's writer token.
+  The writer reads the manifest back and looks for its own entry's key.
+  The key holds a fresh ULID, so it is the entry's writer token.
   Compaction doesn't fold entries younger than the maximum write timeout, so the token is still in the manifest during that read-back.
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.
@@ -251,6 +253,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest and the admission contract carry schema versions.
+  A pod that reads a manifest schema version it doesn't know refuses to serve that repository.
   New features add types and don't change existing ones.
 - HEAD and the default branch come from the manifest.
   The cache's copy is rewritten from it before every git process starts.
