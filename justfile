@@ -18,13 +18,51 @@ run name *args:
 test:
     go test ./...
 
-# Run tests with the race detector.
+# Run tests with the race detector, and write coverage/unit.out.
 race:
-    go test -race ./...
+    mkdir -p coverage
+    go test -race -coverprofile=coverage/unit.out ./...
 
-# Run tests against the local servers, which `just up` starts.
+# Run tests against the local servers, which `just up` starts, and write coverage/e2e.out.
 e2e:
-    go test -race -tags e2e ./...
+    mkdir -p coverage
+    go test -race -tags e2e -coverprofile=coverage/e2e.out ./...
+
+# Merge the coverage profiles, print coverage per package, and fail on exported functions at 0%.
+cover:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    profiles=()
+    for p in coverage/*.out; do
+        [[ -e "$p" && "$p" != coverage/cover.out ]] && profiles+=("$p")
+    done
+    if (( ${#profiles[@]} == 0 )); then
+        echo "no profiles in coverage/, run just race or just e2e first" >&2
+        exit 1
+    fi
+
+    # go tool cover sums the counts of blocks that appear in more than one profile.
+    { head -n 1 "${profiles[0]}"; for p in "${profiles[@]}"; do tail -n +2 "$p"; done; } > coverage/cover.out
+
+    # A block counts once per package, covered if any profile hit it.
+    awk 'NR > 1 {
+        pkg = $1; sub(/\/[^\/]*$/, "", pkg)
+        owner[$1] = pkg; stmts[$1] = $2
+        if ($3 > 0) hit[$1] = 1
+    }
+    END {
+        for (b in owner) { total[owner[b]] += stmts[b]; if (b in hit) covered[owner[b]] += stmts[b] }
+        for (p in total) printf "%-70s %5.1f%%\n", p, total[p] ? 100 * covered[p] / total[p] : 0
+    }' coverage/cover.out | sort
+
+    untested="$(go tool cover -func=coverage/cover.out | awk -v mod="$(go list -m)" '
+        index($1, mod "/internal/") == 1 || index($1, mod "/pkg/") == 1 {
+            if ($1 !~ /\.pb\.go:/ && $2 ~ /^[A-Z]/ && $3 == "0.0%") print $1 " " $2
+        }')"
+    if [[ -n "$untested" ]]; then
+        printf '\nexported functions with no coverage:\n%s\n' "$untested" >&2
+        exit 1
+    fi
 
 # Start the local servers for `just e2e`.
 up:
