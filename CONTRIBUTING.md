@@ -24,7 +24,7 @@ A changed decision gets a new ADR that supersedes the old one.
 Write ADRs for technical readers who weren't in the discussion.
 Keep them short: one screen, two at most.
 Use short sentences and plain words, and cut anything the reader doesn't need.
-The full rules are in [.claude/skills/adr/SKILL.md](.claude/skills/adr/SKILL.md).
+The full rules are in [.agents/skills/adr/SKILL.md](.agents/skills/adr/SKILL.md).
 
 ## Small changes
 

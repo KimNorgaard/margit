@@ -9,7 +9,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - Work only on features listed in `docs/features.md`.
   If a task needs something that isn't there, stop and ask.
 - Don't start implementing a feature until it has an accepted ADR in `docs/adr/`.
-  If there isn't one, write the ADR with the `adr` skill (`.claude/skills/adr/SKILL.md`) as a separate change and stop there.
+  If there isn't one, write the ADR with the `adr` skill (`.agents/skills/adr/SKILL.md`) as a separate change and stop there.
 - Follow the accepted ADR.
   If the implementation needs to diverge from it, stop and ask.
   Don't edit an accepted ADR, except to mark it superseded.
