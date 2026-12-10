@@ -25,3 +25,7 @@ lint:
 
 fmt:
     golangci-lint fmt
+
+# Check dependencies and the standard library for known vulnerabilities.
+vuln:
+    go tool govulncheck ./...
