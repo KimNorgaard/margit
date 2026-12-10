@@ -8,7 +8,33 @@ on:
 permissions:
   contents: read
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # HEAD is the PR's merge commit and HEAD^1 the base tip. The file list is captured
+      # first so a failing git diff fails the step instead of reading as docs-only.
+      - id: diff
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [[ "$EVENT" == pull_request ]] && ! grep -qvE '^docs/|\.md$' <<<"$files"; then
+            echo code=false >> "$GITHUB_OUTPUT"
+          else
+            echo code=true >> "$GITHUB_OUTPUT"
+          fi
   lint:
+    needs: changes
+    # Skipped jobs pass required checks, so run unless changes positively said docs-only.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,6 +50,8 @@ jobs:
           install-only: true
       - run: just lint
   race:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +68,8 @@ jobs:
           path: coverage/unit.out
           if-no-files-found: error
   vuln:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +81,8 @@ jobs:
       - uses: ./.github/actions/setup-just
       - run: just vuln
   e2e:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +103,9 @@ jobs:
     needs:
       - race
       - e2e
+
+    # Explicit results, so a failed changes job does not skip coverage through the implicit success().
+    if: ${{ !cancelled() && needs.race.result == 'success' && needs.e2e.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
