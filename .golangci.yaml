@@ -165,6 +165,10 @@ linters:
         linters:
           - revive
         text: "^unused-parameter:"
+      - path: ^cmd/[^/]+/main\.go$
+        linters:
+          - forbidigo
+        text: "os\\.Exit"
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
