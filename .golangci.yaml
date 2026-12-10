@@ -52,6 +52,49 @@ linters:
               desc: use fakes, see docs/principles.md
             - pkg: github.com/pkg/errors
               desc: use errors and fmt.Errorf with %w
+        # Layers from docs/adr/0001-project-layout.md. Imports only go down.
+        pkg:
+          files:
+            - "**/pkg/**"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal
+              desc: pkg/ holds only the contracts and never imports internal/
+        usecases:
+          files:
+            - "**/internal/usecases/**"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal/transport
+              desc: use cases are called by transports, not the other way round
+        internal:
+          files:
+            - "**/internal/**"
+            - "!**/internal/transport/**"
+            - "!**/internal/usecases/**"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal/transport
+              desc: internal packages sit below transports
+            - pkg: github.com/KimNorgaard/margit/internal/usecases
+              desc: internal packages sit below use cases
+        cmd:
+          files:
+            - "!**/cmd/**"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/cmd
+              desc: cmd/ is the top layer and nothing imports it
+        # Only main picks seam implementations. Tests may use them, for fakes.
+        seam-implementations:
+          files:
+            - "!$test"
+            - "!**/cmd/**"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal/objectstore/
+              desc: only main picks an object store implementation
+            - pkg: github.com/KimNorgaard/margit/internal/authn/
+              desc: only main picks an authn implementation
+            - pkg: github.com/KimNorgaard/margit/internal/authz/
+              desc: only main picks an authz implementation
+            - pkg: github.com/KimNorgaard/margit/internal/admission/
+              desc: only main picks an admission implementation
     errcheck:
       # Report about not checking of errors in type assertions: `a := b.(MyStruct)`.
       check-type-assertions: true
