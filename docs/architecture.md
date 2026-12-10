@@ -103,7 +103,7 @@ For SSH:
 
 ### Bucket layout
 
-```
+```text
 names/<org>/<repo>              name claim → repository ID
 orgs/<org>/org.json             organization metadata
 repos/<id>/manifest             current state, rewritten by CAS
@@ -160,14 +160,14 @@ All of the push logic runs in `pre-receive`, while the pushed objects are still 
 
 1. Read the manifest and check that every pushed ref's old OID matches it.
    A push that updates several refs becomes one WAL entry and one CAS, so it succeeds or fails as a whole, with or without `--atomic`.
-2. Run admission against the quarantined objects (see [policy](#policy)).
-3. Upload the pack data, then its index, then the signed WAL entry.
+1. Run admission against the quarantined objects (see [policy](#policy)).
+1. Upload the pack data, then its index, then the signed WAL entry.
    None of them is visible until the manifest names them.
    A push that adds no objects (a delete, or a new ref at an existing commit) uploads only the WAL entry.
-4. CAS the manifest.
+1. CAS the manifest.
    If it wins, the push is durable and `pre-receive` exits 0.
    If it loses, `pre-receive` exits 1, and git discards the quarantine, so rejected objects never reach the local cache.
-5. `post-receive` runs only after a durable push.
+1. `post-receive` runs only after a durable push.
    It nudges the event bridge and schedules compaction, and it can never fail the push.
 
 A push is never acknowledged before its WAL entry is published.
@@ -270,9 +270,9 @@ Names map to immutable ULIDs, so a rename or a transfer between organizations do
 - A rename or transfer is serialized through the repository's manifest:
   1. CAS the manifest to record the pending new name.
      A second rename of the same repository fails here.
-  2. Claim the new name with a create-only write.
-  3. Replace the old name with a redirect.
-  4. CAS the manifest to finish the rename.
+  1. Claim the new name with a create-only write.
+  1. Replace the old name with a redirect.
+  1. CAS the manifest to finish the rename.
 
   A crash between steps leaves the pending name in the manifest, and the next operation on the repository completes or rolls back the rename.
 - Listing an organization's repositories is a prefix LIST on `names/<org>/`.
@@ -356,10 +356,10 @@ Storage defines the interfaces and calls them at two points:
 Admission runs in this order, and each step fails closed:
 
 1. Authorization: may this principal write these refs?
-2. Host baseline policy.
-3. Repository ref rules.
-4. Signature, approval and status-check requirements.
-5. External admission webhooks, for secret scanning or org-specific checks.
+1. Host baseline policy.
+1. Repository ref rules.
+1. Signature, approval and status-check requirements.
+1. External admission webhooks, for secret scanning or org-specific checks.
 
 Policy data comes from three places:
 

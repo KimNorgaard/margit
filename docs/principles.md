@@ -20,6 +20,8 @@
   Wire dependencies explicitly in `main`.
 - Accept interfaces, return structs.
   The consuming package defines the interface.
+  The exception is a seam interface used by many packages, such as `authz.Authorizer`.
+  It is defined once in the seam package ([ADR 0001](adr/0001-project-layout.md)).
 - Keep interfaces small, one to three methods.
 - Errors are values.
   Wrap with `%w`, and check with `errors.Is` and `errors.As`.

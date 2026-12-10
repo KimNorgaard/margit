@@ -14,3 +14,4 @@ MD049: { style: asterisk } # Enforce '*' for italics
 MD050: { style: asterisk } # Enforce '**' for bold
 MD033: false # Allow inline HTML
 MD060: false # Don't care about table alignment
+MD010: { code_blocks: false } # gofmt indents Go code with tabs

@@ -19,9 +19,9 @@ Fonts, colors, widths and dark mode haven't been reviewed yet.
 Both sites put things in this order:
 
 1. Header with owner and repository name, then the branch selector.
-2. File listing.
+1. File listing.
    Tangled shows each row's last commit subject and relative age.
-3. Rendered README.
+1. Rendered README.
 
 Tangled adds a clone box (HTTPS and SSH URLs, a permalink option) and archive downloads above the listing, then the latest commits and the branches with compare links.
 
