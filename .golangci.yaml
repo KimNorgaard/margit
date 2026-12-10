@@ -208,6 +208,11 @@ linters:
         linters:
           - revive
         text: "^unused-parameter:"
+      # Contract test data repeats keys on purpose. Listed by path, because a
+      # pattern like "test/" would also match a package such as attest.
+      - path: ^internal/objectstore/objectstoretest/
+        linters:
+          - goconst
       - path: ^cmd/[^/]+/main\.go$
         linters:
           - forbidigo
