@@ -1,6 +1,6 @@
 # 0006. Backend matrix on storage pull requests
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Project foundations (phase 0), [#7](https://github.com/KimNorgaard/margit/issues/7)
 
