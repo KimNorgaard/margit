@@ -14,8 +14,8 @@ If it is accepted, it goes into `features.md` before any code is written.
 Implementation of a feature starts only after its ADR is accepted.
 
 1. Copy [docs/adr/0000-template.md](docs/adr/0000-template.md) to `docs/adr/NNNN-short-title.md`, using the next free number.
-2. Open a pull request that contains only the ADR, with status `proposed`.
-3. Once it is reviewed and merged as `accepted`, implementation pull requests can start.
+1. Open a pull request that contains only the ADR, with status `proposed`.
+1. Once it is reviewed and merged as `accepted`, implementation pull requests can start.
    Each one links the ADR.
 
 An ADR is never edited after it is accepted, except to set its status to superseded.
@@ -34,6 +34,21 @@ The full rules are in [.claude/skills/adr/SKILL.md](.claude/skills/adr/SKILL.md)
 - Keep refactoring and behavior changes in separate pull requests.
 
 Large pull requests will be closed without review.
+
+## Commits and pull requests
+
+Keep messages short and to the point.
+The diff shows what changed, so the message only adds what the diff can't.
+
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`.
+  For example `fix(wal): read manifest back after a timeout` or `docs(adr): propose 0002 object store fake`.
+- Use the types `feat`, `fix`, `docs`, `test`, `refactor`, `build`, `ci` and `chore`.
+- Write the summary in the imperative and in lower case, with no period, in 72 characters or less.
+- Add a body only when the reason for the change isn't obvious.
+  A few lines at most.
+- The pull request title is the squash commit message and uses the same format.
+- The pull request description says what changes and why in one to three sentences, links the ADR, and says how it was tested.
+  Don't list every file or repeat the diff.
 
 ## AI-assisted contributions
 
