@@ -38,6 +38,26 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - Run `go test -race ./...` before declaring a change done.
 - A bug fix includes a test that fails without the fix.
 
+## Review
+
+Review every change before opening a pull request, with the `review` skill (`.agents/skills/review/SKILL.md`).
+The changed paths decide the class.
+If in doubt, pick the higher class.
+
+| Class | Changes | Review |
+|---|---|---|
+| Trivial | Only typos, formatting or comments | None |
+| Design | `docs/adr/`, `docs/architecture.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` | Large model |
+| Standard | Everything else | Small model, large model above 300 changed lines |
+| Critical | Storage and policy internals, `pkg/api/`, `.github/`, `.golangci.yaml`, `go.mod` | Large model, always |
+
+- The reviewer starts from a fresh context, with the diff, the ADR and the checklist, and without your reasoning.
+  Use a different model family from your own when one is available.
+- Check every finding against the code or a test before acting on it.
+  Say why when you reject one.
+- Put one line in the pull request description, such as `Review: critical, large model, 2 fixed, 1 rejected`.
+- The review doesn't replace the human review.
+
 ## Writing
 
 - Markdown uses [semantic line breaks](https://sembr.org/): one sentence per line.
