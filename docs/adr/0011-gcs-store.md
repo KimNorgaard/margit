@@ -1,6 +1,6 @@
 # 0011. GCS object store
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Object storage backend (phase 1), [#12](https://github.com/KimNorgaard/margit/issues/12)
 
