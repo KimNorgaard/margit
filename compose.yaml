@@ -1,0 +1,17 @@
+---
+# Local servers for `just e2e`. Start them with `just up`.
+services:
+  versitygw:
+    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    command: ["posix", "/tmp"]
+    environment:
+      ROOT_ACCESS_KEY: margit
+      ROOT_SECRET_KEY: margit-secret
+    ports:
+      - 127.0.0.1:7070:7070
+    healthcheck:
+      # Any HTTP reply means the server is up. Unauthenticated requests get 403.
+      test: ["CMD-SHELL", "wget -q -S -O /dev/null http://127.0.0.1:7070/ 2>&1 | grep -q HTTP/"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
