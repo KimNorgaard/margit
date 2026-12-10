@@ -104,14 +104,17 @@ type rule struct {
 }
 
 // Add appends a rule. The first matching rule decides what happens to a call.
-// It panics on a bad Key pattern or a negative Truncate, because such a rule
-// would never fire.
+// It panics on a bad Key pattern, a negative Truncate, or Truncate or Corrupt
+// on an operation other than Get, because such a rule would never fire.
 func (s *Store) Add(r Rule) {
 	if _, err := path.Match(r.Key, ""); err != nil {
 		panic(fmt.Sprintf("fake: rule key %q: %v", r.Key, err))
 	}
 	if r.Fault.kind == truncate && r.Fault.n < 0 {
 		panic(fmt.Sprintf("fake: Truncate(%d): n must not be negative", r.Fault.n))
+	}
+	if (r.Fault.kind == truncate || r.Fault.kind == corrupt) && r.Op != OpAny && r.Op != OpGet {
+		panic(fmt.Sprintf("fake: Truncate and Corrupt act on Get only, not on Op %d", r.Op))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

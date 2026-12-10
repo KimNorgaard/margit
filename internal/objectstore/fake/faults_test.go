@@ -224,7 +224,7 @@ func TestTimesUnderConcurrency(t *testing.T) {
 }
 
 func TestAddPanics(t *testing.T) {
-	for _, r := range []fake.Rule{{Key: "repos/[a"}, {Fault: fake.Truncate(-1)}} {
+	for _, r := range []fake.Rule{{Key: "repos/[a"}, {Fault: fake.Truncate(-1)}, {Op: fake.OpPut, Fault: fake.Corrupt()}} {
 		func() {
 			defer func() {
 				if recover() == nil {
