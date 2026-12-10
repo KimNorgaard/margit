@@ -1,0 +1,45 @@
+package ulid_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/ulid"
+)
+
+// The timestamp example from the ULID specification.
+func TestTimestamp(t *testing.T) {
+	got := ulid.New(time.UnixMilli(1469918176385))
+	if !strings.HasPrefix(got, "01ARYZ6S41") {
+		t.Fatalf("New = %s, want prefix 01ARYZ6S41", got)
+	}
+}
+
+func TestFormat(t *testing.T) {
+	seen := map[string]bool{}
+	now := time.Now()
+	for range 1000 {
+		u := ulid.New(now)
+		if len(u) != 26 {
+			t.Fatalf("len(%s) = %d, want 26", u, len(u))
+		}
+		if i := strings.IndexFunc(u, func(r rune) bool {
+			return !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", r)
+		}); i >= 0 {
+			t.Fatalf("%s has a character outside Crockford base32 at %d", u, i)
+		}
+		if seen[u] {
+			t.Fatalf("duplicate ULID %s", u)
+		}
+		seen[u] = true
+	}
+}
+
+func TestOrder(t *testing.T) {
+	t0 := time.UnixMilli(1_700_000_000_000)
+	a, b := ulid.New(t0), ulid.New(t0.Add(time.Millisecond))
+	if a >= b {
+		t.Fatalf("New(t) = %s is not before New(t+1ms) = %s", a, b)
+	}
+}

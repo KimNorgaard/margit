@@ -3,6 +3,7 @@ package wal_test
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -15,7 +16,7 @@ import (
 func push() *margitv1.Entry {
 	return &margitv1.Entry{
 		Seq:    4,
-		Time:   timestamppb.Now(),
+		Time:   timestamppb.New(time.Unix(1_800_000_000, 0)),
 		RepoId: "01JF0000000000000000000000",
 		Body: &margitv1.Entry_Push{Push: &margitv1.Push{
 			Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: "1111111111111111111111111111111111111111"}},
