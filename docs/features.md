@@ -9,6 +9,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Project foundations | All | 0 | `go.mod`, CI, fake object store, fault-injecting proxy, backend contract tests | [#7](https://github.com/KimNorgaard/margit/issues/7) |
 | Versioning and compatibility policy | All | 0 | Strict SemVer, `0.0.0-` pre-releases until stable, bucket format versions, rolling upgrade rules | [#8](https://github.com/KimNorgaard/margit/issues/8) |
 | Release pipeline | All | 1 | Signed tags, CLI archives, `margit-store` image, signatures, SBOM, build provenance | [#9](https://github.com/KimNorgaard/margit/issues/9) |
+| Coverage report and continuous fuzzing | All | 1 | Merged unit and e2e coverage in CI, gate on exported functions with no coverage, scheduled fuzzing | [#71](https://github.com/KimNorgaard/margit/issues/71) |
 | Versioned formats | Storage | 1 | Typed protobuf WAL entries, attestations and events, schema versions on manifest and admission contract | [#10](https://github.com/KimNorgaard/margit/issues/10) |
 | Smart HTTP (clone, fetch, push) | Storage | 1 | Runs `git upload-pack`/`receive-pack`, push logic in `pre-receive` | [#11](https://github.com/KimNorgaard/margit/issues/11) |
 | Object storage backend (S3, GCS) | Storage | 1 | WAL + manifest CAS | [#12](https://github.com/KimNorgaard/margit/issues/12) |
