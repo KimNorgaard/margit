@@ -50,4 +50,4 @@ AI-assisted contributions are welcome with a human in the loop, and pull request
 
 ## License
 
-Not decided yet.
+MIT. See [LICENSE](LICENSE).
