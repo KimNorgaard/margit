@@ -1,0 +1,47 @@
+---
+# Runs the e2e suite against SeaweedFS and RustFS when the code that talks to
+# the store changes. See docs/adr/0006-backend-matrix.md.
+name: backends
+on:
+  pull_request:
+    paths: &paths
+      - internal/objectstore/**
+      - internal/faultproxy/**
+      - compose.yaml
+      - justfile
+      - go.mod
+      - go.sum
+      - .github/workflows/backends.yml
+  push:
+    branches:
+      - main
+    paths: *paths
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: seaweedfs
+            endpoint: http://127.0.0.1:8333
+          - backend: rustfs
+            endpoint: http://127.0.0.1:9000
+    name: e2e (${{ matrix.backend }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: ./.github/actions/setup-just
+      - run: docker compose --profile backends up -d --wait "$BACKEND"
+        env:
+          BACKEND: ${{ matrix.backend }}
+      - run: just e2e
+        env:
+          MARGIT_TEST_S3_ENDPOINT: ${{ matrix.endpoint }}
