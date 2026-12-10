@@ -1,0 +1,285 @@
+package wal
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// CommitTimeout bounds the entry upload, the manifest CAS and the read-back.
+// Compaction keeps entries younger than twice this, so the read-back finds
+// them.
+const CommitTimeout = time.Minute
+
+const (
+	// requestTimeout bounds each entry upload and manifest request, so a hung
+	// request leaves time for the read-back.
+	requestTimeout = 10 * time.Second
+
+	// casResends is how often Push sends the same CAS again while the manifest
+	// still has the snapshot's version.
+	casResends = 3
+
+	maxBackoff = 2 * time.Second
+)
+
+var (
+	// ErrStale means an update's old OID doesn't match the snapshot, or a ref
+	// is updated twice. Push returns it before any write.
+	ErrStale = errors.New("wal: ref updates don't match the manifest")
+
+	// ErrConflict means another write changed the manifest first. This push
+	// didn't commit and never will.
+	ErrConflict = errors.New("wal: manifest changed by another write")
+
+	// ErrUnknownOutcome means Push sent a manifest CAS and couldn't find out
+	// whether it landed. Push returns no other error after a CAS was sent.
+	ErrUnknownOutcome = errors.New("wal: commit outcome unknown")
+)
+
+// Pack is a pack and its index, uploaded with a push.
+type Pack struct {
+	Data, Index io.ReadSeeker
+}
+
+type store interface {
+	objectstore.Getter
+	objectstore.Putter
+}
+
+// Writer commits WAL entries. See docs/adr/0010-wal-write-path.md.
+type Writer struct {
+	s   store
+	now func() time.Time
+}
+
+// NewWriter returns a Writer. now sets entry times and ULIDs.
+func NewWriter(s interface {
+	objectstore.Getter
+	objectstore.Putter
+}, now func() time.Time,
+) *Writer {
+	return &Writer{s: s, now: now}
+}
+
+// Push commits ref updates, and pack when it isn't nil, on top of snap. It
+// returns the snapshot that holds the push: the manifest it wrote, or the one
+// it read back, whose seq may be past snap's.
+func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack) (manifest.Snapshot, error) {
+	next, err := apply(snap.Manifest, updates)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	now := w.now()
+	seq := next.GetSeq()
+
+	// Pack uploads use the caller's context, because large packs take longer
+	// than CommitTimeout.
+	var p *margitv1.Pack
+	if pack != nil {
+		id := ulid.New(now)
+		data, err := w.upload(ctx, "repos/"+repoID+"/packs/"+id+".pack", pack.Data)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+		index, err := w.upload(ctx, "repos/"+repoID+"/packs/"+id+".idx", pack.Index)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+		p = &margitv1.Pack{Data: data, Index: index}
+		next.Packs = append(next.Packs, p)
+	}
+
+	eb, err := Encode(&margitv1.Entry{
+		Seq:    seq,
+		Time:   timestamppb.New(now),
+		RepoId: repoID,
+		Body:   &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
+	})
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
+	defer cancel()
+
+	rctx, rcancel := context.WithTimeout(ctx, requestTimeout)
+	entry, err := w.upload(rctx, entryPrefix(repoID, seq)+ulid.New(now), bytes.NewReader(eb))
+	rcancel()
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	next.Entries = append(next.Entries, entry)
+	return w.commit(ctx, repoID, snap, next, entry.GetKey())
+}
+
+// apply checks updates against m and returns the next manifest, without its
+// pack and entry. The clone keeps m's unknown fields.
+func apply(m *margitv1.Manifest, updates []*margitv1.RefUpdate) (*margitv1.Manifest, error) {
+	if len(updates) == 0 {
+		return nil, fmt.Errorf("%w: no ref updates", ErrStale)
+	}
+	refs := make(map[string]string, len(m.GetRefs()))
+	for _, r := range m.GetRefs() {
+		refs[string(r.GetName())] = r.GetOid()
+	}
+	seen := make(map[string]bool, len(updates))
+	for _, u := range updates {
+		name := string(u.GetRef())
+		if seen[name] {
+			return nil, fmt.Errorf("%w: %q updated twice", ErrStale, name)
+		}
+		seen[name] = true
+		if refs[name] != u.GetOldOid() {
+			return nil, fmt.Errorf("%w: %q is at %q, not %q", ErrStale, name, refs[name], u.GetOldOid())
+		}
+		if u.GetNewOid() == "" {
+			delete(refs, name)
+		} else {
+			refs[name] = u.GetNewOid()
+		}
+	}
+
+	next, ok := proto.Clone(m).(*margitv1.Manifest)
+	if !ok {
+		return nil, errors.New("wal: clone manifest")
+	}
+	sorted := make([]*margitv1.Ref, 0, len(refs))
+	for name, oid := range refs {
+		sorted = append(sorted, &margitv1.Ref{Name: []byte(name), Oid: oid})
+	}
+	slices.SortFunc(sorted, func(a, b *margitv1.Ref) int { return bytes.Compare(a.GetName(), b.GetName()) })
+	token := make([]byte, 16)
+	_, _ = rand.Read(token)
+
+	next.Refs = sorted
+	next.Seq = m.GetSeq() + 1
+	next.WriterToken = token
+	return next, nil
+}
+
+// entryPrefix is the key of every WAL entry at seq, up to its ULID. Padding
+// makes the lexical order of keys the numeric order.
+func entryPrefix(repoID string, seq uint64) string {
+	return fmt.Sprintf("repos/%s/wal/%020d-", repoID, seq)
+}
+
+// upload writes body create-only and returns its descriptor.
+func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*margitv1.ObjectRef, error) {
+	// The caller may hand over a file it just wrote, positioned at its end.
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("wal: rewind %s: %w", key, err)
+	}
+	h := sha512.New384()
+	n, err := io.Copy(h, body)
+	if err != nil {
+		return nil, fmt.Errorf("wal: hash %s: %w", key, err)
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("wal: rewind %s: %w", key, err)
+	}
+	if _, err := w.s.Put(ctx, key, body, n, objectstore.CreateOnly()); err != nil {
+		return nil, fmt.Errorf("wal: upload %s: %w", key, err)
+	}
+	return &margitv1.ObjectRef{Key: key, Size: uint64(n), Sha384: h.Sum(nil)}, nil //nolint:gosec // io.Copy never returns a negative count.
+}
+
+// commit sends the manifest CAS and resolves a 412 or a lost reply by reading
+// the manifest back.
+func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string) (manifest.Snapshot, error) {
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	key := manifest.Key(repoID)
+
+	// A context that is already done sends no CAS, so the push definitely
+	// didn't commit.
+	if err := ctx.Err(); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+	}
+	for resends := 0; ; resends++ {
+		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version))
+		cancel()
+		if err == nil {
+			return manifest.Snapshot{Manifest: next, Version: v}, nil
+		}
+		if !errors.Is(err, objectstore.ErrPreconditionFailed) && !errors.Is(err, objectstore.ErrUnknownOutcome) {
+			// The store sent no request, such as for an invalid key. An earlier
+			// CAS may still land, though.
+			if resends > 0 {
+				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+			}
+			return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+		}
+
+		back, err := w.readBack(ctx, repoID)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+		switch {
+		case slices.ContainsFunc(back.Manifest.GetEntries(), func(e *margitv1.ObjectRef) bool { return e.GetKey() == entryKey }):
+			return back, nil
+		case back.Version == snap.Version:
+			if resends == casResends {
+				return manifest.Snapshot{}, fmt.Errorf("%w: manifest unchanged after %d resends", ErrUnknownOutcome, casResends)
+			}
+		case back.Manifest.GetSeq() == snap.Manifest.GetSeq(),
+			holdsOther(back.Manifest, entryPrefix(repoID, next.GetSeq()), entryKey):
+			// A changed version means IfMatch(snap.Version) can never succeed,
+			// because writer tokens make versions unique.
+			return manifest.Snapshot{}, fmt.Errorf("%w: %s", ErrConflict, repoID)
+		default:
+			// The entry at this seq may have been folded into a checkpoint.
+			return manifest.Snapshot{}, fmt.Errorf("%w: no entry at seq %d in the manifest", ErrUnknownOutcome, next.GetSeq())
+		}
+	}
+}
+
+// holdsOther reports whether m names an entry with prefix other than own.
+func holdsOther(m *margitv1.Manifest, prefix, own string) bool {
+	return slices.ContainsFunc(m.GetEntries(), func(e *margitv1.ObjectRef) bool {
+		return strings.HasPrefix(e.GetKey(), prefix) && e.GetKey() != own
+	})
+}
+
+// readBack reads the manifest after a CAS, retrying failed reads with backoff
+// until ctx ends. Every error it returns wraps ErrUnknownOutcome.
+func (w *Writer) readBack(ctx context.Context, repoID string) (manifest.Snapshot, error) {
+	backoff := 50 * time.Millisecond
+	for {
+		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		snap, err := manifest.Read(rctx, w.s, repoID)
+		cancel()
+		if err == nil {
+			return snap, nil
+		}
+		if errors.Is(err, manifest.ErrSchemaVersion) {
+			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+		case <-t.C:
+		}
+		backoff = min(2*backoff, maxBackoff)
+	}
+}
