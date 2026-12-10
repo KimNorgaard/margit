@@ -43,6 +43,9 @@ func New(now func() time.Time) *Store {
 
 // Get implements objectstore.Getter.
 func (s *Store) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	if err := objectstore.ValidateKey(key); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -64,6 +67,9 @@ func (s *Store) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ver
 
 // Put implements objectstore.Putter.
 func (s *Store) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if err := objectstore.ValidateKey(key); err != nil {
+		return "", err
+	}
 	if err := cond.Validate(); err != nil {
 		return "", err
 	}
@@ -75,7 +81,7 @@ func (s *Store) Put(ctx context.Context, key string, body io.ReadSeeker, size in
 		return "", fmt.Errorf("%w: read body: %w", objectstore.ErrUnknownOutcome, err)
 	}
 	if int64(len(data)) != size {
-		// A real store never sees a complete request, so the outcome reported is
+		// A real store never sees a matching request, so the outcome reported is
 		// the same as for a broken upload.
 		return "", fmt.Errorf("%w: body has %d bytes, size is %d", objectstore.ErrUnknownOutcome, len(data), size)
 	}
@@ -96,7 +102,7 @@ func (s *Store) Put(ctx context.Context, key string, body io.ReadSeeker, size in
 }
 
 // List implements objectstore.Lister. It takes a snapshot when iteration
-// starts.
+// starts, which is more than S3 promises, so callers must not rely on it.
 func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
 	return func(yield func(objectstore.Entry, error) bool) {
 		if err := ctx.Err(); err != nil {
@@ -140,6 +146,9 @@ func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[ob
 
 // Delete implements objectstore.Deleter.
 func (s *Store) Delete(ctx context.Context, key string) error {
+	if err := objectstore.ValidateKey(key); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

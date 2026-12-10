@@ -3,6 +3,7 @@ package fake_test
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -22,13 +23,18 @@ func TestClock(t *testing.T) {
 	if _, err := s.Put(t.Context(), "k", strings.NewReader(""), 0, objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
+	n := 0
 	for e, err := range s.List(t.Context(), "", "") {
 		if err != nil {
 			t.Fatal(err)
 		}
+		n++
 		if !e.LastModified.Equal(at) {
 			t.Errorf("LastModified = %v, want %v", e.LastModified, at)
 		}
+	}
+	if n != 1 {
+		t.Errorf("List returned %d entries, want 1", n)
 	}
 }
 
@@ -71,5 +77,50 @@ func TestCanceledContext(t *testing.T) {
 	}
 	if !errors.Is(listErr, context.Canceled) {
 		t.Errorf("List with a canceled context: got %v", listErr)
+	}
+}
+
+var errDisk = errors.New("disk error")
+
+// failingReader returns its bytes together with a read error, as a pack file
+// on a failing disk might.
+type failingReader struct{ io.Seeker }
+
+func (failingReader) Read(p []byte) (int, error) { return copy(p, "0123456789"), errDisk }
+
+func TestFailingBody(t *testing.T) {
+	s := fake.New(nil)
+	_, err := s.Put(t.Context(), "k", failingReader{}, 10, objectstore.CreateOnly())
+	if !errors.Is(err, objectstore.ErrUnknownOutcome) || !errors.Is(err, errDisk) {
+		t.Errorf("Put with a failing body: got %v, want ErrUnknownOutcome and the read error", err)
+	}
+	if _, err := s.Get(t.Context(), "k", ""); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Errorf("Get after a failing body: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestClockOnOverwrite(t *testing.T) {
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s := fake.New(func() time.Time { return at })
+	v, err := s.Put(t.Context(), "k", strings.NewReader("one"), 3, objectstore.CreateOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(time.Hour)
+	if _, err := s.Put(t.Context(), "k", strings.NewReader("two"), 3, objectstore.IfMatch(v)); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for e, err := range s.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if !e.LastModified.Equal(at) {
+			t.Errorf("LastModified after overwrite = %v, want %v", e.LastModified, at)
+		}
+	}
+	if n != 1 {
+		t.Errorf("List returned %d entries, want 1", n)
 	}
 }

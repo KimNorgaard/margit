@@ -5,9 +5,11 @@ package objectstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -30,7 +32,23 @@ var (
 	// ErrInvalidCondition is returned by Put for an empty condition, without
 	// sending a request.
 	ErrInvalidCondition = errors.New("objectstore: invalid condition")
+
+	// ErrInvalidKey is returned for a key that S3 would reject, without sending
+	// a request.
+	ErrInvalidKey = errors.New("objectstore: invalid key")
 )
+
+// MaxKeyLen is the longest key S3 accepts, in bytes.
+const MaxKeyLen = 1024
+
+// ValidateKey returns ErrInvalidKey unless key is valid UTF-8 and 1 to
+// MaxKeyLen bytes long. Get, Put and Delete call it before sending a request.
+func ValidateKey(key string) error {
+	if key == "" || len(key) > MaxKeyLen || !utf8.ValidString(key) {
+		return fmt.Errorf("%w: %q", ErrInvalidKey, key)
+	}
+	return nil
+}
 
 // Version identifies one write of an object: the ETag on S3, the generation on
 // GCS. It is opaque, and it can repeat when the content repeats.
@@ -103,7 +121,8 @@ type Putter interface {
 type Lister interface {
 	// List returns the entries under prefix in lexicographic order. With a
 	// delimiter, keys that share a prefix up to the delimiter come back as one
-	// IsPrefix entry.
+	// IsPrefix entry. List is not a snapshot: on S3, writes made while it runs
+	// may or may not appear.
 	List(ctx context.Context, prefix, delimiter string) iter.Seq2[Entry, error]
 }
 

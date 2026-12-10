@@ -2,6 +2,7 @@ package objectstore_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -32,5 +33,27 @@ func TestCondition(t *testing.T) {
 				t.Errorf("Validate() = %v, want %v", err, c.err)
 			}
 		})
+	}
+}
+
+func TestValidateKey(t *testing.T) {
+	cases := []struct {
+		key string
+		ok  bool
+	}{
+		{"repos/01J/manifest", true},
+		{strings.Repeat("k", objectstore.MaxKeyLen), true},
+		{"", false},
+		{strings.Repeat("k", objectstore.MaxKeyLen+1), false},
+		{"bad-\xff", false},
+	}
+	for _, c := range cases {
+		err := objectstore.ValidateKey(c.key)
+		if c.ok && err != nil {
+			t.Errorf("ValidateKey(%d bytes) = %v, want nil", len(c.key), err)
+		}
+		if !c.ok && !errors.Is(err, objectstore.ErrInvalidKey) {
+			t.Errorf("ValidateKey(%q) = %v, want ErrInvalidKey", c.key, err)
+		}
 	}
 }

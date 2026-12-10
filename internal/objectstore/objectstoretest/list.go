@@ -74,6 +74,22 @@ func testListPaging(t *testing.T, s Store) {
 	if got := listed(t, s, "page/", ""); !slices.Equal(got, want) {
 		t.Errorf("List returned %d keys, want %d in order", len(got), n)
 	}
+	// Stopping inside the first page and at its last entry checks that an
+	// implementation doesn't fetch and yield the next page after a break.
+	for _, stop := range []int{1, 1000} {
+		seen := 0
+		for _, err := range s.List(t.Context(), "page/", "") {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen++; seen == stop {
+				break
+			}
+		}
+		if seen != stop {
+			t.Errorf("List yielded %d entries when stopped at %d", seen, stop)
+		}
+	}
 }
 
 func testDelete(t *testing.T, s Store) {
