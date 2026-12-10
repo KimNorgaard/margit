@@ -83,3 +83,4 @@ None of these change the storage format if the versioned formats from phase 1 ar
 | Built-in CI | Tekton or any CI, through webhooks and the status API |
 | Package and release registry | An OCI registry such as Harbor or Zot |
 | Server-side hook scripts | External admission webhooks and event webhooks |
+
