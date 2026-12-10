@@ -50,6 +50,15 @@ The diff shows what changed, so the message only adds what the diff can't.
 - The pull request description says what changes and why in one to three sentences, links the ADR, and says how it was tested.
   Don't list every file or repeat the diff.
 
+## Sign-off
+
+Every commit carries a `Signed-off-by` line that matches its author.
+It certifies the [Developer Certificate of Origin](https://developercertificate.org/), which says you have the right to submit the change under the project's license.
+Add it with `git commit -s`.
+A check on each pull request rejects commits without it.
+
+Commits must also be signed (`git commit -S`), which proves who made them.
+
 ## AI-assisted contributions
 
 AI tools are welcome, but a human stays in the loop.
