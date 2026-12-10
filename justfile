@@ -26,6 +26,26 @@ race:
 e2e:
     go test -race -tags e2e ./...
 
+# Run every fuzz target for the given time, and fail at the end if any failed.
+fuzz time="1m":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # go test -list prints a package's target names before its "ok" line.
+    targets="$(go test -list '^Fuzz' ./... | awk '/^Fuzz/ { names[++n] = $1 } /^ok / { for (i = 1; i <= n; i++) print $2, names[i]; n = 0 }')"
+    failed=()
+    while read -r pkg name; do
+        [[ -n "$pkg" ]] || continue
+        echo "fuzzing $pkg $name"
+
+        # -fuzz takes one target in one package per run.
+        go test -run '^$' -fuzz "^$name\$" -fuzztime "{{ time }}" "$pkg" || failed+=("$pkg $name")
+    done <<< "$targets"
+    if (( ${#failed[@]} )); then
+        printf 'failed: %s\n' "${failed[@]}" >&2
+        exit 1
+    fi
+
 # Start the local servers for `just e2e`.
 up:
     docker compose up -d --wait
