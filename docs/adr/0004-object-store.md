@@ -1,6 +1,6 @@
 # 0004. Object store seam
 
-- Status: accepted
+- Status: accepted, weekly backend run superseded by [0006](0006-backend-matrix.md)
 - Date: 2026-12-10
 - Feature: Project foundations (phase 0), [#7](https://github.com/KimNorgaard/margit/issues/7)
 
