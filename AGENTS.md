@@ -8,12 +8,15 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - Read [docs/principles.md](docs/principles.md) and [docs/features.md](docs/features.md).
   Read [docs/architecture.md](docs/architecture.md) too when the change touches Go code, an ADR or a design doc.
   A trivial change (typos, formatting, comments) needs none of them.
-- Work only on features listed in `docs/features.md`.
-  If a task needs something that isn't there, stop and ask.
+- Work only on features listed in `docs/features.md`, and that includes writing their ADRs.
+  If a task needs a feature that isn't there, stop and ask.
+  Bug fixes, documentation, dependency updates and upkeep of existing code and CI need no row.
+  New tools, workflows and capabilities do.
 - Don't start implementing a feature until it has an accepted ADR in `docs/adr/`.
   If there isn't one, write the ADR with the `adr` skill (`.agents/skills/adr/SKILL.md`) as a separate change and stop there.
-- Name the feature's issue in every pull request, with `Part of #N` or, in the last one, `Closes #N`.
-- Move the issue in the [margit project](https://github.com/users/KimNorgaard/projects/2) to ADR when you start an ADR, and to In progress when you start implementing.
+- Name the feature's issue in every feature pull request, with `Part of #N` or, in the last one, `Closes #N`.
+  Other pull requests reference their issue with `#N`, or `Closes #N` if they resolve it, when they have one.
+- Move the feature's issue in the [margit project](https://github.com/users/KimNorgaard/projects/2) to ADR when you start an ADR, and to In progress when you start implementing.
   If you can't access the project, ask the human to move it.
 - Follow the accepted ADR.
   If the implementation needs to diverge from it, stop and ask.
