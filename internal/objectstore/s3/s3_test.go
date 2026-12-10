@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/KimNorgaard/margit/internal/faultproxy"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/objectstoretest"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -29,6 +31,11 @@ func env(name, def string) string {
 	return def
 }
 
+func endpoint() *string {
+	e := env("MARGIT_TEST_S3_ENDPOINT", "http://127.0.0.1:7070")
+	return &e
+}
+
 func config() (aws.Config, func(*awss3.Options)) {
 	cfg := aws.Config{
 		Region: "us-east-1",
@@ -36,27 +43,85 @@ func config() (aws.Config, func(*awss3.Options)) {
 			env("MARGIT_TEST_S3_ACCESS_KEY", "margit"),
 			env("MARGIT_TEST_S3_SECRET_KEY", "margit-secret"), ""),
 	}
-	endpoint := env("MARGIT_TEST_S3_ENDPOINT", "http://127.0.0.1:7070")
 	opts := func(o *awss3.Options) {
-		o.BaseEndpoint = &endpoint
+		o.BaseEndpoint = endpoint()
 		o.UsePathStyle = true
 	}
 	return cfg, opts
 }
 
+// newBucket creates an empty bucket and returns its name.
+func newBucket(t *testing.T) string {
+	t.Helper()
+	cfg, opts := config()
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	bucket := "contract-" + hex.EncodeToString(b)
+	if _, err := awss3.NewFromConfig(cfg, opts).CreateBucket(t.Context(), &awss3.CreateBucketInput{Bucket: &bucket}); err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	return bucket
+}
+
+// viaProxy returns a store for bucket that talks to the server through p.
+func viaProxy(p *faultproxy.Proxy, bucket string) *s3.Store {
+	cfg, opts := config()
+	url := p.URL()
+	return s3.New(cfg, bucket, opts, func(o *awss3.Options) { o.BaseEndpoint = &url })
+}
+
 func TestContract(t *testing.T) {
 	cfg, opts := config()
-	admin := awss3.NewFromConfig(cfg, opts)
 	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
 		t.Helper()
-		b := make([]byte, 8)
-		_, _ = rand.Read(b)
-		bucket := "contract-" + hex.EncodeToString(b)
-		if _, err := admin.CreateBucket(t.Context(), &awss3.CreateBucketInput{Bucket: &bucket}); err != nil {
-			t.Fatalf("create bucket: %v", err)
-		}
-		return s3.New(cfg, bucket, opts)
+		return s3.New(cfg, newBucket(t), opts)
 	})
+}
+
+// TestContractThroughProxy checks that the proxy is transparent, including to
+// SigV4 signatures.
+func TestContractThroughProxy(t *testing.T) {
+	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
+		t.Helper()
+		bucket := newBucket(t)
+		return viaProxy(faultproxy.New(t, *endpoint(), bucket), bucket)
+	})
+}
+
+// TestLostReply is the case from docs/prior-art.md: the store applies a
+// conditional write but the client never learns the outcome.
+func TestLostReply(t *testing.T) {
+	bucket := newBucket(t)
+	p := faultproxy.New(t, *endpoint(), bucket)
+	st := viaProxy(p, bucket)
+	p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Cond: faultproxy.CondCreateOnly, Times: 1, Fault: faultproxy.DropResponse()})
+	p.Add(faultproxy.Rule{
+		Op: faultproxy.OpPut, Cond: faultproxy.CondIfMatch, Times: 1,
+		Fault: faultproxy.FailAfter(http.StatusPreconditionFailed, "PreconditionFailed"),
+	})
+
+	if _, err := st.Put(t.Context(), "k", strings.NewReader("v1"), 2, objectstore.CreateOnly()); !errors.Is(err, objectstore.ErrUnknownOutcome) {
+		t.Fatalf("Put with a dropped reply: got %v, want ErrUnknownOutcome", err)
+	}
+	o, err := st.Get(t.Context(), "k", "")
+	if err != nil {
+		t.Fatalf("Get after a dropped reply: %v", err)
+	}
+	_ = o.Body.Close()
+	if _, err := st.Put(t.Context(), "k", strings.NewReader("v2"), 2, objectstore.IfMatch(o.Version)); !errors.Is(err, objectstore.ErrPreconditionFailed) {
+		t.Fatalf("Put with a replaced reply: got %v, want ErrPreconditionFailed", err)
+	}
+	o, err = st.Get(t.Context(), "k", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	if b, _ := io.ReadAll(o.Body); string(b) != "v2" {
+		t.Errorf("body = %q, want v2, because the store applied the write", b)
+	}
+	if n := len(p.Log()); n != 4 {
+		t.Errorf("proxy saw %d requests, want 4, because SDK retries are off", n)
+	}
 }
 
 // TestMissingBucket checks that a missing bucket, which S3 also answers with
