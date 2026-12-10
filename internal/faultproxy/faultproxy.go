@@ -160,8 +160,9 @@ func New(tb testing.TB, backend, bucket string) *Proxy {
 func (p *Proxy) URL() string { return p.srv.URL }
 
 // Add appends a rule. The first matching rule decides what happens to a
-// request. A bad Key pattern or a negative Truncate fails the test, because
-// such a rule would never fire.
+// request. A bad Key pattern, a negative Truncate, or Truncate or Corrupt on
+// an operation other than GET fails the test, because such a rule would never
+// fire.
 func (p *Proxy) Add(r Rule) {
 	p.tb.Helper()
 	if _, err := path.Match(r.Key, ""); err != nil {
@@ -170,6 +171,10 @@ func (p *Proxy) Add(r Rule) {
 	}
 	if r.Fault.kind == truncate && r.Fault.n < 0 {
 		p.tb.Fatalf("faultproxy: Truncate(%d): n must not be negative", r.Fault.n)
+		return
+	}
+	if (r.Fault.kind == truncate || r.Fault.kind == corrupt) && r.Op != OpAny && r.Op != OpGet {
+		p.tb.Fatalf("faultproxy: Truncate and Corrupt act on GET only, not on Op %d", r.Op)
 		return
 	}
 	p.mu.Lock()
@@ -210,8 +215,13 @@ func (p *Proxy) classify(r *http.Request) (Op, string, Cond) {
 	return OpOther, key, cond
 }
 
+// matches reports whether the rule applies to a request. Truncate and Corrupt
+// match only GET, so they don't use up Skip or shadow later rules.
 func (r *rule) matches(op Op, key string, cond Cond) bool {
 	if r.Op != OpAny && r.Op != op || r.Cond != CondAny && r.Cond != cond {
+		return false
+	}
+	if (r.Fault.kind == truncate || r.Fault.kind == corrupt) && op != OpGet {
 		return false
 	}
 	if r.Key == "" {
@@ -294,7 +304,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.StoreStatus = rep.status
-	if rl != nil && !apply(f, op, rep) {
+	if rl != nil && !apply(f, rep) {
 		p.release(rl)
 		f = Fault{}
 	}
@@ -312,8 +322,8 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // apply changes rep for the faults that act on the store's reply. It reports
-// whether the fault applies. Truncate and Corrupt act on GET replies only.
-func apply(f Fault, op Op, rep *reply) bool {
+// whether the fault applies.
+func apply(f Fault, rep *reply) bool {
 	ok := rep.status/100 == 2
 	switch f.kind {
 	case dropResponse, delayReply:
@@ -324,13 +334,13 @@ func apply(f Fault, op Op, rep *reply) bool {
 		}
 		return ok
 	case truncate:
-		if !ok || op != OpGet || f.n >= len(rep.body) {
+		if !ok || f.n >= len(rep.body) {
 			return false
 		}
 		rep.body = rep.body[:f.n]
 		return true
 	case corrupt:
-		if !ok || op != OpGet || len(rep.body) == 0 {
+		if !ok || len(rep.body) == 0 {
 			return false
 		}
 		rep.body = append([]byte(nil), rep.body...)
