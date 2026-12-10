@@ -146,4 +146,6 @@ Storage and policy hold data and make security decisions, so they are tested mor
 
 - Every test runs with `-race`.
 - Parsers at trust boundaries (pkt-line, manifest and WAL decoding, the policy language, attestations) have fuzz tests.
+  A daily workflow runs every fuzz target with `just fuzz` and keeps the fuzz cache between runs.
+  The fix for a failing input commits that input under the package's `testdata/fuzz/`.
 - A bug fix comes with a test that fails before the fix.
