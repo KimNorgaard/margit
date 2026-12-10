@@ -1,6 +1,6 @@
 # 0010. WAL write path and manifest CAS
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Object storage backend (phase 1), [#12](https://github.com/KimNorgaard/margit/issues/12)
 
