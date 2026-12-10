@@ -14,7 +14,7 @@ Edit the constants in GEOMETRY / SPACING / COLOURS, then run:
 
 Requires: rsvg-convert (librsvg) and Pillow for the PNG/ICO exports.
 """
-import math, os, subprocess, sys
+import math, os, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -359,9 +359,14 @@ def main():
     write(FV / "favicon.svg", t)
     t, _ = svg(g_small, LIGHT, square=True, bg=NAVY, radius=0.2, scale_in_square=0.84)
     p = FV / "favicon-tile.svg"; write(p, t)
-    for s in (16, 32, 48, 180, 192, 512):
-        name = "apple-touch-icon.png" if s == 180 else f"favicon-{s}.png"
-        png(p, FV / name, w=s, h=s)
+    for s in (16, 32, 48, 192, 512):
+        png(p, FV / f"favicon-{s}.png", w=s, h=s)
+
+    # iOS masks the touch icon itself and fills transparent corners with black.
+    t, _ = svg(g_small, LIGHT, square=True, bg=NAVY, scale_in_square=0.84)
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "apple-touch-icon.svg"; write(p, t)
+        png(p, FV / "apple-touch-icon.png", w=180, h=180)
     from PIL import Image
     ims = [Image.open(FV / f"favicon-{s}.png") for s in (16, 32, 48)]
     ims[2].save(FV / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)],
