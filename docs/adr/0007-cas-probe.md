@@ -1,6 +1,6 @@
 # 0007. Store CAS probe at startup
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Store CAS probe at startup (phase 1), [#14](https://github.com/KimNorgaard/margit/issues/14)
 
