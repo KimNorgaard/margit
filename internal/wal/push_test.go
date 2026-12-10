@@ -1,0 +1,548 @@
+package wal_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"io"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const (
+	repo = "01JF0000000000000000000000"
+	oidA = "1111111111111111111111111111111111111111"
+	oidB = "2222222222222222222222222222222222222222"
+	oidC = "3333333333333333333333333333333333333333"
+)
+
+var clock = func() time.Time { return time.Unix(1_800_000_000, 0) }
+
+// setup stores a manifest at seq 1 with refs/heads/main at oidA, as
+// repository creation will, and returns its snapshot.
+func setup(t *testing.T, s *fake.Store) manifest.Snapshot {
+	t.Helper()
+	put(t, s, &margitv1.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		WriterToken:   []byte("initial"),
+		Seq:           1,
+		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: oidA}},
+	}, objectstore.CreateOnly())
+	snap, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+// put writes m as the manifest, as another writer would.
+func put(t *testing.T, s *fake.Store, m *margitv1.Manifest, cond objectstore.Condition) {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(b), int64(len(b)), cond); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func move(old, next string) []*margitv1.RefUpdate {
+	return []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: old, NewOid: next}}
+}
+
+// keys lists every key in the store.
+func keys(t *testing.T, s *fake.Store) []string {
+	t.Helper()
+	var ks []string
+	for e, err := range s.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ks = append(ks, e.Key)
+	}
+	return ks
+}
+
+// mainAt reads the manifest and returns where refs/heads/main points.
+func mainAt(t *testing.T, s objectstore.Getter) string {
+	t.Helper()
+	snap, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range snap.Manifest.GetRefs() {
+		if string(r.GetName()) == "refs/heads/main" {
+			return r.GetOid()
+		}
+	}
+	return ""
+}
+
+func TestPush(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	w := wal.NewWriter(s, clock)
+
+	pack := &wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}
+	got, err := w.Push(t.Context(), repo, snap, move(oidA, oidB), pack)
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	stored, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != stored.Version || !proto.Equal(got.Manifest, stored.Manifest) {
+		t.Fatalf("returned snapshot %v differs from the stored one %v", got, stored)
+	}
+	m := stored.Manifest
+	if m.GetSeq() != 2 || mainAt(t, s) != oidB {
+		t.Fatalf("manifest = %v, want seq 2 and main at oidB", m)
+	}
+	if bytes.Equal(m.GetWriterToken(), snap.Manifest.GetWriterToken()) {
+		t.Error("writer token not replaced")
+	}
+
+	if len(m.GetEntries()) != 1 {
+		t.Fatalf("entries = %v, want one", m.GetEntries())
+	}
+	key := m.GetEntries()[0].GetKey()
+	if !regexp.MustCompile(`^repos/` + repo + `/wal/00000000000000000002-[0-9A-Z]{26}$`).MatchString(key) {
+		t.Errorf("entry key = %s", key)
+	}
+	_, e, err := wal.Read(t.Context(), s, m.GetEntries()[0])
+	if err != nil {
+		t.Fatalf("wal.Read: %v", err)
+	}
+	if e.GetSeq() != 2 || e.GetRepoId() != repo || !e.GetTime().AsTime().Equal(clock()) {
+		t.Errorf("entry = %v", e)
+	}
+	if !proto.Equal(e.GetPush().GetUpdates()[0], move(oidA, oidB)[0]) {
+		t.Errorf("entry updates = %v", e.GetPush().GetUpdates())
+	}
+
+	if len(m.GetPacks()) != 1 || !proto.Equal(m.GetPacks()[0], e.GetPush().GetPack()) {
+		t.Fatalf("packs = %v, entry pack = %v", m.GetPacks(), e.GetPush().GetPack())
+	}
+	p := m.GetPacks()[0]
+	data, index := p.GetData().GetKey(), p.GetIndex().GetKey()
+	if !strings.HasSuffix(data, ".pack") || strings.TrimSuffix(data, ".pack")+".idx" != index {
+		t.Errorf("pack keys = %s, %s, want one ULID", data, index)
+	}
+	for body, ref := range map[string]*margitv1.ObjectRef{"pack data": p.GetData(), "pack index": p.GetIndex()} {
+		sum := sha512.Sum384([]byte(body))
+		if ref.GetSize() != uint64(len(body)) || !bytes.Equal(ref.GetSha384(), sum[:]) {
+			t.Errorf("%s descriptor = %v", body, ref)
+		}
+	}
+}
+
+func TestPushRefChanges(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	w := wal.NewWriter(s, clock)
+
+	updates := []*margitv1.RefUpdate{
+		{Ref: []byte("refs/heads/main"), OldOid: oidA},
+		{Ref: []byte("refs/tags/v1"), NewOid: oidB},
+		{Ref: []byte("refs/heads/a"), NewOid: oidA},
+	}
+	got, err := w.Push(t.Context(), repo, snap, updates, nil)
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	want := []*margitv1.Ref{
+		{Name: []byte("refs/heads/a"), Oid: oidA},
+		{Name: []byte("refs/tags/v1"), Oid: oidB},
+	}
+	if len(got.Manifest.GetRefs()) != len(want) {
+		t.Fatalf("refs = %v, want %v", got.Manifest.GetRefs(), want)
+	}
+	for i := range want {
+		if !proto.Equal(got.Manifest.GetRefs()[i], want[i]) {
+			t.Fatalf("refs = %v, want %v", got.Manifest.GetRefs(), want)
+		}
+	}
+	if len(got.Manifest.GetPacks()) != 0 {
+		t.Errorf("packs = %v, want none for a push without objects", got.Manifest.GetPacks())
+	}
+}
+
+func TestPushKeepsUnknownFields(t *testing.T) {
+	s := fake.New(nil)
+	setup(t, s)
+	b, err := s.Get(t.Context(), manifest.Key(repo), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(b.Body); err != nil {
+		t.Fatal(err)
+	}
+	unknown := protowire.AppendBytes(protowire.AppendTag(nil, 99, protowire.BytesType), []byte("newer"))
+	raw := append(buf.Bytes(), unknown...)
+	if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(raw), int64(len(raw)), objectstore.IfMatch(b.Version)); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	out, err := proto.Marshal(got.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, unknown) {
+		t.Fatal("unknown manifest field lost by Push")
+	}
+}
+
+func TestPushStale(t *testing.T) {
+	tests := map[string][]*margitv1.RefUpdate{
+		"wrong old OID":   move(oidB, oidA),
+		"create existing": move("", oidB),
+		"delete missing":  {{Ref: []byte("refs/heads/gone"), OldOid: oidA}},
+		"duplicate ref":   append(move(oidA, oidB), move(oidB, oidA)...),
+		"no updates":      nil,
+	}
+	for name, updates := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			before := keys(t, s)
+			_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+			if !errors.Is(err, wal.ErrStale) {
+				t.Fatalf("got %v, want ErrStale", err)
+			}
+			if after := keys(t, s); len(after) != len(before) {
+				t.Fatalf("Push wrote %v before returning ErrStale", after)
+			}
+		})
+	}
+}
+
+// Upload failures happen before the CAS, so they are definite failures,
+// never wal.ErrUnknownOutcome, and leave the manifest alone.
+func TestPushUploadFails(t *testing.T) {
+	for _, key := range []string{"repos/*/packs/*.pack", "repos/*/packs/*.idx", "repos/*/wal/*"} {
+		for name, f := range map[string]fake.Fault{
+			"lost reply": fake.DropResponse(),
+			"error":      fake.Fail(objectstore.ErrUnknownOutcome),
+		} {
+			t.Run(key+" "+name, func(t *testing.T) {
+				s := fake.New(nil)
+				snap := setup(t, s)
+				s.Add(fake.Rule{Op: fake.OpPut, Key: key, Fault: f})
+				_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB),
+					&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
+					t.Fatalf("got %v, want a definite error", err)
+				}
+				if got := mainAt(t, s); got != oidA {
+					t.Fatalf("main at %s after a failed upload", got)
+				}
+			})
+		}
+	}
+}
+
+// A 412 or a lost reply on a CAS that landed resolves to success through the
+// read-back.
+func TestPushCASLanded(t *testing.T) {
+	for name, f := range map[string]fake.Fault{
+		"lost reply":          fake.DropResponse(),
+		"412 after the write": fake.FailAfter(objectstore.ErrPreconditionFailed),
+		"5xx after the write": fake.FailAfter(objectstore.ErrUnknownOutcome),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: f})
+			got, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+			if err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+			if got.Manifest.GetSeq() != 2 || mainAt(t, s) != oidB {
+				t.Fatalf("snapshot %v, main at %s", got.Manifest, mainAt(t, s))
+			}
+		})
+	}
+}
+
+// beforeGet runs hook once, before the first Get of key.
+type beforeGet struct {
+	*fake.Store
+	key  string
+	hook func()
+}
+
+func (b *beforeGet) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	if key == b.key && b.hook != nil {
+		h := b.hook
+		b.hook = nil
+		h()
+	}
+	return b.Store.Get(ctx, key, v)
+}
+
+// The read-back returns the manifest it read, even when another push has
+// committed on top, with the version that manifest was read at.
+func TestPushReadBackSnapshot(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
+
+	// The CAS landed at seq 2. Before the read-back, a second push commits
+	// seq 3.
+	var second error
+	bg := &beforeGet{Store: s, key: manifest.Key(repo), hook: func() {
+		cur, err := manifest.Read(t.Context(), s, repo)
+		if err != nil {
+			second = err
+			return
+		}
+		_, second = wal.NewWriter(s, clock).Push(t.Context(), repo, cur, move(oidB, oidA), nil)
+	}}
+
+	got, err := wal.NewWriter(bg, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	if err != nil || second != nil {
+		t.Fatalf("Push: %v, second push: %v", err, second)
+	}
+	stored, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Manifest.GetSeq() != 3 {
+		t.Fatalf("store at seq %d, want 3", stored.Manifest.GetSeq())
+	}
+	if got.Version != stored.Version || !proto.Equal(got.Manifest, stored.Manifest) {
+		t.Fatalf("returned %v at %q, store has %v at %q", got.Manifest, got.Version, stored.Manifest, stored.Version)
+	}
+}
+
+// A 5xx before the write leaves the version unchanged, so Push sends the same
+// CAS again.
+func TestPushResends(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if _, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if got := mainAt(t, s); got != oidB {
+		t.Fatalf("main at %s", got)
+	}
+}
+
+func TestPushResendsExhausted(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	if !errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want ErrUnknownOutcome", err)
+	}
+	// The fifth CAS would have succeeded, so a fourth resend would show here.
+	if got := mainAt(t, s); got != oidA {
+		t.Fatalf("main at %s, want no fourth resend", got)
+	}
+}
+
+func TestPushConflict(t *testing.T) {
+	tests := map[string]func(t *testing.T, s *fake.Store, snap manifest.Snapshot){
+		// Another push committed seq 2.
+		"other entry at seq": func(t *testing.T, s *fake.Store, snap manifest.Snapshot) {
+			t.Helper()
+			if _, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidA), nil); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// A rewrite that kept seq 1, such as compaction.
+		"same seq": func(t *testing.T, s *fake.Store, snap manifest.Snapshot) {
+			t.Helper()
+			m := proto.CloneOf(snap.Manifest)
+			m.WriterToken = []byte("compaction")
+			put(t, s, m, objectstore.IfMatch(snap.Version))
+		},
+	}
+	for name, change := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			change(t, s, snap)
+			_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+			if !errors.Is(err, wal.ErrConflict) {
+				t.Fatalf("got %v, want ErrConflict", err)
+			}
+		})
+	}
+}
+
+// When the manifest moved past this push's seq and names no entry at it, the
+// entry may have been folded already, so the outcome is unknown.
+func TestPushFoldedEntry(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	m := proto.CloneOf(snap.Manifest)
+	m.Seq = 5
+	m.WriterToken = []byte("checkpoint")
+	m.Entries = []*margitv1.ObjectRef{{Key: "repos/" + repo + "/wal/00000000000000000005-01JF0000000000000000000000"}}
+	put(t, s, m, objectstore.IfMatch(snap.Version))
+
+	_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	if !errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want ErrUnknownOutcome", err)
+	}
+}
+
+func TestPushReadBackErrors(t *testing.T) {
+	t.Run("retried", func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
+		s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Times: 2, Fault: fake.Fail(errors.New("store down"))})
+		if _, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	})
+
+	t.Run("until the deadline", func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		errDown := errors.New("store down")
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
+		s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errDown)})
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		_, err := wal.NewWriter(s, clock).Push(ctx, repo, snap, move(oidA, oidB), nil)
+		if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, errDown) {
+			t.Fatalf("got %v, want ErrUnknownOutcome wrapping the read error", err)
+		}
+	})
+
+	t.Run("schema version", func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		m := proto.CloneOf(snap.Manifest)
+		m.SchemaVersion = manifest.SchemaVersion + 1
+		put(t, s, m, objectstore.IfMatch(snap.Version))
+
+		start := time.Now()
+		_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+		if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, manifest.ErrSchemaVersion) {
+			t.Fatalf("got %v, want ErrUnknownOutcome wrapping ErrSchemaVersion", err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Fatalf("Push took %v, want no retries", d)
+		}
+	})
+}
+
+// A canceled context during the CAS is an unknown outcome, because the
+// request may have reached the store.
+func TestPushDeadlineDuringCAS(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.DelayReply(time.Hour)})
+	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Delay(time.Hour)})
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_, err := wal.NewWriter(s, clock).Push(ctx, repo, snap, move(oidA, oidB), nil)
+	if !errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want ErrUnknownOutcome", err)
+	}
+}
+
+// A resend that fails without reaching the store leaves the outcome unknown,
+// because the first CAS may still land.
+func TestPushResendFailsDefinitely(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrInvalidCondition)})
+	_, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	if !errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want ErrUnknownOutcome", err)
+	}
+}
+
+// A context that ends before the CAS is sent is a definite failure.
+func TestPushDoneBeforeCAS(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	ctx, cancel := context.WithCancel(t.Context())
+	bg := &beforeGet{Store: s}
+	cs := &cancelAfterEntry{beforeGet: bg, cancel: cancel}
+	_, err := wal.NewWriter(cs, clock).Push(ctx, repo, snap, move(oidA, oidB), nil)
+	if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want a definite error", err)
+	}
+	if got := mainAt(t, s); got != oidA {
+		t.Fatalf("main at %s", got)
+	}
+}
+
+// cancelAfterEntry cancels the push's context once the WAL entry is stored.
+type cancelAfterEntry struct {
+	*beforeGet
+	cancel func()
+}
+
+func (c *cancelAfterEntry) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	v, err := c.beforeGet.Put(ctx, key, body, size, cond)
+	if strings.Contains(key, "/wal/") {
+		c.cancel()
+	}
+	return v, err
+}
+
+// Pack bodies are read from the start, whatever their position.
+func TestPushPackAtEnd(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	data, index := strings.NewReader("pack data"), strings.NewReader("pack index")
+	for _, r := range []*strings.Reader{data, index} {
+		if _, err := r.Seek(0, io.SeekEnd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := wal.NewWriter(s, clock).Push(t.Context(), repo, snap, move(oidA, oidB), &wal.Pack{Data: data, Index: index}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	m, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := m.Manifest.GetPacks()[0].GetData()
+	o, err := s.Get(t.Context(), ref.GetKey(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha512.Sum384(b)
+	if string(b) != "pack data" || ref.GetSize() != uint64(len(b)) || !bytes.Equal(ref.GetSha384(), sum[:]) {
+		t.Fatalf("stored %q with descriptor %v", b, ref)
+	}
+}

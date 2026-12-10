@@ -34,6 +34,11 @@ jobs:
           go-version-file: go.mod
       - uses: ./.github/actions/setup-just
       - run: just race
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-unit
+          path: coverage/unit.out
+          if-no-files-found: error
   vuln:
     runs-on: ubuntu-latest
     steps:
@@ -57,3 +62,32 @@ jobs:
       - uses: ./.github/actions/setup-just
       - run: just up
       - run: just e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-e2e
+          path: coverage/e2e.out
+          if-no-files-found: error
+  coverage:
+    needs:
+      - race
+      - e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: ./.github/actions/setup-just
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+          path: coverage
+      - shell: bash
+        run: |
+          fence='```'
+          echo "$fence" >> "$GITHUB_STEP_SUMMARY"
+          trap 'echo "$fence" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          just cover 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

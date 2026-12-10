@@ -121,6 +121,8 @@ probe/<id>                      startup CAS probe, one per pod start
 - The manifest holds the sequence number, full ref state, repository metadata (visibility, default branch, description), the live pack set, descriptors of the WAL entries above the latest checkpoint, and tombstones.
   It holds descriptors only (key, size, SHA-384 hash), never entry bodies or signatures, so it stays small.
   The formats are in [ADR 0008](adr/0008-protobuf-formats.md).
+- `<seq>` in a WAL key is zero-padded to 20 digits, so LIST returns entries in sequence order.
+  A pack's data and index share one ULID.
 - A WAL entry is typed.
   A push entry records the per-ref old and new OIDs, the pack it added (if any), the pusher and the push certificate (if any).
   Other types cover attestations and repository admin actions.
@@ -238,7 +240,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - A timeout or 5xx on a conditional write means the outcome is unknown.
   The writer reads the manifest back and looks for its own entry's key.
   The key holds a fresh ULID, so it is the entry's writer token.
-  Compaction doesn't fold entries younger than the maximum write timeout, so the token is still in the manifest during that read-back.
+  The entry upload, the CAS and the read-back finish within `wal.CommitTimeout`.
+  Compaction doesn't fold entries younger than twice that by their store `LastModified`, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.
   LIST is used only to enumerate repositories and names, and by GC.
