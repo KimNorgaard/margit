@@ -60,6 +60,16 @@ If in doubt, pick the higher class.
 - Put one line in the pull request description, such as `Review: critical, large model, 2 fixed, 1 rejected`.
 - The review doesn't replace the human review.
 
+## Brand
+
+- `docs/brand/source/build_logo.py` generates every file under `docs/brand/svg/`, `docs/brand/png/` and `docs/brand/favicon/`.
+  Don't edit those files by hand.
+- To change the logo, edit the constants in the script and run `python3 docs/brand/source/build_logo.py`.
+  It needs `rsvg-convert` (librsvg) and Pillow.
+- Commit the script change and the regenerated files together.
+  Other `rsvg-convert` versions write PNGs and `favicon.ico` with different bytes, so don't commit those unless the logo itself changed.
+- Follow the usage rules in [docs/brand/BRAND.md](docs/brand/BRAND.md).
+
 ## Writing
 
 - Markdown uses [semantic line breaks](https://sembr.org/): one sentence per line.
