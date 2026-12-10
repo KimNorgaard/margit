@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/manifest.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedEntry is the content of one WAL object.
+message SignedEntry {
+  // An encoded Entry. Signatures cover these exact bytes.
+  bytes entry = 1;
+  repeated Signature signatures = 2;
+}
+
+message Signature {
+  string algorithm = 1;
+  string key_id = 2;
+  bytes value = 3;
+}
+
+// Entry is one WAL entry. A reader that doesn't know the body type skips it.
+message Entry {
+  uint64 seq = 1;
+  // Pod clock.
+  google.protobuf.Timestamp time = 2;
+  string repo_id = 3;
+  oneof body {
+    Push push = 16;
+  }
+}
+
+message Push {
+  repeated RefUpdate updates = 1;
+  // Unset when the push adds no objects.
+  Pack pack = 2;
+}
+
+message RefUpdate {
+  bytes ref = 1;
+  // Empty for a new ref.
+  string old_oid = 2;
+  // Empty for a deleted ref.
+  string new_oid = 3;
+}
