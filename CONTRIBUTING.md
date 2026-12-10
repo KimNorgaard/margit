@@ -78,13 +78,10 @@ AI tools are welcome, but a human stays in the loop.
 ## Tests
 
 The rules are in [docs/principles.md](docs/principles.md#testing).
-In short:
 
-- Every exported function, method and type in storage and policy has tests.
-- Use fakes and real servers, not mocks.
-- Run tests with `-race`.
-- A bug fix comes with a test that fails without the fix.
-- Parsers at trust boundaries have fuzz tests.
+- `just race` runs the unit tests with the race detector.
+- `just up` and `just e2e` run the tests against real servers.
+  Run them when you change a path in the `paths` list of `.github/workflows/backends.yml`.
 
 ## Documentation
 

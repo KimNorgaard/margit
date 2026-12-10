@@ -5,13 +5,16 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 
 ## Before changing anything
 
-- Read [docs/principles.md](docs/principles.md), [docs/architecture.md](docs/architecture.md) and [docs/features.md](docs/features.md).
+- Read [docs/principles.md](docs/principles.md) and [docs/features.md](docs/features.md).
+  Read [docs/architecture.md](docs/architecture.md) too when the change touches Go code, an ADR or a design doc.
+  A trivial change (typos, formatting, comments) needs none of them.
 - Work only on features listed in `docs/features.md`.
   If a task needs something that isn't there, stop and ask.
 - Don't start implementing a feature until it has an accepted ADR in `docs/adr/`.
   If there isn't one, write the ADR with the `adr` skill (`.agents/skills/adr/SKILL.md`) as a separate change and stop there.
 - Name the feature's issue in every pull request, with `Part of #N` or, in the last one, `Closes #N`.
 - Move the issue in the [margit project](https://github.com/users/KimNorgaard/projects/2) to ADR when you start an ADR, and to In progress when you start implementing.
+  If you can't access the project, ask the human to move it.
 - Follow the accepted ADR.
   If the implementation needs to diverge from it, stop and ask.
   Don't edit an accepted ADR, except to mark it superseded.
@@ -35,32 +38,16 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 
 ## Tests
 
-- Every exported function, method and type in storage and policy has tests.
-- Use fakes and real servers, never mocks.
-- Run `go test -race ./...` before declaring a change done.
-- A bug fix includes a test that fails without the fix.
-- Every parser at a trust boundary has a fuzz target.
-  `docs/principles.md` lists the parsers.
+- Follow the rules in [docs/principles.md](docs/principles.md#testing).
+- Run `just race` and `just lint` before declaring a change done.
+- A change to a path in the `paths` list of `.github/workflows/backends.yml` also runs `just up` and `just e2e`.
+  Its tests against real servers are tagged `e2e`, so `just race` skips them.
 
 ## Review
 
 Review every change before opening a pull request, with the `review` skill (`.agents/skills/review/SKILL.md`).
-The changed paths decide the class.
-If in doubt, pick the higher class.
-
-| Class | Changes | Review |
-|---|---|---|
-| Trivial | Only typos, formatting or comments | None |
-| Design | `docs/adr/`, `docs/architecture.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` | Large model |
-| Standard | Everything else | Small model, large model above 300 changed lines |
-| Critical | Storage and policy internals, `pkg/api/`, `.github/`, `.golangci.yaml`, `go.mod` | Large model, always |
-
-- The reviewer starts from a fresh context, with the diff, the ADR and the checklist, and without your reasoning.
-  Use a different model family from your own when one is available.
-- Check every finding against the code or a test before acting on it.
-  Say why when you reject one.
-- Put one line in the pull request description, such as `Review: critical, large model, 2 fixed, 1 rejected`.
-- The review doesn't replace the human review.
+The skill sets the class, the reviewer model and the checklists.
+The review doesn't replace the human review.
 
 ## Brand
 
