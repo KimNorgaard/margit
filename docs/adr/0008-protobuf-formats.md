@@ -1,6 +1,6 @@
 # 0008. Protobuf formats
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Versioned formats (phase 1), [#10](https://github.com/KimNorgaard/margit/issues/10)
 
