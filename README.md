@@ -1,4 +1,9 @@
-# margit
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/margit-wordmark-light.svg">
+    <img alt="margit" src="docs/brand/svg/margit-wordmark-navy.svg" width="280">
+  </picture>
+</h1>
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17946/badge)](https://www.bestpractices.dev/projects/17946)
 
@@ -9,7 +14,9 @@ Authorization and ref policy run inside the server, and a pull request layer can
 The feature set is narrow and opinionated.
 It covers what I needed and couldn't get from existing servers.
 
-**Status:** design phase. There is no code yet. See [docs/](docs/).
+**Status:** design phase.
+There is no code yet.
+See [docs/](docs/).
 
 ## Motivation
 
@@ -52,4 +59,7 @@ AI-assisted contributions are welcome with a human in the loop, and pull request
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT.
+See [LICENSE](LICENSE).
+The license doesn't cover the margit name and logo.
+See [docs/brand/README.md](docs/brand/README.md) for how to use them.
