@@ -20,6 +20,18 @@ test:
 race:
     go test -race ./...
 
+# Run tests against the local servers, which `just up` starts.
+e2e:
+    go test -race -tags e2e ./...
+
+# Start the local servers for `just e2e`.
+up:
+    docker compose up -d --wait
+
+# Stop the local servers and delete their data.
+down:
+    docker compose down
+
 lint:
     golangci-lint run
 
