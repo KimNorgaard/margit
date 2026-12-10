@@ -25,6 +25,7 @@ const (
 	repo = "01JF0000000000000000000000"
 	oidA = "1111111111111111111111111111111111111111"
 	oidB = "2222222222222222222222222222222222222222"
+	oidC = "3333333333333333333333333333333333333333"
 )
 
 var clock = func() time.Time { return time.Unix(1_800_000_000, 0) }
@@ -76,7 +77,7 @@ func keys(t *testing.T, s *fake.Store) []string {
 }
 
 // mainAt reads the manifest and returns where refs/heads/main points.
-func mainAt(t *testing.T, s *fake.Store) string {
+func mainAt(t *testing.T, s objectstore.Getter) string {
 	t.Helper()
 	snap, err := manifest.Read(t.Context(), s, repo)
 	if err != nil {
