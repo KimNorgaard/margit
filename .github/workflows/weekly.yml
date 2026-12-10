@@ -1,0 +1,36 @@
+---
+# Runs the e2e suite against the S3-compatible stores that are too slow or too
+# large for every pull request. See docs/adr/0004-object-store.md.
+name: weekly
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: seaweedfs
+            endpoint: http://127.0.0.1:8333
+          - backend: rustfs
+            endpoint: http://127.0.0.1:9000
+    name: e2e (${{ matrix.backend }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: ./.github/actions/setup-just
+      - run: docker compose --profile weekly up -d --wait "$BACKEND"
+        env:
+          BACKEND: ${{ matrix.backend }}
+      - run: just e2e
+        env:
+          MARGIT_TEST_S3_ENDPOINT: ${{ matrix.endpoint }}
