@@ -1,6 +1,6 @@
 # 0001. Project layout
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Project foundations (phase 0)
 
