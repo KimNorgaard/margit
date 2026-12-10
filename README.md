@@ -1,5 +1,7 @@
 # margit
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17946/badge)](https://www.bestpractices.dev/projects/17946)
+
 margit is a Git server that keeps repositories in S3.
 Server pods are stateless and the bucket is the only storage they need.
 Authorization and ref policy run inside the server, and a pull request layer can be deployed separately on top.
