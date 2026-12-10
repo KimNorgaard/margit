@@ -1,6 +1,6 @@
 # 0004. Object store seam
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Project foundations (phase 0), [#7](https://github.com/KimNorgaard/margit/issues/7)
 
@@ -117,16 +117,23 @@ versitygw runs from `compose.yaml`, pinned by digest.
 `just up` starts it with `docker compose up --wait`, and `just down` stops it.
 CI runs the same recipes in the `e2e` job.
 
+A weekly CI job, which can also be started by hand, runs `Run` against SeaweedFS and RustFS too.
+They are distributed stores that people deploy on Kubernetes, and versitygw is a gateway over one filesystem.
+versitygw never returns S3's 409 for concurrent conditional writes, so the weekly run is where differences like that show up.
+
 ## Alternatives
 
 - **MinIO.**
   Its community edition was archived in 2026 and no longer publishes images.
 - **LocalStack.**
   The current image quits at startup without a license (tested 2026-12-10).
-- **SeaweedFS 4.57 and RustFS 1.0.7.**
+- **SeaweedFS 4.57 or RustFS 1.0.7 for every pull request.**
   Both passed the same probe as versitygw v1.12.0.
   Their images are 783 MB and 308 MB against 78.5 MB, and SeaweedFS needs volume settings to hold more than one bucket.
-  They stay candidates for a wider contract test run later.
+  They run weekly instead.
+- **AWS S3 in the weekly run.**
+  It is the reference for these semantics, but it needs an AWS account and an OIDC role.
+  It can be added later.
 - **Garage and Ceph RGW.**
   Public reports say they ignore some conditional headers (unverified).
 - **Unconditional puts for immutable objects.**
