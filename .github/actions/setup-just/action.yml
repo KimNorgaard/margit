@@ -1,0 +1,18 @@
+---
+name: setup-just
+description: Install a pinned just release and check its checksum.
+runs:
+  using: composite
+  steps:
+    - name: Install just
+      shell: bash
+      env:
+        JUST_VERSION: 1.59.0
+        JUST_SHA256: 409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e
+      run: |
+        f="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+        curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/casey/just/releases/download/${JUST_VERSION}/$f"
+        echo "${JUST_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/just"
+        tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/just" just
+        echo "$RUNNER_TEMP/just" >> "$GITHUB_PATH"
