@@ -81,6 +81,12 @@ linters:
           deny:
             - pkg: github.com/KimNorgaard/margit/cmd
               desc: cmd/ is the top layer and nothing imports it
+        faultproxy:
+          files:
+            - "!$test"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal/faultproxy
+              desc: faultproxy is for tests only, see docs/adr/0005-fault-proxy.md
         # Only main picks seam implementations. Tests may use them, for fakes.
         seam-implementations:
           files:

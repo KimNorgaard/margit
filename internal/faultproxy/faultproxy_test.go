@@ -1,0 +1,293 @@
+package faultproxy_test
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/faultproxy"
+)
+
+// backend is a minimal object store. PUT stores the body, GET returns it, and
+// a GET with list-type=2 returns an empty listing.
+type backend struct {
+	mu      sync.Mutex
+	objects map[string]string
+	hosts   []string
+}
+
+func newBackend(t *testing.T) (*backend, string) {
+	t.Helper()
+	b := &backend{objects: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(b.serve))
+	t.Cleanup(srv.Close)
+	return b, srv.URL
+}
+
+func (b *backend) serve(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.hosts = append(b.hosts, r.Host)
+	switch {
+	case r.URL.Query().Get("list-type") == "2":
+		_, _ = io.WriteString(w, "<ListBucketResult/>")
+	case r.Method == http.MethodPut:
+		body, _ := io.ReadAll(r.Body)
+		b.objects[r.URL.Path] = string(body)
+	case r.Method == http.MethodGet:
+		body, ok := b.objects[r.URL.Path]
+		if !ok {
+			http.Error(w, "<Error><Code>NoSuchKey</Code></Error>", http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// stored returns the object at /bkt/k, the key the fault tests write.
+func (b *backend) stored() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v, ok := b.objects["/bkt/k"]
+	return v, ok
+}
+
+type reply struct {
+	status int
+	body   string
+	err    error
+}
+
+func do(ctx context.Context, method, url, body string, header ...string) reply {
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		return reply{err: err}
+	}
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return reply{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	return reply{status: resp.StatusCode, body: string(b), err: err}
+}
+
+func setup(t *testing.T, rules ...faultproxy.Rule) (*backend, *faultproxy.Proxy) {
+	t.Helper()
+	b, url := newBackend(t)
+	p := faultproxy.New(t, url, "bkt")
+	for _, r := range rules {
+		p.Add(r)
+	}
+	return b, p
+}
+
+func TestPassThrough(t *testing.T) {
+	b, p := setup(t)
+	if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/a/b", "data"); r.status != http.StatusOK {
+		t.Fatalf("PUT: %+v", r)
+	}
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/a/b", ""); r.body != "data" {
+		t.Errorf("GET body = %q, want data", r.body)
+	}
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/missing", ""); r.status != http.StatusNotFound {
+		t.Errorf("GET missing: status %d, want 404", r.status)
+	}
+	// SigV4 signs the Host header, so the store must see the client's.
+	want := strings.TrimPrefix(p.URL(), "http://")
+	for _, h := range b.hosts {
+		if h != want {
+			t.Errorf("backend saw Host %q, want %q", h, want)
+		}
+	}
+}
+
+func TestFail(t *testing.T) {
+	b, p := setup(t, faultproxy.Rule{Fault: faultproxy.Fail(http.StatusServiceUnavailable, "SlowDown")})
+	r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v")
+	if r.status != http.StatusServiceUnavailable || !strings.Contains(r.body, "<Code>SlowDown</Code>") {
+		t.Errorf("got %d %q, want 503 with SlowDown", r.status, r.body)
+	}
+	if _, ok := b.stored(); ok {
+		t.Error("Fail forwarded the write")
+	}
+}
+
+func TestFailAfter(t *testing.T) {
+	b, p := setup(t, faultproxy.Rule{Fault: faultproxy.FailAfter(http.StatusPreconditionFailed, "PreconditionFailed")})
+	r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v")
+	if r.status != http.StatusPreconditionFailed || !strings.Contains(r.body, "<Code>PreconditionFailed</Code>") {
+		t.Errorf("got %d %q, want 412", r.status, r.body)
+	}
+	if v, _ := b.stored(); v != "v" {
+		t.Error("FailAfter didn't forward the write")
+	}
+}
+
+func TestDropResponse(t *testing.T) {
+	b, p := setup(t, faultproxy.Rule{Fault: faultproxy.DropResponse()})
+	if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v"); r.err == nil {
+		t.Errorf("got %+v, want a connection error", r)
+	}
+	if v, _ := b.stored(); v != "v" {
+		t.Error("DropResponse didn't forward the write")
+	}
+	if log := p.Log(); len(log) != 1 || log[0].StoreStatus != http.StatusOK || log[0].ClientStatus != 0 {
+		t.Errorf("log = %+v, want store 200 and client 0", log)
+	}
+}
+
+func TestDelayReply(t *testing.T) {
+	b, p := setup(t, faultproxy.Rule{Fault: faultproxy.DelayReply(time.Minute)})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if r := do(ctx, http.MethodPut, p.URL()+"/bkt/k", "v"); r.err == nil {
+		t.Errorf("got %+v, want a timeout", r)
+	}
+	if v, _ := b.stored(); v != "v" {
+		t.Error("DelayReply didn't forward the write")
+	}
+}
+
+func TestDelay(t *testing.T) {
+	b, p := setup(t, faultproxy.Rule{Op: faultproxy.OpPut, Times: 1, Fault: faultproxy.Delay(time.Minute)})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if r := do(ctx, http.MethodPut, p.URL()+"/bkt/k", "v"); r.err == nil {
+		t.Errorf("got %+v, want a timeout", r)
+	}
+	// The proxy logs the request once its handler has given up.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(p.Log()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if log := p.Log(); len(log) != 1 || log[0].StoreStatus != 0 {
+		t.Errorf("log = %+v, want one request that wasn't forwarded", log)
+	}
+	if _, ok := b.stored(); ok {
+		t.Error("Delay forwarded the write after the client left")
+	}
+}
+
+func TestTruncateAndCorrupt(t *testing.T) {
+	b, p := setup(t,
+		faultproxy.Rule{Op: faultproxy.OpGet, Key: "t", Fault: faultproxy.Truncate(3)},
+		faultproxy.Rule{Op: faultproxy.OpGet, Key: "c", Fault: faultproxy.Corrupt()},
+	)
+	b.objects["/bkt/t"] = "abcdef"
+	b.objects["/bkt/c"] = "abcdef"
+	b.objects["/bkt/l"] = "abcdef"
+	// Truncate and Corrupt leave other operations alone even when the rule
+	// matches them.
+	p.Add(faultproxy.Rule{Fault: faultproxy.Corrupt(), Times: 1})
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt?list-type=2&prefix=l", ""); r.body != "<ListBucketResult/>" {
+		t.Errorf("Corrupt on a list: got %q, want it unchanged", r.body)
+	}
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/l", ""); r.body == "abcdef" {
+		t.Error("Corrupt rule was used up by the list")
+	}
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/t", ""); r.err != nil || r.body != "abc" {
+		t.Errorf("Truncate: got %+v, want a clean abc", r)
+	}
+	r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/c", "")
+	if r.err != nil || len(r.body) != 6 || r.body == "abcdef" {
+		t.Errorf("Corrupt: got %+v, want 6 different bytes", r)
+	}
+}
+
+func TestMatching(t *testing.T) {
+	_, p := setup(t,
+		faultproxy.Rule{
+			Op: faultproxy.OpPut, Key: "repos/*/manifest", Cond: faultproxy.CondIfMatch,
+			Skip: 1, Times: 1, Fault: faultproxy.Fail(http.StatusConflict, "A"),
+		},
+		faultproxy.Rule{Op: faultproxy.OpList, Key: "repos/", Fault: faultproxy.Fail(http.StatusTeapot, "B")},
+	)
+	put := func(path string, header ...string) int {
+		return do(t.Context(), http.MethodPut, p.URL()+"/bkt/"+path, "v", header...).status
+	}
+	cases := []struct {
+		name string
+		got  int
+		want int
+	}{
+		{"no If-Match", put("repos/x/manifest"), http.StatusOK},
+		{"If-None-Match: *", put("repos/x/manifest", "If-None-Match", "*"), http.StatusOK},
+		{"* doesn't cross /", put("repos/x/y/manifest", "If-Match", `"e"`), http.StatusOK},
+		{"skipped", put("repos/x/manifest", "If-Match", `"e"`), http.StatusOK},
+		{"fires", put("repos/x/manifest", "If-Match", `"e"`), http.StatusConflict},
+		{"used up", put("repos/x/manifest", "If-Match", `"e"`), http.StatusOK},
+		{"list by prefix", do(t.Context(), http.MethodGet, p.URL()+"/bkt?list-type=2&prefix=repos/", "").status, http.StatusTeapot},
+		{"list other prefix", do(t.Context(), http.MethodGet, p.URL()+"/bkt?list-type=2&prefix=x/", "").status, http.StatusOK},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, c.got, c.want)
+		}
+	}
+	if log := p.Log(); len(log) != len(cases) || log[6].Op != faultproxy.OpList || log[6].Key != "repos/" || log[4].IfMatch != `"e"` {
+		t.Errorf("log = %+v", log)
+	}
+}
+
+func TestAfterApplyNeedsSuccess(t *testing.T) {
+	_, p := setup(t, faultproxy.Rule{Op: faultproxy.OpGet, Times: 1, Fault: faultproxy.FailAfter(http.StatusInternalServerError, "InternalError")})
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/missing", ""); r.status != http.StatusNotFound {
+		t.Errorf("first GET: status %d, want the store's 404", r.status)
+	}
+	do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v")
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/k", ""); r.status != http.StatusInternalServerError {
+		t.Errorf("second GET: status %d, want 500, because the 404 didn't count as fired", r.status)
+	}
+}
+
+func TestTimesUnderConcurrency(t *testing.T) {
+	_, p := setup(t, faultproxy.Rule{Op: faultproxy.OpPut, Times: 1, Fault: faultproxy.FailAfter(http.StatusInternalServerError, "X")})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	failed := 0
+	for range 16 {
+		wg.Go(func() {
+			if do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v").status == http.StatusInternalServerError {
+				mu.Lock()
+				failed++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if failed != 1 {
+		t.Errorf("rule fired %d times, want 1", failed)
+	}
+}
+
+// recordingTB catches Fatalf, which a real test would stop on.
+type recordingTB struct {
+	testing.TB
+	failed []string
+}
+
+func (r *recordingTB) Fatalf(format string, args ...any) {
+	r.failed = append(r.failed, fmt.Sprintf(format, args...))
+}
+
+func TestAddRejectsRulesThatCantFire(t *testing.T) {
+	_, url := newBackend(t)
+	tb := &recordingTB{TB: t}
+	p := faultproxy.New(tb, url, "bkt")
+	p.Add(faultproxy.Rule{Key: "repos/[a", Fault: faultproxy.DropResponse()})
+	p.Add(faultproxy.Rule{Fault: faultproxy.Truncate(-1)})
+	p.Add(faultproxy.Rule{Key: "repos/*", Fault: faultproxy.Truncate(0)})
+	if len(tb.failed) != 2 {
+		t.Errorf("Add failed the test %d times, want 2: %q", len(tb.failed), tb.failed)
+	}
+}
