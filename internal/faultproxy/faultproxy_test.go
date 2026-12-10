@@ -286,8 +286,29 @@ func TestAddRejectsRulesThatCantFire(t *testing.T) {
 	p := faultproxy.New(tb, url, "bkt")
 	p.Add(faultproxy.Rule{Key: "repos/[a", Fault: faultproxy.DropResponse()})
 	p.Add(faultproxy.Rule{Fault: faultproxy.Truncate(-1)})
+	p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Fault: faultproxy.Corrupt()})
 	p.Add(faultproxy.Rule{Key: "repos/*", Fault: faultproxy.Truncate(0)})
-	if len(tb.failed) != 2 {
-		t.Errorf("Add failed the test %d times, want 2: %q", len(tb.failed), tb.failed)
+	p.Add(faultproxy.Rule{Op: faultproxy.OpGet, Fault: faultproxy.Corrupt()})
+	if len(tb.failed) != 3 {
+		t.Errorf("Add failed the test %d times, want 3: %q", len(tb.failed), tb.failed)
+	}
+}
+
+func TestGetOnlyFaults(t *testing.T) {
+	b, p := setup(t,
+		// A Corrupt rule must not use up its Skip on a list or shadow a PUT rule.
+		faultproxy.Rule{Key: "k", Skip: 1, Times: 1, Fault: faultproxy.Corrupt()},
+		faultproxy.Rule{Op: faultproxy.OpPut, Key: "k", Times: 1, Fault: faultproxy.Fail(http.StatusTeapot, "X")},
+	)
+	b.objects["/bkt/k"] = "abcdef"
+	do(t.Context(), http.MethodGet, p.URL()+"/bkt?list-type=2&prefix=k", "")
+	if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "x"); r.status != http.StatusTeapot {
+		t.Errorf("PUT: status %d, want the PUT rule's 418", r.status)
+	}
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/k", ""); r.body != "abcdef" {
+		t.Errorf("first GET: got %q, want it skipped", r.body)
+	}
+	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/k", ""); r.body == "abcdef" {
+		t.Error("second GET wasn't corrupted")
 	}
 }
