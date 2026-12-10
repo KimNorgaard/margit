@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -144,5 +145,54 @@ func TestMissingBucket(t *testing.T) {
 	}
 	if err := st.Delete(t.Context(), "k"); err == nil {
 		t.Error("Delete: got nil, want an error")
+	}
+}
+
+func TestProbe(t *testing.T) {
+	cfg, opts := config()
+	if err := objectstore.Probe(t.Context(), s3.New(cfg, newBucket(t), opts)); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+}
+
+// TestProbeThroughProxy checks the requests the probe sends.
+func TestProbeThroughProxy(t *testing.T) {
+	bucket := newBucket(t)
+	p := faultproxy.New(t, *endpoint(), bucket)
+	if err := objectstore.Probe(t.Context(), viaProxy(p, bucket)); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	for _, r := range p.Log() {
+		if r.Op == faultproxy.OpDelete {
+			t.Errorf("Probe sent a delete for %s", r.Key)
+		}
+	}
+	if n := len(p.Log()); n != 8 {
+		t.Errorf("proxy saw %d requests, want 8", n)
+	}
+}
+
+// TestProbeFaults fails the steps that expect success. Faults on Get fire on
+// every attempt, because SDK retries are on for Get.
+func TestProbeFaults(t *testing.T) {
+	cases := []struct {
+		step int
+		rule faultproxy.Rule
+	}{
+		{2, faultproxy.Rule{Op: faultproxy.OpPut, Cond: faultproxy.CondCreateOnly, Fault: faultproxy.DropResponse()}},
+		{4, faultproxy.Rule{Op: faultproxy.OpPut, Cond: faultproxy.CondIfMatch, Fault: faultproxy.FailAfter(http.StatusInternalServerError, "InternalError")}},
+		{6, faultproxy.Rule{Op: faultproxy.OpGet, Fault: faultproxy.FailAfter(http.StatusServiceUnavailable, "SlowDown")}},
+		{8, faultproxy.Rule{Op: faultproxy.OpGet, Skip: 2, Fault: faultproxy.DropResponse()}},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprint("step ", c.step), func(t *testing.T) {
+			bucket := newBucket(t)
+			p := faultproxy.New(t, *endpoint(), bucket)
+			p.Add(c.rule)
+			err := objectstore.Probe(t.Context(), viaProxy(p, bucket))
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf(": step %d: ", c.step)) {
+				t.Errorf("Probe: got %v, want a failure at step %d", err, c.step)
+			}
+		})
 	}
 }

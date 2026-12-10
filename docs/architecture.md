@@ -115,6 +115,7 @@ repos/<id>/leases/<name>        maintenance leases
 audit/<ulid>                    host-level audit events
 auth/                           signing keys, revocations, SSH keys
 events/cursors/<shard>          event bridge cursors
+probe/<id>                      startup CAS probe, one per pod start
 ```
 
 - The manifest holds the sequence number, full ref state, repository metadata (visibility, default branch, description), the live pack set, descriptors of the WAL entries above the latest checkpoint, and tombstones.
@@ -245,7 +246,9 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Contended objects are never deleted.
   A lease is released by a conditional write that marks it free.
 - No code checks a version and then acts on it in a separate request.
-- At startup, a pod probes the store for conditional-write support and refuses to start if the probe fails.
+- At startup, a pod probes the store for conditional-write support and refuses to start if the probe fails ([ADR 0007](adr/0007-cas-probe.md)).
+  The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
+  Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest and the admission contract carry schema versions.
   New features add types and don't change existing ones.
