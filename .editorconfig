@@ -1,0 +1,7 @@
+[*.md]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+# Disable max line length to support our Semantic Line Breaks (no hard wrapping)
+max_line_length = off

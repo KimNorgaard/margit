@@ -1,0 +1,176 @@
+---
+version: "2"
+run:
+  tests: true
+  build-tags:
+    - e2e
+linters:
+  default: none
+  enable:
+    # Default linters
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+
+    # Disabled by default
+    - bodyclose
+    - depguard
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - funlen
+    - goconst
+    - gocognit
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - prealloc
+    - protogetter
+    - revive
+    - sloglint
+    - thelper
+    - unconvert
+    - unparam
+    - usetesting
+  settings:
+    depguard:
+      rules:
+        banned:
+          deny:
+            - pkg: github.com/go-git/go-git
+              desc: shell out to git instead, see docs/prior-art.md
+            - pkg: github.com/golang/mock
+              desc: use fakes, see docs/principles.md
+            - pkg: go.uber.org/mock
+              desc: use fakes, see docs/principles.md
+            - pkg: github.com/stretchr/testify/mock
+              desc: use fakes, see docs/principles.md
+            - pkg: github.com/pkg/errors
+              desc: use errors and fmt.Errorf with %w
+    errcheck:
+      # Report about not checking of errors in type assertions: `a := b.(MyStruct)`.
+      check-type-assertions: true
+    exhaustive:
+      # A default case does not count, so adding an enum value fails the lint
+      # until every switch handles it.
+      default-signifies-exhaustive: false
+    forbidigo:
+      forbid:
+        - pattern: ^os\.Exit$
+          msg: only main may exit
+        - pattern: ^log\.Fatal(f|ln)?$
+          msg: return the error to main
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: use slog or write to an io.Writer
+      analyze-types: true
+    funlen:
+      lines: 80
+      # A statement count duplicates the line count.
+      statements: -1
+      ignore-comments: true
+    gocognit:
+      min-complexity: 40
+    gosec:
+      severity: medium
+      confidence: medium
+      config:
+        # Maximum allowed permissions mode for os.Mkdir and os.MkdirAll
+        G301: "0750"
+        # Maximum allowed permissions mode for os.OpenFile and os.Chmod
+        G302: "0640"
+        # Maximum allowed permissions mode for os.WriteFile and ioutil.WriteFile
+        G306: "0640"
+    misspell:
+      locale: US
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      enable-all-rules: false
+      rules:
+        - name: argument-limit
+          arguments:
+            - 5
+        - name: atomic
+        - name: bool-literal-in-expr
+        - name: confusing-naming
+        - name: confusing-results
+        - name: constant-logical-expr
+        - name: context-keys-type
+        - name: datarace
+        - name: deep-exit
+        - name: defer
+          arguments:
+            - - immediate-recover
+              - recover
+              - return
+              - loop
+        - name: dot-imports
+        - name: duplicated-imports
+        - name: early-return
+        - name: errorf
+        - name: exported
+          arguments:
+            - checkPublicInterface
+        - name: filename-format
+        - name: get-return
+        - name: identical-branches
+        - name: if-return
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: optimize-operands-order
+        - name: range
+        - name: redefines-builtin-id
+        - name: redundant-import-alias
+        - name: string-of-int
+        - name: struct-tag
+          arguments:
+            - json,inline
+        - name: superfluous-else
+        - name: time-equal
+        - name: time-naming
+        - name: unchecked-type-assertion
+        - name: unconditional-recursion
+        - name: unnecessary-stmt
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: use-any
+        - name: useless-break
+        - name: var-declaration
+        - name: waitgroup-by-value
+    sloglint:
+      no-mixed-args: true
+      no-global: all
+      context: scope
+  exclusions:
+    generated: lax
+    presets:
+      - common-false-positives
+      - legacy
+    rules:
+      # Tests get every correctness linter. Only size, duplication and
+      # security heuristics are relaxed.
+      - path: _test\.go
+        linters:
+          - funlen
+          - goconst
+          - gocognit
+          - gosec
+      - path: _test\.go
+        linters:
+          - revive
+        text: "^unused-parameter:"
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  exclusions:
+    generated: lax

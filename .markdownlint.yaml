@@ -1,0 +1,16 @@
+default: true
+MD013: false # Disable line-length limits
+MD025: true # Enforce exactly one H1 per document
+MD024: { siblings_only: true } # Generated reports repeat framework headings under each target
+MD003: { style: atx } # Enforce ATX headings '#'
+MD022: true # Enforce empty line around headers
+MD018: true # Enforce exactly 1 space after '#'
+MD007: { indent: 4 } # Enforce 4-space indentation for lists
+MD004: { style: dash } # Enforce hyphens '-' for unordered lists
+MD029: { style: one } # Enforce lazy numbering '1.' for ordered lists
+MD040: true # Enforce language identifiers on code blocks
+MD046: false # Zensical content tabs indent fenced blocks 4 spaces, which MD046 misreads as indented code
+MD049: { style: asterisk } # Enforce '*' for italics
+MD050: { style: asterisk } # Enforce '**' for bold
+MD033: false # Allow inline HTML
+MD060: false # Don't care about table alignment

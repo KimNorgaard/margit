@@ -1,0 +1,137 @@
+# Design principles
+
+## Simplicity
+
+- Pick the boring solution.
+  Something clever has to justify the cost of reading it.
+- Build what the current phase needs.
+  Later phases add their own code.
+- No configuration for values that never change.
+- Reject unknown configuration keys.
+  Every key has a test that shows it changes behavior.
+- Fewer moving parts over fewer lines.
+  A small amount of duplication beats a shared package that couples two layers.
+
+## Go idioms
+
+- Standard library first: `net/http`, `log/slog`, `context`, `errors`.
+  Add a dependency only when it replaces substantial code.
+- No frameworks and no DI containers.
+  Wire dependencies explicitly in `main`.
+- Accept interfaces, return structs.
+  The consuming package defines the interface.
+- Keep interfaces small, one to three methods.
+- Errors are values.
+  Wrap with `%w`, and check with `errors.Is` and `errors.As`.
+- Pass `context.Context` through every call that does I/O.
+- Name packages after what they provide (`wal`, `manifest`, `authz`), never `util`, `common` or `helpers`.
+
+## Loose coupling
+
+Dependencies point in one direction only:
+
+```mermaid
+flowchart LR
+    forge[Forge] -->|Storage API| storage[Storage]
+    storage -->|interfaces| policy[Policy package]
+    main[main] -.->|wires| policy
+```
+
+- Storage and the forge are separate deployments that talk only through the Storage API.
+- Policy runs in the storage process, because admission needs git's quarantined objects.
+  Storage defines the admission and authorization interfaces, the policy packages implement them, and `main` wires them together.
+  Storage never imports a policy package.
+- The forge reads Git state through the Storage API and never reads the bucket.
+- Parts share contracts (the admission contract, the WAL entry format, API schemas), never internal packages.
+- Storage and the forge each build, test and deploy on their own.
+
+## One source of truth
+
+- The WAL and the manifest are authoritative for Git state.
+  Everything else, including the local cache, the Postgres projection and in-memory ref caches, is derived and can be rebuilt.
+- Never store the same fact in two places that can disagree.
+- Never acknowledge a write before it is durable in the bucket.
+
+## Capabilities, not opinions
+
+- Storage gains capabilities that a deployment turns on.
+  Behavior specific to one deployment belongs in configuration or in a higher layer.
+- Optional capabilities are off by default.
+
+## Abstractions at known seams
+
+Don't add an interface that has only one implementation, except at a seam where extension is foreseeable.
+A seam qualifies when one of these holds:
+
+- A second implementation is on the roadmap.
+- The domain is known to vary between deployments, as authentication and authorization do.
+- It sits at a trust boundary or an external-system boundary.
+
+Current seams:
+
+| Seam | First implementation | Expected later |
+|---|---|---|
+| `authn` | OIDC tokens, scoped tokens | SSH keys, trusted proxy (mTLS or shared secret) |
+| `authz` | Built-in (visibility and token scopes), OpenFGA | Other engines |
+| Admission webhooks | HTTP | None planned. External systems implement the contract |
+| Object store | S3 | GCS, in-memory for tests |
+| Signature verification | SSH | GPG, x509, gitsign |
+| Signing (tokens, WAL entries, attestations) | HMAC-SHA-384, ML-DSA-87 + ECDSA P-384 | Any algorithm, selected by key ID |
+
+Write a seam's interface in margit's vocabulary, not in the backend's.
+The authorization interface asks whether a subject may perform an action on a resource.
+It never exposes OpenFGA tuples, stores or models:
+
+```go
+type Authorizer interface {
+	Check(ctx context.Context, sub Subject, act Action, res Resource) (bool, error)
+}
+```
+
+Managing members and teams is a second small interface, implemented only by engines that store relations.
+Facts margit owns, such as which organization a repository belongs to, travel in `Resource` and become contextual tuples inside the OpenFGA package.
+
+OpenFGA concepts stay inside the `authz/openfga` package.
+Adding a second engine then means adding a package, and callers don't change.
+
+Everything outside these seams uses concrete types until a second implementation actually exists.
+
+## Fail closed
+
+- When authentication, authorization or signature verification can't reach a decision, the answer is deny.
+- An error that could lose data is never swallowed.
+
+## Testing
+
+Storage and policy hold data and make security decisions, so they are tested more strictly than anything else.
+
+### Coverage
+
+- Unit tests are mandatory in storage and policy.
+- Every exported function, method and type has tests.
+  That covers both the success path and every documented error.
+- Line coverage is reported in CI but isn't a gate.
+  A number can be reached without testing behavior, and the exported-surface rule can't.
+
+### Fakes and real servers, no mocks
+
+- Don't use mocks that assert call sequences.
+  They test how the code is wired, not what it does, and they break on every refactor.
+- Every seam has a fake: a small working implementation, such as the in-memory object store.
+- A fake guarantees no more than the weakest real backend.
+  The same contract tests run against the fake and against every real backend, so the fake can't drift.
+- Integration tests run against real servers started locally: an S3-compatible store that supports conditional writes, OpenFGA and Postgres.
+- End-to-end tests drive the real `git` client against a real margit process.
+
+### Faults
+
+- A fault-injecting HTTP proxy sits between margit and the real object store.
+  It can drop a response after the store has applied the write, delay requests and return 5xx errors.
+  This tests real store semantics together with failures that real servers can't produce on demand.
+- The fake object store injects the same faults for fast unit tests.
+
+### Other requirements
+
+- Every test runs with `-race`.
+- Parsers at trust boundaries (pkt-line, manifest and WAL decoding, the policy language, attestations) have fuzz tests.
+- A bug fix comes with a test that fails before the fix.

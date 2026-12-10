@@ -1,0 +1,482 @@
+# Architecture
+
+margit is a Git server that stores repositories in object storage (S3, GCS or compatible).
+It has two deployable parts:
+
+- **Storage**: Git over Smart HTTP and SSH, backed by a per-repository WAL in the bucket.
+  It includes authentication and policy.
+  No database server to operate.
+- **Forge** (optional): pull requests, review and the web UI.
+  Built from the storage event stream.
+
+Policy (authorization, ref rules, attestations) runs inside the storage pods, because admission needs the pushed objects while they are still in git's quarantine.
+It is a separate package behind interfaces, and it is configured, not deployed.
+OpenFGA is the only external service policy talks to.
+
+Every part exposes an API, and a `gh`-style CLI covers all of them.
+Server components and the CLI are written in Go.
+The web UI talks only to the public APIs (see [ui.md](ui.md)).
+
+## Goals
+
+- Stateless storage pods with no shared filesystem and no database.
+- Git reads and writes keep working when the forge or its database is down.
+- Ref rules (protected branches, required signatures, required approvals and status checks) enforced on the write path without a database.
+- Relationship-based authorization (ReBAC) for users, teams and repositories.
+- Signed commits and signed, attributable ref updates.
+- Every UI action is available through an API and the CLI.
+
+## Non-goals
+
+- Feature parity with GitHub, GitLab or Gitea.
+- A built-in ReBAC engine.
+  margit uses OpenFGA.
+- Exactly-once event delivery.
+  Events are at-least-once with stable IDs.
+- Repositories larger than a pod's local disk.
+- Object stores without conditional writes.
+
+## Components
+
+```mermaid
+flowchart TB
+    client[git client / Flux / Tekton]
+    cli[margit CLI]
+    ui[Web UI]
+
+    subgraph forge[Forge - optional]
+        fapi[Forge API]
+        proj[WAL projector]
+        pg[(Postgres)]
+    end
+
+    subgraph storage[Storage pods]
+        git[Smart HTTP / SSH + Storage API]
+        pol[Policy package]
+        events[Event bridge]
+    end
+
+    rebac[(OpenFGA)]
+    bucket[(Object storage<br/>manifests, WAL entries, packs)]
+
+    client -->|Smart HTTP, SSH| git
+    cli --> git
+    cli --> fapi
+    ui --> fapi
+    fapi -->|merge, browse, compare| git
+    proj -->|read WAL via Storage API| git
+    proj --> pg
+    fapi --> pg
+    git --> pol
+    pol --> rebac
+    git --> bucket
+    events --> bucket
+    events -->|webhooks| client
+```
+
+## Storage
+
+margit owns the transports, authentication, policy, the WAL and the bucket.
+Pack work is delegated to the `git` binary.
+margit runs `git upload-pack` and `git receive-pack` as child processes and pipes the protocol stream through them.
+Gitaly, Gitea and Forgejo split the work the same way.
+
+- git does pack negotiation, delta compression, bitmaps, protocol v2, `index-pack` and connectivity checks.
+  Reimplementing these is where walgit's and objgit's own implementations went wrong ([prior art](prior-art.md#check-connectivity-on-every-push)).
+- margit installs two hooks, `pre-receive` and `post-receive`.
+  Each runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
+- The cost is one process per Git request and a `git` dependency in the container image.
+
+### Transports
+
+| Transport | Phase | How it works |
+|---|---|---|
+| Smart HTTP | 1 | `net/http` handlers run `git upload-pack` and `git receive-pack` with `--stateless-rpc` |
+| SSH | 4 | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
+
+Both transports run the same git commands and the same hooks.
+Adding SSH means adding a listener and SSH key authentication, and the push path doesn't change.
+For SSH:
+
+- All pods share one host key, loaded from a Kubernetes Secret, so clients never see a host-key change.
+- On pod termination, the server stops accepting new connections and lets running sessions finish within the termination grace period.
+
+### Bucket layout
+
+```
+names/<org>/<repo>              name claim → repository ID
+orgs/<org>/org.json             organization metadata
+repos/<id>/manifest             current state, rewritten by CAS
+repos/<id>/wal/<seq>-<ulid>     one signed WAL entry per object
+repos/<id>/packs/<ulid>.pack    pack data
+repos/<id>/packs/<ulid>.idx     pack index
+repos/<id>/checkpoints/<ulid>   ref snapshot plus the entries it folds
+repos/<id>/leases/<name>        maintenance leases
+audit/<ulid>                    host-level audit events
+auth/                           signing keys, revocations, SSH keys
+events/cursors/<shard>          event bridge cursors
+```
+
+- The manifest holds the sequence number, full ref state, repository metadata (visibility, default branch, description), the live pack set, descriptors of the WAL entries above the latest checkpoint, and tombstones.
+  It holds descriptors only (key, hash, size, writer token), never entry bodies or signatures, so it stays small.
+- A WAL entry is typed.
+  A push entry records the per-ref old and new OIDs, the pack it added (if any), the pusher and the push certificate (if any).
+  Other types cover attestations and repository admin actions.
+- Every WAL entry is signed by the pod.
+  The WAL doubles as the repository's audit log.
+  See [signing keys](#signing-keys).
+- A checkpoint holds a ref snapshot and the descriptors of the entries it folds, and points at the previous checkpoint.
+  Walking the checkpoint chain reaches every entry inside the retention window.
+
+### Write path
+
+```mermaid
+sequenceDiagram
+    participant C as git client
+    participant G as git receive-pack
+    participant S as margit (pre-receive)
+    participant B as Bucket
+
+    C->>G: push (ref updates, pack)
+    G->>S: pre-receive (all ref updates, objects in quarantine)
+    S->>B: GET manifest (snapshot)
+    S->>S: check old OIDs, admission, signatures
+    S->>B: PUT packs/<ulid>.pack, then .idx
+    S->>B: PUT wal/<seq>-<ulid> (signed entry)
+    S->>B: CAS manifest
+    alt CAS ok
+        S-->>G: exit 0
+        G->>G: migrate objects, update local refs
+        G-->>C: ok
+        G->>S: post-receive (events, compaction)
+    else CAS conflict or deny
+        S-->>G: exit 1
+        G->>G: discard quarantine
+        G-->>C: reject (reason)
+    end
+```
+
+All of the push logic runs in `pre-receive`, while the pushed objects are still in git's quarantine:
+
+1. Read the manifest and check that every pushed ref's old OID matches it.
+   A push that updates several refs becomes one WAL entry and one CAS, so it succeeds or fails as a whole, with or without `--atomic`.
+2. Run admission against the quarantined objects (see [policy](#policy)).
+3. Upload the pack data, then its index, then the signed WAL entry.
+   None of them is visible until the manifest names them.
+   A push that adds no objects (a delete, or a new ref at an existing commit) uploads only the WAL entry.
+4. CAS the manifest.
+   If it wins, the push is durable and `pre-receive` exits 0.
+   If it loses, `pre-receive` exits 1, and git discards the quarantine, so rejected objects never reach the local cache.
+5. `post-receive` runs only after a durable push.
+   It nudges the event bridge and schedules compaction, and it can never fail the push.
+
+A push is never acknowledged before its WAL entry is published.
+
+margit runs `git receive-pack` with configuration that makes this hold:
+
+- `receive.unpackLimit=1`, so every push with objects arrives as a pack, not as loose objects.
+- No `receive.deny*` rules.
+  Git must not reject a ref update after `pre-receive` has already made it durable.
+  All such rules live in margit's policy.
+- `receive.certNonceSeed` from a Secret shared by all pods, and `receive.certNonceSlop`, so push certificates verify when the two HTTP requests of a push hit different pods.
+  Git derives the nonce from the repository path too, so every pod uses the same cache path for a repository.
+- No `reference-transaction` hook.
+  Reconciliation writes `packed-refs` directly.
+
+### Local cache
+
+- Each pod keeps a bare repository per repository at `/var/lib/margit/repos/<id>.git`.
+  It is a cache, and git's own housekeeping is disabled on it.
+- Before a git process starts, margit reconciles the cache against the manifest: it downloads missing packs and rewrites `packed-refs` and `HEAD`.
+  A cold pod materializes a repository from the latest checkpoint plus the entries above it.
+- A per-repository lock on each pod serializes cache changes.
+  A fetch holds a shared lock while `upload-pack` runs.
+  A push and a reconcile hold the exclusive lock.
+  This keeps refs and `HEAD` stable for the lifetime of each git process.
+  Because pushes to one repository on one pod are serialized, the local refs a push updates always match the manifest snapshot it was checked against.
+- A cached repository is evicted only when no git process holds its lock.
+
+The per-pod lock means a long clone delays pushes to the same repository on the same pod.
+That is acceptable at the target scale.
+The upgrade path is per-request ref views that share one object directory.
+
+### Compaction, retention and GC
+
+- A maintenance role, coordinated with per-repository leases, compacts each repository.
+  Compaction repacks the live packs and writes a checkpoint.
+  It deletes nothing.
+- GC deletes an object only when it is older than the retention window and no current state references it.
+  That covers packs, WAL entries, checkpoints and orphans from lost CAS races.
+- Inside the retention window, a repository can be restored to any WAL sequence, and every entry stays readable.
+
+### Event delivery
+
+- The event bridge runs inside the storage pods.
+  Repositories are sharded across pods with leases, and each shard keeps a cursor object in the bucket.
+- `post-receive` sends the event bridge a best-effort nudge with the repository ID and sequence, so webhooks go out within a second.
+- A periodic sweep catches anything a nudge missed.
+  It enumerates repositories and checks each manifest with a conditional GET, which is a 304 for an idle repository.
+- A consumer that falls behind reads older entries through the checkpoint chain.
+  A consumer that falls behind by more than the retention window resyncs.
+  It diffs the current refs against the refs stored in its cursor and emits synthetic events.
+  Intermediate pushes and non-ref entries in that gap are lost, and the loss is counted in a metric.
+- Webhooks are signed and delivered at least once, and every event has an ID consumers can dedupe on.
+
+The sweep costs one request per repository per interval.
+That is acceptable at the target scale.
+The upgrade path is a change feed in the bucket.
+
+### Storage invariants
+
+These invariants come from bugs in the walgit and objgit implementations, and from a design review.
+See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
+
+- Every uploaded object gets a fresh ULID in its key, and keys are never overwritten or reused.
+  The manifest records each object's hash and size, and readers verify both.
+- A timeout or 5xx on a conditional write means the outcome is unknown.
+  The writer reads the manifest back and looks for its own entry's writer token.
+  Compaction doesn't fold entries younger than the maximum write timeout, so the token is still in the manifest during that read-back.
+  SDK retries are disabled on conditional writes.
+- Readers never discover packs, WAL entries or checkpoints by LIST.
+  LIST is used only to enumerate repositories and names, and by GC.
+- Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
+- A failed CAS never deletes anything.
+- Every mutation of a contended object (manifest, leases, cursors, name claims) is a conditional write.
+  Contended objects are never deleted.
+  A lease is released by a conditional write that marks it free.
+- No code checks a version and then acts on it in a separate request.
+- At startup, a pod probes the store for conditional-write support and refuses to start if the probe fails.
+- WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
+  The manifest and the admission contract carry schema versions.
+  New features add types and don't change existing ones.
+- HEAD and the default branch come from the manifest.
+  The cache's copy is rewritten from it before every git process starts.
+
+## Organizations and repositories
+
+Repositories live in organizations, addressed as `<org>/<repo>`.
+Two levels, no nesting.
+
+- An organization is a namespace that has members and owns repositories.
+- Users have no personal namespaces.
+  A user who wants one creates an organization.
+- Repositories are created through the API or the CLI.
+  A push to an unknown name is rejected, so a typo never creates a repository.
+
+Names map to immutable ULIDs, so a rename or a transfer between organizations doesn't copy repository data.
+
+- Creating a repository claims its name with a create-only write (`If-None-Match: *`).
+  Two creates of the same name can't both succeed.
+- A rename or transfer is serialized through the repository's manifest:
+  1. CAS the manifest to record the pending new name.
+     A second rename of the same repository fails here.
+  2. Claim the new name with a create-only write.
+  3. Replace the old name with a redirect.
+  4. CAS the manifest to finish the rename.
+
+  A crash between steps leaves the pending name in the manifest, and the next operation on the repository completes or rolls back the rename.
+- Listing an organization's repositories is a prefix LIST on `names/<org>/`.
+
+### Visibility
+
+| Visibility | Read | Write |
+|---|---|---|
+| Private (default) | Members with access | Members with write access |
+| Public | Anyone, including anonymous clients | Members with write access |
+
+- Visibility is stored in the repository's manifest, so a change is atomic and recorded in the WAL.
+- A public repository allows anonymous clone and fetch.
+  Its API reads and browse pages are public too.
+- The host baseline policy can forbid public repositories entirely, which suits internal deployments.
+
+## Authentication
+
+Authentication lives in storage behind the `authn` seam.
+Every request resolves to a principal before any authorization runs.
+A principal carries a subject, groups and token scopes.
+
+| Client | Credential | Phase |
+|---|---|---|
+| Human, browser | OIDC authorization code flow against any issuer | 1 |
+| Human, CLI | OIDC device flow via `margit auth login` | 1 |
+| git over HTTP | margit-issued access token, as the Basic password or a Bearer header | 1 |
+| Flux, Tekton, automation | margit-issued scoped token for a service account | 1 |
+| git over SSH | SSH public key registered to a principal through the API | 4 |
+| Behind an identity-aware proxy | Proxy-asserted identity, with mTLS or a shared secret | 4 |
+
+- Access tokens are MACed by margit (see [signing keys](#signing-keys)).
+  Pods verify them locally, so no request needs a session store.
+- Human tokens are short-lived and refreshed through OIDC.
+  Service-account tokens are long-lived, because Flux and Tekton read them from Secrets and can't refresh.
+- Scoped tokens limit a credential to named repositories and actions.
+  A Flux token can be read-only on one repository.
+- Every token has an ID.
+  Revocation applies to a single token ID or to every token of a subject issued before a given time.
+- Revocations live in one object, `auth/revocations`, which always exists.
+  Pods cache it and revalidate it with a conditional GET.
+- SSH keys are stored in the bucket per principal, so SSH needs no database either.
+
+### Signing keys
+
+NSA's December 2026 advisory lists EdDSA and every elliptic curve except P-384 and P-521 as dependencies to inventory and replace.
+The reason hasn't been published, and experts disagree on whether these curves are weakened.
+Wherever margit chooses the algorithm, it doesn't rely on Ed25519, X25519 or P-256 alone.
+
+| Data | Verified by | Algorithm |
+|---|---|---|
+| Access tokens | margit only | HMAC-SHA-384 |
+| WAL entries, attestations, audit events | Anyone, for as long as the data exists | ML-DSA-87 and ECDSA P-384 (hybrid), both must verify |
+
+- margit issues and verifies its own tokens inside one trust domain, so tokens need no public-key signature.
+  HMAC depends on no curve or lattice assumption, stays small enough for HTTP headers, and comes from the standard library.
+  An ML-DSA signature would make every token several kilobytes, which breaks proxies with 8 KB header limits.
+- WAL signatures have to be verifiable by third parties for years, so they use public keys.
+  ML-DSA-87 is the CNSA 2.0 signature algorithm.
+  P-384 is the classical curve the advisory leaves out.
+  The hybrid survives a break in either one, including implementation bugs in the much younger ML-DSA code.
+- Every signature and MAC records its algorithm and key ID, and verifiers accept a configured set of both.
+  Rotating a key or changing an algorithm is a configuration change.
+- The active key set lives in the bucket.
+  Retired keys stay in it, verify-only, for as long as data signed with them exists.
+- TLS prefers SecP384r1MLKEM1024 and also accepts X25519MLKEM768 for clients that lack it.
+  A hybrid key exchange stays secure if either half holds, so X25519 is never the only protection.
+- OIDC ID tokens are signed by the issuer.
+  margit accepts a configured list of algorithms and can reject EdDSA and ES256.
+- Commit signatures and push certificates use whatever keys users choose.
+  Policy has a per-algorithm allowlist, so an operator can stop accepting `ssh-ed25519` without a release.
+
+## Policy
+
+Policy is a Go package in the `margit-store` binary.
+Storage defines the interfaces and calls them at two points:
+
+- **admit** once per push, from `pre-receive`, with every ref update, the quarantined objects and the manifest snapshot.
+- **authorize-read** on every `upload-pack`, ref advertisement and Storage API read.
+
+Admission runs in this order, and each step fails closed:
+
+1. Authorization: may this principal write these refs?
+2. Host baseline policy.
+3. Repository ref rules.
+4. Signature, approval and status-check requirements.
+5. External admission webhooks, for secret scanning or org-specific checks.
+
+Policy data comes from three places:
+
+| Data | Source | Evaluated |
+|---|---|---|
+| Ref rules (protected refs, required signatures, approvals and checks) | Versioned policy data in the repository, plus the host baseline | Locally, against the same manifest snapshot as the CAS |
+| Attestations (approvals, status checks) | Typed WAL entries | Locally, from the manifest snapshot and the WAL |
+| Identity relations (members, teams, roles) | OpenFGA | Remote call, with a short-TTL decision cache |
+
+- A host baseline policy applies to every repository from the first push.
+  Repository policy can add restrictions but never remove the baseline's.
+- Without OpenFGA, the built-in authorizer allows reads of public repositories and decides everything else from token scopes (`acme/app:write`, `acme/*:read`).
+- With OpenFGA, facts margit owns, such as which organization a repository belongs to, are sent as contextual tuples on each check.
+  margit never writes them to OpenFGA, so they can't drift.
+  Facts OpenFGA owns (organization members, teams and roles) are managed through the membership API in storage.
+- If OpenFGA is unreachable, pushes and reads that need it are rejected.
+
+Policy calls OpenFGA through the `authz` interfaces.
+See [principles](principles.md#abstractions-at-known-seams).
+
+### CODEOWNERS
+
+- Path-scoped approval rules read `CODEOWNERS` from the target ref's current tip in the manifest snapshot, never from the pushed commit.
+  A push can't grant its author ownership.
+- For a new ref, `CODEOWNERS` is read from the default branch.
+  If neither exists, only organization owners can approve.
+- A change to `CODEOWNERS` needs approval from the current owners of that file.
+- Team entries resolve through OpenFGA.
+
+### Merging protected refs
+
+A protected ref accepts only a fast-forward to a commit that already satisfies its rules.
+The forge's merge button moves the ref to the pull request's head commit.
+It never creates a merge or squash commit on the server.
+
+- Approvals and status checks bind to the head commit, so they stay valid at merge time.
+- Commit signatures are the authors', made on their own machines.
+- A pull request whose head isn't a descendant of the target tip must be rebased first, and the new head needs fresh approvals and checks.
+
+Server-created merge commits need a margit merge key in the trust root and a rule for matching the merged tree to the approved one.
+That is a later ADR.
+
+## Attestation
+
+| What | Proves | Mechanism |
+|---|---|---|
+| Commit signature | Who authored the commit | SSH first. GPG, x509 and gitsign later |
+| Ref-update record | Who moved the ref, from which OID to which | Push certificate (`git push --signed`) verified in `pre-receive`. The WAL entry records the signer, or the authenticated principal for unsigned pushes |
+| Approval | A reviewer approved a head commit for a target ref | Typed WAL entry |
+| Status check | A CI system reported a result for a commit | Typed WAL entry, posted through the Storage API |
+
+- A push certificate is signed by the client, so it proves the pusher's intent.
+  `pre-receive` checks both `GIT_PUSH_CERT_STATUS` and `GIT_PUSH_CERT_NONCE_STATUS`, because git doesn't reject a bad certificate on its own.
+- Approvals and status checks posted through the API are signed by margit, so they prove which authenticated principal reported them.
+  An approval signed with the reviewer's own key is a later addition.
+- Storing attestations as WAL entries makes them ordered, signed and atomic with ref updates, with no ref namespace to manage.
+
+Verifying a signature is the easy part.
+Most of the work is trust-root management: which keys are valid for which identity at signing time, plus rotation and revocation.
+
+## Audit
+
+- Repository admin actions (visibility, rename, policy changes) are WAL entries in that repository.
+- Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation) are signed events under `audit/<ulid>`, written create-only.
+
+## APIs
+
+| API | Served by | Covers |
+|---|---|---|
+| Smart HTTP | Storage | Clone, fetch, push |
+| Storage API | Storage | Repo create, rename, transfer, refs, browse (tree, blob, log), compare, provenance, WAL read, approvals, status checks, organizations, membership, admin (verify, compact, GC, usage) |
+| Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
+| Forge API | Forge | Pull requests, versions, reviews, comments |
+
+- Browse and compare need git objects, so they stay in storage.
+  The Forge API proxies them.
+- The forge reads the WAL through the Storage API and never reads the bucket.
+  Its projector cursor lives in Postgres.
+- All APIs use the same access tokens and the same read-authz hook as Smart HTTP.
+- The web UI and the CLI use only the public APIs.
+
+## CLI
+
+`margit` is one Go binary modeled on `gh`.
+
+- `margit auth login` uses the OIDC device flow and stores the token for both API calls and git's credential helper.
+- `margit org`, `margit repo`, `margit status`, `margit approve` and `margit admin` map to the Storage API and work without a forge.
+- `margit pr` maps to the Forge API.
+- Subcommands for a part that isn't deployed report that it is missing.
+  They don't fail in some other way.
+
+## Forge
+
+- The projector reads the WAL through the Storage API and writes pull requests, versions and comments to Postgres.
+  Replays are idempotent from any WAL sequence.
+- Postgres is a projection and is never the source of truth for Git state, approvals or status checks.
+- Merging a pull request is a fast-forward push through storage, so it goes through admission like any other push.
+- The merge API waits (up to ~500 ms) for the projector to reach the new WAL sequence before returning, so the UI reads its own writes.
+
+## Prior art
+
+See [prior-art.md](prior-art.md) for the walgit and objgit comparison and the lessons taken from them.
+Other relevant projects:
+
+| Project | Relevance |
+|---|---|
+| Gitaly (GitLab) | Git storage as a separate service. Needs local disk |
+| Gerrit | ACLs stored in the repository (`refs/meta/config`) |
+| gittuf | In-repo policy and a signed reference state log (RSL). Alpha, recent CVEs |
+
+## Open questions
+
+- The admission contract in detail: inputs, timeouts and webhook payloads.
+- API style: Connect RPC (one proto generates the Go server, the Go CLI client and a TypeScript client) or REST with OpenAPI.
+  Status compat is REST either way.
+- How admission looks up attestations for a commit efficiently, through an index in the manifest or in checkpoints.
+- The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
+- Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands in phase 4.
+- How long human access tokens live, which trades revocation latency against how often clients refresh.
+- Which Go version first supports SecP384r1MLKEM1024 in `crypto/tls`.
