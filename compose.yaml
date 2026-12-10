@@ -9,7 +9,8 @@ services:
       ROOT_SECRET_KEY: margit-secret
       # With O_TMPFILE, an overwrite links the new object under a temporary
       # name next to the key, and List can return that name. Without it, the
-      # upload is renamed from .sgwtmp, which List skips.
+      # upload is renamed from .sgwtmp, which List skips. Remove this once
+      # https://github.com/versity/versitygw/issues/2769 is fixed.
       VGW_DISABLE_OTMP: "true"
     ports:
       - 127.0.0.1:7070:7070
