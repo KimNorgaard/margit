@@ -1,6 +1,6 @@
 # 0003. Versioning and compatibility
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Versioning and compatibility policy (phase 0)
 
