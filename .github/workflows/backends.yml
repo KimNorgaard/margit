@@ -48,7 +48,8 @@ jobs:
           key: go-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-test-${{ hashFiles('go.sum') }}-
       - uses: ./.github/actions/setup-just
-      - run: docker compose --profile backends up -d --wait "$BACKEND"
+      # fake-gcs-server too, because just e2e also runs the GCS store's tests.
+      - run: docker compose --profile backends up -d --wait "$BACKEND" fake-gcs-server
         env:
           BACKEND: ${{ matrix.backend }}
       - run: just e2e
