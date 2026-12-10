@@ -20,10 +20,10 @@ services:
       timeout: 2s
       retries: 30
 
-  # The weekly workflow runs the suite against these. Start one with
-  # `docker compose --profile weekly up -d --wait <service>`.
+  # backends.yml runs the suite against these. Start one with
+  # `docker compose --profile backends up -d --wait <service>`.
   seaweedfs:
-    profiles: [weekly]
+    profiles: [backends]
     image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     # Each bucket claims its own volumes, and the suite makes a bucket per
     # subtest, so the default volume count runs out.
@@ -37,7 +37,7 @@ services:
       retries: 60
 
   rustfs:
-    profiles: [weekly]
+    profiles: [backends]
     image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     command: ["/data"]
     environment:
