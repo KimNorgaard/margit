@@ -5,7 +5,9 @@ Read [docs/principles.md](docs/principles.md) and [docs/architecture.md](docs/ar
 
 ## Scope
 
-Pull requests are accepted only for features listed in [docs/features.md](docs/features.md).
+Feature pull requests are accepted only for features listed in [docs/features.md](docs/features.md).
+Bug fixes, documentation, dependency updates and upkeep of existing code and CI need no row.
+New tools, workflows and capabilities do.
 To propose a new feature, open an issue first.
 If it is accepted, it goes into `features.md` before any code is written.
 
@@ -13,7 +15,8 @@ Each feature in `features.md` has an issue, linked in its row.
 Adding a row means opening its issue in the same change.
 The issue's milestone is the row's phase.
 Status lives only in the [margit project](https://github.com/users/KimNorgaard/projects/2): Backlog, ADR, Ready, In progress and Done.
-A pull request says `Part of #N` for its feature's issue, and the last one says `Closes #N`.
+A feature pull request says `Part of #N` for its feature's issue, and the last one says `Closes #N`.
+Other pull requests reference their issue, if they have one.
 
 ## Architecture decision records
 
@@ -53,7 +56,7 @@ The diff shows what changed, so the message only adds what the diff can't.
 - Add a body only when the reason for the change isn't obvious.
   A few lines at most.
 - The pull request title is the squash commit message and uses the same format.
-- The pull request description says what changes and why in one to three sentences, links the ADR, and says how it was tested.
+- The pull request description says what changes and why in one to three sentences, links the ADR if there is one, and says how it was tested.
   Don't list every file or repeat the diff.
 
 ## Sign-off
