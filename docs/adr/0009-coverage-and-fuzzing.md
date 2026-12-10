@@ -1,6 +1,6 @@
 # 0009. Coverage report and continuous fuzzing
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-10
 - Feature: Coverage report and continuous fuzzing (phase 1), [#71](https://github.com/KimNorgaard/margit/issues/71)
 
