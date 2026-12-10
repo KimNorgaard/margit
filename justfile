@@ -1,5 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+buf := "go run github.com/bufbuild/buf/cmd/buf@v1.76.0"
+
 default:
     @just --list
 
@@ -32,8 +34,15 @@ up:
 down:
     docker compose down
 
+# Generate Go code from the protobuf files in pkg/api.
+generate:
+    {{ buf }} generate
+
+# Lint Go and protobuf, and check that generated code is up to date.
 lint:
     golangci-lint run
+    {{ buf }} lint
+    tmp="$(mktemp -d)" && trap 'rm -rf "$tmp"' EXIT && {{ buf }} generate -o "$tmp" && diff -r -x '*.proto' "$tmp/pkg/api" pkg/api
 
 fmt:
     golangci-lint fmt
