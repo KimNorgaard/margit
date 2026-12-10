@@ -112,8 +112,10 @@ Storage and policy hold data and make security decisions, so they are tested mor
 - Unit tests are mandatory in storage and policy.
 - Every exported function, method and type has tests.
   That covers both the success path and every documented error.
-- Line coverage is reported in CI but isn't a gate.
+- CI reports line coverage per package from the merged unit and e2e runs, but no percentage is a gate.
   A number can be reached without testing behavior, and the exported-surface rule can't.
+- CI fails if an exported function or method under `internal/` or `pkg/` has 0% coverage, outside generated code.
+  Coverage counts only a package's own tests, so a package that holds shared test code, such as a contract suite, needs a test of its own.
 
 ### Fakes and real servers, no mocks
 
