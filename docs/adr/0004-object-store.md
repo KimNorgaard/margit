@@ -88,7 +88,7 @@ So callers resolve both `ErrPreconditionFailed` and `ErrUnknownOutcome` on a con
   SDK retries are off for `Put` and on for the other calls.
 - `internal/objectstore/fake` keeps objects in memory.
   Its versions are a hash of the content, so they repeat like S3 ETags.
-  It can inject faults per call: fail before applying, apply and then return `ErrUnknownOutcome`, or delay.
+  It injects the same faults as the fault proxy in ADR 0005.
   Tests can set the clock it uses for `LastModified`.
 - GCS comes with the "Object storage backend" feature.
   Mapping its generation preconditions and errors onto this contract is unverified.
