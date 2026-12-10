@@ -8,8 +8,9 @@ build:
     go build -o bin/ ./cmd/...
 
 # Run one binary, for example `just run margit-store`.
+[positional-arguments]
 run name *args:
-    go run ./cmd/{{ name }} {{ args }}
+    go run "./cmd/$1" "${@:2}"
 
 # Run tests with fakes.
 test:

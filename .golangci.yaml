@@ -61,6 +61,8 @@ linters:
       default-signifies-exhaustive: false
     forbidigo:
       forbid:
+        - pattern: ^os\.Exit$
+          msg: only main may exit
         - pattern: ^log\.Fatal(f|ln)?$
           msg: return the error to main
         - pattern: ^fmt\.Print(f|ln)?$
@@ -163,6 +165,10 @@ linters:
         linters:
           - revive
         text: "^unused-parameter:"
+      - path: ^cmd/[^/]+/main\.go$
+        linters:
+          - forbidigo
+        text: "os\\.Exit"
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

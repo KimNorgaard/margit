@@ -10,7 +10,7 @@ import (
 
 func main() {
 	version := "unknown"
-	if info, ok := debug.ReadBuildInfo(); ok {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		version = info.Main.Version
 	}
 	if _, err := fmt.Fprintln(os.Stdout, "margit", version); err != nil {
