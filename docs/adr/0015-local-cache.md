@@ -1,6 +1,6 @@
 # 0015. Local cache and reconcile
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 - Feature: Stateless pods, disposable cache (phase 1), [#13](https://github.com/KimNorgaard/margit/issues/13)
 
