@@ -75,7 +75,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # Only a token with contents: write lists draft releases, so this check runs here and not in verify.
+      # Only a token with contents: write lists draft releases, so that check runs here and not in verify.
+      # The image check repeats because "Re-run failed jobs" skips verify.
       - id: check
         env:
           TAG_OBJECT: ${{ needs.verify.outputs.tag-object }}
@@ -89,12 +90,15 @@ jobs:
             echo "refusing tag $TAG: a release or draft exists" >&2
             exit 1
           fi
+          .github/scripts/check-image-absent.sh
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-release
       - run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+      # Without GORELEASER_CURRENT_TAG, GoReleaser picks the highest of all tags on HEAD.
       - run: just release
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
       - id: image
         run: |
           digest="$(jq -r '.[] | select(.type == "Docker Image") | .extra.Digest' dist/artifacts.json)"

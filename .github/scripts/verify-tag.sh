@@ -21,12 +21,6 @@ read -r verified target_type target < <(gh api "repos/$REPO/git/tags/$object" \
 status="$(gh api "repos/$REPO/compare/$SHA...main" --jq .status)"
 [[ "$status" == ahead || "$status" == identical ]] || fail "$SHA is not on main"
 
-# GHCR answers 404 for a tag or repository that doesn't exist. Any other answer refuses.
-token="$(curl -fsS -K- "https://ghcr.io/token?scope=repository:$IMAGE:pull&service=ghcr.io" \
-	<<<"user = \"token:$GH_TOKEN\"" | jq -r .token)"
-code="$(curl -sS -o /dev/null -w '%{http_code}' -K- \
-	-H 'Accept: application/vnd.oci.image.index.v1+json' \
-	"https://ghcr.io/v2/$IMAGE/manifests/$TAG" <<<"header = \"Authorization: Bearer $token\"")"
-[[ "$code" == 404 ]] || fail "GHCR answered $code for $IMAGE:$TAG"
+"$(dirname "$0")/check-image-absent.sh"
 
 echo "$object"
