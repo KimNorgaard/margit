@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+[![CI](https://github.com/KimNorgaard/margit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KimNorgaard/margit/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/KimNorgaard/margit/badge)](https://scorecard.dev/viewer/?uri=github.com/KimNorgaard/margit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17946/badge)](https://www.bestpractices.dev/projects/17946)
 
 margit is a Git server that keeps repositories in S3.
