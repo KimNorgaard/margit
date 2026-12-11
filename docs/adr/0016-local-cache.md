@@ -1,4 +1,4 @@
-# 0015. Local cache and reconcile
+# 0016. Local cache and reconcile
 
 - Status: accepted
 - Date: 2026-12-11
