@@ -18,6 +18,8 @@ message Manifest {
   repeated Pack packs = 5;
   // WAL entries above the latest checkpoint, oldest first.
   repeated ObjectRef entries = 6;
+  // Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
+  bytes default_branch = 7;
 }
 
 message Ref {

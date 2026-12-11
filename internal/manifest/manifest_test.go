@@ -16,6 +16,7 @@ func valid() *margitv1.Manifest {
 	return &margitv1.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
 		WriterToken:   bytes.Repeat([]byte{7}, 16),
+		DefaultBranch: []byte("refs/heads/main"),
 		Seq:           3,
 		Refs: []*margitv1.Ref{
 			{Name: []byte("refs/heads/main"), Oid: "1111111111111111111111111111111111111111"},
@@ -88,6 +89,25 @@ func TestRefs(t *testing.T) {
 			}
 			if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrRefs) {
 				t.Errorf("Decode: got %v, want ErrRefs", err)
+			}
+		})
+	}
+}
+
+func TestDefaultBranch(t *testing.T) {
+	for _, branch := range []string{"", "main", "refs/tags/v1", "refs/heads/", "refs/heads/a..b", "refs/heads/HEAD"} {
+		t.Run(branch, func(t *testing.T) {
+			m := valid()
+			m.DefaultBranch = []byte(branch)
+			if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrDefaultBranch) {
+				t.Errorf("Encode: got %v, want ErrDefaultBranch", err)
+			}
+			b, err := proto.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrDefaultBranch) {
+				t.Errorf("Decode: got %v, want ErrDefaultBranch", err)
 			}
 		})
 	}

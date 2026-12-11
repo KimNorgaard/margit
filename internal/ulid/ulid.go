@@ -5,6 +5,7 @@ package ulid
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"strings"
 	"time"
 )
 
@@ -29,4 +30,18 @@ func New(t time.Time) string {
 		hi >>= 5
 	}
 	return string(out[:])
+}
+
+// Valid reports whether s is a ULID as New writes it: 26 characters of
+// uppercase Crockford base32 whose value fits in 128 bits.
+func Valid(s string) bool {
+	if len(s) != 26 || s[0] > '7' {
+		return false
+	}
+	for i := range len(s) {
+		if strings.IndexByte(alphabet, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }

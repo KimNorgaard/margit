@@ -71,6 +71,7 @@ func TestLinearizableS3(t *testing.T) {
 	b, err := proto.Marshal(&margitv1.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
 		WriterToken:   []byte("initial"),
+		DefaultBranch: []byte("refs/heads/main"),
 		Seq:           1,
 		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: oidA}},
 	})

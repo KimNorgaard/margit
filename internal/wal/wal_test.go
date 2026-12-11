@@ -61,7 +61,7 @@ func TestUnknownBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eb = append(eb, field(17)...)
+	eb = append(eb, field(97)...) // a body case no release defines
 	b, err := proto.Marshal(&margitv1.SignedEntry{Entry: eb})
 	if err != nil {
 		t.Fatal(err)

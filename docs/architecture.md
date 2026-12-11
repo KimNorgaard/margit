@@ -105,7 +105,7 @@ For SSH:
 
 ```text
 names/<org>/<repo>              name claim → repository ID
-orgs/<org>/org.json             organization metadata
+orgs/<org>/org                  organization metadata
 repos/<id>/manifest             current state, rewritten by CAS
 repos/<id>/wal/<seq>-<ulid>     one signed WAL entry per object
 repos/<id>/packs/<ulid>.pack    pack data
@@ -249,7 +249,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   LIST is used only to enumerate repositories and names, and by GC.
 - Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
-- Every mutation of a contended object (manifest, signing key set, leases, cursors, name claims) is a conditional write.
+- Every mutation of a contended object (manifest, signing key set, leases, cursors, organizations, name claims) is a conditional write.
   Contended objects are never deleted.
   A lease is released by a conditional write that marks it free.
 - No code checks a version and then acts on it in a separate request.
@@ -257,8 +257,9 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, the signing key set and the admission contract carry schema versions.
-  A pod that reads a manifest schema version it doesn't know refuses to serve that repository.
+  The manifest, the signing key set, organizations, name claims and the admission contract carry schema versions.
+  A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
+  Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
 - The signing key set at `auth/signing-keys` only grows.
   A rewrite keeps every key and field, including those the writer doesn't know ([ADR 0012](adr/0012-signing.md)).

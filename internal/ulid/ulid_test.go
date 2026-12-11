@@ -43,3 +43,25 @@ func TestOrder(t *testing.T) {
 		t.Fatalf("New(t) = %s is not before New(t+1ms) = %s", a, b)
 	}
 }
+
+func TestValid(t *testing.T) {
+	if u := ulid.New(time.Now()); !ulid.Valid(u) {
+		t.Errorf("Valid(%s) = false for a new ULID", u)
+	}
+	for _, s := range []string{
+		"",
+		"01ARYZ6S41TSV4RRFFQ69G5FA",   // 25 characters
+		"01ARYZ6S41TSV4RRFFQ69G5FAVX", // 27 characters
+		"01ARYZ6S41TSV4RRFFQ69G5FAI",  // I isn't in the alphabet
+		"01arYZ6S41TSV4RRFFQ69G5FAV",  // lowercase
+		"81ARYZ6S41TSV4RRFFQ69G5FAV",  // overflows 128 bits
+		"01ARYZ6S41TSV4RRFFQ69G5F/V",
+	} {
+		if ulid.Valid(s) {
+			t.Errorf("Valid(%q) = true", s)
+		}
+	}
+	if !ulid.Valid("7ZZZZZZZZZZZZZZZZZZZZZZZZZ") {
+		t.Error("Valid of the largest ULID = false")
+	}
+}

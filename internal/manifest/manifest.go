@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/refname"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -22,6 +23,10 @@ var (
 
 	// ErrRefs means the refs aren't sorted by name or contain a duplicate.
 	ErrRefs = errors.New("manifest: refs not sorted or duplicated")
+
+	// ErrDefaultBranch means the default branch isn't a valid ref under
+	// refs/heads/.
+	ErrDefaultBranch = errors.New("manifest: invalid default branch")
 )
 
 // Encode validates m and encodes it. Unknown fields from Decode are kept.
@@ -51,6 +56,9 @@ func Decode(b []byte) (*margitv1.Manifest, error) {
 func validate(m *margitv1.Manifest) error {
 	if v := m.GetSchemaVersion(); v != SchemaVersion {
 		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
+	}
+	if err := refname.CheckBranch(m.GetDefaultBranch()); err != nil {
+		return fmt.Errorf("%w: %w", ErrDefaultBranch, err)
 	}
 
 	// Strictly increasing names make each ref unique.

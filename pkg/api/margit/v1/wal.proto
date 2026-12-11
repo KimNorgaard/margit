@@ -28,6 +28,8 @@ message Entry {
   string repo_id = 3;
   oneof body {
     Push push = 16;
+    CreateRepository create_repository = 17;
+    SetDefaultBranch set_default_branch = 18;
   }
 }
 
@@ -43,4 +45,17 @@ message RefUpdate {
   string old_oid = 2;
   // Empty for a deleted ref.
   string new_oid = 3;
+}
+
+// CreateRepository is the first entry of every repository, at seq 1.
+message CreateRepository {
+  string org = 1;
+  // The repository's name at creation.
+  string name = 2;
+  bytes default_branch = 3;
+}
+
+message SetDefaultBranch {
+  bytes old = 1;
+  bytes new = 2;
 }
