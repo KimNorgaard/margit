@@ -282,6 +282,10 @@ Names map to immutable ULIDs, so a rename or a transfer between organizations do
 
 - Creating a repository claims its name with a create-only write (`If-None-Match: *`).
   Two creates of the same name can't both succeed.
+- The name claim is written last, after the first WAL entry and the manifest, so a name always resolves to a manifest.
+  A crash before the claim leaves a `repos/<id>/` that no name points at, and GC removes it.
+- A repository exists only while a name claim names it.
+  Code that enumerates repositories lists `names/`, never `repos/`.
 - A rename or transfer is serialized through the repository's manifest:
   1. CAS the manifest to record the pending new name.
      A second rename of the same repository fails here.

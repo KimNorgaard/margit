@@ -1,0 +1,277 @@
+package createrepo_test
+
+import (
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var errCrash = errors.New("crash")
+
+type store interface {
+	objectstore.Getter
+	objectstore.Putter
+	objectstore.Lister
+}
+
+func writer(s store) *wal.Writer {
+	return wal.NewWriter(s, signingtest.Signer(), time.Now)
+}
+
+// withOrg returns a fake store that holds the organization acme.
+func withOrg(t *testing.T) *fake.Store {
+	t.Helper()
+	s := fake.New(nil)
+	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// keys lists every key under prefix.
+func keys(t *testing.T, s store, prefix string) []string {
+	t.Helper()
+	var ks []string
+	for e, err := range s.List(t.Context(), prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ks = append(ks, e.Key)
+	}
+	return ks
+}
+
+// lookup resolves acme/app as a reader would. It returns nil when the name
+// isn't claimed, and fails the test unless a claimed name resolves to a
+// manifest whose entries verify.
+func lookup(t *testing.T, s store) *margitv1.Manifest {
+	t.Helper()
+	c, err := names.Read(t.Context(), s, "acme", "app")
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("names.Read: %v", err)
+	}
+	snap, err := manifest.Read(t.Context(), s, c.GetRepoId())
+	if err != nil {
+		t.Fatalf("name resolves to no manifest: %v", err)
+	}
+	for _, ref := range snap.Manifest.GetEntries() {
+		if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(nil)), c.GetRepoId(), ref); err != nil {
+			t.Fatalf("wal.Read: %v", err)
+		}
+	}
+	return snap.Manifest
+}
+
+func TestCreate(t *testing.T) {
+	s := withOrg(t)
+	id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	c, err := names.Read(t.Context(), s, "acme", "app")
+	if err != nil || c.GetRepoId() != id {
+		t.Fatalf("claim = %v (%v), want repository %s", c, err, id)
+	}
+	m := lookup(t, s)
+	if string(m.GetDefaultBranch()) != "refs/heads/main" {
+		t.Fatalf("default branch = %q", m.GetDefaultBranch())
+	}
+	_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(nil)), id, m.GetEntries()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &margitv1.CreateRepository{Org: "acme", Name: "app", DefaultBranch: []byte("refs/heads/main")}
+	if !proto.Equal(e.GetCreateRepository(), want) {
+		t.Fatalf("entry = %v", e)
+	}
+}
+
+func TestCreateBranch(t *testing.T) {
+	s := withOrg(t)
+	if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", []byte("refs/heads/trunk")); err != nil {
+		t.Fatal(err)
+	}
+	if b := lookup(t, s).GetDefaultBranch(); string(b) != "refs/heads/trunk" {
+		t.Fatalf("default branch = %q", b)
+	}
+}
+
+func TestCreateRefused(t *testing.T) {
+	tests := map[string]struct {
+		org, repo string
+		branch    []byte
+		want      error
+	}{
+		"organization name": {"Acme", "app", nil, names.ErrName},
+		// The organization is missing too, so these fail before any read.
+		"repository name": {"other", "app.git", nil, names.ErrName},
+		"branch":          {"other", "app", []byte("refs/tags/v1"), refname.ErrInvalid},
+		"no organization": {"other", "app", nil, createrepo.ErrNoOrg},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := withOrg(t)
+			if _, err := createrepo.Create(t.Context(), s, writer(s), tt.org, tt.repo, tt.branch); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if ks := append(keys(t, s, "repos/"), keys(t, s, "names/")...); len(ks) != 0 {
+				t.Fatalf("Create wrote %v", ks)
+			}
+		})
+	}
+}
+
+func TestCreateExists(t *testing.T) {
+	s := withOrg(t)
+	id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := keys(t, s, "")
+	if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil); !errors.Is(err, createrepo.ErrExists) {
+		t.Fatalf("got %v, want ErrExists", err)
+	}
+	if after := keys(t, s, ""); !slices.Equal(before, after) {
+		t.Fatalf("second Create wrote %v", after)
+	}
+	if c, err := names.Read(t.Context(), s, "acme", "app"); err != nil || c.GetRepoId() != id {
+		t.Fatalf("claim = %v (%v), want repository %s", c, err, id)
+	}
+}
+
+// The claim landed but its reply was lost, and the first read-back fails, so
+// the next read-back finds this create's own ID.
+func TestCreateLostReply(t *testing.T) {
+	s := withOrg(t)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "names/*/*", Times: 1, Fault: fake.DropResponse()})
+	// Skip the existence check before the writes.
+	s.Add(fake.Rule{Op: fake.OpGet, Key: "names/*/*", Skip: 1, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if c, err := names.Read(t.Context(), s, "acme", "app"); err != nil || c.GetRepoId() != id {
+		t.Fatalf("claim = %v (%v), want repository %s", c, err, id)
+	}
+}
+
+func TestCreateUnknownOutcome(t *testing.T) {
+	s := withOrg(t)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "names/*/*", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil); !errors.Is(err, createrepo.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want ErrUnknownOutcome", err)
+	}
+}
+
+// Failures before the claim mean the name was never claimed, even when the
+// manifest's own outcome is unknown.
+func TestCreateFailsBeforeClaim(t *testing.T) {
+	for name, r := range map[string]fake.Rule{
+		"existence check": {Op: fake.OpGet, Key: "names/*/*", Fault: fake.Fail(errCrash)},
+		"entry":           {Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Fail(errCrash)},
+		"manifest":        {Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := withOrg(t)
+			s.Add(r)
+			_, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+			if err == nil || errors.Is(err, createrepo.ErrUnknownOutcome) {
+				t.Fatalf("got %v, want a definite error", err)
+			}
+			if ks := keys(t, s, "names/"); len(ks) != 0 {
+				t.Fatalf("Create claimed %v", ks)
+			}
+		})
+	}
+}
+
+// A crash at any point leaves either no repository or one that resolves to a
+// manifest whose entry verifies.
+func TestCreateCrash(t *testing.T) {
+	tests := map[string]struct {
+		rule   fake.Rule
+		exists bool
+	}{
+		"after the entry":    {fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(errCrash)}, false},
+		"after the manifest": {fake.Rule{Op: fake.OpPut, Key: "names/*/*", Fault: fake.Fail(errCrash)}, false},
+		"after the claim":    {fake.Rule{Op: fake.OpPut, Key: "names/*/*", Fault: fake.FailAfter(errCrash)}, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := withOrg(t)
+			s.Add(tt.rule)
+			if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil); !errors.Is(err, errCrash) {
+				t.Fatalf("got %v, want the crash", err)
+			}
+			if got := lookup(t, s) != nil; got != tt.exists {
+				t.Fatalf("repository exists = %v, want %v", got, tt.exists)
+			}
+			if !tt.exists && len(keys(t, s, "repos/")) == 0 {
+				t.Fatal("no unnamed repos/<id>/ left behind, so the crash came too early")
+			}
+		})
+	}
+}
+
+// Concurrent creates of one name, some with lost claim replies, produce one
+// success, and the claim names the winner.
+func TestCreateConcurrent(t *testing.T) {
+	s := withOrg(t)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "names/*/*", Times: 3, Fault: fake.DropResponse()})
+	ids := concurrentCreates(t, s, 8)
+	if len(ids) != 1 {
+		t.Fatalf("%d creates succeeded, want 1", len(ids))
+	}
+	if lookup(t, s) == nil {
+		t.Fatal("no repository")
+	}
+	if c, err := names.Read(t.Context(), s, "acme", "app"); err != nil || c.GetRepoId() != ids[0] {
+		t.Fatalf("claim = %v (%v), want winner %s", c, err, ids[0])
+	}
+}
+
+// concurrentCreates runs n creates of acme/app with their own writers and
+// returns the IDs of those that succeeded. Every other create must return
+// ErrExists or ErrUnknownOutcome.
+func concurrentCreates(t *testing.T, s store, n int) []string {
+	t.Helper()
+	var (
+		mu  sync.Mutex
+		ids []string
+		wg  sync.WaitGroup
+	)
+	for range n {
+		wg.Go(func() {
+			id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+			switch {
+			case err == nil:
+				mu.Lock()
+				ids = append(ids, id)
+				mu.Unlock()
+			case errors.Is(err, createrepo.ErrExists), errors.Is(err, createrepo.ErrUnknownOutcome):
+			default:
+				t.Errorf("Create: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	return ids
+}

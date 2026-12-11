@@ -1,0 +1,117 @@
+package setdefaultbranch_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/usecases/setdefaultbranch"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const oid = "1111111111111111111111111111111111111111"
+
+// newRepo creates acme/app with the branches main and trunk, and returns the
+// store, a writer and the repository ID.
+func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
+	t.Helper()
+	s := fake.New(nil)
+	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := createrepo.Create(t.Context(), s, w, "acme", "app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := manifest.Read(t.Context(), s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Push(t.Context(), id, snap, []*margitv1.RefUpdate{
+		{Ref: []byte("refs/heads/main"), NewOid: oid},
+		{Ref: []byte("refs/heads/trunk"), NewOid: oid},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s, w, id
+}
+
+// keys lists every key in the store.
+func keys(t *testing.T, s *fake.Store) []string {
+	t.Helper()
+	var ks []string
+	for e, err := range s.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ks = append(ks, e.Key)
+	}
+	return ks
+}
+
+func TestSet(t *testing.T) {
+	s, w, id := newRepo(t)
+	if err := setdefaultbranch.Set(t.Context(), s, w, "acme", "app", []byte("refs/heads/trunk")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	snap, err := manifest.Read(t.Context(), s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := snap.Manifest.GetDefaultBranch(); string(b) != "refs/heads/trunk" {
+		t.Fatalf("default branch = %q", b)
+	}
+	es := snap.Manifest.GetEntries()
+	_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(nil)), id, es[len(es)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sb := e.GetSetDefaultBranch(); string(sb.GetOld()) != "refs/heads/main" || string(sb.GetNew()) != "refs/heads/trunk" {
+		t.Fatalf("entry = %v", e)
+	}
+}
+
+func TestSetRefused(t *testing.T) {
+	tests := map[string]struct {
+		org, repo string
+		branch    string
+		want      error
+	}{
+		// The repository is missing too, so this fails before any read.
+		"invalid branch": {"acme", "other", "refs/tags/v1", refname.ErrInvalid},
+		"missing branch": {"acme", "app", "refs/heads/dev", wal.ErrStale},
+		"no repository":  {"acme", "other", "refs/heads/trunk", objectstore.ErrNotFound},
+		"no org":         {"other", "app", "refs/heads/trunk", objectstore.ErrNotFound},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, w, _ := newRepo(t)
+			before := keys(t, s)
+			if err := setdefaultbranch.Set(t.Context(), s, w, tt.org, tt.repo, []byte(tt.branch)); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if after := keys(t, s); !slices.Equal(before, after) {
+				t.Fatalf("Set wrote %v", after)
+			}
+		})
+	}
+}
+
+func TestSetClaimUnreadable(t *testing.T) {
+	s, w, _ := newRepo(t)
+	errRead := errors.New("read failed")
+	s.Add(fake.Rule{Op: fake.OpGet, Key: "names/*/*", Fault: fake.Fail(errRead)})
+	if err := setdefaultbranch.Set(t.Context(), s, w, "acme", "app", []byte("refs/heads/trunk")); !errors.Is(err, errRead) {
+		t.Fatalf("got %v, want the read error", err)
+	}
+}
