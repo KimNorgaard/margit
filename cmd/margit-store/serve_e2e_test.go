@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,23 @@ func TestServe(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET / = %d, want 404", resp.StatusCode)
+	}
+
+	// Smart HTTP refuses every request until authentication exists.
+	url := "http://" + addr + "/acme/widgets.git"
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET info/refs = %d, want 401", resp.StatusCode)
+	}
+	cmd := exec.CommandContext(t.Context(), "git", "ls-remote", url)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("git ls-remote succeeded: %s", out)
 	}
 
 	// The listener opened, so both public keys are in the bucket's key set.

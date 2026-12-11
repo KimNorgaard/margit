@@ -22,6 +22,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 )
 
 const (
@@ -145,7 +146,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
-	return serveHTTP(ctx, ln, http.NotFoundHandler())
+	// DenyAll answers 401 to every git request until authorization (#18)
+	// exists.
+	h := smarthttp.New(st, cache.New(c.cacheDir, st), smarthttp.DenyAll, log)
+	return serveHTTP(ctx, ln, h)
 }
 
 func newStore(ctx context.Context, c config) (store, error) {

@@ -1,0 +1,498 @@
+package smarthttp_test
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const (
+	requestType = "application/x-git-upload-pack-request"
+	lsRefs      = "0014command=ls-refs\n0000"
+)
+
+// git runs git in dir with the host's configuration switched off.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := gitErr(t, dir, args...)
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+func gitErr(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// env is the repository acme/widgets in a fake store, served by the handler,
+// and a working repository that produces its commits.
+type env struct {
+	t    *testing.T
+	w    *wal.Writer
+	id   string
+	snap manifest.Snapshot
+	src  string
+	url  string
+	head string
+	n    int
+}
+
+func allow(*http.Request, string, string) error { return nil }
+
+func newEnv(t *testing.T, authorize smarthttp.Authorize) *env {
+	t.Helper()
+	ctx := t.Context()
+	s := fake.New(nil)
+	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	if err := createorg.Create(ctx, s, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := createrepo.Create(ctx, s, w, "acme", "widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := manifest.Read(ctx, s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(smarthttp.New(s, cache.New(t.TempDir(), s), authorize, slog.New(slog.DiscardHandler)))
+	t.Cleanup(srv.Close)
+	src := t.TempDir()
+	git(t, src, "init", "-q", "-b", "main")
+	return &env{t: t, w: w, id: id, snap: snap, src: src, url: srv.URL, head: ""}
+}
+
+// commit adds a commit to main and pushes it through the WAL.
+func (e *env) commit() string {
+	e.t.Helper()
+	e.n++
+	name := fmt.Sprintf("f%d", e.n)
+	if err := os.WriteFile(filepath.Join(e.src, name), []byte(name), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	git(e.t, e.src, "add", name)
+	git(e.t, e.src, "commit", "-q", "-m", name)
+	next := git(e.t, e.src, "rev-parse", "HEAD")
+
+	revs := next + "\n"
+	if e.head != "" {
+		revs += "^" + e.head + "\n"
+	}
+	base := filepath.Join(e.t.TempDir(), "p")
+	cmd := exec.CommandContext(e.t.Context(), "git", "pack-objects", "-q", "--revs", base)
+	cmd.Dir, cmd.Stdin = e.src, strings.NewReader(revs)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		e.t.Fatalf("pack-objects: %v\n%s", err, out)
+	}
+	packs, _ := filepath.Glob(base + "-*.pack")
+	data, err := os.ReadFile(packs[0])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	index, err := os.ReadFile(strings.TrimSuffix(packs[0], ".pack") + ".idx")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.snap, err = e.w.Push(e.t.Context(), e.id, e.snap,
+		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: e.head, NewOid: next}},
+		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.head = next
+	return next
+}
+
+// response is the part of an *http.Response the tests check, after the body
+// is read and closed.
+type response struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func (e *env) do(method, path string, header http.Header, body io.Reader) (response, []byte) {
+	e.t.Helper()
+	req, err := http.NewRequestWithContext(e.t.Context(), method, e.url+path, body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	maps(req.Header, header)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return response{resp.StatusCode, resp.Header}, b
+}
+
+func maps(dst, src http.Header) {
+	for k, v := range src {
+		dst[k] = v
+	}
+}
+
+func post() http.Header {
+	return http.Header{"Content-Type": {requestType}, "Git-Protocol": {"version=2"}}
+}
+
+func TestCloneAndFetch(t *testing.T) {
+	for _, proto := range []string{"0", "2"} {
+		for _, path := range []string{"/acme/widgets", "/acme/widgets.git"} {
+			t.Run("v"+proto+path, func(t *testing.T) {
+				e := newEnv(t, allow)
+				e.commit()
+				dst := filepath.Join(t.TempDir(), "clone")
+				git(t, "", "-c", "protocol.version="+proto, "clone", "-q", e.url+path, dst)
+				if got := git(t, dst, "rev-parse", "HEAD"); got != e.head {
+					t.Fatalf("clone HEAD = %s, want %s", got, e.head)
+				}
+
+				next := e.commit()
+				git(t, dst, "-c", "protocol.version="+proto, "fetch", "-q")
+				if got := git(t, dst, "rev-parse", "origin/main"); got != next {
+					t.Fatalf("fetched origin/main = %s, want %s", got, next)
+				}
+				git(t, dst, "fsck", "--full", "--strict")
+			})
+		}
+	}
+}
+
+func TestShallowClone(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	e.commit()
+	dst := filepath.Join(t.TempDir(), "clone")
+	git(t, "", "clone", "-q", "--depth=1", e.url+"/acme/widgets", dst)
+	if got := git(t, dst, "rev-list", "--count", "HEAD"); got != "1" {
+		t.Fatalf("shallow clone has %s commits, want 1", got)
+	}
+}
+
+func TestCloneEmpty(t *testing.T) {
+	for _, proto := range []string{"0", "2"} {
+		e := newEnv(t, allow)
+		dst := filepath.Join(t.TempDir(), "clone")
+		git(t, "", "-c", "protocol.version="+proto, "clone", "-q", e.url+"/acme/widgets", dst)
+		if out, err := gitErr(t, dst, "rev-parse", "--verify", "-q", "HEAD"); err == nil {
+			t.Fatalf("v%s: empty clone has HEAD %s", proto, out)
+		}
+	}
+}
+
+func TestNotFound(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/acme/nothing/info/refs?service=git-upload-pack"},
+		{http.MethodGet, "/nobody/widgets/info/refs?service=git-upload-pack"},
+		{http.MethodGet, "/Acme/widgets/info/refs?service=git-upload-pack"},
+		{http.MethodGet, "/acme/widgets.git.git/info/refs?service=git-upload-pack"},
+		{http.MethodGet, "/acme/widgets/info/refs"},
+		{http.MethodGet, "/acme/widgets/info/refs?service=git-receive-pack"},
+		{http.MethodPost, "/acme/widgets/git-receive-pack"},
+		{http.MethodPost, "/acme/widgets/info/refs?service=git-upload-pack"},
+		{http.MethodGet, "/acme/widgets/git-upload-pack"},
+		{http.MethodGet, "/acme/widgets/HEAD"},
+		{http.MethodGet, "/acme/widgets/objects/info/packs"},
+		{http.MethodGet, "/x/acme/widgets/info/refs?service=git-upload-pack"},
+	} {
+		resp, _ := e.do(tc.method, tc.path, post(), strings.NewReader(lsRefs))
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s: status %d, want 404", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+}
+
+func TestAuthorize(t *testing.T) {
+	forbidden := errors.New("no")
+	big := strings.Repeat("x", 11<<20)
+	for _, tc := range []struct {
+		name      string
+		authorize smarthttp.Authorize
+		status    int
+	}{
+		{"deny all", smarthttp.DenyAll, http.StatusUnauthorized},
+		{"wrapped", func(*http.Request, string, string) error {
+			return fmt.Errorf("token expired: %w", smarthttp.ErrUnauthenticated)
+		}, http.StatusUnauthorized},
+		{"forbidden", func(*http.Request, string, string) error { return forbidden }, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, tc.authorize)
+			e.commit()
+			for _, r := range []struct {
+				method, path string
+				header       http.Header
+				body         string
+			}{
+				{http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil, ""},
+				{http.MethodGet, "/acme/nothing/info/refs?service=git-upload-pack", nil, ""},
+				{http.MethodPost, "/acme/widgets/git-upload-pack", post(), lsRefs},
+				{http.MethodPost, "/acme/widgets/git-upload-pack", post(), big},
+				{http.MethodPost, "/acme/widgets/git-upload-pack", http.Header{"Content-Type": {requestType}, "Content-Encoding": {"gzip"}}, "junk"},
+				{http.MethodPost, "/acme/widgets/git-upload-pack", http.Header{"Content-Type": {"text/plain"}}, ""},
+			} {
+				resp, body := e.do(r.method, r.path, r.header, strings.NewReader(r.body))
+				if resp.StatusCode != tc.status {
+					t.Errorf("%s %s: status %d, want %d", r.method, r.path, resp.StatusCode, tc.status)
+				}
+				if got := resp.Header.Get("WWW-Authenticate"); (got != "") != (tc.status == http.StatusUnauthorized) {
+					t.Errorf("%s %s: WWW-Authenticate %q", r.method, r.path, got)
+				}
+				if bytes.Contains(body, []byte("refs/heads/main")) {
+					t.Errorf("%s %s: refused response holds refs", r.method, r.path)
+				}
+			}
+		})
+	}
+}
+
+func gzipped(t *testing.T, b []byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+func TestRequestBody(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	withEnc := func(enc string) http.Header {
+		h := post()
+		h.Set("Content-Encoding", enc)
+		return h
+	}
+	tenMiB := 10 << 20
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		body   string
+		status int
+	}{
+		{"plain", post(), lsRefs, http.StatusOK},
+		{"gzip", withEnc("gzip"), gzipped(t, []byte(lsRefs)), http.StatusOK},
+		{"limit", post(), lsRefs + strings.Repeat("0000", (tenMiB-len(lsRefs))/4), http.StatusOK},
+		{"content type", http.Header{"Content-Type": {"application/octet-stream"}}, lsRefs, http.StatusUnsupportedMediaType},
+		{"encoding", withEnc("br"), lsRefs, http.StatusUnsupportedMediaType},
+		{"invalid gzip", withEnc("gzip"), "not gzip at all", http.StatusBadRequest},
+		{"truncated gzip", withEnc("gzip"), gzipped(t, []byte(lsRefs))[:20], http.StatusBadRequest},
+		{"raw over limit", post(), strings.Repeat("0", tenMiB+1), http.StatusRequestEntityTooLarge},
+		{"gzip raw over limit", withEnc("gzip"), gzipped(t, []byte(lsRefs)) + strings.Repeat(gzipped(t, nil), tenMiB/20+1), http.StatusRequestEntityTooLarge},
+		{"gzip bomb", withEnc("gzip"), gzipped(t, make([]byte, tenMiB+1)), http.StatusRequestEntityTooLarge},
+	} {
+		resp, body := e.do(http.MethodPost, "/acme/widgets/git-upload-pack", tc.header, strings.NewReader(tc.body))
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: status %d, want %d: %s", tc.name, resp.StatusCode, tc.status, body)
+			continue
+		}
+		if tc.status != http.StatusOK {
+			continue
+		}
+		if !bytes.Contains(body, []byte(e.head+" refs/heads/main")) {
+			t.Errorf("%s: response %q doesn't list main", tc.name, body)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/x-git-upload-pack-result" {
+			t.Errorf("%s: Content-Type %q", tc.name, ct)
+		}
+	}
+}
+
+func TestAdvertisement(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	const service = "001e# service=git-upload-pack\n0000"
+	for _, tc := range []struct {
+		protocol string
+		v2       bool
+	}{
+		{"", false},
+		{"version=1", false},
+		{"version=2", true},
+		{"version=2:agent=x", true},
+		{"version=2;evil", false},
+		{"version=2:" + strings.Repeat("x", 300), false},
+	} {
+		resp, body := e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", http.Header{"Git-Protocol": {tc.protocol}}, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%q: status %d", tc.protocol, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/x-git-upload-pack-advertisement" {
+			t.Errorf("%q: Content-Type %q", tc.protocol, ct)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("%q: Cache-Control %q", tc.protocol, cc)
+		}
+		want := service
+		if tc.v2 {
+			want = "000eversion 2\n"
+		}
+		if !bytes.HasPrefix(body, []byte(want)) {
+			t.Errorf("%q: advertisement starts %q, want %q", tc.protocol, body[:min(len(body), 40)], want)
+		}
+		if !tc.v2 && !bytes.Contains(body, []byte(e.head+" HEAD\x00")) {
+			t.Errorf("%q: v0 advertisement %q doesn't list HEAD", tc.protocol, body)
+		}
+	}
+}
+
+// fakeGit puts a git script first on PATH.
+func fakeGit(t *testing.T, script string) {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script = strings.ReplaceAll(script, "$REALGIT", gitPath)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestGitFails(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	fakeGit(t, "echo boom >&2\nexit 1\n")
+	resp, body := e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil, nil)
+	if resp.StatusCode != http.StatusInternalServerError || bytes.Contains(body, []byte("# service")) {
+		t.Errorf("advertise: status %d, body %q", resp.StatusCode, body)
+	}
+	resp, body = e.do(http.MethodPost, "/acme/widgets/git-upload-pack", post(), strings.NewReader(lsRefs))
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("upload-pack: status %d, body %q", resp.StatusCode, body)
+	}
+}
+
+func TestGitFailsMidResponse(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	fakeGit(t, "printf 0008NAK\\n\nexit 1\n")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+"/acme/widgets/git-upload-pack", strings.NewReader(lsRefs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps(req.Header, post())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if b, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatalf("response %q ended cleanly", b)
+	}
+}
+
+func TestCancelKillsGit(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+
+	// The background sleep stands in for pack-objects, a child of upload-pack.
+	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\nwait\n", pidFile))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url+"/acme/widgets/git-upload-pack", strings.NewReader(lsRefs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps(req.Header, post())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	var pid int
+	waitFor(t, func() bool {
+		b, err := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil && pid > 0
+	})
+	cancel()
+	<-done
+	waitFor(t, func() bool { return syscall.Kill(pid, 0) != nil })
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+	}
+}
+
+func TestGitEnvironment(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	envFile := filepath.Join(t.TempDir(), "env")
+	fakeGit(t, fmt.Sprintf("env > %s\nexec $REALGIT \"$@\"\n", envFile))
+	resp, _ := e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", http.Header{"Git-Protocol": {"version=2"}}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	b, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(string(b)) {
+		name, _, _ := strings.Cut(line, "=")
+		// The shell running the script sets these itself.
+		if !slices.Contains([]string{"PWD", "SHLVL", "_", "OLDPWD"}, name) {
+			got = append(got, strings.TrimSpace(line))
+		}
+	}
+	slices.Sort(got)
+	want := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_PROTOCOL=version=2", "PATH=" + os.Getenv("PATH")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("git environment = %q, want %q", got, want)
+	}
+}
