@@ -64,8 +64,9 @@ jobs:
     permissions:
       contents: write
       packages: write
-      id-token: write
-      attestations: write
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      digest: ${{ steps.image.outputs.digest }}
     env:
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
@@ -105,51 +106,88 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # if-no-files-found only fails when no pattern matches, so check every expected file.
+      - env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+            archive="dist/margit_${VERSION}_${target}.tar.gz"
+            [[ -f "$archive" && -f "$archive.sbom.json" ]] || { echo "missing $archive or its SBOM" >&2; exit 1; }
+          done
+          [[ -f dist/checksums.txt ]] || { echo "missing dist/checksums.txt" >&2; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            dist/*.tar.gz
+            dist/*.sbom.json
+            dist/checksums.txt
+          if-no-files-found: error
+
+  # Each attestation is the only actions/attest call in its job, see docs/adr/0018-release-attestations.md.
+  attest-files:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: files
       - id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*.tar.gz
-      - id: sbom-linux-amd64
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+          subject-path: files/*
+
+      # A rerun of this job replaces the bundle from the earlier attempt.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: dist/margit_${{ steps.check.outputs.version }}_linux_amd64.tar.gz
-          sbom-path: dist/margit_${{ steps.check.outputs.version }}_linux_amd64.tar.gz.sbom.json
-      - id: sbom-linux-arm64
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/margit_${{ steps.check.outputs.version }}_linux_arm64.tar.gz
-          sbom-path: dist/margit_${{ steps.check.outputs.version }}_linux_arm64.tar.gz.sbom.json
-      - id: sbom-darwin-amd64
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/margit_${{ steps.check.outputs.version }}_darwin_amd64.tar.gz
-          sbom-path: dist/margit_${{ steps.check.outputs.version }}_darwin_amd64.tar.gz.sbom.json
-      - id: sbom-darwin-arm64
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/margit_${{ steps.check.outputs.version }}_darwin_arm64.tar.gz
-          sbom-path: dist/margit_${{ steps.check.outputs.version }}_darwin_arm64.tar.gz.sbom.json
+          name: provenance-bundle
+          path: ${{ steps.provenance.outputs.bundle-path }}
+          if-no-files-found: error
+          overwrite: true
+
+  attest-image:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/${{ env.IMAGE }}
-          subject-digest: ${{ steps.image.outputs.digest }}
+          subject-digest: ${{ needs.release.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
 
-      # The release stays a draft until its attestation bundles are attached.
-      - env:
-          VERSION: ${{ steps.check.outputs.version }}
-          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
-          SBOM_LINUX_AMD64: ${{ steps.sbom-linux-amd64.outputs.bundle-path }}
-          SBOM_LINUX_ARM64: ${{ steps.sbom-linux-arm64.outputs.bundle-path }}
-          SBOM_DARWIN_AMD64: ${{ steps.sbom-darwin-amd64.outputs.bundle-path }}
-          SBOM_DARWIN_ARM64: ${{ steps.sbom-darwin-arm64.outputs.bundle-path }}
-        run: |
-          mkdir bundles
-          cp "$PROVENANCE" "bundles/margit_${VERSION}_provenance.sigstore.json"
-          cp "$SBOM_LINUX_AMD64" "bundles/margit_${VERSION}_linux_amd64.tar.gz.sbom.sigstore.json"
-          cp "$SBOM_LINUX_ARM64" "bundles/margit_${VERSION}_linux_arm64.tar.gz.sbom.sigstore.json"
-          cp "$SBOM_DARWIN_AMD64" "bundles/margit_${VERSION}_darwin_amd64.tar.gz.sbom.sigstore.json"
-          cp "$SBOM_DARWIN_ARM64" "bundles/margit_${VERSION}_darwin_arm64.tar.gz.sbom.sigstore.json"
-          gh release upload -R "$GITHUB_REPOSITORY" "$TAG" bundles/*
+  # The release stays a draft until its provenance bundle is attached.
+  publish:
+    needs:
+      - release
+      - attest-files
+      - attest-image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.release.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: provenance-bundle
+          path: bundle
+      - run: |
+          bundles=(bundle/*)
+          [[ ${#bundles[@]} == 1 ]]
+          mv "${bundles[0]}" "margit_${VERSION}_provenance.sigstore.json"
+          gh release upload -R "$GITHUB_REPOSITORY" --clobber "$TAG" "margit_${VERSION}_provenance.sigstore.json"
           gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --draft=false
