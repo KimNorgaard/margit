@@ -106,6 +106,15 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # if-no-files-found only fails when no pattern matches, so check every expected file.
+      - env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+            archive="dist/margit_${VERSION}_${target}.tar.gz"
+            [[ -f "$archive" && -f "$archive.sbom.json" ]] || { echo "missing $archive or its SBOM" >&2; exit 1; }
+          done
+          [[ -f dist/checksums.txt ]] || { echo "missing dist/checksums.txt" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
