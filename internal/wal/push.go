@@ -17,6 +17,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/refname"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -83,12 +84,14 @@ func NewWriter(s interface {
 // returns the snapshot that holds the push: the manifest it wrote, or the one
 // it read back, whose seq may be past snap's.
 func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack) (manifest.Snapshot, error) {
+	if err := checkVersion(repoID, snap); err != nil {
+		return manifest.Snapshot{}, err
+	}
 	next, err := apply(snap.Manifest, updates)
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
 	now := w.now()
-	seq := next.GetSeq()
 
 	// Pack uploads use the caller's context, because large packs take longer
 	// than CommitTimeout.
@@ -107,12 +110,74 @@ func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot
 		next.Packs = append(next.Packs, p)
 	}
 
-	eb, err := Encode(&margitv1.Entry{
-		Seq:    seq,
-		Time:   timestamppb.New(now),
-		RepoId: repoID,
-		Body:   &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
-	}, w.signer)
+	return w.commitEntry(ctx, repoID, snap, next, &margitv1.Entry{
+		Time: timestamppb.New(now),
+		Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
+	})
+}
+
+// Create writes a new repository's first manifest at seq 1, with a
+// CreateRepository entry. The manifest is written create-only, and repoID must
+// be new, so no other writer contends for it.
+func (w *Writer) Create(ctx context.Context, repoID, org, name string, branch []byte) (manifest.Snapshot, error) {
+	if err := refname.CheckBranch(branch); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: create %s: %w", repoID, err)
+	}
+	next := &margitv1.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		WriterToken:   writerToken(),
+		Seq:           1,
+		DefaultBranch: branch,
+	}
+	return w.commitEntry(ctx, repoID, manifest.Snapshot{}, next, &margitv1.Entry{
+		Time: timestamppb.New(w.now()),
+		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{Org: org, Name: name, DefaultBranch: branch}},
+	})
+}
+
+// SetDefaultBranch commits a new default branch on top of snap. branch must be
+// a ref in snap, or it returns ErrStale before any write. Setting the current
+// default branch writes nothing and returns snap.
+func (w *Writer) SetDefaultBranch(ctx context.Context, repoID string, snap manifest.Snapshot, branch []byte) (manifest.Snapshot, error) {
+	if err := refname.CheckBranch(branch); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: set default branch of %s: %w", repoID, err)
+	}
+	if err := checkVersion(repoID, snap); err != nil {
+		return manifest.Snapshot{}, err
+	}
+	old := snap.Manifest.GetDefaultBranch()
+	if bytes.Equal(old, branch) {
+		return snap, nil
+	}
+	if !slices.ContainsFunc(snap.Manifest.GetRefs(), func(r *margitv1.Ref) bool { return bytes.Equal(r.GetName(), branch) }) {
+		return manifest.Snapshot{}, fmt.Errorf("%w: %q doesn't exist", ErrStale, branch)
+	}
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	next.DefaultBranch = branch
+	return w.commitEntry(ctx, repoID, snap, next, &margitv1.Entry{
+		Time: timestamppb.New(w.now()),
+		Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{Old: old, New: branch}},
+	})
+}
+
+// checkVersion refuses a snapshot without a store version, because commit
+// writes the manifest create-only for one.
+func checkVersion(repoID string, snap manifest.Snapshot) error {
+	if snap.Version == "" {
+		return fmt.Errorf("wal: snapshot of %s has no version: %w", repoID, objectstore.ErrInvalidCondition)
+	}
+	return nil
+}
+
+// commitEntry fills in e's seq and repository, signs it, uploads it, names it
+// in next and commits next on top of snap. e's time also sets its key's ULID.
+func (w *Writer) commitEntry(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, e *margitv1.Entry) (manifest.Snapshot, error) {
+	seq := next.GetSeq()
+	e.Seq, e.RepoId = seq, repoID
+	eb, err := Encode(e, w.signer)
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
@@ -121,7 +186,7 @@ func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot
 	defer cancel()
 
 	rctx, rcancel := context.WithTimeout(ctx, requestTimeout)
-	entry, err := w.upload(rctx, entryPrefix(repoID, seq)+ulid.New(now), bytes.NewReader(eb))
+	entry, err := w.upload(rctx, entryPrefix(repoID, seq)+ulid.New(e.GetTime().AsTime()), bytes.NewReader(eb))
 	rcancel()
 	if err != nil {
 		return manifest.Snapshot{}, err
@@ -157,22 +222,36 @@ func apply(m *margitv1.Manifest, updates []*margitv1.RefUpdate) (*margitv1.Manif
 		}
 	}
 
-	next, ok := proto.Clone(m).(*margitv1.Manifest)
-	if !ok {
-		return nil, errors.New("wal: clone manifest")
+	next, err := nextManifest(m)
+	if err != nil {
+		return nil, err
 	}
 	sorted := make([]*margitv1.Ref, 0, len(refs))
 	for name, oid := range refs {
 		sorted = append(sorted, &margitv1.Ref{Name: []byte(name), Oid: oid})
 	}
 	slices.SortFunc(sorted, func(a, b *margitv1.Ref) int { return bytes.Compare(a.GetName(), b.GetName()) })
-	token := make([]byte, 16)
-	_, _ = rand.Read(token)
-
 	next.Refs = sorted
-	next.Seq = m.GetSeq() + 1
-	next.WriterToken = token
 	return next, nil
+}
+
+// nextManifest returns a clone of m at the next seq with a new writer token.
+// The clone keeps m's unknown fields.
+func nextManifest(m *margitv1.Manifest) (*margitv1.Manifest, error) {
+	next, ok := proto.Clone(m).(*margitv1.Manifest)
+	if !ok {
+		return nil, errors.New("wal: clone manifest")
+	}
+	next.Seq = m.GetSeq() + 1
+	next.WriterToken = writerToken()
+	return next, nil
+}
+
+func writerToken() []byte {
+	token := make([]byte, 16)
+	// crypto/rand.Read never returns an error.
+	_, _ = rand.Read(token)
+	return token
 }
 
 // entryPrefix is the key of every WAL entry at seq, up to its ULID. Padding
@@ -210,6 +289,14 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 	}
 	key := manifest.Key(repoID)
 
+	// Only Create passes a snapshot without a version, for a repository that
+	// doesn't exist yet.
+	create := snap.Version == ""
+	cond := objectstore.IfMatch(snap.Version)
+	if create {
+		cond = objectstore.CreateOnly()
+	}
+
 	// A context that is already done sends no CAS, so the push definitely
 	// didn't commit.
 	if err := ctx.Err(); err != nil {
@@ -217,7 +304,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 	}
 	for resends := 0; ; resends++ {
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
-		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version))
+		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), cond)
 		cancel()
 		if err == nil {
 			return manifest.Snapshot{Manifest: next, Version: v}, nil
@@ -231,7 +318,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 			return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 		}
 
-		back, err := w.readBack(ctx, repoID)
+		back, err := w.readBack(ctx, repoID, create)
 		if err != nil {
 			return manifest.Snapshot{}, err
 		}
@@ -263,7 +350,7 @@ func holdsOther(m *margitv1.Manifest, prefix, own string) bool {
 
 // readBack reads the manifest after a CAS, retrying failed reads with backoff
 // until ctx ends. Every error it returns wraps ErrUnknownOutcome.
-func (w *Writer) readBack(ctx context.Context, repoID string) (manifest.Snapshot, error) {
+func (w *Writer) readBack(ctx context.Context, repoID string, create bool) (manifest.Snapshot, error) {
 	backoff := 50 * time.Millisecond
 	for {
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -271,6 +358,11 @@ func (w *Writer) readBack(ctx context.Context, repoID string) (manifest.Snapshot
 		cancel()
 		if err == nil {
 			return snap, nil
+		}
+		// A create whose write didn't land finds no manifest. The empty
+		// version then matches its snapshot's, so the write is sent again.
+		if create && errors.Is(err, objectstore.ErrNotFound) {
+			return manifest.Snapshot{}, nil
 		}
 		if errors.Is(err, manifest.ErrSchemaVersion) {
 			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)

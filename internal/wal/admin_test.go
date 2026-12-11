@@ -1,0 +1,287 @@
+package wal_test
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var mainBranch = []byte("refs/heads/main")
+
+// entryAt reads the manifest and its newest entry.
+func entryAt(t *testing.T, s objectstore.Getter) (*margitv1.Manifest, *margitv1.Entry) {
+	t.Helper()
+	snap, err := manifest.Read(t.Context(), s, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es := snap.Manifest.GetEntries()
+	_, e, err := wal.Read(t.Context(), s, verifier(), repo, es[len(es)-1])
+	if err != nil {
+		t.Fatalf("wal.Read: %v", err)
+	}
+	return snap.Manifest, e
+}
+
+func TestCreate(t *testing.T) {
+	s := fake.New(nil)
+	got, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	m, e := entryAt(t, s)
+	if !proto.Equal(got.Manifest, m) {
+		t.Fatalf("returned %v, stored %v", got.Manifest, m)
+	}
+	if m.GetSeq() != 1 || string(m.GetDefaultBranch()) != "refs/heads/main" || len(m.GetRefs()) != 0 || len(m.GetEntries()) != 1 || len(m.GetWriterToken()) != 16 {
+		t.Fatalf("manifest = %v", m)
+	}
+	if key := m.GetEntries()[0].GetKey(); !regexp.MustCompile(`^repos/` + repo + `/wal/00000000000000000001-[0-9A-Z]{26}$`).MatchString(key) {
+		t.Errorf("entry key = %s", key)
+	}
+	want := &margitv1.CreateRepository{Org: "acme", Name: "app", DefaultBranch: mainBranch}
+	if e.GetSeq() != 1 || e.GetRepoId() != repo || !proto.Equal(e.GetCreateRepository(), want) {
+		t.Errorf("entry = %v", e)
+	}
+}
+
+func TestCreateInvalidBranch(t *testing.T) {
+	s := fake.New(nil)
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", []byte("refs/tags/v1"))
+	if !errors.Is(err, refname.ErrInvalid) {
+		t.Fatalf("got %v, want refname.ErrInvalid", err)
+	}
+	if got := keys(t, s); len(got) != 0 {
+		t.Fatalf("Create wrote %v", got)
+	}
+}
+
+// A 412 or a lost reply on a manifest write that landed resolves to success.
+func TestCreateLanded(t *testing.T) {
+	for name, f := range map[string]fake.Fault{
+		"lost reply":          fake.DropResponse(),
+		"412 after the write": fake.FailAfter(objectstore.ErrPreconditionFailed),
+		"5xx after the write": fake.FailAfter(objectstore.ErrUnknownOutcome),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: f})
+			got, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			if m, _ := entryAt(t, s); !proto.Equal(got.Manifest, m) {
+				t.Fatalf("returned %v, stored %v", got.Manifest, m)
+			}
+		})
+	}
+}
+
+// A 5xx before the write leaves no manifest, so Create sends the write again.
+func TestCreateResends(t *testing.T) {
+	s := fake.New(nil)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if _, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if m, _ := entryAt(t, s); m.GetSeq() != 1 {
+		t.Fatalf("manifest = %v", m)
+	}
+}
+
+func TestCreateResendsExhausted(t *testing.T) {
+	s := fake.New(nil)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+	if !errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want ErrUnknownOutcome", err)
+	}
+	if _, err := manifest.Read(t.Context(), s, repo); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("manifest after exhausted resends: %v, want none", err)
+	}
+}
+
+// Another create with the same ID can't happen with fresh ULIDs, but if it
+// did, the second one must not claim the first one's manifest.
+func TestCreateConflict(t *testing.T) {
+	s := fake.New(nil)
+	if _, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch); err != nil {
+		t.Fatal(err)
+	}
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "other", mainBranch)
+	if !errors.Is(err, wal.ErrConflict) {
+		t.Fatalf("got %v, want ErrConflict", err)
+	}
+	if _, e := entryAt(t, s); e.GetCreateRepository().GetName() != "app" {
+		t.Fatalf("entry = %v, want the first create", e)
+	}
+}
+
+func TestCreateUploadFails(t *testing.T) {
+	s := fake.New(nil)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.DropResponse()})
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+	if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
+		t.Fatalf("got %v, want a definite error", err)
+	}
+	if _, err := manifest.Read(t.Context(), s, repo); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("manifest after a failed upload: %v, want none", err)
+	}
+}
+
+// setupDev is setup with refs/heads/dev added at seq 2.
+func setupDev(t *testing.T, s *fake.Store) manifest.Snapshot {
+	t.Helper()
+	snap, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, setup(t, s),
+		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: oidB}, {Ref: []byte("refs/tags/v1"), NewOid: oidC}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+func TestSetDefaultBranch(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	got, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
+	if err != nil {
+		t.Fatalf("SetDefaultBranch: %v", err)
+	}
+	m, e := entryAt(t, s)
+	if !proto.Equal(got.Manifest, m) {
+		t.Fatalf("returned %v, stored %v", got.Manifest, m)
+	}
+	if m.GetSeq() != 3 || string(m.GetDefaultBranch()) != "refs/heads/dev" {
+		t.Fatalf("manifest = %v, want seq 3 and default dev", m)
+	}
+	if len(m.GetRefs()) != len(snap.Manifest.GetRefs()) || len(m.GetEntries()) != len(snap.Manifest.GetEntries())+1 {
+		t.Fatalf("refs or entries changed: %v", m)
+	}
+	want := &margitv1.SetDefaultBranch{Old: mainBranch, New: []byte("refs/heads/dev")}
+	if e.GetSeq() != 3 || !proto.Equal(e.GetSetDefaultBranch(), want) {
+		t.Errorf("entry = %v", e)
+	}
+}
+
+func TestSetDefaultBranchRefused(t *testing.T) {
+	tests := map[string]struct {
+		branch string
+		want   error
+	}{
+		"missing branch": {"refs/heads/gone", wal.ErrStale},
+		"tag":            {"refs/tags/v1", refname.ErrInvalid},
+		"invalid name":   {"refs/heads/a..b", refname.ErrInvalid},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setupDev(t, s)
+			before := keys(t, s)
+			_, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte(tt.branch))
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if after := keys(t, s); len(after) != len(before) {
+				t.Fatalf("SetDefaultBranch wrote %v", after)
+			}
+		})
+	}
+}
+
+func TestSetDefaultBranchUnchanged(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	before := keys(t, s)
+	got, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, mainBranch)
+	if err != nil {
+		t.Fatalf("SetDefaultBranch: %v", err)
+	}
+	if got.Version != snap.Version {
+		t.Fatalf("returned version %q, want the snapshot's %q", got.Version, snap.Version)
+	}
+	if after := keys(t, s); len(after) != len(before) {
+		t.Fatalf("SetDefaultBranch wrote %v", after)
+	}
+}
+
+func TestSetDefaultBranchLanded(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
+	if _, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev")); err != nil {
+		t.Fatalf("SetDefaultBranch: %v", err)
+	}
+	if m, _ := entryAt(t, s); string(m.GetDefaultBranch()) != "refs/heads/dev" {
+		t.Fatalf("manifest = %v", m)
+	}
+}
+
+// The change is checked against the snapshot, so a push that lands first,
+// such as one that deletes the branch, makes it fail.
+func TestSetDefaultBranchConflict(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap,
+		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), OldOid: oidB}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
+	if !errors.Is(err, wal.ErrConflict) {
+		t.Fatalf("got %v, want ErrConflict", err)
+	}
+	if m, _ := entryAt(t, s); string(m.GetDefaultBranch()) != "refs/heads/main" {
+		t.Fatalf("default branch = %s", m.GetDefaultBranch())
+	}
+}
+
+// A snapshot without a version would make the manifest write create-only, so
+// only Create may pass one.
+func TestSnapshotWithoutVersion(t *testing.T) {
+	for name, call := range map[string]func(w *wal.Writer, snap manifest.Snapshot) error{
+		"Push": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+			return err
+		},
+		"SetDefaultBranch": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setupDev(t, s)
+			snap.Version = ""
+			before := keys(t, s)
+			if err := call(wal.NewWriter(s, signer(), clock), snap); !errors.Is(err, objectstore.ErrInvalidCondition) {
+				t.Fatalf("got %v, want ErrInvalidCondition", err)
+			}
+			if after := keys(t, s); len(after) != len(before) {
+				t.Fatalf("wrote %v", after)
+			}
+		})
+	}
+}
+
+// Only a create treats a missing manifest as a write that didn't land. A push
+// that finds none can't tell what happened.
+func TestPushManifestMissing(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err := wal.NewWriter(s, signer(), clock).Push(ctx, "01JF0000000000000000000001", snap, move(oidA, oidB), nil)
+	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("got %v, want ErrUnknownOutcome wrapping ErrNotFound", err)
+	}
+}
