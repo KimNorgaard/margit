@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 1.5 336 336" role="img" aria-label="Margit, the margit mascot">
+<title>Margit, the margit mascot</title>
+<defs><clipPath id="m-head"><circle cx="174" cy="158" r="92"/></clipPath><clipPath id="m-body"><path d="M80 272 L128 247 L220 247 L268 272 Q174 360 80 272 Z"/></clipPath></defs>
+<line x1="97" y1="51" x2="232.06" y2="37.12" stroke="#EEF2F8" stroke-width="10" stroke-linecap="round"/>
+<circle cx="243" cy="36" r="9" fill="none" stroke="#EEF2F8" stroke-width="6"/>
+<circle cx="174" cy="64" r="41" fill="#D5DBE4" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M80 272 L128 247 L220 247 L268 272 Q174 360 80 272 Z" fill="#2BA89C"/>
+<path d="M124 250 L224 250 L188 335.02 L160 335.02 Z" fill="#FFFFFF" clip-path="url(#m-body)"/>
+<line x1="124" y1="250" x2="160" y2="315.02" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="224" y1="250" x2="188" y2="315.02" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="174" y1="284" x2="174" y2="316" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M148 245 L148 255 L174 284 L200 255 L200 245 Z" fill="#F5CBA7"/>
+<path d="M148 255 L174 284 L200 255" fill="none" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M80 272 L128 247 L220 247 L268 272 Q174 360 80 272 Z" fill="none" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="86" cy="181" r="17.5" fill="#F5CBA7" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="262" cy="181" r="17.5" fill="#F5CBA7" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="174" cy="158" r="92" fill="#F5CBA7"/>
+<path d="M84 150 L88 140 C125 133 160 122 174 92 C188 122 223 133 260 140 L264 150 L276 150 L276 40 L72 40 L72 150 Z" fill="#D5DBE4" clip-path="url(#m-head)"/>
+<path d="M84 150 L88 140 C125 133 160 122 174 92 C188 122 223 133 260 140 L264 150" fill="none" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#m-head)"/>
+<line x1="161" y1="161.5" x2="187" y2="161.5" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="127" cy="167.5" r="34" fill="#FFFFFF" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="221" cy="167.5" r="34" fill="#FFFFFF" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="132" cy="169" r="9.5" fill="#152544"/>
+<circle cx="216" cy="169" r="9.5" fill="#152544"/>
+<path d="M157.02 214.01 A23 23 0 0 0 190.98 214.01" fill="none" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="174" cy="158" r="92" fill="none" stroke="#152544" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
