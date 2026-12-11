@@ -1,6 +1,6 @@
 # 0015. Release pipeline
 
-- Status: accepted
+- Status: accepted, attestations superseded by [0018](0018-release-attestations.md)
 - Date: 2026-12-11
 - Feature: Release pipeline (phase 1)
 
