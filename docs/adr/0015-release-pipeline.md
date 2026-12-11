@@ -1,6 +1,6 @@
 # 0015. Release pipeline
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 - Feature: Release pipeline (phase 1)
 
