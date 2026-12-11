@@ -12,6 +12,8 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+
+	"github.com/KimNorgaard/margit/internal/transport/hook"
 )
 
 // errUsage means the command line was invalid and the reason is already
@@ -19,6 +21,12 @@ import (
 var errUsage = errors.New("usage")
 
 func main() {
+	// git runs the hook and reads its exit code and stderr, not a log line.
+	// The hook keeps the default signal handling, so a signal ends it.
+	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
+		os.Exit(hook.Run(context.Background(), os.Stdin, os.Stderr, os.Getenv))
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
@@ -39,7 +47,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(stdout, "margit-store", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store version")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store version\n       margit-store hook pre-receive")
 	return errUsage
 }
 
