@@ -14,111 +14,118 @@ Users need a signature, an SBOM and build provenance for every artifact.
 
 ## Decision
 
+### GoReleaser
+
+- GoReleaser v2 builds the binaries, archives, checksums, SBOMs and image, and creates the GitHub release.
+  Its configuration is `.goreleaser.yaml` in the repository root.
+- A new `just release` recipe runs `goreleaser release`, as [ADR 0001](0001-project-layout.md) planned.
+  `just release --snapshot` builds everything locally without publishing.
+- CI installs GoReleaser with `goreleaser/goreleaser-action` in `install-only` mode, with a pinned version, as ADR 0002 does for golangci-lint.
+  The action joins the Actions allowlist.
+
 ### Build
 
-- A new `just release` recipe builds the artifacts into `dist/`, as [ADR 0001](0001-project-layout.md) planned.
-  It runs `go build -trimpath` with `CGO_ENABLED=0`, so every binary is static.
+- `go build -trimpath` with `CGO_ENABLED=0`, so every binary is static.
+  `mod_timestamp` is the commit time, so a rebuild with the same Go toolchain gives the same binaries.
 - The version comes from `runtime/debug.ReadBuildInfo`.
-  Go stamps the tag into the binary when it builds a clean checkout at that tag, so `cmd/*/main.go` doesn't change and no ldflags are set.
-  `dist/` is in `.gitignore`, so build output doesn't mark the checkout as modified.
+  Go stamps the tag into the binary when it builds a clean checkout at that tag, so `cmd/*/main.go` doesn't change and no `-X` ldflags are set.
 - CLI archives are `margit_<version>_<os>_<arch>.tar.gz` for `linux` and `darwin` on `amd64` and `arm64`.
   Each holds `margit`, `LICENSE` and `README.md`.
-- The recipe also builds `dist/margit-store_linux_amd64` and `dist/margit-store_linux_arm64` for the image.
-  They are not release assets.
-- `tar` writes entries sorted by name with owner 0 and the mtime of the tagged commit, and `gzip -n` omits the timestamp.
-  With the same Go toolchain, a rebuild gives the same bytes.
-- `dist/checksums.txt` lists the SHA-256 of every archive.
+- `margit-store` is built for `linux/amd64` and `linux/arm64` for the image only.
+  It is not archived.
+- `checksums.txt` lists the SHA-256 of every archive.
 
 ### Image
 
-- `ghcr.io/kimnorgaard/margit-store:<tag>` is an index for `linux/amd64` and `linux/arm64`.
+- `ghcr.io/kimnorgaard/margit-store:<tag>` is an index for `linux/amd64` and `linux/arm64`, built with GoReleaser's `dockers_v2`.
   No `latest` tag.
-- A root `Dockerfile` starts from `alpine`, pinned by digest, installs `git` with `apk`, copies the `margit-store` binary for the target platform from `dist/` and runs as a non-root user.
-  Building outside Docker keeps the VCS stamp, because the build context has no `.git`.
-- Each platform builds on a native runner (`ubuntu-24.04` and `ubuntu-24.04-arm`), so `RUN apk add` needs no emulation.
+- A root `Dockerfile` starts from `alpine`, pinned by digest, installs `git` with `apk`, copies the prebuilt `margit-store` for the target platform and runs as a non-root user.
+- `dockers_v2` builds every platform in one `docker buildx` call.
+  The `arm64` `RUN apk add` step runs under QEMU, registered by the `tonistiigi/binfmt` container pinned by digest.
 - Dependabot gets a `docker` entry for the base image digest.
 
 ### Signatures, SBOM and provenance
 
 | Subject | SBOM | Signed attestations |
 |---|---|---|
-| Each archive | SPDX JSON from syft | Build provenance and SBOM |
-| Each platform image digest | SPDX JSON from syft, scanning the local image | Build provenance and SBOM, pushed to GHCR |
-| Image index digest | None | Build provenance, pushed to GHCR |
+| Each archive | SPDX JSON from syft, through GoReleaser's `sboms` | Build provenance and SBOM |
+| Image index digest | SPDX from BuildKit, attached to the index by `dockers_v2` | Build provenance, pushed to GHCR |
 
 - `actions/attest` (GitHub-owned) creates every attestation.
   It signs with a short-lived Sigstore certificate issued for the workflow's OIDC identity, so no signing key or secret exists.
+- The image's SBOM manifests are entries in the image index, so the provenance attestation on the index digest covers them.
 - The archive SBOMs and attestation bundles (`*.sigstore.json`) are release assets next to the archives.
-- syft is downloaded from its GitHub release and checked against a pinned SHA-256 per runner architecture, as `just` is.
-- Users verify an archive with `gh attestation verify <file> -R KimNorgaard/margit`.
-  They verify the image by tag with `gh attestation verify oci://ghcr.io/kimnorgaard/margit-store:<tag> -R KimNorgaard/margit`, which checks the index digest.
-  A platform digest verifies the same way with `@sha256:<digest>`, and `--predicate-type https://spdx.dev/Document/v2.3` selects its SBOM.
+- syft is downloaded from its GitHub release and checked against a pinned SHA-256, as `just` is.
+- Users verify an archive with `gh attestation verify <file> -R KimNorgaard/margit`, and the image with `gh attestation verify oci://ghcr.io/kimnorgaard/margit-store:<tag> -R KimNorgaard/margit`.
 - The target is SLSA Build Level 2.
 
 ### Workflow
 
-`.github/workflows/release.yml` runs on `push` of tags `v*` and on pull requests that change `release.yml`, `Dockerfile` or `justfile`.
+`.github/workflows/release.yml` runs on `push` of tags `v*` and on pull requests that change `release.yml`, `.goreleaser.yaml`, `Dockerfile` or `justfile`.
 
 | Job | Runs on | Does | Permissions |
 |---|---|---|---|
-| `verify` | Tag push | Checks the tag (below) | `contents: read` |
-| `build` | Both | `just release`, syft on the archives, uploads `dist/` as a workflow artifact | `contents: read` |
-| `image` | Pull request, per platform | Builds the image and runs syft on it | `contents: read` |
-| `image-push` | Tag push, per platform | Same steps as `image`, then pushes by digest | `contents: read`, `packages: write` |
-| `publish` | Tag push | Joins the platform digests into the tagged index with `docker buildx imagetools create`, creates attestations, creates the GitHub release | `contents: write`, `packages: write`, `id-token: write`, `attestations: write` |
+| `snapshot` | Pull request | `just release --snapshot` | `contents: read` |
+| `verify` | Tag push | Checks the tag (below), outputs the tag object SHA | `contents: read`, `packages: read` |
+| `release` | Tag push, after `verify` | `just release`, creates attestations, uploads the bundles, publishes the release | `contents: write`, `packages: write`, `id-token: write`, `attestations: write` |
 
-`image-push` and `publish` start only after `verify` succeeds, and `publish` also waits for `build` and `image-push`.
-`image` and `image-push` repeat a few steps so that no pull request run holds a write token.
+GoReleaser OSS builds and publishes in one run, so the `release` job holds write permissions while it builds.
+GoReleaser creates the release as a draft with the notes from the tag message.
+The job publishes it with `gh release edit --draft=false` after the attestation bundles are uploaded.
 The workflow sets `permissions: {}` at the top, and `actions/checkout` runs with `persist-credentials: false`.
+A `concurrency` group per tag, without `cancel-in-progress`, runs pushes of the same tag one after another.
 
 `verify` refuses the tag unless all of these hold:
 
 - The tag name is `v0.0.0-<pre-release>`, where `<pre-release>` follows the SemVer 2.0.0 grammar.
   Identifiers are not empty, and numeric identifiers have no leading zeros.
   The ADR that declares `v0.1.0` stable widens the rule.
-- The tag is annotated, and the GitHub API reports its signature as verified.
+- The tag is annotated, the GitHub API reports its signature as verified, and it points at `github.sha`.
 - The tagged commit is reachable from `origin/main`.
-- No GitHub release exists for the tag.
-  An admin who moves a published tag therefore can't overwrite its image.
+- No image tag in GHCR exists for the tag.
 
-`publish` runs `gh release create <tag> --verify-tag --prerelease --notes-from-tag`.
-The tag message is the release notes, so the admin writes the bucket recreation note from ADR 0003 into it.
+Before it builds, `release` checks two more things.
+`refs/tags/<tag>` in its checkout must be the tag object that `verify` checked, so a tag moved between the two jobs fails the run.
+No release, draft or published, may exist for the tag.
+This check runs in `release` because only a token with `contents: write` lists drafts.
+Together with the image check, it stops a moved tag or a rerun from overwriting a published image or release.
+An admin recovers from a failed run by deleting its draft release and image tag, then pushing the tag again.
 
 ## Alternatives
 
-- **GoReleaser.**
-  It builds archives, images, SBOMs and signatures from one config file.
-  It adds a tool and an action to the allowlist for work that `go build`, `tar` and a dozen lines of shell do.
+- **`go build`, `tar` and shell in a `just` recipe.**
+  It needs no new tool for today's artifacts.
+  Each new target, such as a Homebrew cask, Linux packages or another platform, would be more shell to write and maintain, and GoReleaser already has them.
 - **cosign with a held key.**
   The key needs storage, rotation and a secret in the repository.
   Keyless signing through `actions/attest` needs none of them.
-- **cosign keyless.**
-  It gives the same Sigstore signatures as `actions/attest`, but needs a third-party action or a downloaded binary.
+- **GoReleaser's `signs` with cosign keyless.**
+  It gives the same Sigstore signatures, but adds cosign.
   `actions/attest` also stores the attestations where `gh attestation verify` finds them.
 - **The SLSA generator (`slsa-framework/slsa-github-generator`) for SLSA Build Level 3.**
   It isolates provenance generation in a reusable workflow, at the cost of a third-party workflow and a separate signing flow.
   Level 3 can come later without changing what users verify.
-- **CycloneDX with `cyclonedx-gomod`.**
-  It covers Go modules only and misses the Alpine packages in the image, so the image would need a second tool.
+- **Native `arm64` runners instead of QEMU.**
+  `dockers_v2` builds all platforms in one call, and splitting it needs GoReleaser Pro.
 - **A distroless base image.**
   It has no `git` and no package manager.
-- **QEMU emulation for the `arm64` image.**
-  It needs a third-party action or a privileged container, and runs slower than the native arm runner.
 - **Windows archives.**
   Nobody has asked for them, and the CLI's credential helper is untested on Windows.
 
 ## Consequences
 
 - An admin releases by pushing a signed, annotated tag whose message holds the release notes.
-- No action is added to the allowlist.
-  The new tools are syft, pinned by SHA-256, and the `alpine` base image, pinned by digest.
+- `goreleaser/goreleaser-action` joins the Actions allowlist.
+  The other new tools are syft, pinned by SHA-256, and the `alpine` and `tonistiigi/binfmt` images, pinned by digest.
+- New targets such as a Homebrew cask are configuration in `.goreleaser.yaml`.
+  Each is still a new capability and needs its own row in `docs/features.md`.
 - The first push creates the `margit-store` package as private.
   An admin makes it public and links it to the repository once.
 - The minimum `git` version is set by the Smart HTTP work.
   The image uses an Alpine release whose `git` meets it.
 - Release artifacts are a new public contract: archive names, image name and tags, and the verification commands.
   No storage format or API changes.
-- Tested by the pull request run of `release.yml`, which builds every artifact and SBOM without pushing or publishing.
+- Tested by the `snapshot` job, which builds every artifact and image without publishing.
   The tag checks in `verify` are a shell script with a test that runs it against accepted and refused tag names.
   The first real release is `v0.0.0-alpha.1`.
 - CI doesn't check that builds are reproducible.
