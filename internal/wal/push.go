@@ -64,17 +64,19 @@ type store interface {
 
 // Writer commits WAL entries. See docs/adr/0010-wal-write-path.md.
 type Writer struct {
-	s   store
-	now func() time.Time
+	s      store
+	signer Signer
+	now    func() time.Time
 }
 
-// NewWriter returns a Writer. now sets entry times and ULIDs.
+// NewWriter returns a Writer that signs entries with signer. now sets entry
+// times and ULIDs.
 func NewWriter(s interface {
 	objectstore.Getter
 	objectstore.Putter
-}, now func() time.Time,
+}, signer Signer, now func() time.Time,
 ) *Writer {
-	return &Writer{s: s, now: now}
+	return &Writer{s: s, signer: signer, now: now}
 }
 
 // Push commits ref updates, and pack when it isn't nil, on top of snap. It
@@ -110,7 +112,7 @@ func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot
 		Time:   timestamppb.New(now),
 		RepoId: repoID,
 		Body:   &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
-	})
+	}, w.signer)
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}

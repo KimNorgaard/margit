@@ -126,7 +126,7 @@ func runWriters(t *testing.T, s interface {
 	var wg sync.WaitGroup
 	for c := range writers {
 		wg.Go(func() {
-			w := wal.NewWriter(s, time.Now)
+			w := wal.NewWriter(s, signer(), time.Now)
 			for i := range pushes {
 				call := h.now()
 				snap, err := manifest.Read(context.Background(), s, repo)

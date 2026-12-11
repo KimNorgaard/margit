@@ -237,6 +237,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 
 - Every uploaded object gets a fresh ULID in its key, and keys are never overwritten or reused.
   The manifest records each object's hash and size, and readers verify both.
+- Readers verify both signatures of a WAL entry before they decode it.
+  The entry's repository ID and sequence number must match its key, because the manifest that names the key isn't signed ([ADR 0012](adr/0012-signing.md)).
 - A timeout or 5xx on a conditional write means the outcome is unknown.
   The writer reads the manifest back and looks for its own entry's key.
   The key holds a fresh ULID, so it is the entry's writer token.
