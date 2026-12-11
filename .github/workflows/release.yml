@@ -1,0 +1,36 @@
+---
+name: release
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/actions/**
+      - .goreleaser.yaml
+      - Dockerfile
+      - justfile
+permissions: {}
+jobs:
+  # Builds every artifact and image without publishing, see docs/adr/0015-release-pipeline.md.
+  snapshot:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/setup-just
+      - uses: ./.github/actions/setup-syft
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          install-only: true
+
+      # The arm64 image runs RUN apk add under QEMU.
+      - run: docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+      - run: just release --snapshot

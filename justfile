@@ -9,6 +9,10 @@ default:
 build:
     go build -o bin/ ./cmd/...
 
+# Build the release artifacts into dist/ with GoReleaser. `just release --snapshot` publishes nothing.
+release *args:
+    goreleaser release --clean {{ args }}
+
 # Run one binary, for example `just run margit-store`.
 [positional-arguments]
 run name *args:

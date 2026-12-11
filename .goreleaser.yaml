@@ -1,0 +1,78 @@
+# Release build, see docs/adr/0015-release-pipeline.md.
+version: 2
+project_name: margit
+
+builds:
+  - &build
+    id: margit
+    main: ./cmd/margit
+    binary: margit
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+
+    # Without ldflags GoReleaser adds -X main.version and friends. The binaries
+    # read their version from the build info instead.
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+  - <<: *build
+    id: margit-store
+    main: ./cmd/margit-store
+    binary: margit-store
+    goos:
+      - linux
+
+archives:
+  - ids:
+      - margit
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: LICENSE
+        info: &info
+          owner: root
+          group: root
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info: *info
+    builds_info: *info
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+
+dockers_v2:
+  - id: margit-store
+    ids:
+      - margit-store
+    images:
+      - ghcr.io/kimnorgaard/margit-store
+    tags:
+      - "{{ .Tag }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    sbom: true
+    labels:
+      org.opencontainers.image.source: https://github.com/KimNorgaard/margit
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.licenses: MIT
+
+changelog:
+  disable: true
+
+release:
+  draft: true
+  prerelease: auto

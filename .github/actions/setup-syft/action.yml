@@ -1,0 +1,18 @@
+---
+name: setup-syft
+description: Install a pinned syft release for linux/amd64 and check its checksum.
+runs:
+  using: composite
+  steps:
+    - name: Install syft
+      shell: bash
+      env:
+        SYFT_VERSION: 1.57.2
+        SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+      run: |
+        f="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+        curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/$f"
+        echo "${SYFT_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/syft"
+        tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/syft" syft
+        echo "$RUNNER_TEMP/syft" >> "$GITHUB_PATH"
