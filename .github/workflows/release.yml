@@ -1,17 +1,29 @@
 ---
 name: release
 on:
+  push:
+    tags:
+      - v*
   pull_request:
     paths:
       - .github/workflows/release.yml
       - .github/actions/**
+      - .github/scripts/**
       - .goreleaser.yaml
       - Dockerfile
       - justfile
 permissions: {}
+
+# Pushes of the same tag run one after another, so verify sees the result of the last run.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: kimnorgaard/margit-store
 jobs:
   # Builds every artifact and image without publishing, see docs/adr/0015-release-pipeline.md.
   snapshot:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -20,17 +32,124 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: ./.github/actions/setup-just
-      - uses: ./.github/actions/setup-syft
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          version: v2.20.6
-          install-only: true
-
-      # The arm64 image runs RUN apk add under QEMU.
-      - run: docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+      - run: .github/scripts/check-tag-name_test.sh
+      - uses: ./.github/actions/setup-release
       - run: just release --snapshot
+
+  verify:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      tag-object: ${{ steps.verify.outputs.tag-object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: verify
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          object="$(.github/scripts/verify-tag.sh)"
+          echo "tag-object=$object" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only a token with contents: write lists draft releases, so that check runs here and not in verify.
+      # The image check repeats because "Re-run failed jobs" skips verify.
+      - id: check
+        env:
+          TAG_OBJECT: ${{ needs.verify.outputs.tag-object }}
+        run: |
+          if [[ "$(git rev-parse "refs/tags/$TAG")" != "$TAG_OBJECT" ]]; then
+            echo "refusing tag $TAG: it moved after verify" >&2
+            exit 1
+          fi
+          tags="$(gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')"
+          if grep -qxF "$TAG" <<<"$tags"; then
+            echo "refusing tag $TAG: a release or draft exists" >&2
+            exit 1
+          fi
+          .github/scripts/check-image-absent.sh
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-release
+      - run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+      # Without GORELEASER_CURRENT_TAG, GoReleaser picks the highest of all tags on HEAD.
+      - run: just release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+      - id: image
+        run: |
+          digest="$(jq -r '.[] | select(.type == "Docker Image") | .extra.Digest' dist/artifacts.json)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - id: sbom-linux-amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/margit_${{ steps.check.outputs.version }}_linux_amd64.tar.gz
+          sbom-path: dist/margit_${{ steps.check.outputs.version }}_linux_amd64.tar.gz.sbom.json
+      - id: sbom-linux-arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/margit_${{ steps.check.outputs.version }}_linux_arm64.tar.gz
+          sbom-path: dist/margit_${{ steps.check.outputs.version }}_linux_arm64.tar.gz.sbom.json
+      - id: sbom-darwin-amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/margit_${{ steps.check.outputs.version }}_darwin_amd64.tar.gz
+          sbom-path: dist/margit_${{ steps.check.outputs.version }}_darwin_amd64.tar.gz.sbom.json
+      - id: sbom-darwin-arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/margit_${{ steps.check.outputs.version }}_darwin_arm64.tar.gz
+          sbom-path: dist/margit_${{ steps.check.outputs.version }}_darwin_arm64.tar.gz.sbom.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      # The release stays a draft until its attestation bundles are attached.
+      - env:
+          VERSION: ${{ steps.check.outputs.version }}
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM_LINUX_AMD64: ${{ steps.sbom-linux-amd64.outputs.bundle-path }}
+          SBOM_LINUX_ARM64: ${{ steps.sbom-linux-arm64.outputs.bundle-path }}
+          SBOM_DARWIN_AMD64: ${{ steps.sbom-darwin-amd64.outputs.bundle-path }}
+          SBOM_DARWIN_ARM64: ${{ steps.sbom-darwin-arm64.outputs.bundle-path }}
+        run: |
+          mkdir bundles
+          cp "$PROVENANCE" "bundles/margit_${VERSION}_provenance.sigstore.json"
+          cp "$SBOM_LINUX_AMD64" "bundles/margit_${VERSION}_linux_amd64.tar.gz.sbom.sigstore.json"
+          cp "$SBOM_LINUX_ARM64" "bundles/margit_${VERSION}_linux_arm64.tar.gz.sbom.sigstore.json"
+          cp "$SBOM_DARWIN_AMD64" "bundles/margit_${VERSION}_darwin_amd64.tar.gz.sbom.sigstore.json"
+          cp "$SBOM_DARWIN_ARM64" "bundles/margit_${VERSION}_darwin_arm64.tar.gz.sbom.sigstore.json"
+          gh release upload -R "$GITHUB_REPOSITORY" "$TAG" bundles/*
+          gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --draft=false
