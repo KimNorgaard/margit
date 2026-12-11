@@ -1,0 +1,201 @@
+package signing_test
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/sha512"
+	"crypto/x509"
+	"errors"
+	"slices"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var msg = []byte("margit.v1.Entry\x00entry")
+
+// published returns a store holding s's keys and a verifier that trusts them.
+func published(t *testing.T, s *signing.Signer) (*fake.Store, *signing.Verifier) {
+	t.Helper()
+	st := fake.New(now)
+	if err := signing.Publish(t.Context(), st, s.PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	return st, signing.NewVerifier(st, ids(s))
+}
+
+func sign(t *testing.T, s *signing.Signer) []*margitv1.Signature {
+	t.Helper()
+	sigs, err := s.Sign(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sigs
+}
+
+func TestVerify(t *testing.T) {
+	s := newSigner(t)
+	_, v := published(t, s)
+	if err := v.Verify(t.Context(), msg, sign(t, s)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyRejects(t *testing.T) {
+	s := newSigner(t)
+	other := newSigner(t)
+	_, v := published(t, s)
+	good := sign(t, s)
+	ml, ec := good[0], good[1]
+
+	flip := func(sig *margitv1.Signature) *margitv1.Signature {
+		c := proto.CloneOf(sig)
+		c.GetValue()[len(c.GetValue())/2] ^= 1
+		return c
+	}
+	relabel := func(sig *margitv1.Signature, alg string) *margitv1.Signature {
+		c := proto.CloneOf(sig)
+		c.Algorithm = alg
+		return c
+	}
+
+	tests := map[string]struct {
+		msg  []byte
+		sigs []*margitv1.Signature
+	}{
+		"other message":               {[]byte("other"), good},
+		"ML-DSA flipped":              {msg, []*margitv1.Signature{flip(ml), ec}},
+		"ECDSA flipped":               {msg, []*margitv1.Signature{ml, flip(ec)}},
+		"ML-DSA missing":              {msg, []*margitv1.Signature{ec}},
+		"ECDSA missing":               {msg, []*margitv1.Signature{ml}},
+		"none":                        {msg, nil},
+		"untrusted signer":            {msg, sign(t, other)},
+		"bad copy next to a good one": {msg, []*margitv1.Signature{ml, flip(ml), ec}},
+		"algorithm doesn't match key": {msg, []*margitv1.Signature{relabel(ml, signing.ECDSAP384), relabel(ec, signing.MLDSA87)}},
+		"ECDSA relabeled as ML-DSA":   {msg, []*margitv1.Signature{ml, relabel(ec, signing.MLDSA87)}},
+	}
+	for name, tt := range tests {
+		if err := v.Verify(t.Context(), tt.msg, tt.sigs); !errors.Is(err, signing.ErrSignature) {
+			t.Errorf("%s: got %v, want ErrSignature", name, err)
+		}
+	}
+}
+
+func TestVerifySkips(t *testing.T) {
+	s := newSigner(t)
+	other := newSigner(t)
+	_, v := published(t, s)
+	good := sign(t, s)
+	sigs := append(slices.Clone(good),
+		&margitv1.Signature{Algorithm: "SLH-DSA", KeyId: good[0].GetKeyId(), Value: []byte("x")},
+		&margitv1.Signature{Algorithm: signing.MLDSA87, KeyId: ids(other)[0], Value: []byte("x")},
+	)
+	if err := v.Verify(t.Context(), msg, sigs); err != nil {
+		t.Errorf("got %v, want unknown algorithms and untrusted keys skipped", err)
+	}
+}
+
+// TestVerifyWeakerKeys checks that a trusted ML-DSA-65 or P-256 key can't
+// stand in for ML-DSA-87 or P-384.
+func TestVerifyWeakerKeys(t *testing.T) {
+	m, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mPub, err := x509.MarshalPKIXPublicKey(m.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ePub, err := x509.MarshalPKIXPublicKey(&e.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mSig, err := m.Sign(rand.Reader, msg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := sha512.Sum384(msg)
+	eSig, err := ecdsa.SignASN1(rand.Reader, e, h[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	good := newSigner(t)
+	st, _ := published(t, good)
+	if err := signing.Publish(t.Context(), st, [][]byte{mPub, ePub}); err != nil {
+		t.Fatal(err)
+	}
+	v := signing.NewVerifier(st, append(ids(good), signing.KeyID(mPub), signing.KeyID(ePub)))
+	goodSigs := sign(t, good)
+	weakML := &margitv1.Signature{Algorithm: signing.MLDSA87, KeyId: signing.KeyID(mPub), Value: mSig}
+	weakEC := &margitv1.Signature{Algorithm: signing.ECDSAP384, KeyId: signing.KeyID(ePub), Value: eSig}
+
+	for name, sigs := range map[string][]*margitv1.Signature{
+		"ML-DSA-65": {weakML, goodSigs[1]},
+		"P-256":     {goodSigs[0], weakEC},
+	} {
+		if err := v.Verify(t.Context(), msg, sigs); !errors.Is(err, signing.ErrSignature) {
+			t.Errorf("%s: got %v, want ErrSignature", name, err)
+		}
+	}
+}
+
+func TestVerifyOnlyOneKeyTrusted(t *testing.T) {
+	s := newSigner(t)
+	st, _ := published(t, s)
+	v := signing.NewVerifier(st, ids(s)[:1])
+	if err := v.Verify(t.Context(), msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want ErrSignature", err)
+	}
+}
+
+func TestVerifyReadsRotatedKeys(t *testing.T) {
+	old, next := newSigner(t), newSigner(t)
+	st, _ := published(t, old)
+	v := signing.NewVerifier(st, append(ids(old), ids(next)...))
+	if err := v.Verify(t.Context(), msg, sign(t, old)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The verifier has cached a set without next's keys.
+	if err := v.Verify(t.Context(), msg, sign(t, next)); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("before publish: got %v, want ErrSignature", err)
+	}
+	if err := signing.Publish(t.Context(), st, next.PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Verify(t.Context(), msg, sign(t, next)); err != nil {
+		t.Errorf("after publish: %v", err)
+	}
+	if err := v.Verify(t.Context(), msg, sign(t, old)); err != nil {
+		t.Errorf("old key after rotation: %v", err)
+	}
+}
+
+func TestVerifyNoKeySet(t *testing.T) {
+	s := newSigner(t)
+	v := signing.NewVerifier(fake.New(now), ids(s))
+	if err := v.Verify(t.Context(), msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want ErrSignature", err)
+	}
+}
+
+func TestVerifyStoreError(t *testing.T) {
+	s := newSigner(t)
+	st, v := published(t, s)
+	st.Add(fake.Rule{Op: fake.OpGet, Fault: fake.Fail(errors.New("503"))})
+	err := v.Verify(t.Context(), msg, sign(t, s))
+	if err == nil || errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want the store error", err)
+	}
+}
