@@ -1,4 +1,4 @@
-package smarthttp
+package gitexec
 
 import (
 	"bytes"

@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -465,34 +464,5 @@ func waitFor(t *testing.T, cond func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out")
 		}
-	}
-}
-
-func TestGitEnvironment(t *testing.T) {
-	e := newEnv(t, allow)
-	e.commit()
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
-	envFile := filepath.Join(t.TempDir(), "env")
-	fakeGit(t, fmt.Sprintf("env > %s\nexec $REALGIT \"$@\"\n", envFile))
-	resp, _ := e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", http.Header{"Git-Protocol": {"version=2"}}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
-	b, err := os.ReadFile(envFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for line := range strings.Lines(string(b)) {
-		name, _, _ := strings.Cut(line, "=")
-		// The shell running the script sets these itself.
-		if !slices.Contains([]string{"PWD", "SHLVL", "_", "OLDPWD"}, name) {
-			got = append(got, strings.TrimSpace(line))
-		}
-	}
-	slices.Sort(got)
-	want := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_PROTOCOL=version=2", "PATH=" + os.Getenv("PATH")}
-	if !slices.Equal(got, want) {
-		t.Fatalf("git environment = %q, want %q", got, want)
 	}
 }
