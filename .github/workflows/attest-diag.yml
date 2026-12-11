@@ -30,12 +30,14 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: diag/subject.txt
+      - run: sleep 60
       - name: sbom-after-provenance
         continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: diag/subject.txt
           sbom-path: diag/sbom.json
+      - run: sleep 60
       - name: small-custom-predicate
         continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -43,6 +45,7 @@ jobs:
           subject-path: diag/subject.txt
           predicate-type: https://example.com/control/v1
           predicate: '{"note":"control"}'
+      - run: sleep 60
       - name: sbom-as-custom-predicate
         continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
