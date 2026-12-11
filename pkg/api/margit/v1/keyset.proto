@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// KeySet holds the public signing keys at auth/signing-keys, rewritten by CAS.
+// See docs/adr/0012-signing.md.
+message KeySet {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so key set versions never repeat.
+  bytes writer_token = 2;
+  // DER SubjectPublicKeyInfo (PKIX). Keys are never removed, and a reader keeps
+  // keys of algorithms it doesn't know.
+  repeated bytes keys = 3;
+}
