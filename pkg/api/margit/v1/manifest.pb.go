@@ -35,7 +35,9 @@ type Manifest struct {
 	// Live packs.
 	Packs []*Pack `protobuf:"bytes,5,rep,name=packs,proto3" json:"packs,omitempty"`
 	// WAL entries above the latest checkpoint, oldest first.
-	Entries       []*ObjectRef `protobuf:"bytes,6,rep,name=entries,proto3" json:"entries,omitempty"`
+	Entries []*ObjectRef `protobuf:"bytes,6,rep,name=entries,proto3" json:"entries,omitempty"`
+	// Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
+	DefaultBranch []byte `protobuf:"bytes,7,opt,name=default_branch,json=defaultBranch,proto3" json:"default_branch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -108,6 +110,13 @@ func (x *Manifest) GetPacks() []*Pack {
 func (x *Manifest) GetEntries() []*ObjectRef {
 	if x != nil {
 		return x.Entries
+	}
+	return nil
+}
+
+func (x *Manifest) GetDefaultBranch() []byte {
+	if x != nil {
+		return x.DefaultBranch
 	}
 	return nil
 }
@@ -283,14 +292,15 @@ var File_margit_v1_manifest_proto protoreflect.FileDescriptor
 
 const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\n" +
-	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xe1\x01\n" +
+	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\x88\x02\n" +
 	"\bManifest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12!\n" +
 	"\fwriter_token\x18\x02 \x01(\fR\vwriterToken\x12\x10\n" +
 	"\x03seq\x18\x03 \x01(\x04R\x03seq\x12\"\n" +
 	"\x04refs\x18\x04 \x03(\v2\x0e.margit.v1.RefR\x04refs\x12%\n" +
 	"\x05packs\x18\x05 \x03(\v2\x0f.margit.v1.PackR\x05packs\x12.\n" +
-	"\aentries\x18\x06 \x03(\v2\x14.margit.v1.ObjectRefR\aentries\"+\n" +
+	"\aentries\x18\x06 \x03(\v2\x14.margit.v1.ObjectRefR\aentries\x12%\n" +
+	"\x0edefault_branch\x18\a \x01(\fR\rdefaultBranch\"+\n" +
 	"\x03Ref\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\fR\x04name\x12\x10\n" +
 	"\x03oid\x18\x02 \x01(\tR\x03oid\"I\n" +

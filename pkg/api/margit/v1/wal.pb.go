@@ -146,6 +146,8 @@ type Entry struct {
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Entry_Push
+	//	*Entry_CreateRepository
+	//	*Entry_SetDefaultBranch
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -218,6 +220,24 @@ func (x *Entry) GetPush() *Push {
 	return nil
 }
 
+func (x *Entry) GetCreateRepository() *CreateRepository {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_CreateRepository); ok {
+			return x.CreateRepository
+		}
+	}
+	return nil
+}
+
+func (x *Entry) GetSetDefaultBranch() *SetDefaultBranch {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_SetDefaultBranch); ok {
+			return x.SetDefaultBranch
+		}
+	}
+	return nil
+}
+
 type isEntry_Body interface {
 	isEntry_Body()
 }
@@ -226,7 +246,19 @@ type Entry_Push struct {
 	Push *Push `protobuf:"bytes,16,opt,name=push,proto3,oneof"`
 }
 
+type Entry_CreateRepository struct {
+	CreateRepository *CreateRepository `protobuf:"bytes,17,opt,name=create_repository,json=createRepository,proto3,oneof"`
+}
+
+type Entry_SetDefaultBranch struct {
+	SetDefaultBranch *SetDefaultBranch `protobuf:"bytes,18,opt,name=set_default_branch,json=setDefaultBranch,proto3,oneof"`
+}
+
 func (*Entry_Push) isEntry_Body() {}
+
+func (*Entry_CreateRepository) isEntry_Body() {}
+
+func (*Entry_SetDefaultBranch) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -343,6 +375,120 @@ func (x *RefUpdate) GetNewOid() string {
 	return ""
 }
 
+// CreateRepository is the first entry of every repository, at seq 1.
+type CreateRepository struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Org   string                 `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
+	// The repository's name at creation.
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	DefaultBranch []byte `protobuf:"bytes,3,opt,name=default_branch,json=defaultBranch,proto3" json:"default_branch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateRepository) Reset() {
+	*x = CreateRepository{}
+	mi := &file_margit_v1_wal_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateRepository) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateRepository) ProtoMessage() {}
+
+func (x *CreateRepository) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateRepository.ProtoReflect.Descriptor instead.
+func (*CreateRepository) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *CreateRepository) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *CreateRepository) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CreateRepository) GetDefaultBranch() []byte {
+	if x != nil {
+		return x.DefaultBranch
+	}
+	return nil
+}
+
+type SetDefaultBranch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Old           []byte                 `protobuf:"bytes,1,opt,name=old,proto3" json:"old,omitempty"`
+	New           []byte                 `protobuf:"bytes,2,opt,name=new,proto3" json:"new,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDefaultBranch) Reset() {
+	*x = SetDefaultBranch{}
+	mi := &file_margit_v1_wal_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDefaultBranch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDefaultBranch) ProtoMessage() {}
+
+func (x *SetDefaultBranch) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDefaultBranch.ProtoReflect.Descriptor instead.
+func (*SetDefaultBranch) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SetDefaultBranch) GetOld() []byte {
+	if x != nil {
+		return x.Old
+	}
+	return nil
+}
+
+func (x *SetDefaultBranch) GetNew() []byte {
+	if x != nil {
+		return x.New
+	}
+	return nil
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
@@ -356,12 +502,14 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\x91\x01\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xaa\x02\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
 	"\arepo_id\x18\x03 \x01(\tR\x06repoId\x12%\n" +
-	"\x04push\x18\x10 \x01(\v2\x0f.margit.v1.PushH\x00R\x04pushB\x06\n" +
+	"\x04push\x18\x10 \x01(\v2\x0f.margit.v1.PushH\x00R\x04push\x12J\n" +
+	"\x11create_repository\x18\x11 \x01(\v2\x1b.margit.v1.CreateRepositoryH\x00R\x10createRepository\x12K\n" +
+	"\x12set_default_branch\x18\x12 \x01(\v2\x1b.margit.v1.SetDefaultBranchH\x00R\x10setDefaultBranchB\x06\n" +
 	"\x04body\"[\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
@@ -369,7 +517,14 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tRefUpdate\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\fR\x03ref\x12\x17\n" +
 	"\aold_oid\x18\x02 \x01(\tR\x06oldOid\x12\x17\n" +
-	"\anew_oid\x18\x03 \x01(\tR\x06newOidB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\anew_oid\x18\x03 \x01(\tR\x06newOid\"_\n" +
+	"\x10CreateRepository\x12\x10\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12%\n" +
+	"\x0edefault_branch\x18\x03 \x01(\fR\rdefaultBranch\"6\n" +
+	"\x10SetDefaultBranch\x12\x10\n" +
+	"\x03old\x18\x01 \x01(\fR\x03old\x12\x10\n" +
+	"\x03new\x18\x02 \x01(\fR\x03newB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -383,27 +538,31 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
 	(*Signature)(nil),             // 1: margit.v1.Signature
 	(*Entry)(nil),                 // 2: margit.v1.Entry
 	(*Push)(nil),                  // 3: margit.v1.Push
 	(*RefUpdate)(nil),             // 4: margit.v1.RefUpdate
-	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 6: margit.v1.Pack
+	(*CreateRepository)(nil),      // 5: margit.v1.CreateRepository
+	(*SetDefaultBranch)(nil),      // 6: margit.v1.SetDefaultBranch
+	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
+	(*Pack)(nil),                  // 8: margit.v1.Pack
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1, // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	5, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	7, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3, // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
-	4, // 3: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	6, // 4: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	5, // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
+	6, // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
+	4, // 5: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	8, // 6: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -414,6 +573,8 @@ func file_margit_v1_wal_proto_init() {
 	file_margit_v1_manifest_proto_init()
 	file_margit_v1_wal_proto_msgTypes[2].OneofWrappers = []any{
 		(*Entry_Push)(nil),
+		(*Entry_CreateRepository)(nil),
+		(*Entry_SetDefaultBranch)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -421,7 +582,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

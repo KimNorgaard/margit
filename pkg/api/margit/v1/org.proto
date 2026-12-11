@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Organization is the object at orgs/<org>/org, created once and never
+// deleted. See docs/adr/0013-orgs-and-repositories.md.
+message Organization {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // ULID set at create and never changed. A create finds its own write by it.
+  string id = 3;
+}
