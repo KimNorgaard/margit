@@ -1,0 +1,204 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/signing"
+)
+
+var keyDir = filepath.Join("..", "..", "internal", "signing", "testdata", "valid")
+
+// trustedIDs returns the key IDs of the test keys in keyDir.
+func trustedIDs(t *testing.T) []string {
+	t.Helper()
+	s, err := signing.LoadSigner(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, 2)
+	for _, k := range s.PublicKeys() {
+		ids = append(ids, signing.KeyID(k))
+	}
+	return ids
+}
+
+// isolate keeps the AWS and Google SDKs away from the machine's own
+// credentials, files and metadata servers.
+func isolate(t *testing.T) {
+	t.Helper()
+	missing := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("AWS_ACCESS_KEY_ID", "margit")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "margit-secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_CONFIG_FILE", missing)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", missing)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", missing)
+}
+
+// countingServer answers every request with status and counts them.
+func countingServer(t *testing.T, status int) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n.Add(1)
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
+}
+
+func TestRunUsage(t *testing.T) {
+	isolate(t)
+	ids := strings.Join(trustedIDs(t), ",")
+	// A case that wrongly passes validation fails fast on this endpoint.
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-trusted-key-ids=" + ids, "-s3-endpoint=http://127.0.0.1:1"}
+	without := func(prefix string) []string {
+		var out []string
+		for _, a := range base {
+			if !strings.HasPrefix(a, prefix) {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	gcs := []string{"-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-trusted-key-ids=" + ids}
+	serve := func(args ...string) []string { return append([]string{"serve"}, args...) }
+
+	tests := map[string][]string{
+		"no command":             nil,
+		"unknown command":        {"bogus"},
+		"version with argument":  {"version", "x"},
+		"unknown flag":           serve(append(base, "-nope")...),
+		"missing store":          serve(without("-store")...),
+		"missing bucket":         serve(without("-bucket")...),
+		"missing key dir":        serve(without("-signing-key-dir")...),
+		"missing trusted":        serve(without("-trusted-key-ids")...),
+		"unknown store":          serve(append(without("-store"), "-store=azure")...),
+		"uppercase key ID":       serve(append(base, "-trusted-key-ids="+strings.ToUpper(ids))...),
+		"short key ID":           serve(append(base, "-trusted-key-ids=abc")...),
+		"s3 endpoint with gcs":   serve(append(gcs, "-s3-endpoint=http://127.0.0.1:1")...),
+		"s3 path style with gcs": serve(append(gcs, "-s3-path-style=false")...),
+		"argument after flags":   serve(append(base, "-s3-path-style", "false")...),
+	}
+	for name, args := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := run(t.Context(), args, io.Discard, io.Discard)
+			if !errors.Is(err, errUsage) {
+				t.Fatalf("run(%q) = %v, want errUsage", args, err)
+			}
+		})
+	}
+}
+
+func TestRunVersion(t *testing.T) {
+	var out strings.Builder
+	if err := run(t.Context(), []string{"version"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "margit-store ") {
+		t.Fatalf("output %q", out.String())
+	}
+}
+
+func TestServeUntrustedOwnKey(t *testing.T) {
+	isolate(t)
+	srv, n := countingServer(t, http.StatusOK)
+	ids := trustedIDs(t)
+	args := []string{
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir,
+		"-trusted-key-ids=" + ids[0] + "," + strings.Repeat("a", 96), "-s3-endpoint=" + srv.URL, "-s3-path-style",
+	}
+
+	err := run(t.Context(), args, io.Discard, io.Discard)
+	if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), "trusted") {
+		t.Fatalf("run = %v, want an untrusted key error", err)
+	}
+	if n.Load() != 0 {
+		t.Fatalf("%d store requests before the trust check failed", n.Load())
+	}
+}
+
+func TestServeProbeFailure(t *testing.T) {
+	isolate(t)
+	srv, n := countingServer(t, http.StatusInternalServerError)
+	args := []string{
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir,
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
+	}
+
+	err := run(t.Context(), args, io.Discard, io.Discard)
+	if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), "probe") {
+		t.Fatalf("run = %v, want a probe error", err)
+	}
+	if n.Load() == 0 {
+		t.Fatal("no request reached -s3-endpoint")
+	}
+}
+
+func TestServeGCSCredentials(t *testing.T) {
+	isolate(t)
+	args := []string{
+		"serve", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir,
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","),
+	}
+
+	err := run(t.Context(), args, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "gcs credentials") {
+		t.Fatalf("run = %v, want a gcs credentials error", err)
+	}
+}
+
+func TestServeHTTPWaitsForRequests(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusTeapot)
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- serveHTTP(ctx, ln, h) }()
+
+	resp := make(chan int, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ln.Addr().String(), nil)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			resp <- 0
+			return
+		}
+		_ = r.Body.Close()
+		resp <- r.StatusCode
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		t.Fatalf("serveHTTP returned %v while a request was running", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if code := <-resp; code != http.StatusTeapot {
+		t.Fatalf("status %d, want %d", code, http.StatusTeapot)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("serveHTTP = %v", err)
+	}
+}
