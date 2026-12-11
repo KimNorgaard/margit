@@ -14,9 +14,23 @@ Authorization and ref policy run inside the server, and a pull request layer can
 The feature set is narrow and opinionated.
 It covers what I needed and couldn't get from existing servers.
 
-**Status:** design phase.
-There is no code yet.
-See [docs/](docs/).
+## Status
+
+margit is under development and not ready for use.
+Phase 1 is being built.
+
+| Phase | Milestone | Status |
+|---|---|---|
+| 0 | [Foundations](https://github.com/KimNorgaard/margit/milestone/1) | Done |
+| 1 | [Core storage](https://github.com/KimNorgaard/margit/milestone/2) | In progress |
+| 2 | [ReBAC and lifecycle](https://github.com/KimNorgaard/margit/milestone/3) | Planned |
+| 3 | [Ref policy](https://github.com/KimNorgaard/margit/milestone/4) | Planned |
+| 4 | [Transports and signatures](https://github.com/KimNorgaard/margit/milestone/5) | Planned |
+| 5 | [Forge](https://github.com/KimNorgaard/margit/milestone/6) | Planned |
+| 6 | [Web UI](https://github.com/KimNorgaard/margit/milestone/7) | Planned |
+
+Phases 1 to 3 cover the core use case.
+Per-feature status is on the [margit project](https://github.com/users/KimNorgaard/projects/2) board.
 
 ## Motivation
 

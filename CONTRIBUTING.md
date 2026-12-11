@@ -1,6 +1,6 @@
 # Contributing
 
-margit is in the design phase.
+margit is under development.
 Read [docs/principles.md](docs/principles.md) and [docs/architecture.md](docs/architecture.md) before starting on anything.
 
 ## Scope
