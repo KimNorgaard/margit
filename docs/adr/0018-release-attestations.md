@@ -1,6 +1,6 @@
 # 0018. Release attestations
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 - Feature: Release pipeline (phase 1)
 - Supersedes: the attestations in [0015](0015-release-pipeline.md)
