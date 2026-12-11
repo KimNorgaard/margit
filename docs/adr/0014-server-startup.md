@@ -38,15 +38,14 @@ A missing required flag, an invalid value or any argument left after the flags e
 | `-bucket` | required | Bucket name. |
 | `-s3-endpoint` | empty | Endpoint URL for an S3-compatible store. Empty uses AWS endpoint resolution. |
 | `-s3-path-style` | `false` | Path-style addressing, which most S3-compatible stores need. |
-| `-gcs-endpoint` | `https://storage.googleapis.com` | GCS JSON API endpoint. |
 | `-signing-key-dir` | required | Directory with `ml-dsa-87.pem` and `ecdsa-p384.pem`, a mounted Secret ([ADR 0012](0012-signing.md)). |
 | `-trusted-key-ids` | required | Comma-separated key IDs, each 96 lowercase hex characters. |
 
-- The `-s3-*` flags are refused with `-store=gcs`, and `-gcs-endpoint` with `-store=s3`.
+- The `-s3-*` flags are refused with `-store=gcs`.
 - Credentials never come from flags.
   The S3 store uses the AWS SDK default chain (`config.LoadDefaultConfig`), which covers environment variables, IRSA and EKS Pod Identity.
   Region comes from the same chain, through `AWS_REGION`.
-  The GCS store uses `google.DefaultClient` with the `devstorage.read_write` scope ([ADR 0011](0011-gcs-store.md)), which covers Workload Identity.
+  The GCS store uses `google.DefaultClient` with the `devstorage.read_write` scope and the endpoint `https://storage.googleapis.com` ([ADR 0011](0011-gcs-store.md)), which covers Workload Identity.
 - Later features add their own flags, such as the cache directory in the cache ADR.
 
 ### Startup
@@ -90,6 +89,8 @@ The server answers 404 to every path until a transport registers its routes.
   Some S3-compatible stores and VPC endpoints use virtual-hosted addressing.
 - **Probe before loading the signer.**
   A missing Secret would cost eight bucket requests and one probe object per restart.
+- **A `-gcs-endpoint` flag for emulators.**
+  Only tests would set it, and the GCS store's contract suite already runs against fake-gcs-server.
 - **Report ready from a health endpoint now.**
   #28 owns health endpoints.
   A listener that opens after startup gives the same guarantee without new routes.
@@ -109,8 +110,7 @@ The server answers 404 to every path until a transport registers its routes.
     The test points the store at an address that refuses connections.
   - Under `e2e`, `serve` against versitygw with `-s3-endpoint` and `-s3-path-style` passes the probe, publishes both keys, and answers 404 on its listener.
     Without `-s3-path-style` it exits 1 at the probe, which shows the flag changes behavior.
-  - Under `e2e`, the same against fake-gcs-server with `-gcs-endpoint`.
-    Credentials come from a service account JSON whose `token_uri` points at a local token server.
-    That `google.DefaultClient` honours `token_uri` there is unverified.
+  - `-store=gcs` with `GOOGLE_APPLICATION_CREDENTIALS` pointing at a missing file exits 1 when it builds the store.
+    `serve` isn't run against fake-gcs-server.
   - `-listen` is tested by connecting to the chosen port, `-trusted-key-ids` by the trust check, and `-signing-key-dir` by loading the test keys under `internal/signing/testdata/valid/`.
   - SIGTERM during a slow request lets the request finish before `run` returns.
