@@ -1,0 +1,23 @@
+---
+name: setup-release
+description: Install Go, just, syft, GoReleaser, QEMU and a buildx builder for just release.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: false
+    - uses: ./.github/actions/setup-just
+    - uses: ./.github/actions/setup-syft
+    - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+      with:
+        version: v2.20.6
+        install-only: true
+
+    # The arm64 image runs RUN apk add under QEMU. The docker driver can't push
+    # attestations, so the image SBOMs need a docker-container builder.
+    - shell: bash
+      run: |
+        docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+        docker buildx create --use --driver docker-container
