@@ -17,6 +17,7 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"golang.org/x/oauth2/google"
 
+	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -39,6 +40,7 @@ type config struct {
 	s3PathStyle bool
 	keyDir      string
 	trusted     []string
+	cacheDir    string
 }
 
 type store interface {
@@ -57,6 +59,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "endpoint `URL` of an S3-compatible store")
 	fs.BoolVar(&c.s3PathStyle, "s3-path-style", false, "use path-style S3 addressing")
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
+	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
@@ -105,8 +108,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 
-	// The signer and trust check need no network, so a bad Secret or trust
-	// list fails before the pod touches the bucket.
+	// The signer, trust check and cache cleanup need no network, so a bad
+	// Secret, trust list or cache directory fails before the pod touches the
+	// bucket.
 	signer, err := signing.LoadSigner(c.keyDir)
 	if err != nil {
 		return err
@@ -115,6 +119,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
 			return fmt.Errorf("own signing key %s isn't in -trusted-key-ids", id)
 		}
+	}
+	if err := cache.Clean(c.cacheDir); err != nil {
+		return err
 	}
 
 	st, err := newStore(ctx, c)

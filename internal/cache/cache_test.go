@@ -1,0 +1,708 @@
+package cache_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
+
+// git runs git in dir with the host's configuration switched off.
+func git(t *testing.T, dir string, stdin io.Reader, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = stdin
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, stderr.String())
+	}
+	return strings.TrimSpace(out.String())
+}
+
+// env is a repository in the fake store, a git working repository that
+// produces its commits and packs, and a cache.
+type env struct {
+	t    *testing.T
+	s    *fake.Store
+	w    *wal.Writer
+	snap manifest.Snapshot
+	src  string
+	dir  string
+	c    *cache.Cache
+	n    int
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	s := fake.New(nil)
+	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	snap, err := w.Create(t.Context(), repoID, "org", "repo", []byte("refs/heads/main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	git(t, src, nil, "init", "-q", "-b", "main")
+	dir := t.TempDir()
+	return &env{t: t, s: s, w: w, snap: snap, src: src, dir: dir, c: cache.New(dir, s)}
+}
+
+func (e *env) commit() string {
+	e.t.Helper()
+	e.n++
+	name := fmt.Sprintf("f%d", e.n)
+	if err := os.WriteFile(filepath.Join(e.src, name), []byte(name), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	git(e.t, e.src, nil, "add", name)
+	git(e.t, e.src, nil, "commit", "-q", "-m", name)
+	return git(e.t, e.src, nil, "rev-parse", "HEAD")
+}
+
+// pack returns the pack and index of the objects reachable from revs, such as
+// "<new>" and "^<old>".
+func (e *env) pack(revs ...string) (data, index []byte) {
+	e.t.Helper()
+	tmp := e.t.TempDir()
+	base := filepath.Join(tmp, "p")
+	git(e.t, e.src, strings.NewReader(strings.Join(revs, "\n")+"\n"), "pack-objects", "-q", "--revs", base)
+	packs, err := filepath.Glob(base + "-*.pack")
+	if err != nil || len(packs) != 1 {
+		e.t.Fatalf("pack-objects wrote %v: %v", packs, err)
+	}
+	data, err = os.ReadFile(packs[0])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	index, err = os.ReadFile(strings.TrimSuffix(packs[0], ".pack") + ".idx")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return data, index
+}
+
+// push moves ref from old to next through the WAL, with a pack of revs.
+func (e *env) push(ref, old, next string, revs ...string) {
+	e.t.Helper()
+	data, index := e.pack(revs...)
+	snap, err := e.w.Push(e.t.Context(), repoID, e.snap,
+		[]*margitv1.RefUpdate{{Ref: []byte(ref), OldOid: old, NewOid: next}},
+		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.snap = snap
+}
+
+// rewrite stores m as the repository's manifest at the same seq, as
+// compaction does.
+func (e *env) rewrite(change func(m *margitv1.Manifest)) {
+	e.t.Helper()
+	m := e.snap.Manifest
+	m.WriterToken = []byte(ulid.New(time.Now()))
+	change(m)
+	b, err := manifest.Encode(m)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	v, err := e.s.Put(e.t.Context(), manifest.Key(repoID), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(e.snap.Version))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.snap = manifest.Snapshot{Manifest: m, Version: v}
+}
+
+// put uploads data under key and returns its descriptor.
+func (e *env) put(key string, data []byte) *margitv1.ObjectRef {
+	e.t.Helper()
+	if _, err := e.s.Put(e.t.Context(), key, bytes.NewReader(data), int64(len(data)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+	h := sha512.Sum384(data)
+	return &margitv1.ObjectRef{Key: key, Size: uint64(len(data)), Sha384: h[:]}
+}
+
+func (e *env) gitDir() string { return filepath.Join(e.dir, repoID+".git") }
+
+// read runs Read and returns the snapshot fn saw.
+func (e *env) read() manifest.Snapshot {
+	e.t.Helper()
+	var got manifest.Snapshot
+	if err := e.c.Read(e.t.Context(), repoID, func(_ string, s manifest.Snapshot) error {
+		got = s
+		return nil
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+// files lists the paths under the cached repository.
+func (e *env) files() []string {
+	e.t.Helper()
+	var out []string
+	err := filepath.WalkDir(e.gitDir(), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			rel, _ := filepath.Rel(e.gitDir(), p)
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+func (e *env) packFiles() []string {
+	var out []string
+	for _, f := range e.files() {
+		if strings.HasPrefix(f, "objects/pack/") {
+			out = append(out, strings.TrimPrefix(f, "objects/pack/"))
+		}
+	}
+	return out
+}
+
+func TestReadServesManifest(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+
+	err := e.c.Read(t.Context(), repoID, func(gitDir string, s manifest.Snapshot) error {
+		if s.Version != e.snap.Version {
+			t.Errorf("fn got version %q, want %q", s.Version, e.snap.Version)
+		}
+		if got := git(t, gitDir, nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != c1 {
+			t.Errorf("main = %s, want %s", got, c1)
+		}
+		if got := git(t, gitDir, nil, "--git-dir=.", "symbolic-ref", "HEAD"); got != "refs/heads/main" {
+			t.Errorf("HEAD = %s", got)
+		}
+		git(t, gitDir, nil, "--git-dir=.", "fsck", "--full", "--strict")
+		out := filepath.Join(t.TempDir(), "out")
+		git(t, e.src, nil, "clone", "-q", "--no-local", gitDir, out)
+		if got := git(t, out, nil, "rev-parse", "HEAD"); got != c1 {
+			t.Errorf("clone HEAD = %s, want %s", got, c1)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "pack-" + strings.TrimSuffix(filepath.Base(e.snap.Manifest.GetPacks()[0].GetData().GetKey()), ".pack")
+	if got := e.packFiles(); len(got) != 2 || got[0] != name+".idx" || got[1] != name+".pack" {
+		t.Fatalf("pack files %v, want %s.{idx,pack}", got, name)
+	}
+}
+
+func TestReconcileReplacesFiles(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+
+	// What receive-pack leaves, or a killed one.
+	err := e.c.Write(t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		for name, data := range map[string]string{
+			"refs/heads/loose":          c1 + "\n",
+			"packed-refs.lock":          "",
+			"objects/incoming-x/pack/p": "x",
+			"objects/ab/cdef":           "x",
+			"objects/pack/tmp_pack_x":   "x",
+			"objects/pack/pack-a.pack":  "x",
+			"description":               "x",
+		} {
+			p := filepath.Join(gitDir, name)
+			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+				return err
+			}
+			if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c2 := e.commit()
+	e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+	e.read()
+	want := []string{"HEAD", "config", "packed-refs"}
+	got := e.files()
+	if len(got) != len(want)+4 {
+		t.Fatalf("files %v, want %v and two pack pairs", got, want)
+	}
+	for _, f := range got {
+		if !strings.HasPrefix(f, "objects/pack/pack-") && f != "HEAD" && f != "config" && f != "packed-refs" {
+			t.Fatalf("stray file %s left in %v", f, got)
+		}
+	}
+	if got := git(t, e.gitDir(), nil, "--git-dir=.", "for-each-ref", "--format=%(refname) %(objectname)"); got != "refs/heads/main "+c2 {
+		t.Fatalf("refs = %q", got)
+	}
+	git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full", "--strict")
+
+	// Compaction: one pack replaces both, at the same seq.
+	data, index := e.pack(c2)
+	u := ulid.New(time.Now())
+	pack := &margitv1.Pack{
+		Data:  e.put("repos/"+repoID+"/packs/"+u+".pack", data),
+		Index: e.put("repos/"+repoID+"/packs/"+u+".idx", index),
+	}
+	e.rewrite(func(m *margitv1.Manifest) { m.Packs = []*margitv1.Pack{pack} })
+	if got := e.read(); got.Version != e.snap.Version {
+		t.Fatalf("read version %q, want the compacted %q", got.Version, e.snap.Version)
+	}
+	if got := e.packFiles(); len(got) != 2 || got[0] != "pack-"+u+".idx" {
+		t.Fatalf("pack files %v, want only pack-%s", got, u)
+	}
+	git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full", "--strict")
+}
+
+func TestDefaultBranchChange(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/dev", "", c1, c1)
+	e.read()
+	snap, err := e.w.SetDefaultBranch(t.Context(), repoID, e.snap, []byte("refs/heads/dev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.snap = snap
+	e.read()
+	if got := git(t, e.gitDir(), nil, "--git-dir=.", "symbolic-ref", "HEAD"); got != "refs/heads/dev" {
+		t.Fatalf("HEAD = %s, want refs/heads/dev", got)
+	}
+}
+
+func TestDownloadFailures(t *testing.T) {
+	for name, f := range map[string]fake.Fault{
+		"truncated": fake.Truncate(10),
+		"corrupt":   fake.Corrupt(),
+		"error":     fake.Fail(objectstore.ErrUnknownOutcome),
+	} {
+		for _, key := range []string{"repos/*/packs/*.pack", "repos/*/packs/*.idx"} {
+			t.Run(name+" "+key, func(t *testing.T) {
+				e := newEnv(t)
+				c1 := e.commit()
+				e.push("refs/heads/main", "", c1, c1)
+				e.s.Add(fake.Rule{Op: fake.OpGet, Key: key, Times: 1, Fault: f})
+
+				ran := false
+				err := e.c.Read(t.Context(), repoID, func(string, manifest.Snapshot) error {
+					ran = true
+					return nil
+				})
+				if err == nil || ran {
+					t.Fatalf("Read = %v, fn ran = %v, want an error before fn", err, ran)
+				}
+				if name != "error" && !errors.Is(err, cache.ErrCorrupt) {
+					t.Fatalf("Read = %v, want ErrCorrupt", err)
+				}
+				for _, f := range e.packFiles() {
+					if strings.HasSuffix(f, ".idx") {
+						t.Fatalf("index %s on disk after a failed download", f)
+					}
+					if !strings.HasSuffix(f, ".pack") {
+						t.Fatalf("temporary file %s left on disk", f)
+					}
+				}
+				e.read()
+				git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full")
+			})
+		}
+	}
+}
+
+func TestPackKeyRefused(t *testing.T) {
+	u, other := ulid.New(time.Now()), ulid.New(time.Now())
+	prefix := "repos/" + repoID + "/packs/"
+	for name, keys := range map[string][2]string{
+		"other repository": {"repos/" + other + "/packs/" + u + ".pack", "repos/" + other + "/packs/" + u + ".idx"},
+		"dot dot":          {prefix + "../" + u + ".pack", prefix + "../" + u + ".idx"},
+		"not a ULID":       {prefix + "x.pack", prefix + "x.idx"},
+		"subdirectory":     {prefix + "a/" + u + ".pack", prefix + "a/" + u + ".idx"},
+		"index mismatch":   {prefix + u + ".pack", prefix + other + ".idx"},
+		"index suffix":     {prefix + u + ".pack", prefix + u + ".pack"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.rewrite(func(m *margitv1.Manifest) {
+				m.Packs = []*margitv1.Pack{{
+					Data:  &margitv1.ObjectRef{Key: keys[0], Size: 1, Sha384: []byte{1}},
+					Index: &margitv1.ObjectRef{Key: keys[1], Size: 1, Sha384: []byte{1}},
+				}}
+			})
+			err := e.c.Read(t.Context(), repoID, func(string, manifest.Snapshot) error { return nil })
+			if !errors.Is(err, cache.ErrPackKey) {
+				t.Fatalf("Read = %v, want ErrPackKey", err)
+			}
+		})
+	}
+}
+
+func TestRepoIDRefused(t *testing.T) {
+	e := newEnv(t)
+	fn := func(string, manifest.Snapshot) error { return nil }
+	for _, id := range []string{"", "../x", "a/b", strings.ToLower(repoID), repoID + ".git"} {
+		if err := e.c.Read(t.Context(), id, fn); !errors.Is(err, cache.ErrRepoID) {
+			t.Errorf("Read(%q) = %v, want ErrRepoID", id, err)
+		}
+		if err := e.c.Write(t.Context(), id, fn); !errors.Is(err, cache.ErrRepoID) {
+			t.Errorf("Write(%q) = %v, want ErrRepoID", id, err)
+		}
+	}
+	if entries, _ := os.ReadDir(e.dir); len(entries) != 0 {
+		t.Fatalf("cache directory holds %v", entries)
+	}
+}
+
+// staleGetter answers the next manifest Get with an older manifest once
+// armed, as if that read had happened before a newer manifest landed.
+type staleGetter struct {
+	objectstore.Getter
+	mu    sync.Mutex
+	old   []byte
+	v     objectstore.Version
+	reads int // manifest reads
+}
+
+type oldManifest struct {
+	b []byte
+	v objectstore.Version
+}
+
+func capture(t *testing.T, s objectstore.Getter) oldManifest {
+	t.Helper()
+	o, err := s.Get(t.Context(), manifest.Key(repoID), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return oldManifest{b: b, v: o.Version}
+}
+
+func (g *staleGetter) arm(m oldManifest) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.old, g.v = m.b, m.v
+}
+
+func (g *staleGetter) armed() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.old != nil
+}
+
+func (g *staleGetter) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	if key == manifest.Key(repoID) {
+		g.mu.Lock()
+		g.reads++
+		old, ver := g.old, g.v
+		g.old = nil
+		g.mu.Unlock()
+		if old != nil {
+			return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(old)), Size: int64(len(old)), Version: ver}, nil
+		}
+	}
+	return g.Getter.Get(ctx, key, v)
+}
+
+func newStaleEnv(t *testing.T) (*env, *staleGetter) {
+	t.Helper()
+	e := newEnv(t)
+	g := &staleGetter{Getter: e.s}
+	e.c = cache.New(e.dir, g)
+	return e, g
+}
+
+func TestStaleReadKeepsNewerCache(t *testing.T) {
+	e, g := newStaleEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	old := capture(t, e.s)
+	c2 := e.commit()
+	e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+	e.read()
+
+	g.arm(old)
+	g.mu.Lock()
+	g.reads = 0
+	g.mu.Unlock()
+	if got := e.read(); got.Version != e.snap.Version {
+		t.Fatalf("Read saw seq %d, want %d", got.Manifest.GetSeq(), e.snap.Manifest.GetSeq())
+	}
+	if g.armed() {
+		t.Fatal("Read didn't use the old manifest")
+	}
+	// The cache is newer than what Read read, so it serves without a reconcile.
+	if g.reads != 1 {
+		t.Fatalf("Read made %d manifest reads, want 1", g.reads)
+	}
+	if got := git(t, e.gitDir(), nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != c2 {
+		t.Fatalf("main = %s, want %s", got, c2)
+	}
+}
+
+func TestFailedReconcileForgets(t *testing.T) {
+	e, g := newStaleEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	e.read()
+	old := capture(t, e.s)
+	c2 := e.commit()
+	e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+	packs := e.snap.Manifest.GetPacks()
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: packs[len(packs)-1].GetData().GetKey(), Times: 2, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+
+	fn := func(string, manifest.Snapshot) error {
+		t.Fatal("fn ran on a repository whose reconcile failed")
+		return nil
+	}
+	if err := e.c.Read(t.Context(), repoID, fn); err == nil {
+		t.Fatal("Read succeeded with a failing pack download")
+	}
+
+	// This Read read the manifest the files matched before the failure.
+	g.arm(old)
+	if err := e.c.Read(t.Context(), repoID, fn); err == nil {
+		t.Fatal("Read with the old manifest succeeded")
+	}
+	if got := e.read(); got.Version != e.snap.Version {
+		t.Fatalf("Read saw seq %d, want %d", got.Manifest.GetSeq(), e.snap.Manifest.GetSeq())
+	}
+}
+
+// Compaction rewrites the manifest at the same seq. A Read that read the
+// version before it must still end.
+func TestSameSeqNewVersionEndsRead(t *testing.T) {
+	e, g := newStaleEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	e.read()
+	old := capture(t, e.s)
+	e.rewrite(func(*margitv1.Manifest) {})
+	if got := e.read(); got.Version != e.snap.Version {
+		t.Fatalf("Read saw version %q, want the rewritten %q", got.Version, e.snap.Version)
+	}
+
+	g.arm(old)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var got manifest.Snapshot
+	if err := e.c.Read(ctx, repoID, func(_ string, s manifest.Snapshot) error {
+		got = s
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != e.snap.Version {
+		t.Fatalf("Read saw version %q, want %q", got.Version, e.snap.Version)
+	}
+}
+
+func TestWriteAfterWrite(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	c2 := e.commit()
+	if err := e.c.Write(t.Context(), repoID, func(string, manifest.Snapshot) error {
+		e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.c.Write(t.Context(), repoID, func(gitDir string, s manifest.Snapshot) error {
+		if s.Version != e.snap.Version {
+			t.Errorf("second Write saw seq %d, want %d", s.Manifest.GetSeq(), e.snap.Manifest.GetSeq())
+		}
+		if got := git(t, gitDir, nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != c2 {
+			t.Errorf("main = %s, want %s", got, c2)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func packedRefs(m *margitv1.Manifest) string {
+	var b strings.Builder
+	b.WriteString("# pack-refs with: sorted \n")
+	for _, r := range m.GetRefs() {
+		fmt.Fprintf(&b, "%s %s\n", r.GetOid(), r.GetName())
+	}
+	return b.String()
+}
+
+// Readers and writers run while pushes land. Every fn must see files that
+// match its snapshot.
+func TestConcurrent(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	type push struct {
+		old, next   string
+		data, index []byte
+	}
+	pushes := make([]push, 0, 8)
+	prev := c1
+	for range 8 {
+		c := e.commit()
+		data, index := e.pack(c, "^"+prev)
+		pushes = append(pushes, push{prev, c, data, index})
+		prev = c
+	}
+
+	check := func(gitDir string, s manifest.Snapshot) error {
+		b, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
+		if err != nil {
+			return err
+		}
+		if string(b) != packedRefs(s.Manifest) {
+			return fmt.Errorf("packed-refs %q doesn't match seq %d", b, s.Manifest.GetSeq())
+		}
+		for _, p := range s.Manifest.GetPacks() {
+			name := "pack-" + strings.TrimSuffix(filepath.Base(p.GetData().GetKey()), ".pack")
+			for _, ext := range []string{".pack", ".idx"} {
+				if _, err := os.Stat(filepath.Join(gitDir, "objects", "pack", name+ext)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	var done atomic.Bool
+	errs := make(chan error, 16)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer done.Store(true)
+		snap := e.snap
+		for _, p := range pushes {
+			var err error
+			snap, err = e.w.Push(t.Context(), repoID, snap,
+				[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: p.old, NewOid: p.next}},
+				&wal.Pack{Data: bytes.NewReader(p.data), Index: bytes.NewReader(p.index)})
+			if err != nil {
+				errs <- err
+				return
+			}
+		}
+	})
+	for range 4 {
+		wg.Go(func() {
+			for !done.Load() {
+				if err := e.c.Read(t.Context(), repoID, check); err != nil {
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	for range 2 {
+		wg.Go(func() {
+			for !done.Load() {
+				err := e.c.Write(t.Context(), repoID, func(gitDir string, s manifest.Snapshot) error {
+					if err := check(gitDir, s); err != nil {
+						return err
+					}
+					return os.WriteFile(filepath.Join(gitDir, "packed-refs.lock"), nil, 0o600)
+				})
+				if err != nil {
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+
+	e.read()
+	if got := git(t, e.gitDir(), nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != prev {
+		t.Fatalf("main = %s, want %s", got, prev)
+	}
+	git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full", "--strict")
+}
+
+func TestClean(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "repos")
+	if err := cache.Clean(dir); err != nil {
+		t.Fatalf("Clean of a missing directory: %v", err)
+	}
+	for _, p := range []string{repoID + ".git/objects/x", "other.git/x", repoID + "/x", "notes.txt"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(p)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cache.Clean(dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, " ") != repoID+" notes.txt other.git" {
+		t.Fatalf("left %v, want everything but %s.git", names, repoID)
+	}
+}
+
+// receive-pack can change the files without a new manifest, for example when
+// pre-receive rejects the push after git wrote a lock file.
+func TestWriteForgets(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	if err := e.c.Write(t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		return os.WriteFile(filepath.Join(gitDir, "refs", "loose"), []byte(c1+"\n"), 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.read()
+	if _, err := os.Stat(filepath.Join(e.gitDir(), "refs", "loose")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("loose ref after Read: %v", err)
+	}
+}
