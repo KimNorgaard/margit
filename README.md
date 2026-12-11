@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/margit-wordmark-light.svg">
-    <img alt="margit" src="docs/brand/svg/margit-wordmark-navy.svg" width="280">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/lockup/margit-lockup-horizontal-light.svg">
+    <img alt="margit" src="docs/brand/svg/lockup/margit-lockup-horizontal-navy.svg" height="150">
   </picture>
 </h1>
 
