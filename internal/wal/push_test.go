@@ -241,6 +241,30 @@ func TestPushStale(t *testing.T) {
 	}
 }
 
+// A push whose result breaks the manifest checks fails before it uploads the
+// pack, so it leaves no orphans.
+func TestPushInvalidRefs(t *testing.T) {
+	tests := map[string][]*margitv1.RefUpdate{
+		"invalid name":       {{Ref: []byte("refs/heads/a..b"), NewOid: oidB}},
+		"invalid OID":        {{Ref: []byte("refs/heads/b"), NewOid: "B"}},
+		"file and directory": {{Ref: []byte("refs/heads/main/x"), NewOid: oidB}},
+	}
+	for name, updates := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			before := keys(t, s)
+			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+			if !errors.Is(err, manifest.ErrRefs) {
+				t.Fatalf("got %v, want manifest.ErrRefs", err)
+			}
+			if after := keys(t, s); len(after) != len(before) {
+				t.Fatalf("Push wrote %v before returning ErrRefs", after)
+			}
+		})
+	}
+}
+
 // Upload failures happen before the CAS, so they are definite failures,
 // never wal.ErrUnknownOutcome, and leave the manifest alone.
 func TestPushUploadFails(t *testing.T) {

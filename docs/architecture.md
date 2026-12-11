@@ -264,6 +264,9 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - The signing key set at `auth/signing-keys` only grows.
   A rewrite keeps every key and field, including those the writer doesn't know ([ADR 0012](adr/0012-signing.md)).
   New features add types and don't change existing ones.
+- The manifest holds only refs git can hold.
+  Encoding and decoding refuse a name that fails `git check-ref-format`, an OID that isn't a non-zero SHA-1 in lowercase hex, and a ref whose name is a directory of another ref's name ([ADR 0016](adr/0016-local-cache.md)).
+  A push that would break this fails before it uploads anything.
 - HEAD and the default branch come from the manifest.
   The cache's copy is rewritten from it before every git process starts.
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -21,8 +22,10 @@ var (
 	// know. The pod refuses to serve the repository.
 	ErrSchemaVersion = errors.New("manifest: unsupported schema version")
 
-	// ErrRefs means the refs aren't sorted by name or contain a duplicate.
-	ErrRefs = errors.New("manifest: refs not sorted or duplicated")
+	// ErrRefs means the refs aren't sorted by name, contain a duplicate, have
+	// a name or OID git refuses, or include a name and a name under it, which
+	// git's files backend can't hold together.
+	ErrRefs = errors.New("manifest: invalid refs")
 
 	// ErrDefaultBranch means the default branch isn't a valid ref under
 	// refs/heads/.
@@ -31,7 +34,7 @@ var (
 
 // Encode validates m and encodes it. Unknown fields from Decode are kept.
 func Encode(m *margitv1.Manifest) ([]byte, error) {
-	if err := validate(m); err != nil {
+	if err := Validate(m); err != nil {
 		return nil, err
 	}
 	b, err := proto.Marshal(m)
@@ -47,13 +50,15 @@ func Decode(b []byte) (*margitv1.Manifest, error) {
 	if err := proto.Unmarshal(b, m); err != nil {
 		return nil, fmt.Errorf("manifest: decode: %w", err)
 	}
-	if err := validate(m); err != nil {
+	if err := Validate(m); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-func validate(m *margitv1.Manifest) error {
+// Validate returns the error Encode would return for m, so a writer can check
+// a manifest before it uploads anything that the manifest will name.
+func Validate(m *margitv1.Manifest) error {
 	if v := m.GetSchemaVersion(); v != SchemaVersion {
 		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
 	}
@@ -63,10 +68,34 @@ func validate(m *margitv1.Manifest) error {
 
 	// Strictly increasing names make each ref unique.
 	refs := m.GetRefs()
-	for i := 1; i < len(refs); i++ {
-		if bytes.Compare(refs[i-1].GetName(), refs[i].GetName()) >= 0 {
-			return fmt.Errorf("%w: %q after %q", ErrRefs, refs[i].GetName(), refs[i-1].GetName())
+	names := make(map[string]bool, len(refs))
+	for i, r := range refs {
+		if i > 0 && bytes.Compare(refs[i-1].GetName(), r.GetName()) >= 0 {
+			return fmt.Errorf("%w: %q after %q", ErrRefs, r.GetName(), refs[i-1].GetName())
+		}
+		if err := refname.Check(r.GetName()); err != nil {
+			return fmt.Errorf("%w: %w", ErrRefs, err)
+		}
+		if !validOID(r.GetOid()) {
+			return fmt.Errorf("%w: %q has OID %q", ErrRefs, r.GetName(), r.GetOid())
+		}
+		names[string(r.GetName())] = true
+	}
+
+	// refs/heads/a and refs/heads/a/b need not be adjacent: refs/heads/a-1
+	// sorts between them.
+	for name := range names {
+		for i := range len(name) {
+			if name[i] == '/' && names[name[:i]] {
+				return fmt.Errorf("%w: %q and %q", ErrRefs, name[:i], name)
+			}
 		}
 	}
 	return nil
+}
+
+// validOID reports whether oid is a SHA-1 object ID in lowercase hex other
+// than all zeros, which git uses for a missing ref.
+func validOID(oid string) bool {
+	return len(oid) == 40 && strings.Trim(oid, "0123456789abcdef") == "" && strings.Trim(oid, "0") != ""
 }

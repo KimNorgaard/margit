@@ -91,6 +91,9 @@ func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
+	if err := manifest.Validate(next); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: push %s: %w", repoID, err)
+	}
 	now := w.now()
 
 	// Pack uploads use the caller's context, because large packs take longer

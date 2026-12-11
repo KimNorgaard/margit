@@ -11,7 +11,22 @@ import (
 // ErrInvalid means a ref name breaks git's rules.
 var ErrInvalid = errors.New("refname: invalid")
 
-const branchPrefix = "refs/heads/"
+const (
+	refsPrefix   = "refs/"
+	branchPrefix = "refs/heads/"
+)
+
+// Check returns ErrInvalid unless ref is under refs/ and passes
+// git check-ref-format. Names need not be UTF-8, as in git.
+func Check(ref []byte) error {
+	if !bytes.HasPrefix(ref, []byte(refsPrefix)) {
+		return fmt.Errorf("%w: %q isn't under %s", ErrInvalid, ref, refsPrefix)
+	}
+	if reason := brokenRule(ref); reason != "" {
+		return fmt.Errorf("%w: %q %s", ErrInvalid, ref, reason)
+	}
+	return nil
+}
 
 // CheckBranch returns ErrInvalid unless ref is refs/heads/<name> and <name>
 // passes git check-ref-format --branch. Names need not be UTF-8, as in git.
@@ -23,15 +38,15 @@ func CheckBranch(ref []byte) error {
 	case len(name) == 0, name[0] == '-', string(name) == "HEAD":
 		return fmt.Errorf("%w: branch %q", ErrInvalid, name)
 	}
-	if reason := check(ref); reason != "" {
+	if reason := brokenRule(ref); reason != "" {
 		return fmt.Errorf("%w: %q %s", ErrInvalid, ref, reason)
 	}
 	return nil
 }
 
-// check applies the rules in git-check-ref-format(1) to a full ref name, and
+// brokenRule applies the rules in git-check-ref-format(1) to a full ref name, and
 // returns the rule ref breaks, or "" if it breaks none.
-func check(ref []byte) string {
+func brokenRule(ref []byte) string {
 	switch {
 	case bytes.Contains(ref, []byte("..")):
 		return `contains ".."`
