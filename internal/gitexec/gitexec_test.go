@@ -1,0 +1,99 @@
+package gitexec_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/gitexec"
+)
+
+// fakeGit puts a git script first on PATH.
+func fakeGit(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestEnvironment(t *testing.T) {
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	envFile := filepath.Join(t.TempDir(), "env")
+	fakeGit(t, fmt.Sprintf("env > %s\n", envFile))
+	if err := gitexec.Run(gitexec.Command(t.Context(), []string{"EXTRA=1"}, "version")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for line := range strings.Lines(string(b)) {
+		name, _, _ := strings.Cut(line, "=")
+		// The shell running the script sets these itself.
+		if !slices.Contains([]string{"PWD", "SHLVL", "_", "OLDPWD"}, name) {
+			got = append(got, strings.TrimSpace(line))
+		}
+	}
+	slices.Sort(got)
+	want := []string{"EXTRA=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "PATH=" + os.Getenv("PATH")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("git environment = %q, want %q", got, want)
+	}
+}
+
+func TestRunError(t *testing.T) {
+	fakeGit(t, "echo boom >&2\nexit 3\n")
+	err := gitexec.Run(gitexec.Command(t.Context(), nil, "status"))
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("Run = %v, want exit 3 with stderr", err)
+	}
+}
+
+func TestCancelKillsGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+
+	// The background sleep stands in for pack-objects, a child of upload-pack.
+	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\nwait\n", pidFile))
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- gitexec.Run(gitexec.Command(ctx, nil, "upload-pack")) }()
+
+	var pid int
+	waitFor(t, func() bool {
+		b, err := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil && pid > 0
+	})
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run succeeded after cancel")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run still running after cancel")
+	}
+	waitFor(t, func() bool { return syscall.Kill(pid, 0) != nil })
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+	}
+}
