@@ -1,6 +1,6 @@
 # 0017. Clone and fetch over Smart HTTP
 
-- Status: accepted
+- Status: accepted, `Authorize`, `DenyAll`, `New` and the location of the git code superseded by [0019](0019-push.md)
 - Date: 2026-12-11
 - Feature: Smart HTTP (clone, fetch, push) (phase 1), [#11](https://github.com/KimNorgaard/margit/issues/11)
 
