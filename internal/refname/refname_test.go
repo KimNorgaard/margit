@@ -111,3 +111,88 @@ func FuzzCheckBranch(f *testing.F) {
 		}
 	})
 }
+
+var refs = map[string]bool{
+	"refs/heads/main": true,
+	"refs/tags/v1":    true,
+	"refs/x":          true,
+	"refs/heads/HEAD": true,
+	"refs/heads/-x":   true,
+	"refs/a/\xe9":     true,
+	"refs":            false,
+	"refs/":           false,
+	"refs//a":         false,
+	"refs/a.lock":     false,
+	"refs/a..b":       false,
+	"refs/a\nb":       false,
+	"refs/a b":        false,
+	"refs/.a":         false,
+	"refs/a/":         false,
+	"refs/@{x}":       false,
+	"HEAD":            false,
+	"heads/main":      false,
+	"refsx/a":         false,
+	"":                false,
+}
+
+func TestCheck(t *testing.T) {
+	for ref, ok := range refs {
+		err := refname.Check([]byte(ref))
+		if ok && err != nil {
+			t.Errorf("Check(%q) = %v, want nil", ref, err)
+		}
+		if !ok && !errors.Is(err, refname.ErrInvalid) {
+			t.Errorf("Check(%q) = %v, want ErrInvalid", ref, err)
+		}
+	}
+}
+
+// gitAcceptsRef runs git check-ref-format on a full ref name.
+func gitAcceptsRef(t *testing.T, ref string) bool {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", "check-ref-format", ref)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(cmd.Environ(), "GIT_CEILING_DIRECTORIES="+cmd.Dir)
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("git: %v", err)
+	}
+	return err == nil
+}
+
+// Check also requires refs/, which git doesn't, so the names compared with git
+// all start with it.
+func TestCheckAgreesWithGit(t *testing.T) {
+	for ref := range refs {
+		if !strings.HasPrefix(ref, "refs/") {
+			continue
+		}
+		want := gitAcceptsRef(t, ref)
+		if got := refname.Check([]byte(ref)) == nil; got != want {
+			t.Errorf("Check(%q) accepts = %v, git accepts = %v", ref, got, want)
+		}
+	}
+}
+
+func FuzzCheck(f *testing.F) {
+	for ref := range refs {
+		if name, ok := strings.CutPrefix(ref, "refs/"); ok {
+			f.Add(name)
+		}
+	}
+	f.Fuzz(func(t *testing.T, name string) {
+		ref := "refs/" + name
+		got := refname.Check([]byte(ref)) == nil
+		// argv can't carry a NUL.
+		if strings.IndexByte(name, 0) >= 0 {
+			if got {
+				t.Fatalf("Check(%q) accepted", ref)
+			}
+			return
+		}
+		if want := gitAcceptsRef(t, ref); got != want {
+			t.Fatalf("Check(%q) accepts = %v, git accepts = %v", ref, got, want)
+		}
+	})
+}

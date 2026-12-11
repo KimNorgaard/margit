@@ -68,18 +68,37 @@ func TestSchemaVersion(t *testing.T) {
 	}
 }
 
-func TestRefs(t *testing.T) {
-	tests := map[string][]string{
-		"unsorted":  {"refs/heads/b", "refs/heads/a"},
-		"duplicate": {"refs/heads/a", "refs/heads/a"},
+const oid = "1111111111111111111111111111111111111111"
+
+func refs(pairs ...string) []*margitv1.Ref {
+	var out []*margitv1.Ref
+	for i := 0; i < len(pairs); i += 2 {
+		out = append(out, &margitv1.Ref{Name: []byte(pairs[i]), Oid: pairs[i+1]})
 	}
-	for name, refs := range tests {
+	return out
+}
+
+func TestRefs(t *testing.T) {
+	tests := map[string][]*margitv1.Ref{
+		"unsorted":           refs("refs/heads/b", oid, "refs/heads/a", oid),
+		"duplicate":          refs("refs/heads/a", oid, "refs/heads/a", oid),
+		"not under refs":     refs("heads/a", oid),
+		"HEAD":               refs("HEAD", oid),
+		"newline":            refs("refs/heads/a\n2222222222222222222222222222222222222222 refs/heads/b", oid),
+		"invalid name":       refs("refs/heads/a..b", oid),
+		"short OID":          refs("refs/heads/a", oid[1:]),
+		"uppercase OID":      refs("refs/heads/a", "ABCDEF1111111111111111111111111111111111"),
+		"SHA-256 OID":        refs("refs/heads/a", oid+oid[:24]),
+		"all-zero OID":       refs("refs/heads/a", "0000000000000000000000000000000000000000"),
+		"empty OID":          refs("refs/heads/a", ""),
+		"file and directory": refs("refs/heads/a", oid, "refs/heads/a/b", oid),
+		"not adjacent":       refs("refs/heads/a", oid, "refs/heads/a-1", oid, "refs/heads/a/b", oid),
+		"deeper directory":   refs("refs/heads/a", oid, "refs/heads/a/b/c", oid),
+	}
+	for name, rs := range tests {
 		t.Run(name, func(t *testing.T) {
 			m := valid()
-			m.Refs = nil
-			for _, r := range refs {
-				m.Refs = append(m.Refs, &margitv1.Ref{Name: []byte(r), Oid: "1"})
-			}
+			m.Refs = rs
 			if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrRefs) {
 				t.Errorf("Encode: got %v, want ErrRefs", err)
 			}
@@ -91,6 +110,25 @@ func TestRefs(t *testing.T) {
 				t.Errorf("Decode: got %v, want ErrRefs", err)
 			}
 		})
+	}
+}
+
+func TestRefsAccepted(t *testing.T) {
+	for _, rs := range [][]*margitv1.Ref{
+		refs("refs/heads/a", oid, "refs/heads/ab", oid),
+		refs("refs/heads/a-1", oid, "refs/heads/a/b", oid),
+		refs("refs/heads/a/b", oid, "refs/tags/a", oid),
+		refs("refs/x", "0123456789abcdef0123456789abcdef01234567"),
+	} {
+		m := valid()
+		m.Refs = rs
+		b, err := manifest.Encode(m)
+		if err != nil {
+			t.Fatalf("Encode(%v): %v", rs, err)
+		}
+		if _, err := manifest.Decode(b); err != nil {
+			t.Fatalf("Decode(%v): %v", rs, err)
+		}
 	}
 }
 
