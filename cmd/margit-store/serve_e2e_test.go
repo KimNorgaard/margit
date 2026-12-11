@@ -73,7 +73,7 @@ func TestServe(t *testing.T) {
 	ids := trustedIDs(t)
 	addr := freeAddr(t)
 	args := []string{
-		"serve", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir,
+		"serve", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(ids, ","), "-s3-endpoint=" + s3Endpoint(), "-s3-path-style",
 	}
 
@@ -128,7 +128,7 @@ func TestServeWithoutPathStyle(t *testing.T) {
 	isolate(t)
 	bucket, _ := newBucket(t)
 	args := []string{
-		"serve", "-listen=" + freeAddr(t), "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir,
+		"serve", "-listen=" + freeAddr(t), "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(),
 	}
 

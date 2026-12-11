@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -64,7 +65,7 @@ func TestRunUsage(t *testing.T) {
 	isolate(t)
 	ids := strings.Join(trustedIDs(t), ",")
 	// A case that wrongly passes validation fails fast on this endpoint.
-	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-trusted-key-ids=" + ids, "-s3-endpoint=http://127.0.0.1:1"}
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids, "-s3-endpoint=http://127.0.0.1:1"}
 	without := func(prefix string) []string {
 		var out []string
 		for _, a := range base {
@@ -74,7 +75,7 @@ func TestRunUsage(t *testing.T) {
 		}
 		return out
 	}
-	gcs := []string{"-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-trusted-key-ids=" + ids}
+	gcs := []string{"-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids}
 	serve := func(args ...string) []string { return append([]string{"serve"}, args...) }
 
 	tests := map[string][]string{
@@ -118,7 +119,7 @@ func TestServeUntrustedOwnKey(t *testing.T) {
 	srv, n := countingServer(t, http.StatusOK)
 	ids := trustedIDs(t)
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir,
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + ids[0] + "," + strings.Repeat("a", 96), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -135,7 +136,7 @@ func TestServeProbeFailure(t *testing.T) {
 	isolate(t)
 	srv, n := countingServer(t, http.StatusInternalServerError)
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir,
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -151,7 +152,7 @@ func TestServeProbeFailure(t *testing.T) {
 func TestServeGCSCredentials(t *testing.T) {
 	isolate(t)
 	args := []string{
-		"serve", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir,
+		"serve", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","),
 	}
 
@@ -200,5 +201,36 @@ func TestServeHTTPWaitsForRequests(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("serveHTTP = %v", err)
+	}
+}
+
+func TestServeCleansCache(t *testing.T) {
+	isolate(t)
+	srv, _ := countingServer(t, http.StatusInternalServerError)
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3.git", "HEAD")
+	other := filepath.Join(dir, "notes.txt")
+	for _, p := range []string{stale, other} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + dir,
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
+	}
+
+	// The probe fails, after the cleanup.
+	if err := run(t.Context(), args, io.Discard, io.Discard); err == nil {
+		t.Fatal("run succeeded against a failing store")
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cached repository after startup: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("unrelated file after startup: %v", err)
 	}
 }
