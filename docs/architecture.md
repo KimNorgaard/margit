@@ -85,6 +85,7 @@ Gitaly, Gitea and Forgejo split the work the same way.
   Reimplementing these is where walgit's and objgit's own implementations went wrong ([prior art](prior-art.md#check-connectivity-on-every-push)).
 - margit installs two hooks, `pre-receive` and `post-receive`.
   Each runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
+- git runs with an environment built from scratch, so it never sees the store credentials, and in its own process group, so a canceled request kills every git process it started ([ADR 0017](adr/0017-clone-and-fetch.md)).
 - The cost is one process per Git request and a `git` dependency in the container image.
 
 ### Transports
@@ -385,6 +386,8 @@ Storage defines the interfaces and calls them at two points:
 
 - **admit** once per push, from `pre-receive`, with every ref update, the quarantined objects and the manifest snapshot.
 - **authorize-read** on every `upload-pack`, ref advertisement and Storage API read.
+
+Until authorize-read exists, the Smart HTTP handler answers 401 to every request ([ADR 0017](adr/0017-clone-and-fetch.md)).
 
 Admission runs in this order, and each step fails closed:
 
