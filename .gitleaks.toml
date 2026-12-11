@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Throwaway keys that test loading OpenSSL-generated keys"
+paths = ['''^internal/signing/testdata/''']

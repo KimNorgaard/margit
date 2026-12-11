@@ -346,10 +346,15 @@ Wherever margit chooses the algorithm, it doesn't rely on Ed25519, X25519 or P-2
   ML-DSA-87 is the CNSA 2.0 signature algorithm.
   P-384 is the classical curve the advisory leaves out.
   The hybrid survives a break in either one, including implementation bugs in the much younger ML-DSA code.
-- Every signature and MAC records its algorithm and key ID, and verifiers accept a configured set of both.
-  Rotating a key or changing an algorithm is a configuration change.
-- The active key set lives in the bucket.
-  Retired keys stay in it, verify-only, for as long as data signed with them exists.
+- Every signature and MAC records its algorithm and key ID.
+  Verifiers accept only key IDs from configuration, so rotating a key is a configuration change.
+  The required algorithms are fixed in code until a second set exists ([ADR 0012](adr/0012-signing.md)).
+- All pods share one key pair per algorithm, loaded from a Kubernetes Secret.
+  Private keys never go in the bucket, because bucket read access would then be enough to forge entries.
+- The public keys live in the bucket, in `auth/signing-keys`, so third parties can fetch them.
+  A key ID is the SHA-384 of the key's DER `SubjectPublicKeyInfo`.
+  Anyone with bucket write access can add a key, but it isn't trusted until an operator configures its ID.
+- Retired keys stay in the key set and the configuration, verify-only, for as long as data signed with them exists.
 - TLS prefers SecP384r1MLKEM1024 and also accepts X25519MLKEM768 for clients that lack it.
   A hybrid key exchange stays secure if either half holds, so X25519 is never the only protection.
 - OIDC ID tokens are signed by the issuer.
