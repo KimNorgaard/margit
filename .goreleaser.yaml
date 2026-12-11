@@ -74,5 +74,10 @@ changelog:
   disable: true
 
 release:
+  # The tag message is the release notes. .TagContents would include the signature.
+  header: |
+    {{ .TagSubject }}
+
+    {{ .TagBody }}
   draft: true
   prerelease: auto
