@@ -1,0 +1,52 @@
+---
+# Throwaway diagnostic for the Rekor 500 on SBOM attestations. Never merged.
+name: attest-diag
+on:
+  push:
+    branches:
+      - test/attest-diag
+permissions: {}
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      RUNNER_DEBUG: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: sbom-first
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: diag/subject.txt
+          sbom-path: diag/sbom.json
+      - name: provenance
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: diag/subject.txt
+      - name: sbom-after-provenance
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: diag/subject.txt
+          sbom-path: diag/sbom.json
+      - name: small-custom-predicate
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: diag/subject.txt
+          predicate-type: https://example.com/control/v1
+          predicate: '{"note":"control"}'
+      - name: sbom-as-custom-predicate
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: diag/subject.txt
+          predicate-type: https://spdx.dev/Document/v2.3
+          predicate-path: diag/sbom.json
