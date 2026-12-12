@@ -79,7 +79,8 @@ func OpenLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error)
 		return nil, fmt.Errorf("%w: empty login state field", ErrInvalid)
 	case !now.Before(expires):
 		return nil, fmt.Errorf("%w: login expired", ErrInvalid)
-	case expires.After(now.Add(LoginLifetime)):
+	// The starting pod's clock may run up to MaxSkew ahead of this one.
+	case expires.After(now.Add(LoginLifetime + MaxSkew)):
 		return nil, fmt.Errorf("%w: login expires too late", ErrInvalid)
 	}
 	return &ls, nil
