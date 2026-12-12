@@ -60,6 +60,7 @@ type config struct {
 	trusted     []string
 	revoked     []string
 	cacheDir    string
+	maxPushes   int
 	oidc        oidcConfig
 	webhooks    []eventbridge.Webhook
 }
@@ -80,6 +81,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
+	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
@@ -105,6 +107,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		if f.v == "" {
 			return fail("-%s is required", f.name)
 		}
+	}
+	if c.maxPushes < 1 {
+		return fail("-max-pushes must be at least 1")
 	}
 	c.trusted = strings.Split(trusted, ",")
 	if revoked != "" {
@@ -246,6 +251,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Admit:     policy.New(authorizer),
 		Log:       log,
 		Committed: nudge,
+		MaxPushes: c.maxPushes,
 	})
 	return serveHTTP(ctx, ln, requestid.Middleware(withAuth(h, auth)))
 }

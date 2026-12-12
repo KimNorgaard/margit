@@ -109,6 +109,7 @@ func TestRunUsage(t *testing.T) {
 		"s3 endpoint with gcs":   serve(append(gcs, "-s3-endpoint=http://127.0.0.1:1")...),
 		"s3 path style with gcs": serve(append(gcs, "-s3-path-style=false")...),
 		"argument after flags":   serve(append(base, "-s3-path-style", "false")...),
+		"no push slots":          serve(append(base, "-max-pushes=0")...),
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -136,6 +137,23 @@ func TestParseFlagsRevoked(t *testing.T) {
 	c, err = parseFlags(args[:len(args)-1], io.Discard)
 	if err != nil || c.revoked != nil {
 		t.Errorf("without the flag: revoked = %q, %v, want none", c.revoked, err)
+	}
+}
+
+func TestMaxPushesFlag(t *testing.T) {
+	isolate(t)
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + strings.Join(trustedIDs(t), ",")}
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{{base, 4}, {append(base, "-max-pushes=2"), 2}} {
+		c, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.maxPushes != tc.want {
+			t.Errorf("parseFlags(%q).maxPushes = %d, want %d", tc.args, c.maxPushes, tc.want)
+		}
 	}
 }
 

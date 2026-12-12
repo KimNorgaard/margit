@@ -1,8 +1,26 @@
 package smarthttp
 
+import "time"
+
 // SetMaxPush lowers the push body limit until the returned function runs.
 func SetMaxPush(n int64) (restore func()) {
 	old := maxPush
 	maxPush = n
 	return func() { maxPush = old }
+}
+
+// SetPushWait changes the wait for a push slot until the returned function
+// runs.
+func SetPushWait(d time.Duration) (restore func()) {
+	old := pushWait
+	pushWait = d
+	return func() { pushWait = old }
+}
+
+// SetReadIdle changes the push body's idle deadline until the returned
+// function runs.
+func SetReadIdle(d time.Duration) (restore func()) {
+	old := readIdle
+	readIdle = d
+	return func() { readIdle = old }
 }

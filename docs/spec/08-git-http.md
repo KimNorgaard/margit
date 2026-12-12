@@ -78,7 +78,9 @@ Every request MUST pass these checks in order:
 1. Only if authorization allows the request, check the lookup result from step 3.
    If no name claim exists, the server MUST return HTTP 404, and any other lookup failure MUST return HTTP 500.
    A push MUST NOT create a repository, so a typo in a remote URL never creates state in the bucket.
-1. Validate the request headers and body (Section 2) and invoke Git.
+1. Validate the request headers (Section 2).
+   A `POST /<org>/<repo>/git-receive-pack` then waits for a push slot (Section 8.1).
+1. Read and validate the request body (Section 2) and invoke Git.
 
 Credentials, principal resolution, token scopes, revocations, and access policy are specified in [Spec 9, Authentication and authorization](09-auth.md).
 Anonymous clients can clone and fetch public repositories, and clients presenting access tokens with matching scopes can read and write.
@@ -244,8 +246,11 @@ sequenceDiagram
 
 ### 6.1. Spooling and receive-pack configuration
 
-Before taking the exclusive repository lock on `POST /<org>/<repo>/git-receive-pack`, the pod MUST spool the entire request body to local disk, rejecting bodies over 2 GiB with HTTP 413.
+Before taking the exclusive repository lock on `POST /<org>/<repo>/git-receive-pack`, and after taking a push slot (Section 8.1), the pod MUST spool the entire request body to local disk, rejecting bodies over 2 GiB with HTTP 413.
 Push bodies can reach gigabytes, so buffering them in memory is not viable, and streaming directly into `git receive-pack` under the exclusive lock would let a slow client block every fetch for that repository on the pod.
+While it spools, the pod MUST fail the request with HTTP 408 and close the connection when 60 seconds pass without any body bytes arriving.
+A client that stops sending would otherwise hold its push slot for as long as the connection stays open.
+A client that keeps sending a few bytes a minute still holds its slot, and per-principal limits are not specified yet.
 After spooling finishes, the pod acquires the exclusive lock, reconciles the cache to the current manifest, registers the push under a fresh random 128-bit push ID, and starts `git receive-pack --stateless-rpc` with the spool file as stdin and the hook socket path and push ID in its environment.
 
 The pod MUST start `git receive-pack` with the following configuration:
@@ -366,6 +371,33 @@ The first acquires the exclusive lock, reconciles, runs `git receive-pack` throu
 The second then acquires the exclusive lock, reconciles to the manifest the first push committed, and checks its old OIDs against that newer snapshot.
 Because fetches hold the shared lock for the duration of `git upload-pack`, a long-running clone delays pushes to the same repository on that pod until the clone finishes.
 
+### 8.1. Push slots
+
+A push costs a pod disk for the spooled body, then CPU and memory for `git index-pack`, the object checks, and the bucket uploads.
+Each pod therefore runs at most a configured number of pushes at once, and holds the rest in a short queue.
+The limit is per pod.
+Pods share nothing, and a deployment that needs more pushes adds pods.
+
+Every `POST /<org>/<repo>/git-receive-pack` that passes authorization and the header checks (Section 3) MUST take a push slot before it reads its body, and MUST hold the slot until `git receive-pack` has exited.
+The slot covers spooling, reconciliation, `git receive-pack`, and the commit.
+The 4-byte probe that Git posts before a large push takes a slot like any other request, so a refused probe means the large body is never sent.
+Advertisement requests and fetches take no slot, and neither does a request refused before this step, so an anonymous client cannot use up the slots.
+
+Before it waits for a slot, a push MUST first wait for its repository's turn on the pod, and at most one push per repository holds or waits for a slot.
+Pushes to one repository on one pod already run one at a time under the exclusive lock.
+Without turns, several pushes to one busy repository would hold every slot while all but one of them waited for that lock.
+The cost is that a slow upload to a repository delays the next push to the same repository on that pod.
+
+A push MUST wait no longer than 30 seconds in total for its turn and its slot.
+After that the pod MUST answer HTTP 429 with `Retry-After: 10` and close the connection without reading the body.
+If the pod kept the connection open, it would first have to read the unread body, and a client that had stopped sending would hold the connection.
+An HTTP/1.1 pod does not notice a client that disconnects while it waits, because it reads nothing from the connection until the slot is taken, so such a request keeps its place until the wait ends or its body read fails.
+
+Git 2.54 reports a refused push as `error: RPC failed; HTTP 429` followed by `fatal: the remote end hung up unexpectedly`, and exits 1.
+It shows neither the response body nor `Retry-After`, and it does not retry the `POST`.
+Git's `http.maxRetries` and `http.retryAfter` settings apply only to `GET` requests, which take no slot.
+An HTTP 503 would look the same to Git, but a proxy in front of the pods may retry a 503 on another pod.
+
 ## 9. Not specified yet
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
@@ -377,6 +409,7 @@ The capabilities below sit adjacent to Smart HTTP and are left for later specifi
 - Push certificates are not specified yet.
   They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
 - Scheduling compaction after a push is not specified yet.
+- Limits on concurrent fetches and per-principal limits on pushes are not specified yet.
 - Git LFS is not specified yet.
   It will define large-object storage and transfer outside Git packfiles.
 
@@ -395,3 +428,4 @@ This document relies on the BCP 14 requirement keywords, companion specification
 - [ADR 0016, Local cache and reconcile](../adr/0016-local-cache.md).
 - [ADR 0017, Clone and fetch over Smart HTTP](../adr/0017-clone-and-fetch.md).
 - [ADR 0019, Push over Smart HTTP](../adr/0019-push.md).
+- [ADR 0030, Push concurrency limit](../adr/0030-push-concurrency-limit.md).
