@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha512"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -200,7 +201,7 @@ func TestRevoke(t *testing.T) {
 		}
 		if r := ev.GetSigningKeyRevoked(); r != nil {
 			revoked++
-			if !slices.Equal(r.GetKeyIds(), ids(e.old)) || !r.GetBefore().AsTime().Equal(e.before) || ev.GetActor() != "operator" {
+			if !slices.Equal(r.GetKeyIds(), slices.Sorted(slices.Values(ids(e.old)))) || !r.GetBefore().AsTime().Equal(e.before) || ev.GetActor() != "operator" {
 				t.Errorf("SigningKeyRevoked event = %v", ev)
 			}
 		}
@@ -255,6 +256,25 @@ func TestRevokeRefuses(t *testing.T) {
 				put(t, e.st, signing.EndorsementKey(id, e.repoID), b, objectstore.CreateOnly())
 			}
 		},
+		"also signed by the key it endorses": func(t *testing.T, e *env) {
+			t.Helper()
+			digests := e.find(t, e.config()).Endorse[e.repoID]
+			for _, id := range ids(e.old) {
+				b, err := signing.Endorse(e.cur, id, e.repoID, digests)
+				if err != nil {
+					t.Fatal(err)
+				}
+				se := &margitv1.SignedEndorsement{}
+				if err := proto.Unmarshal(b, se); err != nil {
+					t.Fatal(err)
+				}
+				se.Signatures = append(se.Signatures, &margitv1.Signature{Algorithm: "unknown", KeyId: id})
+				if b, err = proto.Marshal(se); err != nil {
+					t.Fatal(err)
+				}
+				put(t, e.st, signing.EndorsementKey(id, e.repoID), b, objectstore.CreateOnly())
+			}
+		},
 		"a scope with no messages": func(t *testing.T, e *env) {
 			t.Helper()
 			e.endorse(t, e.cur, ulid.New(t0), [][]byte{signing.Digest([]byte("x"))})
@@ -296,12 +316,10 @@ func (e *env) endorse(t *testing.T, s *signing.Signer, scope string, digests [][
 }
 
 // Revoking the key that signed an earlier revocation's endorsements endorses
-// those endorsements, so the first revocation's messages still verify.
+// those endorsements, so the first revocation's messages still verify. The
+// entry the first revocation left unendorsed doesn't stop the second.
 func TestRevokeTwice(t *testing.T) {
 	e := newEnv(t)
-	// The first revocation endorses every entry of old. An unendorsed one would
-	// fail the second run's reads, as it fails every reader.
-	e.before = t0.Add(150 * time.Minute)
 	if err := e.write(t, e.find(t, e.config()), e.cur); err != nil {
 		t.Fatal(err)
 	}
@@ -310,8 +328,10 @@ func TestRevokeTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.now = t0.Add(4 * time.Hour)
+	// Listing a key ID twice changes nothing.
 	p := e.find(t, revokekey.Config{
-		KeyIDs: ids(e.cur), Before: e.now, Trusted: slices.Concat(ids(e.cur), ids(next)), Revoked: ids(e.old),
+		KeyIDs: slices.Concat(ids(e.cur), ids(e.cur)), Before: e.now,
+		Trusted: slices.Concat(ids(e.cur), ids(next)), Revoked: slices.Concat(ids(e.old), ids(e.old)),
 	})
 	if n := len(p.Endorse[signing.ScopeEndorsements]); n != 4 {
 		t.Errorf("%d endorsements to endorse, want the four of the first revocation", n)
@@ -328,10 +348,41 @@ func TestRevokeTwice(t *testing.T) {
 }
 
 // A message that can't be read fails Find, because its time can't be judged.
+// A failed read fails Find, and isn't reported as an endorsement to delete.
 func TestFindReadError(t *testing.T) {
+	for _, key := range []string{"repos/*/wal/*", "auth/endorsements/*/*"} {
+		t.Run(key, func(t *testing.T) {
+			e := newEnv(t)
+			e.endorse(t, e.cur, e.repoID, nil)
+			e.st.Add(fake.Rule{Op: fake.OpGet, Key: key, Fault: fake.Fail(errors.New("503"))})
+			if _, err := revokekey.Find(t.Context(), e.st, e.config()); err == nil {
+				t.Fatal("Find succeeded")
+			}
+		})
+	}
+}
+
+// An earlier revocation's endorsements are read as readers read them, so one
+// stored at another scope's key fails Find.
+func TestFindMisplacedEndorsement(t *testing.T) {
 	e := newEnv(t)
-	e.st.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/wal/*", Fault: fake.Fail(errors.New("503"))})
-	if _, err := revokekey.Find(t.Context(), e.st, e.config()); err == nil {
-		t.Fatal("Find succeeded")
+	if err := e.write(t, e.find(t, e.config()), e.cur); err != nil {
+		t.Fatal(err)
+	}
+	id := ids(e.old)[0]
+	o, err := e.st.Get(t.Context(), signing.EndorsementKey(id, e.repoID), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(o.Body)
+	_ = o.Body.Close()
+	put(t, e.st, signing.EndorsementKey(id, "copy"), b, objectstore.CreateOnly())
+
+	next := signingtest.NewSigner(t)
+	_, err = revokekey.Find(t.Context(), e.st, revokekey.Config{
+		KeyIDs: ids(e.cur), Before: e.now, Trusted: slices.Concat(ids(e.cur), ids(next)), Revoked: ids(e.old),
+	})
+	if !errors.Is(err, signing.ErrSignature) {
+		t.Fatalf("Find = %v, want ErrSignature", err)
 	}
 }

@@ -300,11 +300,14 @@ An operator revokes a compromised key pair in three steps.
 1. Run the operator tool against the bucket, with the pods' trusted and revoked lists, the compromised key IDs, and a cut-off time.
    The tool finds every message the pair signed: the WAL entries of every named repository, through the manifest and its checkpoints, the audit events, and the endorsements of earlier revocations.
    It reads each message's store `LastModified` with a LIST, once, and endorses the messages stored before the cut-off.
+   It verifies only the messages the pair signed, so messages an earlier revocation left unendorsed don't stop it.
    It first reports what it would endorse and every later message, and writes only when the operator asks it to.
 1. Move the compromised key IDs from the trusted list to the revoked list on every pod and verifier.
 
 The tool judges every object already under `auth/endorsements/<key-id>/` for a compromised key ID as a reader will after step 3.
-It keeps an object that verifies with the pair revoked and lists exactly the digests it computed, so a run that stopped partway can run again.
+It reads each object as a reader does, with the pair revoked.
+It keeps an object that verifies and lists exactly the digests it computed, so a run that stopped partway can run again.
+A failed read stops the run.
 It refuses to write while any other object is there, and the operator deletes that object by hand.
 That is safe before step 3, because no verifier reads the endorsements of a key it still trusts.
 

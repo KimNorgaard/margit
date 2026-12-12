@@ -86,7 +86,7 @@ func (v *Verifier) endorsed(ctx context.Context, keyID, scope string, digest []b
 		return false, fmt.Errorf("%w: endorsement %s needs more endorsements than there are revoked keys", ErrSignature, ck)
 	}
 
-	set, err := v.readEndorsement(ctx, keyID, scope, depth)
+	_, e, err := v.loadEndorsement(ctx, keyID, scope, depth)
 	if errors.Is(err, objectstore.ErrNotFound) {
 		// Not cached, so an endorsement written later is found.
 		return false, nil
@@ -94,53 +94,60 @@ func (v *Verifier) endorsed(ctx context.Context, keyID, scope string, digest []b
 	if err != nil {
 		return false, err
 	}
+	set = make(map[string]bool, len(e.GetDigests()))
+	for _, d := range e.GetDigests() {
+		set[string(d)] = true
+	}
 	v.emu.Lock()
 	v.endorsements[ck] = set
 	v.emu.Unlock()
 	return set[string(digest)], nil
 }
 
-// readEndorsement reads, verifies and decodes one endorsement.
-func (v *Verifier) readEndorsement(ctx context.Context, keyID, scope string, depth int) (map[string]bool, error) {
+// ReadEndorsement reads the endorsement for a revoked key ID and scope, and
+// checks it as Verify does before it trusts a digest in it. Every error but a
+// failed read wraps ErrSignature.
+func (v *Verifier) ReadEndorsement(ctx context.Context, keyID, scope string) (*margitv1.SignedEndorsement, *margitv1.Endorsement, error) {
+	return v.loadEndorsement(ctx, keyID, scope, len(v.revoked))
+}
+
+// loadEndorsement reads, verifies and decodes one endorsement.
+func (v *Verifier) loadEndorsement(ctx context.Context, keyID, scope string, depth int) (*margitv1.SignedEndorsement, *margitv1.Endorsement, error) {
 	key := EndorsementKey(keyID, scope)
 	o, err := v.g.Get(ctx, key, "")
 	if err != nil {
-		return nil, fmt.Errorf("signing: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("signing: read %s: %w", key, err)
 	}
 	defer func() { _ = o.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(o.Body, maxEndorsementSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("signing: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("signing: read %s: %w", key, err)
 	}
 	if len(b) > maxEndorsementSize {
-		return nil, fmt.Errorf("%w: %s is over %d bytes", ErrSignature, key, maxEndorsementSize)
+		return nil, nil, fmt.Errorf("%w: %s is over %d bytes", ErrSignature, key, maxEndorsementSize)
 	}
 	se := &margitv1.SignedEndorsement{}
 	if err := proto.Unmarshal(b, se); err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %w", ErrSignature, key, err)
+		return nil, nil, fmt.Errorf("%w: decode %s: %w", ErrSignature, key, err)
 	}
 
 	for _, sig := range se.GetSignatures() {
 		if sig.GetKeyId() == keyID {
-			return nil, fmt.Errorf("%w: %s is signed by the key it endorses", ErrSignature, key)
+			return nil, nil, fmt.Errorf("%w: %s is signed by the key it endorses", ErrSignature, key)
 		}
 	}
 	if err := v.check(ctx, ScopeEndorsements, EndorsementMessage(se.GetEndorsement()), se.GetSignatures(), depth-1); err != nil {
-		return nil, fmt.Errorf("signing: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("signing: read %s: %w", key, err)
 	}
 
 	e, err := DecodeEndorsement(se.GetEndorsement())
 	if err != nil {
-		return nil, fmt.Errorf("signing: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("signing: read %s: %w", key, err)
 	}
 	if e.GetKeyId() != keyID || e.GetScope() != scope {
-		return nil, fmt.Errorf("%w: %s holds the endorsement for key %s, scope %q", ErrSignature, key, e.GetKeyId(), e.GetScope())
+		return nil, nil, fmt.Errorf("%w: %s holds the endorsement for key %s, scope %q", ErrSignature, key, e.GetKeyId(), e.GetScope())
 	}
-	set := make(map[string]bool, len(e.GetDigests()))
-	for _, d := range e.GetDigests() {
-		set[string(d)] = true
-	}
-	return set, nil
+	return se, e, nil
 }
 
 // DecodeEndorsement decodes an Endorsement and checks its schema version. It

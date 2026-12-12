@@ -8,14 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
@@ -28,9 +26,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
-
-// maxEndorsementSize bounds reading an endorsement of an earlier revocation.
-const maxEndorsementSize = 64 << 20
 
 // writeTimeout bounds one endorsement write, read-back included.
 const writeTimeout = 30 * time.Second
@@ -78,8 +73,10 @@ type Plan struct {
 // c.KeyIDs. A message or an endorsement that fails to read fails Find, because
 // the cut-off can't be judged without it.
 func Find(ctx context.Context, st store, c Config) (*Plan, error) {
+	c.KeyIDs = slices.Compact(slices.Sorted(slices.Values(c.KeyIDs)))
+	c.Revoked = slices.Compact(slices.Sorted(slices.Values(c.Revoked)))
 	p := &Plan{Config: c, Endorse: map[string][][]byte{}, Done: map[string]bool{}, st: st}
-	v := signing.NewVerifier(st, c.Trusted, c.Revoked)
+	v := pairOnly{signing.NewVerifier(st, c.Trusted, c.Revoked), c.KeyIDs}
 
 	ids, err := repoIDs(ctx, st)
 	if err != nil {
@@ -94,7 +91,7 @@ func Find(ctx context.Context, st store, c Config) (*Plan, error) {
 		return nil, err
 	}
 	for _, id := range c.Revoked {
-		if err := p.findEndorsements(ctx, st, v, id); err != nil {
+		if err := p.findEndorsements(ctx, st, v.v, id); err != nil {
 			return nil, err
 		}
 	}
@@ -117,6 +114,20 @@ func Find(ctx context.Context, st store, c Config) (*Plan, error) {
 		}
 	}
 	return p, nil
+}
+
+// pairOnly verifies only messages a key in ids signed. Only those need an
+// endorsement, and an earlier revocation can leave others unverifiable.
+type pairOnly struct {
+	v   *signing.Verifier
+	ids []string
+}
+
+func (o pairOnly) Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error {
+	if !slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(o.ids, s.GetKeyId()) }) {
+		return nil
+	}
+	return o.v.Verify(ctx, scope, msg, sigs)
 }
 
 // repoIDs returns the IDs of the named repositories. A repository no name
@@ -150,7 +161,7 @@ func lastModified(ctx context.Context, st store, prefix string) (map[string]time
 	return lm, nil
 }
 
-func (p *Plan) findRepo(ctx context.Context, st store, v *signing.Verifier, repoID string) error {
+func (p *Plan) findRepo(ctx context.Context, st store, v pairOnly, repoID string) error {
 	lm, err := lastModified(ctx, st, "repos/"+repoID+"/wal/")
 	if err != nil {
 		return err
@@ -178,7 +189,7 @@ func (p *Plan) findRepo(ctx context.Context, st store, v *signing.Verifier, repo
 	return nil
 }
 
-func (p *Plan) findAudit(ctx context.Context, st store, v *signing.Verifier) error {
+func (p *Plan) findAudit(ctx context.Context, st store, v pairOnly) error {
 	lm, err := lastModified(ctx, st, audit.Prefix)
 	if err != nil {
 		return err
@@ -200,15 +211,13 @@ func (p *Plan) findEndorsements(ctx context.Context, st store, v *signing.Verifi
 	if err != nil {
 		return err
 	}
+	prefix := signing.EndorsementKey(revoked, "")
 	for _, key := range slices.Sorted(maps.Keys(lm)) {
-		se, err := readEndorsement(ctx, st, key)
+		se, _, err := v.ReadEndorsement(ctx, revoked, strings.TrimPrefix(key, prefix))
 		if err != nil {
-			return err
+			return fmt.Errorf("revokekey: %w", err)
 		}
 		msg := signing.EndorsementMessage(se.GetEndorsement())
-		if err := v.Verify(ctx, signing.ScopeEndorsements, msg, se.GetSignatures()); err != nil {
-			return fmt.Errorf("revokekey: %s: %w", key, err)
-		}
 		p.add(signing.ScopeEndorsements, key, lm, msg, se.GetSignatures())
 	}
 	return nil
@@ -238,57 +247,35 @@ func (p *Plan) checkExisting(ctx context.Context, st store, after *signing.Verif
 		if err != nil {
 			return fmt.Errorf("revokekey: list %s: %w", prefix, err)
 		}
-		if err := p.matches(ctx, after, id, strings.TrimPrefix(e.Key, prefix)); err != nil {
+		err := p.matches(ctx, after, id, strings.TrimPrefix(e.Key, prefix))
+		if errors.Is(err, signing.ErrSignature) || errors.Is(err, errMismatch) {
 			p.Errors = append(p.Errors, err)
 			continue
+		}
+		if err != nil {
+			return err
 		}
 		p.Done[e.Key] = true
 	}
 	return nil
 }
 
+// matches reads the endorsement of key ID id for scope as a reader will. It
+// returns ErrSignature unless the endorsement verifies, and errMismatch unless
+// it lists exactly the digests this run endorses.
 func (p *Plan) matches(ctx context.Context, after *signing.Verifier, id, scope string) error {
-	key := signing.EndorsementKey(id, scope)
-	se, err := readEndorsement(ctx, p.st, key)
+	_, e, err := after.ReadEndorsement(ctx, id, scope)
 	if err != nil {
-		return err
-	}
-	// after counts the pair as revoked, so an endorsement the pair signed fails.
-	if err := after.Verify(ctx, signing.ScopeEndorsements, signing.EndorsementMessage(se.GetEndorsement()), se.GetSignatures()); err != nil {
-		return fmt.Errorf("revokekey: %s: %w", key, err)
-	}
-	e, err := signing.DecodeEndorsement(se.GetEndorsement())
-	if err != nil {
-		return fmt.Errorf("revokekey: %s: %w", key, err)
-	}
-	if e.GetKeyId() != id || e.GetScope() != scope {
-		return fmt.Errorf("revokekey: %s holds the endorsement for key %s, scope %q", key, e.GetKeyId(), e.GetScope())
+		return fmt.Errorf("revokekey: %w", err)
 	}
 	if !slices.EqualFunc(e.GetDigests(), p.Endorse[scope], bytes.Equal) {
-		return fmt.Errorf("revokekey: %s lists %d messages, and this run endorses %d or others", key, len(e.GetDigests()), len(p.Endorse[scope]))
+		return fmt.Errorf("%w: %s lists %d messages, and this run endorses %d or others",
+			errMismatch, signing.EndorsementKey(id, scope), len(e.GetDigests()), len(p.Endorse[scope]))
 	}
 	return nil
 }
 
-func readEndorsement(ctx context.Context, g objectstore.Getter, key string) (*margitv1.SignedEndorsement, error) {
-	o, err := g.Get(ctx, key, "")
-	if err != nil {
-		return nil, fmt.Errorf("revokekey: read %s: %w", key, err)
-	}
-	defer func() { _ = o.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(o.Body, maxEndorsementSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("revokekey: read %s: %w", key, err)
-	}
-	if len(b) > maxEndorsementSize {
-		return nil, fmt.Errorf("revokekey: %s is over %d bytes", key, maxEndorsementSize)
-	}
-	se := &margitv1.SignedEndorsement{}
-	if err := proto.Unmarshal(b, se); err != nil {
-		return nil, fmt.Errorf("revokekey: decode %s: %w", key, err)
-	}
-	return se, nil
-}
+var errMismatch = errors.New("revokekey: endorsement lists other messages")
 
 // ErrNotClean means Find reported existing endorsements that don't match, so
 // Write refuses to run.
