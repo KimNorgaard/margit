@@ -1,6 +1,6 @@
 ---
 name: spec
-description: Write or update a specification in docs/spec/. Use when a change alters a format, bucket key, protocol or guarantee that a spec describes, when a spec says "not specified yet" about something now built, or when asked to write or review a spec.
+description: Write or update a specification in docs/spec/. Use when a change alters a format, bucket key, protocol or guarantee that a spec describes, when a change builds something a spec marks as not specified yet, or when asked to write a spec.
 ---
 
 # Writing a margit spec
@@ -11,17 +11,19 @@ They read like a series of RFCs written by a careful engineer, in the way Dennis
 ## Steps
 
 1. Find every spec the change touches.
-    Search `docs/spec/` for the object keys, protobuf messages, headers and status codes involved, and for "not specified yet" lines the change makes false.
+   Search `docs/spec/` for the object keys, protobuf messages, headers and status codes involved, and search case-insensitively for "not specified yet" lines the change makes false.
 1. Read the accepted ADRs, the protobuf definitions in `pkg/api/` and the code for the behavior you describe.
-    The spec states what the code does.
-    Where the code and an ADR disagree, stop and ask.
+   The spec states what the code does.
+   Where the code and an ADR disagree, stop and ask.
 1. Update the spec in the same change as the code.
-    A new area gets a new numbered spec, added to the series table in Spec 1.
+   A new area gets a new numbered spec, added to the series table in Spec 1.
 1. Set `Updated:` to today in every spec you change.
-1. Check each fact against the code before finishing, and mark anything you couldn't check as unverified.
+1. Check each fact against the code before finishing.
+   Leave out anything you couldn't check, and list it in the pull request body.
 1. Run `just mdlint`.
 
-When another model writes the text, give it this file with the facts, and ask for the Markdown document only.
+When another model drafts the text, give it the sections from "Voice" to "Banned" and the facts you gathered, and ask for the Markdown document only.
+Steps 5 and 6 stay with you.
 
 ## Voice
 
@@ -93,14 +95,14 @@ Right (do):
   A list item's continuation lines are indented to the item's text, nested lists are indented 4 spaces, and every ordered item is numbered `1.`.
 - Start with the title as `# N. Title`, followed by this status block:
 
-    ```markdown
-    # N. Title
+  ```markdown
+  # N. Title
 
-    - Status: draft
-    - Updated: YYYY-MM-DD
-    ```
+  - Status: draft
+  - Updated: YYYY-MM-DD
+  ```
 
-    Then an "Abstract" section of two to four sentences.
+  Then an "Abstract" section of two to four sentences.
 - Number sections `## 1. Introduction`, `### 1.1. ...`, as RFCs do.
 - Tables for field layouts and outcome tables.
 - Mermaid diagrams where a sequence or a structure is easier to see than to read: `sequenceDiagram` for exchanges over time, `flowchart` for decisions.
@@ -114,8 +116,9 @@ Right (do):
 
 - Semicolons and em dashes or en dashes.
   Use two sentences, or a comma, or parentheses.
-- A colon that joins two clauses.
-  A colon may only introduce a list or a code block.
+- A colon that joins two clauses in prose.
+  In prose, a colon may only introduce a list or a code block.
+  Metadata lines such as `Status: draft` and protocol literals such as `If-Match: <etag>` are fine.
 - Rhetorical questions.
   "Not X, but Y" constructions used for rhythm.
   Summary sentences at the end of a section.
