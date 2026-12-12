@@ -1,0 +1,360 @@
+package lease
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const key = "events/lease"
+
+// clock is a fake monotonic clock.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newClock() *clock { return &clock{t: time.Unix(1_000_000, 0)} }
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+var holderA, holderB = bytes.Repeat([]byte{'a'}, 16), bytes.Repeat([]byte{'b'}, 16)
+
+func stored(t *testing.T, s objectstore.Getter) (*margitv1.Lease, objectstore.Version) {
+	t.Helper()
+	o, err := s.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l, o.Version
+}
+
+func acquire(t *testing.T, l *Lease) bool {
+	t.Helper()
+	ok, err := l.TryAcquire(t.Context())
+	if err != nil {
+		t.Fatalf("TryAcquire: %v", err)
+	}
+	return ok
+}
+
+func TestAcquireMissing(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a, b := New(s, key, holderA, c.now), New(s, key, holderB, c.now)
+	if !acquire(t, a) || !a.Held() {
+		t.Fatal("A didn't acquire a missing lease")
+	}
+	if got, _ := stored(t, s); !bytes.Equal(got.GetHolder(), holderA) {
+		t.Fatalf("holder = %x, want A", got.GetHolder())
+	}
+	if acquire(t, b) {
+		t.Fatal("B acquired a lease A holds")
+	}
+}
+
+func TestTakeOverAfterTTL(t *testing.T) {
+	s, ca, cb := fake.New(nil), newClock(), newClock()
+	a, b := New(s, key, holderA, ca.now), New(s, key, holderB, cb.now)
+	acquire(t, a)
+	if acquire(t, b) {
+		t.Fatal("B acquired at first sight")
+	}
+	cb.add(TTL - time.Second)
+	if acquire(t, b) {
+		t.Fatal("B acquired before TTL")
+	}
+	cb.add(time.Second)
+	if !acquire(t, b) {
+		t.Fatal("B didn't acquire after TTL")
+	}
+
+	// A's clock ran slow, so it still thinks it holds the lease. The renew
+	// reads B back.
+	if !a.Held() {
+		t.Fatal("A gave up before its deadline")
+	}
+	if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want ErrLost", err)
+	}
+	if a.Held() {
+		t.Fatal("A still holds after ErrLost")
+	}
+}
+
+func TestRenewKeepsLease(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a, b := New(s, key, holderA, c.now), New(s, key, holderB, c.now)
+	acquire(t, a)
+	for range 10 {
+		if acquire(t, b) {
+			t.Fatal("B took over a renewed lease")
+		}
+		c.add(RenewEvery)
+		if err := a.Renew(t.Context()); err != nil {
+			t.Fatalf("Renew: %v", err)
+		}
+	}
+}
+
+func TestDeadline(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	_, v := stored(t, s)
+	c.add(Validity - time.Nanosecond)
+	if !a.Held() {
+		t.Fatal("A gave up before its deadline")
+	}
+	c.add(time.Nanosecond)
+	if a.Held() {
+		t.Fatal("A holds after its deadline")
+	}
+	if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want ErrLost", err)
+	}
+	if _, v2 := stored(t, s); v2 != v {
+		t.Fatal("Renew after the deadline wrote the lease")
+	}
+}
+
+func TestRelease(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a, b := New(s, key, holderA, c.now), New(s, key, holderB, c.now)
+	acquire(t, a)
+	acquire(t, b)
+	if err := a.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Held() {
+		t.Fatal("A holds after Release")
+	}
+	if got, _ := stored(t, s); len(got.GetHolder()) != 0 {
+		t.Fatalf("holder = %x after Release, want free", got.GetHolder())
+	}
+	if !acquire(t, b) {
+		t.Fatal("B didn't acquire a free lease at once")
+	}
+	if err := a.Release(t.Context()); err != nil {
+		t.Fatalf("second Release: %v", err)
+	}
+	if got, _ := stored(t, s); !bytes.Equal(got.GetHolder(), holderB) {
+		t.Fatal("A's second Release freed B's lease")
+	}
+}
+
+func TestDroppedReplies(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.DropResponse()})
+	a := New(s, key, holderA, c.now)
+	if !acquire(t, a) {
+		t.Fatal("a dropped create reply lost the lease")
+	}
+	if err := a.Renew(t.Context()); err != nil || !a.Held() {
+		t.Fatalf("a dropped renew reply: %v, held %v", err, a.Held())
+	}
+	b := New(s, key, holderB, c.now)
+	acquire(t, b)
+	c.add(TTL)
+	if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+		t.Fatalf("Renew after the deadline = %v", err)
+	}
+	if !acquire(t, b) {
+		t.Fatal("a dropped takeover reply lost the lease")
+	}
+}
+
+func TestPreconditionFailedOwnWrite(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	// A proxy that retries a write that landed reports a 412.
+	s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.FailAfter(objectstore.ErrPreconditionFailed)})
+	a := New(s, key, holderA, c.now)
+	if !acquire(t, a) {
+		t.Fatal("a 412 from the own write lost the lease")
+	}
+	if err := a.Renew(t.Context()); err != nil {
+		t.Fatalf("Renew: %v", err)
+	}
+}
+
+func TestRenewNotLanded(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	err := a.Renew(t.Context())
+	if err == nil || errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want a retryable error", err)
+	}
+	if !a.Held() {
+		t.Fatal("A gave up before its deadline")
+	}
+	if err := a.Renew(t.Context()); err != nil {
+		t.Fatalf("second Renew: %v", err)
+	}
+}
+
+// slowStore runs a function before each Get, to move a clock while a
+// read-back is in flight.
+type slowStore struct {
+	*fake.Store
+	beforeGet func()
+}
+
+func (s *slowStore) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	s.beforeGet()
+	return s.Store.Get(ctx, key, ifNoneMatch)
+}
+
+func TestDeadlineCountsFromSend(t *testing.T) {
+	c := newClock()
+	s := &slowStore{Store: fake.New(nil), beforeGet: func() {}}
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.DropResponse()})
+	s.beforeGet = func() { c.add(Validity + time.Second) }
+	if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want ErrLost, because the deadline counts from the send", err)
+	}
+	if a.Held() {
+		t.Fatal("A holds past the deadline of its last send")
+	}
+}
+
+// slowPut moves a clock while a Put is in flight, after the write landed.
+type slowPut struct {
+	*fake.Store
+	afterPut func()
+}
+
+func (s *slowPut) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	v, err := s.Store.Put(ctx, key, body, size, cond)
+	s.afterPut()
+	return v, err
+}
+
+func TestSlowReplyPastDeadline(t *testing.T) {
+	c := newClock()
+	s := &slowPut{Store: fake.New(nil), afterPut: func() { c.add(Validity) }}
+	a := New(s, key, holderA, c.now)
+	if ok, err := a.TryAcquire(t.Context()); ok || err != nil {
+		t.Fatalf("TryAcquire = %v, %v, want false after a reply slower than Validity", ok, err)
+	}
+	s.afterPut = func() {}
+	acquire(t, a)
+	c.add(TTL)
+	if !acquire(t, a) {
+		t.Fatal("A didn't take its own expired lease after TTL")
+	}
+	s.afterPut = func() { c.add(Validity) }
+	if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want ErrLost after a reply slower than Validity", err)
+	}
+}
+
+func TestNewHolderLength(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("New accepted an empty holder")
+		}
+	}()
+	New(fake.New(nil), key, nil, time.Now)
+}
+
+func TestSchemaVersion(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	b, err := proto.Marshal(&margitv1.Lease{SchemaVersion: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	a := New(s, key, holderA, c.now)
+	for range 2 {
+		if _, err := a.TryAcquire(t.Context()); !errors.Is(err, ErrSchemaVersion) {
+			t.Fatalf("TryAcquire = %v, want ErrSchemaVersion", err)
+		}
+		c.add(TTL)
+	}
+}
+
+func unknownField() []byte {
+	return protowire.AppendString(protowire.AppendTag(nil, 99, protowire.BytesType), "future")
+}
+
+func TestKeepsUnknownFields(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	b, err := proto.Marshal(&margitv1.Lease{SchemaVersion: SchemaVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, unknownField()...)
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	if err := a.Renew(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := stored(t, s)
+	out, err := proto.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, unknownField()) {
+		t.Fatal("a rewrite dropped an unknown field")
+	}
+}
+
+func FuzzDecode(f *testing.F) {
+	b, err := proto.Marshal(&margitv1.Lease{SchemaVersion: SchemaVersion, WriterToken: holderA, Holder: holderB})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(b)
+	f.Add(append(b, unknownField()...))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		l, err := Decode(b)
+		if err != nil {
+			return
+		}
+		if l.GetSchemaVersion() != SchemaVersion {
+			t.Fatalf("Decode accepted schema version %d", l.GetSchemaVersion())
+		}
+	})
+}

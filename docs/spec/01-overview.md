@@ -174,8 +174,6 @@ The capabilities below are planned parts of margit that do not yet have specific
   They will define how live packs are repacked and how older WAL entries are folded into `repos/<id>/checkpoints/<ulid>` without folding entries younger than twice the commit bound.
 - Garbage collection is not specified yet.
   It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
-- Leases are not specified yet.
-  They will define conditional-write coordination for per-repository maintenance and event-bridge shards.
 - Events and webhooks are not specified yet.
   They will define signed, at-least-once post-push event delivery and bucket cursor objects.
 - Ref policy rules are not specified yet.
