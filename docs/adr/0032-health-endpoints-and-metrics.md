@@ -1,6 +1,6 @@
 # 0032. Health endpoints and metrics
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Health endpoints and metrics (phase 1), [#28](https://github.com/KimNorgaard/margit/issues/28)
 
