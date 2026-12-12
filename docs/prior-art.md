@@ -10,8 +10,10 @@ Sources reviewed (December 2026):
 - [HN discussion](https://news.ycombinator.com/item?id=49420598)
 - [tigrisdata/objgit](https://github.com/tigrisdata/objgit): README, storage backend reference, issues and PRs
 - Cursor's [Git at any scale](https://cursor.com/blog/git-at-any-scale), which both implementations follow
+- [go-gitea/gitea](https://github.com/go-gitea/gitea): merged bug and security fix PRs that change git, authentication, webhook or raw-serving code, and its security advisories
+- [gogs/gogs](https://github.com/gogs/gogs): security advisories
 
-All three implementations were largely generated with AI tools.
+tobi/walgit, Zabaca walgit and objgit were largely generated with AI tools.
 Treat their design documents as claims, not as verified behavior.
 
 ## The implementations
@@ -197,6 +199,134 @@ margit rules:
 ### Claims in documentation
 
 HN commenters went after "consensus" (it is a CAS), "no database" (S3 is one) and "no state that matters". margit's docs state the mechanism plainly.
+
+## Lessons from Gitea and Gogs
+
+Gitea and Gogs have run Git hosting in production for about ten years.
+Their storage is a plain filesystem, so their lessons apply to margit's transports, authentication and serving, not to the WAL.
+The sections below come from Gitea's merged fix PRs and the two projects' security advisories, filtered to the code margit has or plans.
+
+### Every route goes through one check
+
+Gitea's most common security fix adds a check that the main route had and a sibling route lacked.
+Token scopes were enforced on the API but not on raw, media and attachment downloads ([#37698](https://github.com/go-gitea/gitea/pull/37698)), the archive download ([GHSA-cr4g-f395-h25h](https://github.com/advisories/GHSA-cr4g-f395-h25h)) or the repository home page ([GHSA-cp3q-vrj2-ghhh](https://github.com/advisories/GHSA-cp3q-vrj2-ghhh)).
+Gogs served attachments without an authorization check ([GHSA-p9f5-h3rx-j5qw](https://github.com/advisories/GHSA-p9f5-h3rx-j5qw)).
+Tokens limited to public resources returned private data from list and search routes ([#32204](https://github.com/go-gitea/gitea/pull/32204), [#37118](https://github.com/go-gitea/gitea/pull/37118)).
+
+margit rules:
+
+- Every HTTP route passes through one authenticate-then-authorize wrapper and declares the action and resource it checks.
+  A route that takes no credentials, such as the login endpoints of [ADR 0023](adr/0023-oidc-login.md), is declared anonymous in the same place.
+- A test enumerates the router and fails for any route that is neither wrapped nor declared anonymous.
+- A list or search route checks `Read` on every item it returns, with the caller's principal and token scopes.
+
+### Disabling must survive a new login
+
+Gitea's OAuth2 callback set an account active whenever the identity provider accepted the login, which undid an administrator's disable ([GHSA-g9g6-qhrc-p3qc](https://github.com/advisories/GHSA-g9g6-qhrc-p3qc), [#38009](https://github.com/go-gitea/gitea/pull/38009)).
+Deleting a user left their OAuth grants valid ([#19677](https://github.com/go-gitea/gitea/pull/19677)).
+The pre-receive hook cached a per-branch permission result, so a narrowed grant kept allowing pushes ([GHSA-649p-mmhf-85c7](https://github.com/advisories/GHSA-649p-mmhf-85c7)).
+
+`margit-store token revoke -subject` refuses tokens and ID tokens issued before it.
+A login through the identity provider a minute later issues a fresh token, so the revocation is a cut-off, not a disable.
+
+margit rules:
+
+- A subject revocation either holds against later logins, or the documentation says that only the identity provider can disable a human.
+- No authorization result is cached across requests or across the ref updates of one push.
+
+### A subject names its issuer
+
+Gitea resolved a stale OIDC link to an organization account ([#37875](https://github.com/go-gitea/gitea/pull/37875)).
+In margit, a human's subject is `oidc:<sub>` with one configured issuer.
+If an operator changes `-oidc-issuer`, a different person with the same `sub` inherits the old subject's revocations and, later, its relationships in OpenFGA.
+
+margit rule: a subject is bound to its issuer, or `serve` refuses an issuer change until every old subject is revoked ([#173](https://github.com/KimNorgaard/margit/issues/173)).
+
+### Renames keep the authorization of the target
+
+Gitea's redirect from an old user name skipped the visibility check of the renamed target ([#36148](https://github.com/go-gitea/gitea/pull/36148)).
+
+margit rules, for repository rename and transfer (#33):
+
+- A request that follows a rename redirect is authorized against the repository's current org and name.
+- A redirect from a name the caller can't read answers exactly as a missing name does.
+- Token scopes name `<org>/<repo>`, so a decision is needed on whether a repository renamed into an old name inherits the scopes of tokens issued for that name.
+
+### Git child processes need a reaper
+
+Gitea leaked zombie processes until it set `Setpgid` on git children and reaped the whole process group on cancel ([#16314](https://github.com/go-gitea/gitea/pull/16314), [#19865](https://github.com/go-gitea/gitea/pull/19865), [#39143](https://github.com/go-gitea/gitea/pull/39143)).
+Killing the group ends `pack-objects` and the hook process, but they are grandchildren of the server.
+Their parent dies first, so they are reparented to PID 1, and Go's `Wait` reaps only direct children.
+
+margit rules:
+
+- Run an init process in the container that reaps orphans.
+  The image runs `margit-store` as PID 1 with no init today ([#172](https://github.com/KimNorgaard/margit/issues/172)).
+  A reaping loop inside `margit-store` would race with `os/exec`, which waits for its own children.
+- Every git command sets `WaitDelay`, so `Wait` can't block on a pipe that a surviving child still holds.
+- `serve` resolves the `git` binary once at startup and checks its version.
+
+### Judge each ref update on its own
+
+A push that mixes protected and ordinary refs must not let a decision made for one ref apply to another ([GHSA-649p-mmhf-85c7](https://github.com/advisories/GHSA-649p-mmhf-85c7), [#38103](https://github.com/go-gitea/gitea/pull/38103)).
+
+margit rule: admission evaluates every ref update in a push, and one denied update refuses the whole push.
+
+### Raw content
+
+Gitea and Gogs served stored files that ran script on the server's origin, through inline SVG and PDF ([GHSA-ff28-f46g-r9g8](https://github.com/advisories/GHSA-ff28-f46g-r9g8)), missing `nosniff` ([GHSA-px5r-fqj6-r2f8](https://github.com/advisories/GHSA-px5r-fqj6-r2f8)), and a content type taken from client-supplied upload headers ([#39855](https://github.com/go-gitea/gitea/pull/39855)).
+Headers set after the body started were silently dropped ([#21833](https://github.com/go-gitea/gitea/pull/21833)).
+
+margit rules, extending the rule under [Smaller gotchas from Zabaca](#smaller-gotchas-from-zabaca):
+
+- margit chooses the content type of raw content, never the file name, sniffing or a client header.
+- Raw responses carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, and anything but `text/plain` is an attachment.
+- Security headers are set by middleware before the handler runs, and tests assert them on error responses too.
+
+### Storage API paths and names
+
+- A branch name with a slash made `{ref}/{path}` URLs resolve a different ref than the one requested ([#2096](https://github.com/go-gitea/gitea/pull/2096)).
+  margit rule: no Storage API URL puts a ref and a file path in adjacent path segments.
+- One crafted file name broke the tree listing for every visitor ([GHSA-3qq3-668m-v9mj](https://github.com/advisories/GHSA-3qq3-668m-v9mj)).
+  margit rule: tree entry names are bytes, and one bad name never fails a whole listing.
+- CORS handling diverged across routes ([#28587](https://github.com/go-gitea/gitea/pull/28587)).
+  margit rule: the Storage API sends no CORS headers unless configured, and never reflects `Origin`.
+
+### Outbound HTTP
+
+Webhooks are operator configuration ([ADR 0024](adr/0024-webhooks.md)), so internal addresses are allowed and server-side request forgery is not a threat yet.
+A recurring Gitea bug class will matter once users manage webhooks through the Storage API:
+
+- The private-address check missed ranges such as CGNAT `100.64.0.0/10` ([GHSA-2fcr-jfvc-vgg2](https://github.com/advisories/GHSA-2fcr-jfvc-vgg2), [#38039](https://github.com/go-gitea/gitea/pull/38039)).
+- Redirects bypassed the destination check ([#17605](https://github.com/go-gitea/gitea/pull/17605)).
+- Configuring a proxy bypassed the check, or applied it to the proxy host ([#20798](https://github.com/go-gitea/gitea/pull/20798), [#32025](https://github.com/go-gitea/gitea/pull/32025)).
+- Gogs checked the address once instead of on every delivery ([GHSA-w689-557m-2cvq](https://github.com/advisories/GHSA-w689-557m-2cvq)).
+
+margit rules for user-managed webhooks:
+
+- Check the destination in a `net.Dialer` `Control` hook, against the resolved IP, on every attempt.
+- Deny an explicit list of ranges, not only what `net.IP.IsPrivate` returns.
+- Follow no redirect, and apply the check to the target address when a proxy is in use.
+
+A panic in a Gitea background goroutine stopped delivery or crashed the process ([#11291](https://github.com/go-gitea/gitea/pull/11291)).
+In margit, delivery runs inside the process that serves Git, so a payload that panics the sender would crash-loop every pod that takes its lease.
+
+margit rule: each webhook's delivery loop recovers from a panic, logs it and retries with backoff.
+
+### Rules margit already follows
+
+These Gitea and Gogs fixes match rules margit already has.
+Keep them.
+
+- Client-supplied refs and object IDs never reach git's argument list, so a value starting with `-` can't become an option ([#21464](https://github.com/go-gitea/gitea/pull/21464), [GHSA-2grc-qr7q-6m36](https://github.com/advisories/GHSA-2grc-qr7q-6m36), [GHSA-m27m-h5gj-wwmg](https://github.com/advisories/GHSA-m27m-h5gj-wwmg)).
+- Every git child runs with `GIT_NO_REPLACE_OBJECTS=1`, so a pushed `refs/replace/` ref can't change what policy reads ([#18979](https://github.com/go-gitea/gitea/pull/18979)).
+- `pre-receive` reads its whole input and refuses a malformed line, so input that is too long can't skip the policy check ([GHSA-vhq7-fwwh-7hjf](https://github.com/advisories/GHSA-vhq7-fwwh-7hjf)).
+- Git commands run during `pre-receive` see the quarantined objects ([#31778](https://github.com/go-gitea/gitea/pull/31778)).
+- Push options are not advertised and change no setting ([GHSA-8p9h-49rc-qgxj](https://github.com/advisories/GHSA-8p9h-49rc-qgxj)).
+- One parsed service name decides both the authorization check and the git command that runs, so a read check can't admit receive-pack ([GHSA-wmfg-5p4h-5fw3](https://github.com/advisories/GHSA-wmfg-5p4h-5fw3)).
+- The hook process writes nothing to stdout, which carries the Git protocol ([#25537](https://github.com/go-gitea/gitea/pull/25537)).
+- Tokens are never read from the query string ([#28390](https://github.com/go-gitea/gitea/pull/28390)).
+- External URLs come from `-public-url`, never from `X-Forwarded-*` headers ([GHSA-v8f2-2ghq-9whv](https://github.com/advisories/GHSA-v8f2-2ghq-9whv)).
 
 ## Scope this rules out
 
