@@ -357,7 +357,10 @@ A principal carries a subject, groups and token scopes.
   Every token expires, at most 366 days after it was issued.
 - The HMAC keys come from a Kubernetes Secret mounted at `-token-key-dir`, and every key in it verifies.
   A key ID is the SHA-384 of a domain prefix and the key, never the plain hash of the key.
-- Human tokens are short-lived and refreshed through OIDC.
+- Human tokens live 8 hours and are refreshed through OIDC ([ADR 0023](adr/0023-oidc-login.md)).
+  With `-oidc-issuer`, `serve` issues them under `/-/auth/`, for an ID token from the device flow or at the end of a browser login.
+  Their subject is `oidc:` and the ID token's `sub`, and a scope map turns the IdP's groups into token scopes.
+  The browser login keeps its state in a cookie MACed with the token keys, so any pod can end it.
   Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh.
   `margit-store token issue` makes them offline, with the subject `serviceaccount:<name>`.
 - Scoped tokens limit a credential to named repositories and actions.
@@ -543,5 +546,4 @@ Other relevant projects:
 - How admission looks up attestations for a commit efficiently, through an index in the manifest or in checkpoints.
 - The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
 - Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands in phase 4.
-- How long human access tokens live, which trades revocation latency against how often clients refresh.
 - Which Go version first supports SecP384r1MLKEM1024 in `crypto/tls`.
