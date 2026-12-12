@@ -27,6 +27,12 @@ import (
 // them.
 const CommitTimeout = time.Minute
 
+// MaxCommitDelay bounds the time from a writer's first upload to its commit
+// point. A writer that stalled longer sends no CAS, so it can't make an
+// object live after GC judged it an old orphan. See
+// docs/adr/0029-compaction-and-gc.md.
+const MaxCommitDelay = 24 * time.Hour
+
 const (
 	// requestTimeout bounds each entry upload and manifest request, so a hung
 	// request leaves time for the read-back.
@@ -51,6 +57,10 @@ var (
 	// ErrUnknownOutcome means Push sent a manifest CAS and couldn't find out
 	// whether it landed. Push returns no other error after a CAS was sent.
 	ErrUnknownOutcome = errors.New("wal: commit outcome unknown")
+
+	// ErrCommitDelay means MaxCommitDelay passed before the commit point.
+	// Alone, it means no CAS was sent.
+	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
 )
 
 // Actor is who caused an entry. Every field may be empty, such as for a
@@ -91,6 +101,12 @@ func NewWriter(s interface {
 	return &Writer{s: s, signer: signer, now: now}
 }
 
+// Now returns the time on the writer's clock, for a caller that times its own
+// commit point against MaxCommitDelay.
+func (w *Writer) Now() time.Time {
+	return w.now()
+}
+
 // Push commits ref updates, and pack when it isn't nil, on top of snap. It
 // returns the snapshot that holds the push: the manifest it wrote, or the one
 // it read back, whose seq may be past snap's.
@@ -124,8 +140,7 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 		next.Packs = append(next.Packs, p)
 	}
 
-	return w.commitEntry(ctx, a, repoID, snap, next, &margitv1.Entry{
-		Time: timestamppb.New(now),
+	return w.commitEntry(ctx, a, repoID, snap, next, now, &margitv1.Entry{
 		Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
 	})
 }
@@ -143,8 +158,7 @@ func (w *Writer) Create(ctx context.Context, a Actor, repoID, org, name string, 
 		Seq:           1,
 		DefaultBranch: branch,
 	}
-	return w.commitEntry(ctx, a, repoID, manifest.Snapshot{}, next, &margitv1.Entry{
-		Time: timestamppb.New(w.now()),
+	return w.commitEntry(ctx, a, repoID, manifest.Snapshot{}, next, w.now(), &margitv1.Entry{
 		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{Org: org, Name: name, DefaultBranch: branch}},
 	})
 }
@@ -171,8 +185,7 @@ func (w *Writer) SetDefaultBranch(ctx context.Context, a Actor, repoID string, s
 		return manifest.Snapshot{}, err
 	}
 	next.DefaultBranch = branch
-	return w.commitEntry(ctx, a, repoID, snap, next, &margitv1.Entry{
-		Time: timestamppb.New(w.now()),
+	return w.commitEntry(ctx, a, repoID, snap, next, w.now(), &margitv1.Entry{
 		Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{Old: old, New: branch}},
 	})
 }
@@ -199,8 +212,7 @@ func (w *Writer) SetVisibility(ctx context.Context, a Actor, repoID string, snap
 		return manifest.Snapshot{}, err
 	}
 	next.Visibility = v
-	return w.commitEntry(ctx, a, repoID, snap, next, &margitv1.Entry{
-		Time: timestamppb.New(w.now()),
+	return w.commitEntry(ctx, a, repoID, snap, next, w.now(), &margitv1.Entry{
 		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: old, New: v}},
 	})
 }
@@ -214,11 +226,12 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 	return nil
 }
 
-// commitEntry fills in e's seq, repository and actor, signs it, uploads it, names it
-// in next and commits next on top of snap. e's time also sets its key's ULID.
-func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor.
+// commitEntry fills in e's seq, repository, actor and time, signs it, uploads
+// it, names it in next and commits next on top of snap. start is the time of
+// the writer's first upload. It sets e's time and its key's ULID.
+func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
 	seq := next.GetSeq()
-	e.Seq, e.RepoId = seq, repoID
+	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId = a.Subject, a.TokenID, a.RequestID
 	eb, err := Encode(e, w.signer)
 	if err != nil {
@@ -235,7 +248,7 @@ func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap m
 		return manifest.Snapshot{}, err
 	}
 	next.Entries = append(next.Entries, entry)
-	return w.commit(ctx, repoID, snap, next, entry.GetKey())
+	return w.commit(ctx, repoID, snap, next, entry.GetKey(), start)
 }
 
 // apply checks updates against m and returns the next manifest, without its
@@ -325,7 +338,7 @@ func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*m
 
 // commit sends the manifest CAS and resolves a 412 or a lost reply by reading
 // the manifest back.
-func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string) (manifest.Snapshot, error) {
+func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string, start time.Time) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0029 adds the start.
 	mb, err := manifest.Encode(next)
 	if err != nil {
 		return manifest.Snapshot{}, err
@@ -346,6 +359,12 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
 	for resends := 0; ; resends++ {
+		if w.now().Sub(start) >= MaxCommitDelay {
+			if resends > 0 {
+				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, ErrCommitDelay)
+			}
+			return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, ErrCommitDelay)
+		}
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), cond)
 		cancel()

@@ -3,6 +3,7 @@ package createrepo_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -275,4 +276,38 @@ func concurrentCreates(t *testing.T, s store, n int) []string {
 	}
 	wg.Wait()
 	return ids
+}
+
+// TestCreateCommitDelay checks that Create sends no name claim once
+// MaxCommitDelay has passed since it started. The clock moves step on each
+// reading, and Create, the writer's start and the writer's check read it
+// before the claim.
+func TestCreateCommitDelay(t *testing.T) {
+	for _, tc := range []struct {
+		step     time.Duration
+		manifest bool
+		claim    bool
+	}{
+		{wal.MaxCommitDelay/3 - time.Nanosecond, true, true},
+		{wal.MaxCommitDelay / 2, true, false},
+		{wal.MaxCommitDelay, false, false},
+	} {
+		s := withOrg(t)
+		now := time.Now()
+		w := wal.NewWriter(s, signingtest.Signer(), func() time.Time {
+			t := now
+			now = now.Add(tc.step)
+			return t
+		})
+		_, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "app", nil)
+		if tc.claim != (err == nil) || !tc.claim && !errors.Is(err, wal.ErrCommitDelay) {
+			t.Fatalf("step %v: Create = %v", tc.step, err)
+		}
+		if got := len(keys(t, s, "names/")) == 1; got != tc.claim {
+			t.Fatalf("step %v: claim written %v, want %v", tc.step, got, tc.claim)
+		}
+		if got := slices.ContainsFunc(keys(t, s, "repos/"), func(k string) bool { return strings.HasSuffix(k, "/manifest") }); got != tc.manifest {
+			t.Fatalf("step %v: manifest written %v, want %v", tc.step, got, tc.manifest)
+		}
+	}
 }

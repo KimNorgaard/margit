@@ -142,11 +142,17 @@ Each individual object-store request inside that phase (the signed entry PUT, ea
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
 The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.
 
+A pack upload has no deadline of its own, and a pod can stall anywhere, so the whole commit needs one more bound.
+A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock since its first upload for the commit, pack or entry.
+Garbage collection deletes an unreferenced object once it is older than the retention window ([Spec 2, The object store contract](02-object-store.md)).
+Without this bound, a writer that woke up after that could commit a manifest that names an object GC already deleted.
+
 | Phase or request | Time bound | Reason |
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Entry PUT, manifest CAS, and read-back combined | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each entry PUT, manifest PUT, or manifest GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
+| First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
 ## 5. Resolving a failed CAS
 
@@ -245,8 +251,8 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1` | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, or a first CAS rejected locally) | Definitely no | Report failure and let the client retry |
-| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, 3 unchanged resends, a resend error before sending, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
+| Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
+| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
 ## 7. Guarantees
 

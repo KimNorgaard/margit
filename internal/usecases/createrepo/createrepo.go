@@ -70,6 +70,7 @@ func Create(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, r
 		return "", fmt.Errorf("createrepo: %w", err)
 	}
 
+	start := w.Now()
 	id := ulid.New(time.Now())
 	if _, err := w.Create(ctx, a, id, orgName, repoName, branch); err != nil {
 		return "", fmt.Errorf("createrepo: %s/%s: %w", orgName, repoName, err)
@@ -81,6 +82,11 @@ func Create(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, r
 	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, WriterToken: token, RepoId: id})
 	if err != nil {
 		return "", err
+	}
+	// The claim is the commit point, and GC may already have judged an
+	// unnamed repository older than MaxCommitDelay.
+	if w.Now().Sub(start) >= wal.MaxCommitDelay {
+		return "", fmt.Errorf("createrepo: %s/%s: %w", orgName, repoName, wal.ErrCommitDelay)
 	}
 	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
 	defer cancel()
