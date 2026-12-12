@@ -1,6 +1,6 @@
 # 0023. OIDC login
 
-- Status: accepted
+- Status: accepted, the human subject format superseded by [0025](0025-oidc-subject-issuer.md)
 - Date: 2026-12-12
 - Feature: OIDC login and access tokens (phase 1), [#15](https://github.com/KimNorgaard/margit/issues/15)
 
