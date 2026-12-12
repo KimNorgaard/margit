@@ -45,11 +45,11 @@ Without `-oidc-issuer`, `serve` registers no auth endpoints, and only service-ac
 - `-oidc-algorithms` must be a non-empty subset of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512` and `EdDSA`.
   The default leaves out ES256 and EdDSA ([signing keys](../architecture.md#signing-keys)).
 - `serve` refuses to start, before it opens the listener, when:
-  - the issuer or the discovered `authorization_endpoint`, `token_endpoint` or `jwks_uri` isn't `https`, or discovery fails,
-  - `-token-issue-key-id` isn't in `-token-key-dir`,
-  - the secret file is unreadable or empty after trailing whitespace is trimmed,
-  - the scope map isn't a JSON object of non-empty group names to arrays of scopes, has a duplicate key, a `null`, or trailing data, or holds a scope that fails `builtin.CheckScope`.
-    `main` runs that check and passes the map to `internal/authn/oidc`, so storage doesn't import policy ([principles](../principles.md)).
+    - the issuer or the discovered `authorization_endpoint`, `token_endpoint` or `jwks_uri` isn't `https`, or discovery fails,
+    - `-token-issue-key-id` isn't in `-token-key-dir`,
+    - the secret file is unreadable or empty after trailing whitespace is trimmed,
+    - the scope map isn't a JSON object of non-empty group names to arrays of scopes, has a duplicate key, a `null`, or trailing data, or holds a scope that fails `builtin.CheckScope`.
+      `main` runs that check and passes the map to `internal/authn/oidc`, so storage doesn't import policy ([principles](../principles.md)).
 - Every request to the IdP has a 10-second timeout and follows no redirect, so a redirect can't carry the code, verifier or secret to another host.
 
 ### Verifying an ID token
@@ -194,15 +194,15 @@ The browser flow is the authorization code flow with PKCE (S256):
   the endpoints, the human token claims, the scope map, and `/-/` as a reserved path.
 - Host audit events for logins come with the audit log (#23).
 - Tests use an `httptest` TLS issuer that serves discovery and a JWKS, and signs ID tokens with test RSA and P-384 keys.
-  - The exchange refuses each failed check above on a token built to break it, among them `alg: none`, ES256 under the default list, `typ: at+jwt`, a `scp` claim, a foreign `azp`, the browser client's audience, a missing, old or future `iat`, a `null` group, and a subject revoked after `iat`.
-  - An unreadable revocations object gives 500.
-  - The exchange refuses extra and repeated parameters, a body over 16 KiB, a query string and a wrong content type, with the error codes in the stated order.
-  - The exchange refuses a subject revoked before margit's clock but after `iat`, and a token with a future `nbf`.
-  - Groups map to the union of their scopes, unmapped groups are dropped, and the margit token verifies with the ADR 0022 authenticator.
-  - `-oidc-groups-claim`, `-oidc-cli-client-id`, `-oidc-scopes` and a custom `-oidc-algorithms` each change the result of a test.
-  - The browser flow succeeds end to end with the client secret and PKCE, with login on one key and callback after a rotation.
-  - The callback refuses a missing or mismatched state, an expired `LoginState`, an empty nonce in it, a bad MAC, an access token as the cookie, the CLI client's audience, and a wrong nonce, and clears the cookie on a matching state, also after an IdP `error`.
-  - An IdP endpoint that redirects fails the request.
-  - `serve` exits 2 for missing or stray OIDC flags, equal client IDs, a bad algorithm list, scopes without `openid`, a bad groups claim name, and a `-public-url` that isn't `https` or has a path.
-    It exits 1 for an `http` issuer or `jwks_uri`, an unknown `-token-issue-key-id`, an empty secret, each bad scope map, and an unreachable issuer.
-  - Fuzz tests for the scope map parser and the `LoginState` decoder.
+    - The exchange refuses each failed check above on a token built to break it, among them `alg: none`, ES256 under the default list, `typ: at+jwt`, a `scp` claim, a foreign `azp`, the browser client's audience, a missing, old or future `iat`, a `null` group, and a subject revoked after `iat`.
+    - An unreadable revocations object gives 500.
+    - The exchange refuses extra and repeated parameters, a body over 16 KiB, a query string and a wrong content type, with the error codes in the stated order.
+    - The exchange refuses a subject revoked before margit's clock but after `iat`, and a token with a future `nbf`.
+    - Groups map to the union of their scopes, unmapped groups are dropped, and the margit token verifies with the ADR 0022 authenticator.
+    - `-oidc-groups-claim`, `-oidc-cli-client-id`, `-oidc-scopes` and a custom `-oidc-algorithms` each change the result of a test.
+    - The browser flow succeeds end to end with the client secret and PKCE, with login on one key and callback after a rotation.
+    - The callback refuses a missing or mismatched state, an expired `LoginState`, an empty nonce in it, a bad MAC, an access token as the cookie, the CLI client's audience, and a wrong nonce, and clears the cookie on a matching state, also after an IdP `error`.
+    - An IdP endpoint that redirects fails the request.
+    - `serve` exits 2 for missing or stray OIDC flags, equal client IDs, a bad algorithm list, scopes without `openid`, a bad groups claim name, and a `-public-url` that isn't `https` or has a path.
+      It exits 1 for an `http` issuer or `jwks_uri`, an unknown `-token-issue-key-id`, an empty secret, each bad scope map, and an unreachable issuer.
+    - Fuzz tests for the scope map parser and the `LoginState` decoder.
