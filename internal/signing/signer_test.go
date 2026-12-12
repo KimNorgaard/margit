@@ -148,3 +148,33 @@ func TestSign(t *testing.T) {
 		}
 	}
 }
+
+func TestAlgorithm(t *testing.T) {
+	s := newSigner(t)
+	if got := signing.Algorithm(s.PublicKeys()[0]); got != signing.MLDSA87 {
+		t.Errorf("ML-DSA-87 key: %q", got)
+	}
+	if got := signing.Algorithm(s.PublicKeys()[1]); got != signing.ECDSAP384 {
+		t.Errorf("ECDSA P-384 key: %q", got)
+	}
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pub := range map[string]any{"P-256": &p256.PublicKey, "ML-DSA-65": m65.PublicKey()} {
+		der, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := signing.Algorithm(der); got != "" {
+			t.Errorf("%s: %q, want none", name, got)
+		}
+	}
+	if got := signing.Algorithm([]byte("not a key")); got != "" {
+		t.Errorf("garbage: %q, want none", got)
+	}
+}

@@ -63,7 +63,7 @@ func Verifier(tb testing.TB, ks interface {
 ) *signing.Verifier {
 	tb.Helper()
 	s := signer()
-	if err := signing.Publish(tb.Context(), ks, s.PublicKeys()); err != nil {
+	if _, err := signing.Publish(tb.Context(), ks, s.PublicKeys()); err != nil {
 		tb.Fatal(err)
 	}
 	ids := make([]string, 0, 2)

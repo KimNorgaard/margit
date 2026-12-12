@@ -87,7 +87,7 @@ func TestDecodeSchemaVersion(t *testing.T) {
 
 func TestPublishCreates(t *testing.T) {
 	s := fake.New(now)
-	if err := signing.Publish(t.Context(), s, [][]byte{keyA, keyB}); err != nil {
+	if _, err := signing.Publish(t.Context(), s, [][]byte{keyA, keyB}); err != nil {
 		t.Fatal(err)
 	}
 	ks, _, _ := stored(t, s)
@@ -104,7 +104,7 @@ func TestPublishKeepsUnknown(t *testing.T) {
 	unknownKey := []byte("a key of a later algorithm")
 	store(t, s, withUnknownField(marshal(t, &margitv1.KeySet{SchemaVersion: 1, Keys: [][]byte{unknownKey}})))
 
-	if err := signing.Publish(t.Context(), s, [][]byte{keyA}); err != nil {
+	if _, err := signing.Publish(t.Context(), s, [][]byte{keyA}); err != nil {
 		t.Fatal(err)
 	}
 	ks, b, _ := stored(t, s)
@@ -121,7 +121,7 @@ func TestPublishPresentWritesNothing(t *testing.T) {
 	store(t, s, marshal(t, &margitv1.KeySet{SchemaVersion: 1, Keys: [][]byte{keyA, keyB}}))
 	_, _, before := stored(t, s)
 
-	if err := signing.Publish(t.Context(), s, [][]byte{keyB}); err != nil {
+	if _, err := signing.Publish(t.Context(), s, [][]byte{keyB}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, after := stored(t, s); after != before {
@@ -144,7 +144,7 @@ func TestPublishFaults(t *testing.T) {
 				store(t, s, marshal(t, &margitv1.KeySet{SchemaVersion: 1, Keys: [][]byte{keyA}}))
 			}
 			s.Add(rule)
-			if err := signing.Publish(t.Context(), s, [][]byte{keyA, keyB}); err != nil {
+			if _, err := signing.Publish(t.Context(), s, [][]byte{keyA, keyB}); err != nil {
 				t.Fatal(err)
 			}
 			ks, _, _ := stored(t, s)
@@ -162,7 +162,7 @@ func TestPublishConcurrent(t *testing.T) {
 	for i := range keys {
 		keys[i] = []byte{byte(i)}
 		wg.Go(func() {
-			if err := signing.Publish(t.Context(), s, [][]byte{keys[i]}); err != nil {
+			if _, err := signing.Publish(t.Context(), s, [][]byte{keys[i]}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -181,7 +181,7 @@ func TestPublishSchemaVersion(t *testing.T) {
 	store(t, s, marshal(t, &margitv1.KeySet{SchemaVersion: 2}))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	err := signing.Publish(ctx, s, [][]byte{keyA})
+	_, err := signing.Publish(ctx, s, [][]byte{keyA})
 	if !errors.Is(err, signing.ErrSchemaVersion) || errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v, want ErrSchemaVersion at once", err)
 	}
@@ -192,7 +192,7 @@ func TestPublishGivesUpWhenContextEnds(t *testing.T) {
 	s.Add(fake.Rule{Op: fake.OpGet, Fault: fake.Fail(errors.New("503"))})
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	if err := signing.Publish(ctx, s, [][]byte{keyA}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := signing.Publish(ctx, s, [][]byte{keyA}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("got %v, want context.DeadlineExceeded", err)
 	}
 }
@@ -212,4 +212,29 @@ func FuzzDecode(f *testing.F) {
 			t.Fatal("key set changed through Marshal and Decode")
 		}
 	})
+}
+
+// Publish returns only the keys its own write added, so concurrent pods
+// don't both claim a key.
+func TestPublishAdded(t *testing.T) {
+	s := fake.New(nil)
+	got, err := signing.Publish(t.Context(), s, [][]byte{keyA})
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0], keyA) {
+		t.Fatalf("new set: %q, %v, want key A", got, err)
+	}
+	got, err = signing.Publish(t.Context(), s, [][]byte{keyA, keyB})
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0], keyB) {
+		t.Fatalf("existing set: %q, %v, want key B", got, err)
+	}
+	if got, err := signing.Publish(t.Context(), s, [][]byte{keyA, keyB}); err != nil || len(got) != 0 {
+		t.Errorf("nothing to add: %q, %v, want none", got, err)
+	}
+
+	// A write whose reply is lost did add key C, but the retry finds C
+	// present and can't tell whose write added it.
+	keyC := []byte("key C")
+	s.Add(fake.Rule{Op: fake.OpPut, Key: signing.KeySetKey, Times: 1, Fault: fake.DropResponse()})
+	if got, err := signing.Publish(t.Context(), s, [][]byte{keyC}); err != nil || len(got) != 0 {
+		t.Errorf("lost reply: %q, %v, want none", got, err)
+	}
 }

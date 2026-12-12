@@ -109,6 +109,26 @@ func (s *Signer) PublicKeys() [][]byte {
 	return [][]byte{s.publicKeys[0], s.publicKeys[1]}
 }
 
+// Algorithm returns the signature algorithm of a PKIX DER public key, or ""
+// for a key of any other algorithm, curve or parameter set.
+func Algorithm(pkix []byte) string {
+	pub, err := x509.ParsePKIXPublicKey(pkix)
+	if err != nil {
+		return ""
+	}
+	switch k := pub.(type) {
+	case *mldsa.PublicKey:
+		if k.Parameters() == mldsa.MLDSA87() {
+			return MLDSA87
+		}
+	case *ecdsa.PublicKey:
+		if k.Curve == elliptic.P384() {
+			return ECDSAP384
+		}
+	}
+	return ""
+}
+
 // KeyID returns the ID of a PKIX DER public key: the lowercase hex SHA-384 of
 // the DER.
 func KeyID(pkix []byte) string {

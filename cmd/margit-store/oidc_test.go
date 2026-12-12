@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,11 +10,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // oidcArgs returns serve's arguments with every OIDC flag set and valid,
@@ -203,7 +211,7 @@ func TestAuthHandler(t *testing.T) {
 		t.Errorf("secret %q", f.secret)
 	}
 	revs := token.NewRevocationCache(fake.New(nil), nil)
-	auth, err := f.handler(t.Context(), revs, idp.Client(), slog.New(slog.DiscardHandler))
+	auth, err := f.handler(t.Context(), revs, audit.NewWriter(fake.New(nil), signingtest.Signer(), time.Now), idp.Client(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,4 +251,67 @@ func TestAuthHandler(t *testing.T) {
 	if w.Code != http.StatusTeapot {
 		t.Errorf("without OIDC, /-/auth/config: %d, want git", w.Code)
 	}
+}
+
+func TestIssueAudited(t *testing.T) {
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := keys[tokenKeyID(t)]
+	now := time.Now()
+	cl := oidc.Claims{Subject: "oidc-0123456789abcdef0123456789abcdef:alice", Scopes: []string{"acme/*:write"}}
+	st := fake.New(nil)
+	var ctx context.Context
+	requestid.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		ctx = r.Context()
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+
+	tok, id, err := issueAudited(ctx, k, audit.NewWriter(st, signingtest.Signer(), time.Now), cl, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := token.Verify(keys, tok, now)
+	if err != nil || at.GetId() != id {
+		t.Fatalf("token %v, %v, want ID %s", at, err, id)
+	}
+	es := auditEvents(t, st)
+	if len(es) != 1 {
+		t.Fatalf("%d events, want 1", len(es))
+	}
+	e, ti := es[0], es[0].GetTokenIssued()
+	if e.GetActor() != cl.Subject || e.GetRequestId() != requestid.FromContext(ctx) || ti.GetTokenId() != id ||
+		ti.GetSubject() != cl.Subject || !slices.Equal(ti.GetScopes(), cl.Scopes) || !ti.GetExpires().AsTime().Equal(at.GetExpiresAt().AsTime()) {
+		t.Errorf("event %v, want token %s of %s expiring %v", e, id, cl.Subject, at.GetExpiresAt().AsTime())
+	}
+
+	// No token leaves without its event.
+	boom := errors.New("boom")
+	failing := fake.New(nil)
+	failing.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(boom)})
+	if tok, _, err := issueAudited(ctx, k, audit.NewWriter(failing, signingtest.Signer(), time.Now), cl, now); !errors.Is(err, boom) || tok != "" {
+		t.Errorf("failing audit: %q, %v, want no token and %v", tok, err, boom)
+	}
+	// A token that can't be issued is the client's fault.
+	if _, _, err := issueAudited(ctx, k, audit.NewWriter(st, signingtest.Signer(), time.Now), oidc.Claims{}, now); !errors.Is(err, oidc.ErrInvalid) {
+		t.Errorf("no subject: %v, want oidc.ErrInvalid", err)
+	}
+}
+
+// auditEvents returns the verified audit events in st.
+func auditEvents(t *testing.T, st *fake.Store) []*margitv1.AuditEvent {
+	t.Helper()
+	v := signingtest.Verifier(t, fake.New(nil))
+	var out []*margitv1.AuditEvent
+	for o, err := range st.List(t.Context(), audit.Prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := audit.Read(t.Context(), st, v, o.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
 }

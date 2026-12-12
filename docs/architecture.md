@@ -375,7 +375,8 @@ A principal carries a subject, groups and token scopes.
   The token authenticator refuses a token whose subject is in the old `oidc:<sub>` format.
   The browser login keeps its state in a cookie MACed with the token keys, so any pod can end it.
   Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh.
-  `margit-store token issue` makes them offline, with the subject `serviceaccount:<name>`.
+  `margit-store token issue` makes them, with the subject `serviceaccount:<name>`, after it records them in the audit log.
+  It and `token revoke` need the bucket and the signing keys, so operators run them in a storage pod ([ADR 0026](adr/0026-audit-log.md)).
 - Scoped tokens limit a credential to named repositories and actions.
   A Flux token can be read-only on one repository.
 - Every token has an ID.
@@ -510,6 +511,8 @@ Most of the work is trust-root management: which keys are valid for which identi
   The server returns it in `X-Request-Id`, adds it to the request's log lines, and ignores a client's value.
 - Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation) are signed events under `audit/<ulid>`, written create-only ([Spec 11](spec/11-audit-log.md)).
   An event's ID is inside the signed bytes and must equal the ULID in its key.
+- A host action writes its event first and fails if the write fails, so no action goes unrecorded.
+  A pod's new signing key is the exception: its event follows the key's publication, and a crash in between loses the event.
 - A bucket attacker can delete an audit event undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
 

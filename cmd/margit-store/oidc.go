@@ -13,10 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type oidcConfig struct {
@@ -152,7 +156,7 @@ func readOIDCFiles(c oidcConfig, keys token.Keys) (authSetup, error) {
 }
 
 // handler discovers the issuer and returns the /-/auth/ endpoints.
-func (f authSetup) handler(ctx context.Context, revs *token.RevocationCache, client *http.Client, log *slog.Logger) (http.Handler, error) {
+func (f authSetup) handler(ctx context.Context, revs *token.RevocationCache, aw *audit.Writer, client *http.Client, log *slog.Logger) (http.Handler, error) {
 	c, keys := f.oidcConfig, f.keys
 	p, err := oidc.Discover(ctx, oidc.Config{
 		Issuer:        c.issuer,
@@ -174,12 +178,34 @@ func (f authSetup) handler(ctx context.Context, revs *token.RevocationCache, cli
 		CLIClientID:  c.cliClientID,
 		Scopes:       strings.Split(c.scopes, ","),
 		PublicURL:    c.publicURL,
-		Issue: func(cl oidc.Claims) (string, string, error) {
-			return token.Issue(f.key, token.Claims{Subject: cl.Subject, Groups: cl.Groups, Scopes: cl.Scopes}, time.Now(), oidc.TokenLifetime)
+		Issue: func(ctx context.Context, cl oidc.Claims) (string, string, error) {
+			return issueAudited(ctx, f.key, aw, cl, time.Now())
 		},
 		SealLogin: func(ls *margitv1.LoginState) (string, error) { return token.SealLogin(f.key, ls) },
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(keys, s, time.Now()) },
 		Now:       time.Now,
 		Log:       log,
 	}), nil
+}
+
+// issueAudited issues a human token for cl and records it in aw before it
+// returns the token, so no token leaves without an event ([ADR 0026]).
+//
+// [ADR 0026]: docs/adr/0026-audit-log.md
+func issueAudited(ctx context.Context, k token.Key, aw *audit.Writer, cl oidc.Claims, now time.Time) (tok, id string, err error) {
+	tok, id, err = token.Issue(k, token.Claims{Subject: cl.Subject, Groups: cl.Groups, Scopes: cl.Scopes}, now, oidc.TokenLifetime)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %w", oidc.ErrInvalid, err)
+	}
+	err = aw.Write(ctx, &margitv1.AuditEvent{
+		Actor:     cl.Subject,
+		RequestId: requestid.FromContext(ctx),
+		Body: &margitv1.AuditEvent_TokenIssued{TokenIssued: &margitv1.TokenIssued{
+			TokenId: id, Subject: cl.Subject, Scopes: cl.Scopes, Expires: timestamppb.New(ulid.Time(id).Add(oidc.TokenLifetime)),
+		}},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return tok, id, nil
 }

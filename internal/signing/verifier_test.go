@@ -24,7 +24,7 @@ var msg = []byte("margit.v1.Entry\x00entry")
 func published(t *testing.T, s *signing.Signer) (*fake.Store, *signing.Verifier) {
 	t.Helper()
 	st := fake.New(now)
-	if err := signing.Publish(t.Context(), st, s.PublicKeys()); err != nil {
+	if _, err := signing.Publish(t.Context(), st, s.PublicKeys()); err != nil {
 		t.Fatal(err)
 	}
 	return st, signing.NewVerifier(st, ids(s))
@@ -132,7 +132,7 @@ func TestVerifyWeakerKeys(t *testing.T) {
 
 	good := newSigner(t)
 	st, _ := published(t, good)
-	if err := signing.Publish(t.Context(), st, [][]byte{mPub, ePub}); err != nil {
+	if _, err := signing.Publish(t.Context(), st, [][]byte{mPub, ePub}); err != nil {
 		t.Fatal(err)
 	}
 	v := signing.NewVerifier(st, append(ids(good), signing.KeyID(mPub), signing.KeyID(ePub)))
@@ -171,7 +171,7 @@ func TestVerifyReadsRotatedKeys(t *testing.T) {
 	if err := v.Verify(t.Context(), msg, sign(t, next)); !errors.Is(err, signing.ErrSignature) {
 		t.Errorf("before publish: got %v, want ErrSignature", err)
 	}
-	if err := signing.Publish(t.Context(), st, next.PublicKeys()); err != nil {
+	if _, err := signing.Publish(t.Context(), st, next.PublicKeys()); err != nil {
 		t.Fatal(err)
 	}
 	if err := v.Verify(t.Context(), msg, sign(t, next)); err != nil {

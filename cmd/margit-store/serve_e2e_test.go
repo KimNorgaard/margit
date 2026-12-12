@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/lease"
@@ -220,7 +222,7 @@ func TestServeToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createorg.Create(t.Context(), store, "acme"); err != nil {
+	if err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
@@ -229,7 +231,7 @@ func TestServeToken(t *testing.T) {
 	}
 
 	var tok, id strings.Builder
-	if err := run(t.Context(), []string{"token", "issue", "-token-key-dir=" + tokenKeyDir, "-key-id=" + tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"}, &tok, &id); err != nil {
+	if err := run(t.Context(), tokenArgs(bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"), &tok, &id); err != nil {
 		t.Fatal(err)
 	}
 	url := "http://ci:" + strings.TrimSpace(tok.String()) + "@" + addr + "/acme/widgets.git"
@@ -242,10 +244,11 @@ func TestServeToken(t *testing.T) {
 	}
 	checkPusher(t, store, signer, repoID, wal.Actor{Subject: "serviceaccount:ci", TokenID: strings.TrimSpace(id.String())})
 
-	revoke := []string{"token", "revoke", "-store=s3", "-bucket=" + bucket, "-s3-endpoint=" + s3Endpoint(), "-s3-path-style", "-id=" + strings.TrimSpace(id.String())}
+	revoke := tokenArgs(bucket, "revoke", "-id="+strings.TrimSpace(id.String()))
 	if err := run(t.Context(), revoke, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	checkAudit(t, store, signer, strings.TrimSpace(id.String()))
 
 	// The pod's copy of the revocations is up to MaxStale old.
 	time.Sleep(token.MaxStale)
@@ -305,19 +308,19 @@ func TestServeWebhooks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	addr, _, store, cancel, done := startServe(t, "-public-url=https://git.example.com", "-webhooks="+filepath.Join(dir, "webhooks.json"))
+	addr, bucket, store, cancel, done := startServe(t, "-public-url=https://git.example.com", "-webhooks="+filepath.Join(dir, "webhooks.json"))
 	signer, err := signing.LoadSigner(keyDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createorg.Create(t.Context(), store, "acme"); err != nil {
+	if err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil); err != nil {
 		t.Fatal(err)
 	}
 	var tok strings.Builder
-	if err := run(t.Context(), []string{"token", "issue", "-token-key-dir=" + tokenKeyDir, "-key-id=" + tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"}, &tok, io.Discard); err != nil {
+	if err := run(t.Context(), tokenArgs(bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"), &tok, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	url := "http://ci:" + strings.TrimSpace(tok.String()) + "@" + addr + "/acme/widgets.git"
@@ -371,5 +374,49 @@ func TestServeWebhooks(t *testing.T) {
 	b, _ := io.ReadAll(o.Body)
 	if l, err := lease.Decode(b); err != nil || len(l.GetHolder()) != 0 {
 		t.Fatalf("event lease after shutdown = %v, %v, want free", l, err)
+	}
+}
+
+// tokenArgs returns the arguments of margit-store token sub with the store
+// flags for bucket, the signing keys and extra.
+func tokenArgs(bucket, sub string, extra ...string) []string {
+	return append([]string{
+		"token", sub, "-store=s3", "-bucket=" + bucket, "-s3-endpoint=" + s3Endpoint(), "-s3-path-style", "-signing-key-dir=" + keyDir,
+	}, extra...)
+}
+
+// checkAudit checks that the bucket's audit log holds the serving pod's two
+// signing keys, the organization, and the issue and revocation of tokenID.
+func checkAudit(t *testing.T, store *s3.Store, signer *signing.Signer, tokenID string) {
+	t.Helper()
+	trusted := make([]string, 0, 2)
+	for _, k := range signer.PublicKeys() {
+		trusted = append(trusted, signing.KeyID(k))
+	}
+	v := signing.NewVerifier(store, trusted)
+	counts := map[string]int{}
+	for o, err := range store.List(t.Context(), audit.Prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := audit.Read(t.Context(), store, v, o.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case e.GetSigningKeyAdded() != nil && strings.HasPrefix(e.GetActor(), "pod:"):
+			counts["key"]++
+		case e.GetOrganizationCreated().GetName() == "acme":
+			counts["org"]++
+		case e.GetTokenIssued().GetTokenId() == tokenID && e.GetActor() == operator:
+			counts["issued"]++
+		case e.GetTokenRevoked().GetTokenId() == tokenID && e.GetActor() == operator:
+			counts["revoked"]++
+		default:
+			t.Errorf("unexpected event %v", e)
+		}
+	}
+	if want := map[string]int{"key": 2, "org": 1, "issued": 1, "revoked": 1}; !maps.Equal(counts, want) {
+		t.Errorf("events %v, want %v", counts, want)
 	}
 }
