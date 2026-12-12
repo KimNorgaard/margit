@@ -37,9 +37,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
-        with:
-          globs: '**/*.md'
+
+      # The Actions allowlist doesn't include the markdownlint action, so run its image.
+      # Dependabot doesn't update images in run steps, so bump the digest by hand.
+      - run: docker run --rm -v "$PWD:/workdir" davidanson/markdownlint-cli2:v0.24.2@sha256:c768e94d8bb161c449bde28f60656929ca1f02c3010a405f65c9cac71563a889 '**/*.md'
   lint:
     needs: changes
     # Skipped jobs pass required checks, so run unless changes positively said docs-only.
