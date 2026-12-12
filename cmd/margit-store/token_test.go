@@ -1,0 +1,138 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/ulid"
+)
+
+func tokenKeyID(t *testing.T) string {
+	t.Helper()
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := range keys {
+		return id
+	}
+	t.Fatal("no token key")
+	return ""
+}
+
+func TestTokenIssue(t *testing.T) {
+	var out, errOut strings.Builder
+	args := []string{"token", "issue", "-token-key-dir=" + tokenKeyDir, "-key-id=" + tokenKeyID(t), "-name=flux", "-scope=acme/*:write", "-scope=acme/app:read", "-ttl=8784h"}
+	if err := run(t.Context(), args, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := token.Verify(keys, strings.TrimSpace(out.String()), time.Now())
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if at.GetSubject() != "serviceaccount:flux" || !slices.Equal(at.GetScopes(), []string{"acme/*:write", "acme/app:read"}) {
+		t.Errorf("claims %v", at)
+	}
+	if id := strings.TrimSpace(errOut.String()); id != at.GetId() {
+		t.Errorf("stderr %q, want the ID %s", id, at.GetId())
+	}
+}
+
+func TestTokenUsage(t *testing.T) {
+	isolate(t)
+	issue := func(drop string, extra ...string) []string {
+		args := []string{"token", "issue"}
+		for _, a := range []string{"-token-key-dir=" + tokenKeyDir, "-key-id=" + tokenKeyID(t), "-name=flux", "-scope=acme/app:read", "-ttl=1h"} {
+			if !strings.HasPrefix(a, drop+"=") {
+				args = append(args, a)
+			}
+		}
+		return append(args, extra...)
+	}
+	// A case that wrongly passes validation fails fast on this endpoint.
+	revoke := func(extra ...string) []string {
+		return append([]string{"token", "revoke", "-store=s3", "-bucket=b", "-s3-endpoint=http://127.0.0.1:1"}, extra...)
+	}
+	id := ulid.New(time.Now())
+	for name, args := range map[string][]string{
+		"no subcommand":      {"token"},
+		"unknown subcommand": {"token", "mint"},
+		"no key dir":         issue("-token-key-dir"),
+		"no key ID":          issue("-key-id"),
+		"no name":            issue("-name"),
+		"no ttl":             issue("-ttl"),
+		"negative ttl":       issue("-ttl", "-ttl=-1h"),
+		"ttl over 366 days":  issue("-ttl", "-ttl=8785h"),
+		"bad name":           issue("-name", "-name=Flux"),
+		"bad scope":          issue("", "-scope=acme/app:admin"),
+		"issue argument":     issue("", "x"),
+		"no store":           {"token", "revoke", "-bucket=b", "-id=" + id},
+		"neither":            revoke(),
+		"both":               revoke("-id="+id, "-subject=serviceaccount:flux"),
+		"lowercase ID":       revoke("-id=" + strings.ToLower(id)),
+		"revoke argument":    revoke("-id="+id, "x"),
+	} {
+		if err := run(t.Context(), args, io.Discard, io.Discard); !errors.Is(err, errUsage) {
+			t.Errorf("%s: %v, want errUsage", name, err)
+		}
+	}
+	if err := run(t.Context(), issue("-key-id", "-key-id="+strings.Repeat("0", 96)), io.Discard, io.Discard); err == nil || errors.Is(err, errUsage) {
+		t.Errorf("unknown key ID: %v, want an error", err)
+	}
+}
+
+func TestRevokeIn(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st := fake.New(func() time.Time { return now })
+	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
+		t.Fatal(err)
+	}
+	c := token.NewRevocationCache(st, func() time.Time { return now })
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := keys[tokenKeyID(t)]
+
+	// A token issued within MaxSkew after the revocation is revoked too.
+	tokA, id, err := token.Issue(k, token.Claims{Subject: "a"}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokAhead, _, err := token.Issue(k, token.Claims{Subject: "s"}, now.Add(token.MaxSkew-time.Second), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := revokeIn(t.Context(), st, id, "", now); err != nil {
+		t.Fatal(err)
+	}
+	before, err := revokeIn(t.Context(), st, "", "s", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.Equal(now.Add(token.MaxSkew)) {
+		t.Errorf("before %v, want now+%v", before, token.MaxSkew)
+	}
+	if before, _ := revokeIn(t.Context(), st, "", "s", now.Add(time.Millisecond)); !before.Equal(now.Add(token.MaxSkew + time.Second)) {
+		t.Errorf("before %v, want the next whole second", before)
+	}
+	for name, tok := range map[string]string{"by ID": tokA, "issued ahead": tokAhead} {
+		at, err := token.Verify(keys, tok, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if revoked, err := c.Revoked(t.Context(), at); !revoked || err != nil {
+			t.Errorf("%s: %v, %v, want revoked", name, revoked, err)
+		}
+	}
+}

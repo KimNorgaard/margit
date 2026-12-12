@@ -5,6 +5,7 @@ package builtin
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -69,4 +70,24 @@ func grants(s string, act authz.Action, res authz.Resource) bool {
 
 func valid(org, repo string) bool {
 	return names.CheckOrg(org) == nil && names.CheckRepo(repo) == nil
+}
+
+// CheckScope reports whether s is a scope that can grant something:
+// <org>/<repo>:<action>, with <repo> a name or *, and <action> read or write.
+func CheckScope(s string) error {
+	target, action, _ := strings.Cut(s, ":")
+	org, repo, _ := strings.Cut(target, "/")
+	if action != "read" && action != "write" {
+		return fmt.Errorf("scope %q: the action isn't read or write", s)
+	}
+	if err := names.CheckOrg(org); err != nil {
+		return fmt.Errorf("scope %q: %w", s, err)
+	}
+	if repo == "*" {
+		return nil
+	}
+	if err := names.CheckRepo(repo); err != nil {
+		return fmt.Errorf("scope %q: %w", s, err)
+	}
+	return nil
 }

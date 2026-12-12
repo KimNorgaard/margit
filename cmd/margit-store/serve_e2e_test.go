@@ -19,8 +19,12 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 // s3Endpoint names the host, because the AWS SDK always uses path-style
@@ -68,20 +72,30 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-func TestServe(t *testing.T) {
+// startServe runs serve on a new bucket until it answers. stop ends it, and
+// done then receives what run returned.
+func startServe(t *testing.T) (addr, bucket string, store *s3.Store, stop context.CancelFunc, done <-chan error) {
+	t.Helper()
 	isolate(t)
-	bucket, store := newBucket(t)
-	ids := trustedIDs(t)
-	addr := freeAddr(t)
+	bucket, store = newBucket(t)
+	addr = freeAddr(t)
 	args := []string{
-		"serve", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
-		"-trusted-key-ids=" + strings.Join(ids, ","), "-s3-endpoint=" + s3Endpoint(), "-s3-path-style",
+		"serve", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(), "-s3-path-style",
 	}
 
+	// The cleanup waits for run to return, so serve is gone before the
+	// bucket, the cache directory and the environment are torn down.
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, args, io.Discard, io.Discard) }()
+	errc, exited := make(chan error, 1), make(chan struct{})
+	go func() {
+		errc <- run(ctx, args, io.Discard, io.Discard)
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-exited
+	})
 
 	var resp *http.Response
 	for deadline := time.Now().Add(30 * time.Second); ; {
@@ -91,7 +105,7 @@ func TestServe(t *testing.T) {
 			break
 		}
 		select {
-		case err := <-done:
+		case err := <-errc:
 			t.Fatalf("run returned %v before serving", err)
 		default:
 		}
@@ -104,8 +118,14 @@ func TestServe(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET / = %d, want 404", resp.StatusCode)
 	}
+	return addr, bucket, store, cancel, errc
+}
 
-	// Smart HTTP refuses every request until authentication exists.
+func TestServe(t *testing.T) {
+	addr, _, store, cancel, done := startServe(t)
+	ids := trustedIDs(t)
+
+	// An anonymous client can't read or write a repository that isn't public.
 	url := "http://" + addr + "/acme/widgets.git"
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
 	resp, err := http.DefaultClient.Do(req)
@@ -161,7 +181,7 @@ func TestServeWithoutPathStyle(t *testing.T) {
 	isolate(t)
 	bucket, _ := newBucket(t)
 	args := []string{
-		"serve", "-listen=" + freeAddr(t), "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-listen=" + freeAddr(t), "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(),
 	}
 
@@ -171,5 +191,60 @@ func TestServeWithoutPathStyle(t *testing.T) {
 	err := run(ctx, args, io.Discard, io.Discard)
 	if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), "probe") {
 		t.Fatalf("run = %v, want a probe error", err)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) ([]byte, error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	return cmd.CombinedOutput()
+}
+
+// A service-account token clones and pushes a private repository, and gets
+// 401 once revoked.
+func TestServeToken(t *testing.T) {
+	addr, bucket, store, _, _ := startServe(t)
+	signer, err := signing.LoadSigner(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createorg.Create(t.Context(), store, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), "acme", "widgets", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var tok, id strings.Builder
+	if err := run(t.Context(), []string{"token", "issue", "-token-key-dir=" + tokenKeyDir, "-key-id=" + tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"}, &tok, &id); err != nil {
+		t.Fatal(err)
+	}
+	url := "http://ci:" + strings.TrimSpace(tok.String()) + "@" + addr + "/acme/widgets.git"
+
+	work := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "a"}, {"push", "-q", url, "HEAD:refs/heads/main"}, {"clone", "-q", url, "clone"}} {
+		if out, err := git(t, work, args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	revoke := []string{"token", "revoke", "-store=s3", "-bucket=" + bucket, "-s3-endpoint=" + s3Endpoint(), "-s3-path-style", "-id=" + strings.TrimSpace(id.String())}
+	if err := run(t.Context(), revoke, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	// The pod's copy of the revocations is up to MaxStale old.
+	time.Sleep(token.MaxStale)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET info/refs with a revoked token = %d, want 401", resp.StatusCode)
 	}
 }

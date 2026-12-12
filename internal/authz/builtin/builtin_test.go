@@ -62,3 +62,23 @@ func TestCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckScope(t *testing.T) {
+	for s, ok := range map[string]bool{
+		"acme/app:read":  true,
+		"acme/app:write": true,
+		"acme/*:write":   true,
+		"acme/app:admin": false,
+		"acme/app":       false,
+		"acme:read":      false,
+		"*/app:read":     false,
+		"Acme/app:read":  false,
+		"acme/a:b:read":  false,
+		"acme/../x:read": false,
+		"":               false,
+	} {
+		if err := builtin.CheckScope(s); (err == nil) != ok {
+			t.Errorf("CheckScope(%q) = %v, want ok %v", s, err, ok)
+		}
+	}
+}

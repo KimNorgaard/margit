@@ -14,10 +14,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/signing"
 )
 
-var keyDir = filepath.Join("..", "..", "internal", "signing", "testdata", "valid")
+var (
+	keyDir      = filepath.Join("..", "..", "internal", "signing", "testdata", "valid")
+	tokenKeyDir = filepath.Join("testdata", "token-keys")
+)
+
+// TestMain lets serve run the test binary as its pre-receive hook.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
+		main()
+	}
+	m.Run()
+}
 
 // trustedIDs returns the key IDs of the test keys in keyDir.
 func trustedIDs(t *testing.T) []string {
@@ -65,7 +77,7 @@ func TestRunUsage(t *testing.T) {
 	isolate(t)
 	ids := strings.Join(trustedIDs(t), ",")
 	// A case that wrongly passes validation fails fast on this endpoint.
-	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids, "-s3-endpoint=http://127.0.0.1:1"}
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids, "-s3-endpoint=http://127.0.0.1:1"}
 	without := func(prefix string) []string {
 		var out []string
 		for _, a := range base {
@@ -75,7 +87,7 @@ func TestRunUsage(t *testing.T) {
 		}
 		return out
 	}
-	gcs := []string{"-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids}
+	gcs := []string{"-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids}
 	serve := func(args ...string) []string { return append([]string{"serve"}, args...) }
 
 	tests := map[string][]string{
@@ -87,6 +99,7 @@ func TestRunUsage(t *testing.T) {
 		"missing bucket":         serve(without("-bucket")...),
 		"missing key dir":        serve(without("-signing-key-dir")...),
 		"missing trusted":        serve(without("-trusted-key-ids")...),
+		"missing token key dir":  serve(without("-token-key-dir")...),
 		"unknown store":          serve(append(without("-store"), "-store=azure")...),
 		"uppercase key ID":       serve(append(base, "-trusted-key-ids="+strings.ToUpper(ids))...),
 		"short key ID":           serve(append(base, "-trusted-key-ids=abc")...),
@@ -119,7 +132,7 @@ func TestServeUntrustedOwnKey(t *testing.T) {
 	srv, n := countingServer(t, http.StatusOK)
 	ids := trustedIDs(t)
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + ids[0] + "," + strings.Repeat("a", 96), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -132,11 +145,33 @@ func TestServeUntrustedOwnKey(t *testing.T) {
 	}
 }
 
+// A bad token key fails before the store sees a request.
+func TestServeShortTokenKey(t *testing.T) {
+	isolate(t)
+	srv, n := countingServer(t, http.StatusOK)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "k"), []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + dir, "-cache-dir=" + t.TempDir(),
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
+	}
+
+	err := run(t.Context(), args, io.Discard, io.Discard)
+	if !errors.Is(err, token.ErrInvalid) {
+		t.Fatalf("run = %v, want token.ErrInvalid", err)
+	}
+	if n.Load() != 0 {
+		t.Fatalf("%d store requests before the token key check failed", n.Load())
+	}
+}
+
 func TestServeProbeFailure(t *testing.T) {
 	isolate(t)
 	srv, n := countingServer(t, http.StatusInternalServerError)
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -152,7 +187,7 @@ func TestServeProbeFailure(t *testing.T) {
 func TestServeGCSCredentials(t *testing.T) {
 	isolate(t)
 	args := []string{
-		"serve", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","),
 	}
 
@@ -219,7 +254,7 @@ func TestServeCleansCache(t *testing.T) {
 		}
 	}
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-cache-dir=" + dir,
+		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + dir,
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 

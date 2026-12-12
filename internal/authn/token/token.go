@@ -41,8 +41,8 @@ const (
 	// hash would be the MAC key. maxKey keeps keys within one block.
 	maxKey = 128
 
-	// skew is how far ahead of the verifier an issuer's clock may run.
-	skew = time.Minute
+	// MaxSkew is how far ahead of the verifier an issuer's clock may run.
+	MaxSkew = time.Minute
 
 	macPrefix   = "margit.v1.AccessToken\x00"
 	keyIDPrefix = "margit.v1.TokenKeyID\x00"
@@ -226,7 +226,7 @@ func Verify(keys Keys, tok string, now time.Time) (*margitv1.AccessToken, error)
 	switch {
 	case !now.Before(expires):
 		return nil, fmt.Errorf("%w: expired", ErrInvalid)
-	case issued.After(now.Add(skew)):
+	case issued.After(now.Add(MaxSkew)):
 		return nil, fmt.Errorf("%w: issued in the future", ErrInvalid)
 	case expires.Sub(issued) > MaxLifetime:
 		return nil, fmt.Errorf("%w: lifetime over %v", ErrInvalid, MaxLifetime)

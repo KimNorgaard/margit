@@ -20,7 +20,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
-	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -40,13 +40,18 @@ const (
 	publishTimeout = 30 * time.Second
 )
 
-type config struct {
-	listen      string
+type storeConfig struct {
 	store       string
 	bucket      string
 	s3Endpoint  string
 	s3PathStyle bool
+}
+
+type config struct {
+	storeConfig
+	listen      string
 	keyDir      string
+	tokenKeyDir string
 	trusted     []string
 	cacheDir    string
 }
@@ -62,11 +67,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("margit-store serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
-	fs.StringVar(&c.store, "store", "", "object store, s3 or gcs (required)")
-	fs.StringVar(&c.bucket, "bucket", "", "bucket name (required)")
-	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "endpoint `URL` of an S3-compatible store")
-	fs.BoolVar(&c.s3PathStyle, "s3-path-style", false, "use path-style S3 addressing")
+	addStoreFlags(fs, &c.storeConfig)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
+	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	if err := fs.Parse(args); err != nil {
@@ -81,24 +84,15 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return fail("unexpected argument %q", fs.Arg(0))
 	}
+	if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
+		return fail("%s", msg)
+	}
 	for _, f := range []struct{ name, v string }{
-		{"store", c.store}, {"bucket", c.bucket}, {"signing-key-dir", c.keyDir}, {"trusted-key-ids", trusted},
+		{"signing-key-dir", c.keyDir}, {"token-key-dir", c.tokenKeyDir}, {"trusted-key-ids", trusted},
 	} {
 		if f.v == "" {
 			return fail("-%s is required", f.name)
 		}
-	}
-	if c.store != storeS3 && c.store != storeGCS {
-		return fail("-store must be s3 or gcs, not %q", c.store)
-	}
-	var s3Flag string
-	fs.Visit(func(f *flag.Flag) {
-		if strings.HasPrefix(f.Name, "s3-") {
-			s3Flag = f.Name
-		}
-	})
-	if c.store == storeGCS && s3Flag != "" {
-		return fail("-%s doesn't apply to -store=gcs", s3Flag)
 	}
 	c.trusted = strings.Split(trusted, ",")
 	for _, id := range c.trusted {
@@ -107,6 +101,33 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	return c, nil
+}
+
+func addStoreFlags(fs *flag.FlagSet, c *storeConfig) {
+	fs.StringVar(&c.store, "store", "", "object store, s3 or gcs (required)")
+	fs.StringVar(&c.bucket, "bucket", "", "bucket name (required)")
+	fs.StringVar(&c.s3Endpoint, "s3-endpoint", "", "endpoint `URL` of an S3-compatible store")
+	fs.BoolVar(&c.s3PathStyle, "s3-path-style", false, "use path-style S3 addressing")
+}
+
+// checkStoreFlags returns what is wrong with the store flags, or "".
+func checkStoreFlags(fs *flag.FlagSet, c storeConfig) string {
+	if c.store == "" || c.bucket == "" {
+		return "-store and -bucket are required"
+	}
+	if c.store != storeS3 && c.store != storeGCS {
+		return fmt.Sprintf("-store must be s3 or gcs, not %q", c.store)
+	}
+	var s3Flag string
+	fs.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "s3-") {
+			s3Flag = f.Name
+		}
+	})
+	if c.store == storeGCS && s3Flag != "" {
+		return fmt.Sprintf("-%s doesn't apply to -store=gcs", s3Flag)
+	}
+	return ""
 }
 
 func serve(ctx context.Context, args []string, stderr io.Writer) error {
@@ -123,6 +144,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	tokenKeys, err := token.LoadKeys(c.tokenKeyDir)
+	if err != nil {
+		return err
+	}
 	for _, k := range signer.PublicKeys() {
 		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
 			return fmt.Errorf("own signing key %s isn't in -trusted-key-ids", id)
@@ -133,7 +158,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
-	st, err := newStore(ctx, c)
+	st, err := newStore(ctx, c.storeConfig)
 	if err != nil {
 		return err
 	}
@@ -146,9 +171,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("publish signing keys: %w", err)
 	}
+	pctx, cancel = context.WithTimeout(ctx, publishTimeout)
+	err = token.EnsureRevocations(pctx, st, time.Now())
+	cancel()
+	if err != nil {
+		return fmt.Errorf("create token revocations: %w", err)
+	}
 
 	// The listener opens only now, so a TCP readiness probe reports ready
-	// after the CAS probe and key publishing.
+	// after the CAS probe, key publishing and the revocations exist.
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.listen)
 	if err != nil {
 		return err
@@ -165,8 +196,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer func() { _ = hooks.Close() }()
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
-	// Until tokens (#15) exist, every client is anonymous, so only reads of
-	// public repositories succeed.
 	authorizer := builtin.New()
 	h := smarthttp.New(smarthttp.Config{
 		Store:    st,
@@ -174,10 +203,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		WAL:      wal.NewWriter(st, signer, time.Now),
 		Hooks:    hooks,
 		SpoolDir: run,
-		Authn:    authn.Anonymous,
-		Authz:    authorizer,
-		Admit:    policy.New(authorizer),
-		Log:      log,
+		Authn: &token.Authenticator{
+			Keys:        tokenKeys,
+			Revocations: token.NewRevocationCache(st, time.Now),
+			Now:         time.Now,
+		},
+		Authz: authorizer,
+		Admit: policy.New(authorizer),
+		Log:   log,
 	})
 	return serveHTTP(ctx, ln, h)
 }
@@ -210,7 +243,7 @@ func prepareCacheDir(dir string) (string, error) {
 	return dir, nil
 }
 
-func newStore(ctx context.Context, c config) (store, error) {
+func newStore(ctx context.Context, c storeConfig) (store, error) {
 	if c.store == storeGCS {
 		// The token source keeps this context, and requests still running
 		// after SIGTERM need token refreshes.
