@@ -1,6 +1,6 @@
 # 0030. Push concurrency limit
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Push concurrency limit (phase 1), [#27](https://github.com/KimNorgaard/margit/issues/27)
 
