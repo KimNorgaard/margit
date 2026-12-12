@@ -148,7 +148,9 @@ Because pods hold no session state, the two requests MAY hit different pods or s
 Under protocol v0, `git upload-pack` refuses a `want` that no current ref reaches, so if a ref is rewound or deleted between the advertisement and the `POST`, the client fails and can retry.
 Under protocol v2, `git upload-pack` serves any object that exists in the repository, including commits no ref reaches.
 Objects from deleted or force-pushed refs stay fetchable by OID while their pack is live in the manifest.
-Restricting reads to reachable objects is not specified yet.
+The repository is the read boundary.
+A reader who could read the repository while a ref pointed at the object gains nothing, but a reader granted access later, or the public after a repository becomes public, can fetch objects that were removed from every ref before.
+A server that restricts some refs from some readers MUST check that every want is reachable from refs the reader may read, and MUST NOT rely on stock `git upload-pack` under protocol v2 for that check.
 
 ```mermaid
 sequenceDiagram
