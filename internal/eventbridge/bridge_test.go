@@ -333,7 +333,7 @@ func TestUnverifiedEntryNotDelivered(t *testing.T) {
 	r := newReceiver(t, "s")
 	b := e.bridge(r.webhook("tekton", "acme/app"))
 	// Trusts a key ID that signed nothing.
-	b.cfg.Verifier = signing.NewVerifier(e.ks, []string{strings.Repeat("0", 94) + "ff"})
+	b.cfg.Verifier = signing.NewVerifier(e.ks, []string{strings.Repeat("0", 94) + "ff"}, nil)
 	e.sweep(b)
 	if r.callCount() != 0 {
 		t.Fatal("an entry that doesn't verify was delivered")

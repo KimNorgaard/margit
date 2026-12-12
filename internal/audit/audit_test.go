@@ -248,7 +248,7 @@ func TestReadMissing(t *testing.T) {
 // acceptAll trusts every signature, so the fuzzer reaches the decoders.
 type acceptAll struct{}
 
-func (acceptAll) Verify(context.Context, []byte, []*margitv1.Signature) error { return nil }
+func (acceptAll) Verify(context.Context, string, []byte, []*margitv1.Signature) error { return nil }
 
 func FuzzRead(f *testing.F) {
 	s := fake.New(nil)
@@ -274,4 +274,22 @@ func FuzzRead(f *testing.F) {
 		// Any input either decodes or fails. It must never panic.
 		_, _ = audit.Read(t.Context(), s, acceptAll{}, key)
 	})
+}
+
+// scopeVerifier accepts every signature in one scope and none in others.
+type scopeVerifier string
+
+func (v scopeVerifier) Verify(_ context.Context, scope string, _ []byte, _ []*margitv1.Signature) error {
+	if scope != string(v) {
+		return errors.New("wrong scope")
+	}
+	return nil
+}
+
+// Endorsements of audit events use the scope signing.ScopeAudit.
+func TestReadScope(t *testing.T) {
+	s := fake.New(nil)
+	if _, err := audit.Read(t.Context(), s, scopeVerifier(signing.ScopeAudit), write(t, s)); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
 }

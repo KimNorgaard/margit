@@ -2,6 +2,7 @@ package wal_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"errors"
 	"slices"
@@ -180,5 +181,24 @@ func TestReadErrors(t *testing.T) {
 	ref = &margitv1.ObjectRef{Key: "repos/r/wal/bad", Size: 1, Sha384: sum[:]}
 	if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); err == nil || errors.Is(err, wal.ErrCorrupt) {
 		t.Errorf("undecodable entry: got %v, want a decode error", err)
+	}
+}
+
+// scopeVerifier accepts every signature in one scope and none in others.
+type scopeVerifier string
+
+func (v scopeVerifier) Verify(_ context.Context, scope string, _ []byte, _ []*margitv1.Signature) error {
+	if scope != string(v) {
+		return signing.ErrSignature
+	}
+	return nil
+}
+
+// A revoked key's endorsement covers one repository, so Read verifies in the
+// repository's scope.
+func TestReadScope(t *testing.T) {
+	s, ref := stored(t)
+	if _, _, err := wal.Read(t.Context(), s, scopeVerifier(repo), repo, ref); err != nil {
+		t.Fatalf("Read: %v", err)
 	}
 }

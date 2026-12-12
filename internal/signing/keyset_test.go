@@ -25,7 +25,7 @@ var (
 
 func now() time.Time { return time.Unix(1_800_000_000, 0) }
 
-func marshal(tb testing.TB, ks *margitv1.KeySet) []byte {
+func marshal(tb testing.TB, ks proto.Message) []byte {
 	tb.Helper()
 	b, err := proto.Marshal(ks)
 	if err != nil {

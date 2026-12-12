@@ -44,7 +44,7 @@ func Read(ctx context.Context, g objectstore.Getter, v Verifier, repoID string, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("wal: read %s: %w", ref.GetKey(), err)
 	}
-	if err := v.Verify(ctx, message(se.GetEntry()), se.GetSignatures()); err != nil {
+	if err := v.Verify(ctx, repoID, message(se.GetEntry()), se.GetSignatures()); err != nil {
 		return nil, nil, fmt.Errorf("wal: read %s: %w", ref.GetKey(), err)
 	}
 	e, err := decodeEntry(se)

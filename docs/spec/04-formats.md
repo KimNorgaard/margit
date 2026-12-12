@@ -31,6 +31,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 | `orgs/<org>/org` | `margit.v1.Organization` | Create-only |
 | `auth/signing-keys` | `margit.v1.KeySet` | Create-only, then CAS |
 | `auth/revocations` | `margit.v1.Revocations` | Create-only, then CAS |
+| `auth/endorsements/<key-id>/<scope>` | `margit.v1.SignedEndorsement` | Create-only |
 
 Every Git object ID in these formats is a 40-character lowercase hexadecimal SHA-1 string, not all zeros.
 SHA-256 Git repositories are not specified yet.
@@ -323,7 +324,7 @@ When the previous visibility was unset in the manifest, the writer records `old`
 | 1 | `old` | `Visibility` | Previous repository visibility, with an unset visibility recorded as `VISIBILITY_PRIVATE`. |
 | 2 | `new` | `Visibility` | New repository visibility. |
 
-## 5. NameClaim, Organization, KeySet, Revocations, Lease, and Cursor
+## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
 Six structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, token revocations, leases, and webhook progress.
 All six are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
@@ -433,6 +434,31 @@ A writer that gets `412 Precondition Failed` or an unknown outcome MUST read the
 A key that is present with the value `0` means delivery starts at the first entry, which differs from a missing key.
 A reader MUST refuse a `Cursor` whose `schema_version` is `0` or unknown, and delivery for that repository stops.
 
+### 5.7. Endorsement
+
+`SignedEndorsement` lives at `auth/endorsements/<key-id>/<scope>` and lists the messages a revoked signing key signed that still count ([Spec 7, Signatures](07-signatures.md)).
+It is written once and never rewritten, so it has no `writer_token`.
+It has a `schema_version` all the same, inside the signed bytes, because a reader that misreads a list of trusted digests would accept forgeries.
+
+`SignedEndorsement` has the same shape as `SignedEntry`.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `endorsement` | `bytes` | An encoded `Endorsement`. Signatures cover these exact bytes. |
+| 2 | `signatures` | `repeated Signature` | Signatures by trusted, unrevoked keys. |
+
+`Endorsement` is the signed content.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `key_id` | `string` | The revoked key ID, equal to `<key-id>` in the object key. |
+| 3 | `scope` | `string` | A repository ID, `audit` or `endorsements`, equal to `<scope>` in the object key. |
+| 4 | `digests` | `repeated bytes` | The SHA-384 of each endorsed signed message, domain prefix included, sorted in ascending byte order. |
+
+A writer MUST sort `digests`.
+A reader MUST refuse an `Endorsement` whose `schema_version` is `0` or unknown, and MUST treat the refusal as a failed verification.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -449,7 +475,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, or `Cursor` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, `Cursor`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -468,7 +494,7 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Post-push events, signing-key revocation, and SSH keys are not specified yet.
+Post-push events and SSH keys are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
@@ -846,5 +872,37 @@ message Checkpoint {
   repeated Pack replaced = 4;
   // The previous checkpoint, unset for the first.
   ObjectRef previous = 5;
+}
+```
+
+### A.10. endorsement.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedEndorsement is the content of one auth/endorsements/<key-id>/<scope>
+// object, written once. See docs/adr/0031-signing-key-revocation.md.
+message SignedEndorsement {
+  // An encoded Endorsement. Signatures cover these exact bytes.
+  bytes endorsement = 1;
+  repeated Signature signatures = 2;
+}
+
+// Endorsement lists the messages a revoked key signed that still count.
+message Endorsement {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The revoked key.
+  string key_id = 2;
+  // A repository ID, "audit" or "endorsements".
+  string scope = 3;
+  // SHA-384 of each endorsed signed message, domain prefix included, sorted.
+  repeated bytes digests = 4;
 }
 ```
