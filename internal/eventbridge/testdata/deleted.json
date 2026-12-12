@@ -1,0 +1,1 @@
+{"ref":"refs/heads/topic","before":"1111111111111111111111111111111111111111","after":"0000000000000000000000000000000000000000","created":false,"deleted":true,"repository":{"id":"01JF8Z5Y6Q3W2V1T0S9R8P7N6M","name":"app","full_name":"acme/app","clone_url":"https://git.example.com/acme/app.git","default_branch":"main","private":true},"head_commit":null,"commits":[]}
