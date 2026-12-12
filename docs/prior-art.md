@@ -12,6 +12,8 @@ Sources reviewed (December 2026):
 - Cursor's [Git at any scale](https://cursor.com/blog/git-at-any-scale), which both implementations follow
 - [go-gitea/gitea](https://github.com/go-gitea/gitea): merged bug and security fix PRs that change git, authentication, webhook or raw-serving code, and its security advisories
 - [gogs/gogs](https://github.com/gogs/gogs): security advisories
+- [gitlab-org/gitaly](https://gitlab.com/gitlab-org/gitaly), including Praefect: the 573 of 1,856 commits to housekeeping, object pool, repository removal, Praefect cleanup and storage manager code whose messages read as bug fixes
+- [eclipse-jgit/jgit](https://github.com/eclipse-jgit/jgit): the 269 of 657 commits to the DFS backend and file GC whose messages read as bug fixes. Neither project has a GitHub advisory that concerns GC
 
 tobi/walgit, Zabaca walgit and objgit were largely generated with AI tools.
 Treat their design documents as claims, not as verified behavior.
@@ -329,6 +331,94 @@ Keep them.
 - Tokens are never read from the query string ([#28390](https://github.com/go-gitea/gitea/pull/28390)).
 - External URLs come from `-public-url`, never from `X-Forwarded-*` headers ([GHSA-v8f2-2ghq-9whv](https://github.com/advisories/GHSA-v8f2-2ghq-9whv)).
 
+## Lessons from Gitaly and JGit
+
+Gitaly is GitLab's Git storage service, and Praefect replicates it.
+JGit's DFS backend stores packs in a distributed file system.
+Both repack and delete objects while other processes push and fetch, which is what margit's compaction and GC do (#21).
+The sections below come from their commits that fix housekeeping, repository removal and GC, filtered to mechanisms that margit's bucket layout can hit.
+
+### Garbage needs a grace period from its last possible use
+
+git writes objects first and makes them reachable with a later ref update.
+Gitaly ran `git prune` without git's two-week grace period and deleted objects that a running push had written but not yet referenced ([a58c4be9](https://gitlab.com/gitlab-org/gitaly/-/commit/a58c4be99317)).
+JGit deleted young pack files and packs that a push was still inserting ([6b65adca](https://github.com/eclipse-jgit/jgit/commit/6b65adca2d50), [fde7a271](https://github.com/eclipse-jgit/jgit/commit/fde7a271a4f9)).
+It also built its delete list first, and a push referenced an object on the list before the delete ran ([4ddd4a3d](https://github.com/eclipse-jgit/jgit/commit/4ddd4a3d1b38)).
+Praefect's cleaner removed repositories that were still being created, until it waited a day ([e842c0b3](https://gitlab.com/gitlab-org/gitaly/-/commit/e842c0b37ca6)).
+
+margit rules:
+
+- GC deletes an object only when it has been unreferenced for longer than the retention window, counted from the last moment a writer could still reference it.
+- An orphan upload's clock starts at its upload.
+  Every writer that uploads before its commit point (push, compaction, repository create) refuses to send the commit point once a fixed time, well below the window, has passed since its first upload.
+  A writer that stalls past that time can't make an old orphan live again.
+- A pack that compaction replaced was live until the replacing manifest landed, so its clock starts at that compaction, not at the pack's own upload.
+  Compaction records the replaced packs in an object it uploads, and GC judges them by that object's `LastModified`.
+
+### Compaction keeps every object
+
+JGit skipped storing an object that already existed in a garbage pack, then deleted that pack, and the ref that pointed at the object broke ([c4d73fb7](https://github.com/eclipse-jgit/jgit/commit/c4d73fb7cc2b)).
+Gitaly's repack left unreachable loose objects outside the new pack, with no guarantee that the objects they depend on still existed ([9e7d55da](https://gitlab.com/gitlab-org/gitaly/-/commit/9e7d55da1c63)).
+Unreachable objects that Gitaly moved into cruft packs were then never pruned ([bd98b50c](https://gitlab.com/gitlab-org/gitaly/-/commit/bd98b50cd249)).
+
+margit rules:
+
+- A push checks connectivity only against the packs the manifest names, because the cache holds nothing else.
+- Compaction writes every object of every live pack into its new pack, reachable or not.
+- Unreachable objects stay until purge (#147) removes them, so a repository never shrinks below what was pushed to it.
+
+### Maintenance publishes through the same CAS as pushes
+
+Gitaly's housekeeping published its result without the publish lock that pushes take, and failed whenever a push moved the pointer first ([936fb81c](https://gitlab.com/gitlab-org/gitaly/-/commit/936fb81c0954)).
+Two housekeeping runs on one repository deleted objects incorrectly, until a lock serialized them ([c83f0005](https://gitlab.com/gitlab-org/gitaly/-/commit/c83f00059e68)).
+
+margit rules:
+
+- Compaction CASes the manifest it read.
+  When a push wins first, compaction reads the new manifest and, if every pack it repacked is still live, replaces only those packs and CASes again, a bounded number of times.
+  A compaction that always lost to pushes would never run on a busy repository.
+- Correctness never depends on the maintenance lease.
+  The manifest CAS picks one compaction, and GC deletes only by the rules in this file, so two runs at once waste work but lose no data.
+
+### Readers keep working while packs are replaced
+
+JGit deleted packs that its in-memory pack list still named, and readers failed on missing files ([ac8d7838](https://github.com/eclipse-jgit/jgit/commit/ac8d7838f0ca)).
+A transient I/O error dropped a pack from that list until the process restarted ([27ee3342](https://github.com/eclipse-jgit/jgit/commit/27ee3342136a)).
+A reader that listed the pack directory took a repack's temporary file for a live pack ([f026c19a](https://github.com/eclipse-jgit/jgit/commit/f026c19a054a)).
+
+margit rules:
+
+- A pack the previous manifest named stays in the bucket for the whole retention window, so a pod that reconciles to that manifest can still download it.
+- A failed reconcile leaves the cache with no snapshot, and the next request starts again from the manifest.
+- Compaction builds its repository under `<cache-dir>/.run/`, never inside a cached repository.
+  `serve` recreates `.run/` at startup, so a crash leaves nothing behind.
+
+### Cleanup deletes only what it recognizes
+
+Gitaly deleted every file named `tmp_*` under the repository, including a loose ref named `tmp_branch` ([e26441b5](https://gitlab.com/gitlab-org/gitaly/-/commit/e26441b5b0ab)).
+A later cleanup matched the wrong prefix and never deleted its temporary directories ([21471143](https://gitlab.com/gitlab-org/gitaly/-/commit/21471143ce80)).
+JGit deleted a pack's index, failed to delete the pack, and never tried again ([8da93922](https://github.com/eclipse-jgit/jgit/commit/8da939221c2e)).
+
+margit rules:
+
+- GC parses every listed key against the exact [bucket layout](spec/03-bucket-layout.md), with `ulid.Valid` for IDs and upload names and 32 lowercase hex characters for probe IDs, and leaves every other key alone.
+- GC judges each key on its own on every run, so a `.pack` without its `.idx` is still found, and a failed delete is retried on the next run.
+
+### A repository is unnamed only when nothing names it
+
+Praefect renamed a repository on disk before it renamed its metadata, and a background verifier that ran in between deleted the live repository's record ([7462739f](https://gitlab.com/gitlab-org/gitaly/-/commit/7462739f477a)).
+
+margit rules:
+
+- GC removes `repos/<id>/` only when its newest object is older than the retention window, no name claim or redirect names `<id>`, and its manifest holds no pending rename.
+- Rename and transfer (#33) keep `<id>` named at every step.
+
+### Rules margit already follows
+
+- A commit record is written only after the objects it names are durable ([6637de38](https://gitlab.com/gitlab-org/gitaly/-/commit/6637de3889fe)).
+- Ref updates check the old value, so concurrent writers can't overwrite each other ([6ca7f686](https://gitlab.com/gitlab-org/gitaly/-/commit/6ca7f686f684)).
+- A directory is removed only after every process that uses it has finished, so a cache is rewritten only under its exclusive lock ([c0de8f75](https://gitlab.com/gitlab-org/gitaly/-/commit/c0de8f75a95a)).
+
 ## Adding lessons
 
 Collect lessons for one subsystem just before its ADR is written.
@@ -337,7 +427,6 @@ The table lists the subsystems whose lessons are still to be collected.
 
 | Subsystem | Sources |
 |---|---|
-| Compaction, retention and GC (#21) | GitLab Gitaly and Praefect, JGit's DFS storage backend |
 | Repository rename and transfer (#33) | Gitea |
 | Ref policy, signatures, CODEOWNERS, status checks (phase 3) | Gitea |
 | SSH transport (#45), Git LFS (#48) | Gitea, Gogs and Forgejo security advisories |
