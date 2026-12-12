@@ -502,6 +502,10 @@ Most of the work is trust-root management: which keys are valid for which identi
 ## Audit
 
 - Repository admin actions (visibility, rename, policy changes) are WAL entries in that repository.
+- Every WAL entry records its actor's subject, the ID of the token the actor used, and the request ID ([ADR 0026](adr/0026-audit-log.md)).
+  They are signed and committed with the change, so the record can't diverge from it.
+- Every HTTP request gets a ULID as its request ID.
+  The server returns it in `X-Request-Id`, adds it to the request's log lines, and ignores a client's value.
 - Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation) are signed events under `audit/<ulid>`, written create-only.
 
 ## APIs

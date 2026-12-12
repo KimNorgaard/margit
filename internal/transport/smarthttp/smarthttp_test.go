@@ -117,7 +117,7 @@ func newEnv(t *testing.T, a access) *env {
 	if err := createorg.Create(ctx, s, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	id, err := createrepo.Create(ctx, s, w, "acme", "widgets", nil)
+	id, err := createrepo.Create(ctx, s, w, wal.Actor{}, "acme", "widgets", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func (e *env) commit() string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.snap, err = e.w.Push(e.t.Context(), e.id, e.snap,
+	e.snap, err = e.w.Push(e.t.Context(), wal.Actor{}, e.id, e.snap,
 		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: e.head, NewOid: next}},
 		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)})
 	if err != nil {
@@ -586,7 +586,7 @@ func TestVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.w.SetVisibility(t.Context(), e.id, snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+	if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
 		t.Fatal(err)
 	}
 	e.url = e.serve(anonymous)

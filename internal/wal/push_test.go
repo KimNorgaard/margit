@@ -98,7 +98,7 @@ func TestPush(t *testing.T) {
 	w := wal.NewWriter(s, signer(), clock)
 
 	pack := &wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}
-	got, err := w.Push(t.Context(), repo, snap, move(oidA, oidB), pack)
+	got, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), pack)
 	if err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestPushRefChanges(t *testing.T) {
 		{Ref: []byte("refs/tags/v1"), NewOid: oidB},
 		{Ref: []byte("refs/heads/a"), NewOid: oidA},
 	}
-	got, err := w.Push(t.Context(), repo, snap, updates, nil)
+	got, err := w.Push(t.Context(), wal.Actor{}, repo, snap, updates, nil)
 	if err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestPushKeepsUnknownFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	got, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestPushStale(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			before := keys(t, s)
-			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
 			if !errors.Is(err, wal.ErrStale) {
 				t.Fatalf("got %v, want ErrStale", err)
 			}
@@ -254,7 +254,7 @@ func TestPushInvalidRefs(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			before := keys(t, s)
-			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
 			if !errors.Is(err, manifest.ErrRefs) {
 				t.Fatalf("got %v, want manifest.ErrRefs", err)
 			}
@@ -277,7 +277,7 @@ func TestPushUploadFails(t *testing.T) {
 				s := fake.New(nil)
 				snap := setup(t, s)
 				s.Add(fake.Rule{Op: fake.OpPut, Key: key, Fault: f})
-				_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB),
+				_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB),
 					&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
 				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
 					t.Fatalf("got %v, want a definite error", err)
@@ -299,7 +299,7 @@ func (failingSigner) Sign([]byte) ([]*margitv1.Signature, error) {
 func TestPushSignFails(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
-	_, err := wal.NewWriter(s, failingSigner{}, clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, failingSigner{}, clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want a definite error", err)
 	}
@@ -320,7 +320,7 @@ func TestPushCASLanded(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: f})
-			got, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+			got, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 			if err != nil {
 				t.Fatalf("Push: %v", err)
 			}
@@ -363,10 +363,10 @@ func TestPushReadBackSnapshot(t *testing.T) {
 			second = err
 			return
 		}
-		_, second = wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, cur, move(oidB, oidA), nil)
+		_, second = wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, cur, move(oidB, oidA), nil)
 	}}
 
-	got, err := wal.NewWriter(bg, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	got, err := wal.NewWriter(bg, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if err != nil || second != nil {
 		t.Fatalf("Push: %v, second push: %v", err, second)
 	}
@@ -388,7 +388,7 @@ func TestPushResends(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil); err != nil {
+	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	if got := mainAt(t, s); got != oidB {
@@ -400,7 +400,7 @@ func TestPushResendsExhausted(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
@@ -415,7 +415,7 @@ func TestPushConflict(t *testing.T) {
 		// Another push committed seq 2.
 		"other entry at seq": func(t *testing.T, s *fake.Store, snap manifest.Snapshot) {
 			t.Helper()
-			if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidA), nil); err != nil {
+			if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidA), nil); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -432,7 +432,7 @@ func TestPushConflict(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			change(t, s, snap)
-			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+			_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 			if !errors.Is(err, wal.ErrConflict) {
 				t.Fatalf("got %v, want ErrConflict", err)
 			}
@@ -451,7 +451,7 @@ func TestPushFoldedEntry(t *testing.T) {
 	m.Entries = []*margitv1.ObjectRef{{Key: "repos/" + repo + "/wal/00000000000000000005-01JF0000000000000000000000"}}
 	put(t, s, m, objectstore.IfMatch(snap.Version))
 
-	_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
@@ -463,7 +463,7 @@ func TestPushReadBackErrors(t *testing.T) {
 		snap := setup(t, s)
 		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
 		s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Times: 2, Fault: fake.Fail(errors.New("store down"))})
-		if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil); err != nil {
+		if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil); err != nil {
 			t.Fatalf("Push: %v", err)
 		}
 	})
@@ -476,7 +476,7 @@ func TestPushReadBackErrors(t *testing.T) {
 		s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errDown)})
 		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 		defer cancel()
-		_, err := wal.NewWriter(s, signer(), clock).Push(ctx, repo, snap, move(oidA, oidB), nil)
+		_, err := wal.NewWriter(s, signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 		if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, errDown) {
 			t.Fatalf("got %v, want ErrUnknownOutcome wrapping the read error", err)
 		}
@@ -490,7 +490,7 @@ func TestPushReadBackErrors(t *testing.T) {
 		put(t, s, m, objectstore.IfMatch(snap.Version))
 
 		start := time.Now()
-		_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+		_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 		if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, manifest.ErrSchemaVersion) {
 			t.Fatalf("got %v, want ErrUnknownOutcome wrapping ErrSchemaVersion", err)
 		}
@@ -509,7 +509,7 @@ func TestPushDeadlineDuringCAS(t *testing.T) {
 	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Delay(time.Hour)})
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
-	_, err := wal.NewWriter(s, signer(), clock).Push(ctx, repo, snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
@@ -522,7 +522,7 @@ func TestPushResendFailsDefinitely(t *testing.T) {
 	snap := setup(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrInvalidCondition)})
-	_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
@@ -535,7 +535,7 @@ func TestPushDoneBeforeCAS(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	bg := &beforeGet{Store: s}
 	cs := &cancelAfterEntry{beforeGet: bg, cancel: cancel}
-	_, err := wal.NewWriter(cs, signer(), clock).Push(ctx, repo, snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(cs, signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 	if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want a definite error", err)
 	}
@@ -568,7 +568,7 @@ func TestPushPackAtEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap, move(oidA, oidB), &wal.Pack{Data: data, Index: index}); err != nil {
+	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), &wal.Pack{Data: data, Index: index}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	m, err := manifest.Read(t.Context(), s, repo)

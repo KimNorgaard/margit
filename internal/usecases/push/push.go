@@ -16,6 +16,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -97,7 +98,8 @@ func Commit(ctx context.Context, req Request) error {
 		return err
 	}
 	defer closePack()
-	_, err = req.WAL.Push(ctx, req.RepoID, snap, changes, pack)
+	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx)}
+	_, err = req.WAL.Push(ctx, a, req.RepoID, snap, changes, pack)
 	return err
 }
 

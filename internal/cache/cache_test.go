@@ -61,7 +61,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
-	snap, err := w.Create(t.Context(), repoID, "org", "repo", []byte("refs/heads/main"))
+	snap, err := w.Create(t.Context(), wal.Actor{}, repoID, "org", "repo", []byte("refs/heads/main"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func (e *env) pack(revs ...string) (data, index []byte) {
 func (e *env) push(ref, old, next string, revs ...string) {
 	e.t.Helper()
 	data, index := e.pack(revs...)
-	snap, err := e.w.Push(e.t.Context(), repoID, e.snap,
+	snap, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, e.snap,
 		[]*margitv1.RefUpdate{{Ref: []byte(ref), OldOid: old, NewOid: next}},
 		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)})
 	if err != nil {
@@ -293,7 +293,7 @@ func TestDefaultBranchChange(t *testing.T) {
 	c1 := e.commit()
 	e.push("refs/heads/dev", "", c1, c1)
 	e.read()
-	snap, err := e.w.SetDefaultBranch(t.Context(), repoID, e.snap, []byte("refs/heads/dev"))
+	snap, err := e.w.SetDefaultBranch(t.Context(), wal.Actor{}, repoID, e.snap, []byte("refs/heads/dev"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func TestConcurrent(t *testing.T) {
 		snap := e.snap
 		for _, p := range pushes {
 			var err error
-			snap, err = e.w.Push(t.Context(), repoID, snap,
+			snap, err = e.w.Push(t.Context(), wal.Actor{}, repoID, snap,
 				[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: p.old, NewOid: p.next}},
 				&wal.Pack{Data: bytes.NewReader(p.data), Index: bytes.NewReader(p.index)})
 			if err != nil {

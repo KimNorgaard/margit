@@ -140,7 +140,7 @@ func runWriters(t *testing.T, s interface {
 				next := fmt.Sprintf("%020d%020d", c+1, i+1)
 				call = h.now()
 				ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
-				_, err = w.Push(ctx, repo, snap, move(cur, next), nil)
+				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next), nil)
 				cancel()
 				ret := h.now()
 				var res string

@@ -143,6 +143,13 @@ type Entry struct {
 	// Pod clock.
 	Time   *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=time,proto3" json:"time,omitempty"`
 	RepoId string                 `protobuf:"bytes,3,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	// The subject of the principal that caused the entry. Empty in entries
+	// written before margit recorded it.
+	Actor string `protobuf:"bytes,4,opt,name=actor,proto3" json:"actor,omitempty"`
+	// The ID of the token the actor authenticated with, or empty.
+	ActorTokenId string `protobuf:"bytes,5,opt,name=actor_token_id,json=actorTokenId,proto3" json:"actor_token_id,omitempty"`
+	// The ULID of the HTTP request that caused the entry, or empty.
+	RequestId string `protobuf:"bytes,6,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Entry_Push
@@ -201,6 +208,27 @@ func (x *Entry) GetTime() *timestamppb.Timestamp {
 func (x *Entry) GetRepoId() string {
 	if x != nil {
 		return x.RepoId
+	}
+	return ""
+}
+
+func (x *Entry) GetActor() string {
+	if x != nil {
+		return x.Actor
+	}
+	return ""
+}
+
+func (x *Entry) GetActorTokenId() string {
+	if x != nil {
+		return x.ActorTokenId
+	}
+	return ""
+}
+
+func (x *Entry) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
 	}
 	return ""
 }
@@ -572,11 +600,15 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xed\x02\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xc8\x03\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
-	"\arepo_id\x18\x03 \x01(\tR\x06repoId\x12%\n" +
+	"\arepo_id\x18\x03 \x01(\tR\x06repoId\x12\x14\n" +
+	"\x05actor\x18\x04 \x01(\tR\x05actor\x12$\n" +
+	"\x0eactor_token_id\x18\x05 \x01(\tR\factorTokenId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x06 \x01(\tR\trequestId\x12%\n" +
 	"\x04push\x18\x10 \x01(\v2\x0f.margit.v1.PushH\x00R\x04push\x12J\n" +
 	"\x11create_repository\x18\x11 \x01(\v2\x1b.margit.v1.CreateRepositoryH\x00R\x10createRepository\x12K\n" +
 	"\x12set_default_branch\x18\x12 \x01(\v2\x1b.margit.v1.SetDefaultBranchH\x00R\x10setDefaultBranch\x12A\n" +

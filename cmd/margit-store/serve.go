@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
+	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
@@ -156,7 +157,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	log := slog.New(requestid.LogHandler{Handler: slog.NewJSONHandler(stderr, nil)})
 
 	// The signer, trust check and cache cleanup need no network, so a bad
 	// Secret, trust list or cache directory fails before the pod touches the
@@ -233,7 +234,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Log:       log,
 		Committed: nudge,
 	})
-	return serveHTTP(ctx, ln, withAuth(h, auth))
+	return serveHTTP(ctx, ln, requestid.Middleware(withAuth(h, auth)))
 }
 
 // startBridge delivers push events to webhooks until ctx ends or stop is

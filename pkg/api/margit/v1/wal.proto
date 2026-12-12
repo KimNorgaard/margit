@@ -26,6 +26,13 @@ message Entry {
   // Pod clock.
   google.protobuf.Timestamp time = 2;
   string repo_id = 3;
+  // The subject of the principal that caused the entry. Empty in entries
+  // written before margit recorded it.
+  string actor = 4;
+  // The ID of the token the actor authenticated with, or empty.
+  string actor_token_id = 5;
+  // The ULID of the HTTP request that caused the entry, or empty.
+  string request_id = 6;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;

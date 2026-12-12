@@ -21,7 +21,7 @@ type store interface {
 // Set makes branch the default branch of orgName/repoName. branch must be a
 // ref in the repository, or Set returns wal.ErrStale. A missing repository
 // wraps objectstore.ErrNotFound. It doesn't authorize the caller.
-func Set(ctx context.Context, s store, w *wal.Writer, orgName, repoName string, branch []byte) error { //nolint:revive // argument-limit: ADR 0013 sets this signature.
+func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, branch []byte) error { //nolint:revive // argument-limit: ADR 0013 sets this signature, and ADR 0026 adds the actor.
 	if err := refname.CheckBranch(branch); err != nil {
 		return fmt.Errorf("setdefaultbranch: %w", err)
 	}
@@ -33,7 +33,7 @@ func Set(ctx context.Context, s store, w *wal.Writer, orgName, repoName string, 
 	if err != nil {
 		return fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
 	}
-	if _, err := w.SetDefaultBranch(ctx, c.GetRepoId(), snap, branch); err != nil {
+	if _, err := w.SetDefaultBranch(ctx, a, c.GetRepoId(), snap, branch); err != nil {
 		return fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
 	}
 	return nil

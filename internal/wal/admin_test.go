@@ -36,7 +36,7 @@ func entryAt(t *testing.T, s objectstore.Getter) (*margitv1.Manifest, *margitv1.
 
 func TestCreate(t *testing.T) {
 	s := fake.New(nil)
-	got, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+	got, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestCreate(t *testing.T) {
 
 func TestCreateInvalidBranch(t *testing.T) {
 	s := fake.New(nil)
-	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", []byte("refs/tags/v1"))
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", []byte("refs/tags/v1"))
 	if !errors.Is(err, refname.ErrInvalid) {
 		t.Fatalf("got %v, want refname.ErrInvalid", err)
 	}
@@ -77,7 +77,7 @@ func TestCreateLanded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
 			s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: f})
-			got, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+			got, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch)
 			if err != nil {
 				t.Fatalf("Create: %v", err)
 			}
@@ -92,7 +92,7 @@ func TestCreateLanded(t *testing.T) {
 func TestCreateResends(t *testing.T) {
 	s := fake.New(nil)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if _, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch); err != nil {
+	if _, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	if m, _ := entryAt(t, s); m.GetSeq() != 1 {
@@ -103,7 +103,7 @@ func TestCreateResends(t *testing.T) {
 func TestCreateResendsExhausted(t *testing.T) {
 	s := fake.New(nil)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch)
 	if !errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
@@ -116,10 +116,10 @@ func TestCreateResendsExhausted(t *testing.T) {
 // did, the second one must not claim the first one's manifest.
 func TestCreateConflict(t *testing.T) {
 	s := fake.New(nil)
-	if _, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch); err != nil {
+	if _, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch); err != nil {
 		t.Fatal(err)
 	}
-	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "other", mainBranch)
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "other", mainBranch)
 	if !errors.Is(err, wal.ErrConflict) {
 		t.Fatalf("got %v, want ErrConflict", err)
 	}
@@ -131,7 +131,7 @@ func TestCreateConflict(t *testing.T) {
 func TestCreateUploadFails(t *testing.T) {
 	s := fake.New(nil)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.DropResponse()})
-	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), repo, "acme", "app", mainBranch)
+	_, err := wal.NewWriter(s, signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch)
 	if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want a definite error", err)
 	}
@@ -143,7 +143,7 @@ func TestCreateUploadFails(t *testing.T) {
 // setupDev is setup with refs/heads/dev added at seq 2.
 func setupDev(t *testing.T, s *fake.Store) manifest.Snapshot {
 	t.Helper()
-	snap, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, setup(t, s),
+	snap, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, setup(t, s),
 		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: oidB}, {Ref: []byte("refs/tags/v1"), NewOid: oidC}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func setupDev(t *testing.T, s *fake.Store) manifest.Snapshot {
 func TestSetDefaultBranch(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
-	got, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
+	got, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
 	if err != nil {
 		t.Fatalf("SetDefaultBranch: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestSetDefaultBranchRefused(t *testing.T) {
 			s := fake.New(nil)
 			snap := setupDev(t, s)
 			before := keys(t, s)
-			_, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte(tt.branch))
+			_, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte(tt.branch))
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
@@ -203,7 +203,7 @@ func TestSetDefaultBranchUnchanged(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
 	before := keys(t, s)
-	got, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, mainBranch)
+	got, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, mainBranch)
 	if err != nil {
 		t.Fatalf("SetDefaultBranch: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestSetDefaultBranchLanded(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
-	if _, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev")); err != nil {
+	if _, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev")); err != nil {
 		t.Fatalf("SetDefaultBranch: %v", err)
 	}
 	if m, _ := entryAt(t, s); string(m.GetDefaultBranch()) != "refs/heads/dev" {
@@ -232,11 +232,11 @@ func TestSetDefaultBranchLanded(t *testing.T) {
 func TestSetDefaultBranchConflict(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
-	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), repo, snap,
+	if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap,
 		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), OldOid: oidB}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	_, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
+	_, err := wal.NewWriter(s, signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
 	if !errors.Is(err, wal.ErrConflict) {
 		t.Fatalf("got %v, want ErrConflict", err)
 	}
@@ -250,15 +250,15 @@ func TestSetDefaultBranchConflict(t *testing.T) {
 func TestSnapshotWithoutVersion(t *testing.T) {
 	for name, call := range map[string]func(w *wal.Writer, snap manifest.Snapshot) error{
 		"Push": func(w *wal.Writer, snap manifest.Snapshot) error {
-			_, err := w.Push(t.Context(), repo, snap, move(oidA, oidB), nil)
+			_, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
 			return err
 		},
 		"SetDefaultBranch": func(w *wal.Writer, snap manifest.Snapshot) error {
-			_, err := w.SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
+			_, err := w.SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
 			return err
 		},
 		"SetVisibility": func(w *wal.Writer, snap manifest.Snapshot) error {
-			_, err := w.SetVisibility(t.Context(), repo, snap, public)
+			_, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, public)
 			return err
 		},
 	} {
@@ -284,7 +284,7 @@ func TestPushManifestMissing(t *testing.T) {
 	snap := setup(t, s)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
-	_, err := wal.NewWriter(s, signer(), clock).Push(ctx, "01JF0000000000000000000001", snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, signer(), clock).Push(ctx, wal.Actor{}, "01JF0000000000000000000001", snap, move(oidA, oidB), nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("got %v, want ErrUnknownOutcome wrapping ErrNotFound", err)
 	}
@@ -303,7 +303,7 @@ func TestSetVisibility(t *testing.T) {
 		{private, public},
 		{public, private},
 	} {
-		got, err := w.SetVisibility(t.Context(), repo, snap, tt.next)
+		got, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, tt.next)
 		if err != nil {
 			t.Fatalf("SetVisibility(%v): %v", tt.next, err)
 		}
@@ -328,7 +328,7 @@ func TestSetVisibilityRefused(t *testing.T) {
 		s := fake.New(nil)
 		snap := setupDev(t, s)
 		before := keys(t, s)
-		if _, err := wal.NewWriter(s, signer(), clock).SetVisibility(t.Context(), repo, snap, v); !errors.Is(err, manifest.ErrVisibility) {
+		if _, err := wal.NewWriter(s, signer(), clock).SetVisibility(t.Context(), wal.Actor{}, repo, snap, v); !errors.Is(err, manifest.ErrVisibility) {
 			t.Fatalf("SetVisibility(%d) = %v, want ErrVisibility", v, err)
 		}
 		if after := keys(t, s); len(after) != len(before) {
@@ -344,7 +344,7 @@ func TestSetVisibilityUnchanged(t *testing.T) {
 	snap := setupDev(t, s)
 	w := wal.NewWriter(s, signer(), clock)
 	before := keys(t, s)
-	got, err := w.SetVisibility(t.Context(), repo, snap, private)
+	got, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, private)
 	if err != nil {
 		t.Fatalf("SetVisibility: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestSetVisibilityUnchanged(t *testing.T) {
 
 	unknown := manifest.Snapshot{Manifest: proto.CloneOf(snap.Manifest), Version: snap.Version}
 	unknown.Manifest.Visibility = 3
-	if _, err := w.SetVisibility(t.Context(), repo, unknown, private); err != nil {
+	if _, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, unknown, private); err != nil {
 		t.Fatalf("SetVisibility over an unknown value: %v", err)
 	}
 	m, e := entryAt(t, s)
@@ -367,7 +367,7 @@ func TestSetVisibilityLanded(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
-	if _, err := wal.NewWriter(s, signer(), clock).SetVisibility(t.Context(), repo, snap, public); err != nil {
+	if _, err := wal.NewWriter(s, signer(), clock).SetVisibility(t.Context(), wal.Actor{}, repo, snap, public); err != nil {
 		t.Fatalf("SetVisibility: %v", err)
 	}
 	if m, _ := entryAt(t, s); m.GetVisibility() != public {
@@ -379,13 +379,47 @@ func TestSetVisibilityConflict(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
 	w := wal.NewWriter(s, signer(), clock)
-	if _, err := w.SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev")); err != nil {
+	if _, err := w.SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.SetVisibility(t.Context(), repo, snap, public); !errors.Is(err, wal.ErrConflict) {
+	if _, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, public); !errors.Is(err, wal.ErrConflict) {
 		t.Fatalf("got %v, want ErrConflict", err)
 	}
 	if m, _ := entryAt(t, s); m.GetVisibility() == public {
 		t.Fatal("visibility changed")
+	}
+}
+
+func TestActor(t *testing.T) {
+	a := wal.Actor{Subject: "serviceaccount:ci", TokenID: "01JF0000000000000000000002", RequestID: "01JF0000000000000000000003"}
+	tests := map[string]func(*wal.Writer, *fake.Store) error{
+		"create": func(w *wal.Writer, _ *fake.Store) error {
+			_, err := w.Create(t.Context(), a, repo, "acme", "app", mainBranch)
+			return err
+		},
+		"push": func(w *wal.Writer, s *fake.Store) error {
+			_, err := w.Push(t.Context(), a, repo, setup(t, s), move(oidA, oidB), nil)
+			return err
+		},
+		"default branch": func(w *wal.Writer, s *fake.Store) error {
+			_, err := w.SetDefaultBranch(t.Context(), a, repo, setupDev(t, s), []byte("refs/heads/dev"))
+			return err
+		},
+		"visibility": func(w *wal.Writer, s *fake.Store) error {
+			_, err := w.SetVisibility(t.Context(), a, repo, setup(t, s), public)
+			return err
+		},
+	}
+	for name, commit := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			if err := commit(wal.NewWriter(s, signer(), clock), s); err != nil {
+				t.Fatal(err)
+			}
+			_, e := entryAt(t, s)
+			if e.GetActor() != a.Subject || e.GetActorTokenId() != a.TokenID || e.GetRequestId() != a.RequestID {
+				t.Errorf("entry = %v, want the actor %+v", e, a)
+			}
+		})
 	}
 }

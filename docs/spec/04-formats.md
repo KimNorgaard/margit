@@ -161,7 +161,7 @@ flowchart LR
     se["SignedEntry"]
     raw["entry (encoded Entry bytes)"]
     sigs["signatures (ML-DSA-87, ECDSA-P384-SHA384)"]
-    entry["Entry (seq, time, repo_id)"]
+    entry["Entry (seq, time, repo_id, actor)"]
     push["Push"]
     create["CreateRepository"]
     defbr["SetDefaultBranch"]
@@ -206,13 +206,16 @@ Key trust, verification rules, and rotation for WAL signatures are specified in 
 ### 4.2. Entry
 
 `Entry` is the signed message encoded inside `SignedEntry.entry`.
-It carries three header fields (`seq`, `time`, and `repo_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+It carries six header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, and `request_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
 | 1 | `seq` | `uint64` | Sequence number of this entry in the repository's WAL. |
 | 2 | `time` | `google.protobuf.Timestamp` | Timestamp from the writing pod's clock. |
 | 3 | `repo_id` | `string` | ULID of the repository that owns this entry. |
+| 4 | `actor` | `string` | Subject of the principal that caused the entry, empty when none did. |
+| 5 | `actor_token_id` | `string` | ID of the access token the actor authenticated with, empty when none was used. |
+| 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
@@ -225,6 +228,14 @@ If either check fails, the reader MUST reject the entry as corrupt.
 
 `Entry.time` records the writing pod's local clock when the entry was assembled and is informational only.
 Pods do not share a synchronized clock, so log order comes from `seq`, never from `time`.
+
+The WAL is the repository's audit log, so every entry says who caused it ([ADR 0026](../adr/0026-audit-log.md)).
+`actor` is a subject in the forms of [Spec 9, Authentication and authorization](09-auth.md), such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>`.
+`actor_token_id` lets an operator who revokes a leaked token find every entry that token caused.
+`request_id` is the value of the `X-Request-Id` response header, which the server generates per request and also logs, so an entry can be matched to its log lines.
+The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
+Entries written before these fields existed leave them empty, and a reader MUST NOT treat an empty `actor` as an error.
+An entry MUST NOT hold a token, a secret, or any other credential.
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
@@ -544,6 +555,13 @@ message Entry {
   // Pod clock.
   google.protobuf.Timestamp time = 2;
   string repo_id = 3;
+  // The subject of the principal that caused the entry. Empty in entries
+  // written before margit recorded it.
+  string actor = 4;
+  // The ID of the token the actor authenticated with, or empty.
+  string actor_token_id = 5;
+  // The ULID of the HTTP request that caused the entry, or empty.
+  string request_id = 6;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;
