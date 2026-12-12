@@ -95,7 +95,7 @@ func TestLinearizableS3(t *testing.T) {
 		}
 	}
 
-	counts := runWriters(t, s, 8, 10)
+	counts := runWriters(t, s, 8, 10, nil)
 	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 {
 		t.Fatalf("results %v, want commits, conflicts and unknown outcomes", counts)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +36,8 @@ const (
 	resOK       = "ok"
 	resConflict = "conflict"
 	resUnknown  = "unknown"
+	// resFailed is a push that stopped before it sent the manifest CAS.
+	resFailed = "failed"
 )
 
 // refModel is main as a register with compare-and-set. Every push writes a
@@ -56,6 +59,8 @@ var refModel = porcupine.Model{
 			return s == i.old, i.new
 		case resConflict:
 			return s != i.old, s
+		case resFailed:
+			return true, s
 		default:
 			// An unknown push may land at any point after its call. Its return
 			// time is the end of the history, so the checker can also place it
@@ -111,15 +116,18 @@ func (h *history) add(client int, in linIn, out linOut, call, ret int64) {
 // its outcome unknown.
 const pushTimeout = 500 * time.Millisecond
 
-// runWriters runs writers that each read the manifest and push pushes times,
-// and checks the history for linearizability and the bucket for objects that
-// match their descriptors. It returns the count of each push result. Faults
-// may only hit manifest CAS requests, so any other failure is an error.
-func runWriters(t *testing.T, s interface {
+type writerStore interface {
 	objectstore.Getter
 	objectstore.Putter
-}, writers, pushes int,
-) map[string]int {
+}
+
+// runWriters runs writers that each read the manifest and push a pack pushes
+// times, and checks the history for linearizability and the bucket for objects
+// that match their descriptors. It returns the count of each push result.
+// Faults may only hit manifest CAS requests, so any other failure is an error.
+// With wrap set, writer c pushes through wrap(c, s). A writer whose store
+// crashed stops.
+func runWriters(t *testing.T, s writerStore, writers, pushes int, wrap func(c int, s writerStore) writerStore) map[string]int {
 	t.Helper()
 	h := &history{start: time.Now()}
 	counts := map[string]int{}
@@ -127,10 +135,17 @@ func runWriters(t *testing.T, s interface {
 	var wg sync.WaitGroup
 	for c := range writers {
 		wg.Go(func() {
-			w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+			ws := s
+			if wrap != nil {
+				ws = wrap(c, s)
+			}
+			w := wal.NewWriter(ws, signingtest.Signer(), time.Now)
 			for i := range pushes {
 				call := h.now()
-				snap, err := manifest.Read(context.Background(), s, repo)
+				snap, err := manifest.Read(context.Background(), ws, repo)
+				if errors.Is(err, errCrashed) {
+					return
+				}
 				if err != nil {
 					t.Errorf("read: %v", err)
 					return
@@ -141,7 +156,8 @@ func runWriters(t *testing.T, s interface {
 				next := fmt.Sprintf("%020d%020d", c+1, i+1)
 				call = h.now()
 				ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
-				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next), nil)
+				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next),
+					&wal.Pack{Data: strings.NewReader("pack " + next), Index: strings.NewReader("index " + next)})
 				cancel()
 				ret := h.now()
 				var res string
@@ -152,6 +168,8 @@ func runWriters(t *testing.T, s interface {
 					res = resConflict
 				case errors.Is(err, wal.ErrUnknownOutcome):
 					res, ret = resUnknown, math.MaxInt64
+				case errors.Is(err, errCrashed):
+					res = resFailed
 				default:
 					t.Errorf("push: %v", err)
 					return
@@ -208,7 +226,7 @@ func TestLinearizable(t *testing.T) {
 		// Outlasts the push and never lands.
 		fake.Delay(time.Hour),
 	)
-	counts := runWriters(t, s, 8, 10)
+	counts := runWriters(t, s, 8, 10, nil)
 	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 {
 		t.Fatalf("results %v, want commits, conflicts and unknown outcomes", counts)
 	}
