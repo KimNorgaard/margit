@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +24,9 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 const (
@@ -121,7 +125,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			return fmt.Errorf("own signing key %s isn't in -trusted-key-ids", id)
 		}
 	}
-	if err := cache.Clean(c.cacheDir); err != nil {
+	cacheDir, err := prepareCacheDir(c.cacheDir)
+	if err != nil {
 		return err
 	}
 
@@ -145,11 +150,58 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	run := filepath.Join(cacheDir, runDir)
+	hooks, err := hook.Listen(ctx, run, exe, log)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = hooks.Close() }()
+
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	// DenyAll answers 401 to every git request until authorization (#18)
 	// exists.
-	h := smarthttp.New(st, cache.New(c.cacheDir, st), smarthttp.DenyAll, log)
+	h := smarthttp.New(smarthttp.Config{
+		Store:     st,
+		Cache:     cache.New(cacheDir, st),
+		WAL:       wal.NewWriter(st, signer, time.Now),
+		Hooks:     hooks,
+		SpoolDir:  run,
+		Authorize: smarthttp.DenyAll,
+		Log:       log,
+	})
 	return serveHTTP(ctx, ln, h)
+}
+
+// runDir holds the hook, its socket and spooled push bodies.
+const runDir = ".run"
+
+// prepareCacheDir empties the cache and recreates its run directory. It
+// returns the directory as an absolute path with symlinks resolved, because
+// git resolves a relative core.hooksPath from the repository and reports the
+// quarantine path with symlinks resolved.
+func prepareCacheDir(dir string) (string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	if err := cache.Clean(dir); err != nil {
+		return "", err
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", err
+	}
+	run := filepath.Join(dir, runDir)
+	if err := os.RemoveAll(run); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(run, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func newStore(ctx context.Context, c config) (store, error) {

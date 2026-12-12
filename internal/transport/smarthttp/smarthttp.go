@@ -1,63 +1,93 @@
-// Package smarthttp serves clone and fetch over the git Smart HTTP protocol.
-// See docs/adr/0017-clone-and-fetch.md.
+// Package smarthttp serves clone, fetch and push over the git Smart HTTP
+// protocol. See docs/adr/0017-clone-and-fetch.md and docs/adr/0019-push.md.
 package smarthttp
 
 import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/transport/hook"
+	"github.com/KimNorgaard/margit/internal/usecases/push"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
-// Authorize decides whether the request may read org/repo. It returns
+// Access is what a request does to a repository.
+type Access int
+
+// The accesses a request can ask for.
+const (
+	Read Access = iota
+	Write
+)
+
+// Authorize decides whether the request may access org/repo. It returns
 // ErrUnauthenticated when the request carries no valid credentials.
-type Authorize func(r *http.Request, org, repo string) error
+type Authorize func(r *http.Request, org, repo string, a Access) error
 
 // ErrUnauthenticated makes the handler answer 401.
 var ErrUnauthenticated = errors.New("smarthttp: unauthenticated")
 
 // DenyAll refuses every request.
-func DenyAll(*http.Request, string, string) error {
+func DenyAll(*http.Request, string, string, Access) error {
 	return ErrUnauthenticated
 }
 
 const (
 	maxBody         = 10 << 20
-	advertisement   = "application/x-git-upload-pack-advertisement"
-	requestType     = "application/x-git-upload-pack-request"
-	resultType      = "application/x-git-upload-pack-result"
-	serviceHeader   = "001e# service=git-upload-pack\n0000"
 	v2Advertisement = "000eversion 2\n"
+	uploadPack      = "upload-pack"
+	receivePack     = "receive-pack"
 )
 
-type handler struct {
-	store     objectstore.Getter
-	cache     *cache.Cache
-	authorize Authorize
-	log       *slog.Logger
+// maxPush bounds a spooled push body. A variable, so tests can lower it.
+var maxPush int64 = 2 << 30
+
+// Config holds what the handler needs.
+type Config struct {
+	// Store holds the name claims.
+	Store objectstore.Getter
+	Cache *cache.Cache
+	WAL   *wal.Writer
+	Hooks *hook.Server
+
+	// SpoolDir holds push bodies until receive-pack reads them.
+	SpoolDir  string
+	Authorize Authorize
+	Log       *slog.Logger
 }
 
-// New returns the Smart HTTP handler. It reads name claims through s and runs
-// git in c.
-func New(s objectstore.Getter, c *cache.Cache, authorize Authorize, log *slog.Logger) http.Handler {
-	return &handler{store: s, cache: c, authorize: authorize, log: log}
+type handler struct {
+	Config
+}
+
+// New returns the Smart HTTP handler.
+func New(c Config) http.Handler {
+	return &handler{c}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	org, repo, advertise, ok := route(r)
+	org, repo, service, advertise, ok := route(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if err := h.authorize(r, org, repo); errors.Is(err, ErrUnauthenticated) {
+	access := Read
+	if service == receivePack {
+		access = Write
+	}
+	if err := h.Authorize(r, org, repo, access); errors.Is(err, ErrUnauthenticated) {
 		w.Header().Set("WWW-Authenticate", `Basic realm="margit"`)
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 		return
@@ -65,7 +95,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 		return
 	}
-	claim, err := names.Read(r.Context(), h.store, org, repo)
+	claim, err := names.Read(r.Context(), h.Store, org, repo)
 	if errors.Is(err, objectstore.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -74,49 +104,61 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	if advertise {
-		h.advertise(w, r, claim.GetRepoId())
-	} else {
+	switch {
+	case advertise:
+		h.advertise(w, r, service, claim.GetRepoId())
+	case service == uploadPack:
 		h.uploadPack(w, r, claim.GetRepoId())
+	default:
+		h.receivePack(w, r, claim.GetRepoId())
 	}
 }
 
-// route returns the names in the path and whether the request asks for the
-// advertisement. The names have passed names.CheckOrg and names.CheckRepo.
-func route(r *http.Request) (org, repo string, advertise, ok bool) {
+// route returns the names in the path, the service and whether the request
+// asks for the advertisement. The names have passed names.CheckOrg and
+// names.CheckRepo.
+func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 	parts := strings.Split(r.URL.Path, "/")
+	var name string
 	switch {
-	case r.Method == http.MethodGet && len(parts) == 5 && parts[3] == "info" && parts[4] == "refs" &&
-		r.URL.Query().Get("service") == "git-upload-pack":
-		advertise = true
-	case r.Method == http.MethodPost && len(parts) == 4 && parts[3] == "git-upload-pack":
-	default:
-		return "", "", false, false
+	case r.Method == http.MethodGet && len(parts) == 5 && parts[3] == "info" && parts[4] == "refs":
+		name, advertise = r.URL.Query().Get("service"), true
+	case r.Method == http.MethodPost && len(parts) == 4:
+		name = parts[3]
+	}
+	service, found := strings.CutPrefix(name, "git-")
+	if !found || service != uploadPack && service != receivePack {
+		return "", "", "", false, false
 	}
 	org, repo = parts[1], strings.TrimSuffix(parts[2], ".git")
 	if names.CheckOrg(org) != nil || names.CheckRepo(repo) != nil {
-		return "", "", false, false
+		return "", "", "", false, false
 	}
-	return org, repo, advertise, true
+	return org, repo, service, advertise, true
 }
 
-// advertise buffers the advertisement and sends it only once upload-pack has
+// advertise buffers the advertisement and sends it only once git has
 // succeeded. Under v0 a service header with nothing after it is a valid empty
 // repository, and git fetch --prune would delete every remote-tracking ref.
-func (h *handler) advertise(w http.ResponseWriter, r *http.Request, repoID string) {
+// receive-pack speaks only v0 and v1.
+func (h *handler) advertise(w http.ResponseWriter, r *http.Request, service, repoID string) {
 	var out bytes.Buffer
-	err := h.cache.Read(r.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
-		return h.git(r, gitDir, nil, &out, "--advertise-refs")
+	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		return h.git(r, gitDir, nil, &out, service, true, nil)
 	})
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", advertisement)
+	w.Header().Set("Content-Type", "application/x-git-"+service+"-advertisement")
 	if !bytes.HasPrefix(out.Bytes(), []byte(v2Advertisement)) {
-		_, _ = io.WriteString(w, serviceHeader)
+		_, _ = io.WriteString(w, pktLine("# service=git-"+service+"\n")+"0000")
 	}
 	_, _ = w.Write(out.Bytes())
+}
+
+func pktLine(s string) string {
+	return fmt.Sprintf("%04x%s", len(s)+4, s)
 }
 
 func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, repoID string) {
@@ -125,11 +167,78 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, repoID stri
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	w.Header().Set("Content-Type", resultType)
+	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 	out := &flushWriter{w: w}
-	err := h.cache.Read(r.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
-		return h.git(r, gitDir, bytes.NewReader(body), out, "")
+	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		return h.git(r, gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 	})
+	h.finish(w, r, out, err)
+}
+
+// receivePack spools the body before it takes the exclusive lock, so a slow
+// client doesn't block fetches of the repository.
+func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, repoID string) {
+	if r.Header.Get("Content-Type") != "application/x-git-receive-pack-request" || r.Header.Get("Content-Encoding") != "" {
+		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
+		return
+	}
+	spool, err := os.CreateTemp(h.SpoolDir, "push-")
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
+	if _, err := io.Copy(spool, http.MaxBytesReader(w, r.Body, maxPush)); err != nil {
+		// A spool write fails with a *fs.PathError, and a body read never
+		// does.
+		if _, ok := errors.AsType[*fs.PathError](err); ok {
+			h.fail(w, r, err)
+			return
+		}
+		status := bodyStatus(err)
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
+	out := &flushWriter{w: w}
+	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
+		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
+			return h.commit(r, repoID, snap, gitDir, quarantine, updates)
+		})
+		defer done()
+		return h.git(r, gitDir, spool, out, receivePack, false, env)
+	})
+	h.finish(w, r, out, err)
+}
+
+// commit runs from the pre-receive hook. git shows the message as remote:
+// lines.
+func (h *handler) commit(r *http.Request, repoID string, snap manifest.Snapshot, gitDir, quarantine string, updates []byte) hook.Response { //nolint:revive // argument-limit: the hook's arguments plus the push's
+	err := push.Commit(r.Context(), h.WAL, repoID, snap, gitDir, quarantine, updates)
+	switch {
+	case err == nil:
+		return hook.Response{}
+	case errors.Is(err, push.ErrRefused):
+		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}
+	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
+		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}
+	case errors.Is(err, wal.ErrUnknownOutcome):
+		h.Log.ErrorContext(r.Context(), "push outcome unknown", "repo", repoID, "error", err)
+		return hook.Response{Exit: 1, Message: "margit: the push may have succeeded, so fetch to check"}
+	default:
+		h.Log.ErrorContext(r.Context(), "push failed", "repo", repoID, "error", err)
+		return hook.Response{Exit: 1, Message: "margit: the push failed"}
+	}
+}
+
+// finish answers 500 for an error before the response started. After that,
+// only a broken connection tells the client the response is incomplete.
+func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWriter, err error) {
 	if err == nil {
 		return
 	}
@@ -137,17 +246,14 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, repoID stri
 		h.fail(w, r, err)
 		return
 	}
-
-	// The status is sent, so only a broken connection tells the client the
-	// response is incomplete.
-	h.log.ErrorContext(r.Context(), "upload-pack failed", "path", r.URL.Path, "error", err)
+	h.Log.ErrorContext(r.Context(), "git failed", "path", r.URL.Path, "error", err)
 	panic(http.ErrAbortHandler)
 }
 
 // readBody reads the whole request body, decompressed, and returns the status
 // to answer when it is refused.
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int) {
-	if r.Header.Get("Content-Type") != requestType {
+	if r.Header.Get("Content-Type") != "application/x-git-upload-pack-request" {
 		return nil, http.StatusUnsupportedMediaType
 	}
 	var body io.Reader = http.MaxBytesReader(w, r.Body, maxBody)
@@ -180,7 +286,7 @@ func bodyStatus(err error) int {
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	h.log.ErrorContext(r.Context(), "smart http request failed", "path", r.URL.Path, "error", err)
+	h.Log.ErrorContext(r.Context(), "smart http request failed", "path", r.URL.Path, "error", err)
 	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 }
 

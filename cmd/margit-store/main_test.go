@@ -234,3 +234,48 @@ func TestServeCleansCache(t *testing.T) {
 		t.Fatalf("unrelated file after startup: %v", err)
 	}
 }
+
+func TestPrepareCacheDir(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(target, runDir, "push-old")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(link))
+
+	// A relative path through a symlink comes back absolute and resolved.
+	got, err := prepareCacheDir("link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("prepareCacheDir = %s, want %s", got, want)
+	}
+	fi, err := os.Stat(filepath.Join(want, runDir))
+	if err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("run directory: %v, %v", fi, err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("spool file from the last run: %v", err)
+	}
+
+	// A relative path without symlinks comes back absolute too.
+	plain, err := prepareCacheDir("plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(plain) {
+		t.Fatalf("prepareCacheDir(plain) = %s, want an absolute path", plain)
+	}
+}
