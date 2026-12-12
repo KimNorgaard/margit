@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
+	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
@@ -54,6 +55,7 @@ type config struct {
 	tokenKeyDir string
 	trusted     []string
 	cacheDir    string
+	oidc        oidcConfig
 }
 
 type store interface {
@@ -72,6 +74,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
+	addOIDCFlags(fs, &c.oidc)
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
 	}
@@ -99,6 +102,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		if len(id) != 96 || strings.Trim(id, "0123456789abcdef") != "" {
 			return fail("key ID %q isn't 96 lowercase hex characters", id)
 		}
+	}
+	if msg := checkOIDCFlags(fs, &c.oidc); msg != "" {
+		return fail("%s", msg)
 	}
 	return c, nil
 }
@@ -148,6 +154,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var setup authSetup
+	if c.oidc.issuer != "" {
+		if setup, err = readOIDCFiles(c.oidc, tokenKeys); err != nil {
+			return err
+		}
+	}
 	for _, k := range signer.PublicKeys() {
 		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
 			return fmt.Errorf("own signing key %s isn't in -trusted-key-ids", id)
@@ -162,20 +174,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := objectstore.Probe(ctx, st); err != nil {
+	revs := token.NewRevocationCache(st, time.Now)
+	var auth http.Handler
+	if c.oidc.issuer != "" {
+		if auth, err = setup.handler(ctx, revs, oidc.NewHTTPClient(), log); err != nil {
+			return err
+		}
+	}
+	if err := prepareStore(ctx, st, signer); err != nil {
 		return err
-	}
-	pctx, cancel := context.WithTimeout(ctx, publishTimeout)
-	err = signing.Publish(pctx, st, signer.PublicKeys())
-	cancel()
-	if err != nil {
-		return fmt.Errorf("publish signing keys: %w", err)
-	}
-	pctx, cancel = context.WithTimeout(ctx, publishTimeout)
-	err = token.EnsureRevocations(pctx, st, time.Now())
-	cancel()
-	if err != nil {
-		return fmt.Errorf("create token revocations: %w", err)
 	}
 
 	// The listener opens only now, so a TCP readiness probe reports ready
@@ -205,14 +212,51 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		SpoolDir: run,
 		Authn: &token.Authenticator{
 			Keys:        tokenKeys,
-			Revocations: token.NewRevocationCache(st, time.Now),
+			Revocations: revs,
 			Now:         time.Now,
 		},
 		Authz: authorizer,
 		Admit: policy.New(authorizer),
 		Log:   log,
 	})
-	return serveHTTP(ctx, ln, h)
+	return serveHTTP(ctx, ln, withAuth(h, auth))
+}
+
+// prepareStore probes the bucket, publishes the signing keys and creates the
+// token revocations.
+func prepareStore(ctx context.Context, st store, signer *signing.Signer) error {
+	if err := objectstore.Probe(ctx, st); err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	err := signing.Publish(pctx, st, signer.PublicKeys())
+	cancel()
+	if err != nil {
+		return fmt.Errorf("publish signing keys: %w", err)
+	}
+	pctx, cancel = context.WithTimeout(ctx, publishTimeout)
+	err = token.EnsureRevocations(pctx, st, time.Now())
+	cancel()
+	if err != nil {
+		return fmt.Errorf("create token revocations: %w", err)
+	}
+	return nil
+}
+
+// withAuth sends /-/auth/ to auth, when OIDC is on, and the rest to git. No
+// organization name starts with "-", so /-/auth/ shadows no repository. A
+// prefix check, unlike a ServeMux, leaves git's paths uncleaned.
+func withAuth(git, auth http.Handler) http.Handler {
+	if auth == nil {
+		return git
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/-/auth/") {
+			auth.ServeHTTP(w, r)
+			return
+		}
+		git.ServeHTTP(w, r)
+	})
 }
 
 // runDir holds the hook, its socket and spooled push bodies.

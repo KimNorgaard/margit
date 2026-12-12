@@ -76,6 +76,9 @@ type Provider struct {
 // Discover fetches the issuer's discovery document. It refuses an issuer, or
 // an authorization, token or JWKS endpoint, that isn't https.
 func Discover(ctx context.Context, cfg Config) (*Provider, error) {
+	if cfg.RevokedBefore == nil || cfg.Now == nil {
+		return nil, errors.New("oidc: Config needs RevokedBefore and Now")
+	}
 	if err := CheckAlgorithms(cfg.Algorithms); err != nil {
 		return nil, err
 	}
