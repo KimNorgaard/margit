@@ -1,6 +1,6 @@
 # 0028. Clock skew in the login state cookie
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: OIDC login and access tokens (phase 1), [#15](https://github.com/KimNorgaard/margit/issues/15)
 - Supersedes: the upper bound on `expires_at` in the login state check in [0023](0023-oidc-login.md)
