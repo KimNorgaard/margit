@@ -236,11 +236,13 @@ The upgrade path is per-request ref views that share one object directory.
 
 ### Event delivery
 
-- The event bridge runs inside the storage pods.
-  Repositories are sharded across pods with leases, and each shard keeps a cursor object in the bucket.
-- `post-receive` sends the event bridge a best-effort nudge with the repository ID and sequence, so webhooks go out within a second.
-- A periodic sweep catches anything a nudge missed.
-  It enumerates repositories and checks each manifest with a conditional GET, which is a 304 for an idle repository.
+- The event bridge runs inside the storage pods when `-webhooks` is set.
+  One lease, `events/lease`, picks the pod that sweeps every 10 seconds.
+- The sweep lists `names/`, reads each matching repository's manifest with a plain GET, and sends each webhook the signed entries above its value in `events/cursors/<repo-id>`.
+- Delivery is at least once and in sequence order per webhook and repository.
+  A cursor value rises only after the receiver accepted every event up to it, and cursor writes only raise values, so the cursor is safe without the lease.
+- A failing receiver is retried with backoff up to 5 minutes, forever, and delays only its own events.
+- A webhook first seen on a repository starts at the newest entry at least one hour old, written to the cursor before any delivery.
 - A consumer that falls behind reads older entries through the checkpoint chain.
   A consumer that falls behind by more than the retention window resyncs.
   It diffs the current refs against the refs stored in its cursor and emits synthetic events.

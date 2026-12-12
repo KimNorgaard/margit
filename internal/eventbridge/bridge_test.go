@@ -1,0 +1,640 @@
+package eventbridge
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/lease"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// event is what the test receiver got.
+type event struct {
+	id   string
+	push pushEvent
+}
+
+// receiver is a webhook endpoint that checks signatures and can fail on
+// purpose.
+type receiver struct {
+	t      *testing.T
+	secret []byte
+	srv    *httptest.Server
+
+	mu     sync.Mutex
+	events []event
+	fail   int
+	calls  int
+
+	// onCall, when set, runs on every request.
+	onCall func()
+}
+
+func newReceiver(t *testing.T, secret string) *receiver {
+	t.Helper()
+	r := &receiver{t: t, secret: []byte(secret)}
+	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		b, _ := io.ReadAll(req.Body)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.calls++
+		if r.onCall != nil {
+			r.onCall()
+		}
+		if r.fail > 0 {
+			r.fail--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if req.Header.Get("X-Hub-Signature-256") != signature(r.secret, b) {
+			t.Errorf("bad signature on %s", b)
+		}
+		var p pushEvent
+		if err := json.Unmarshal(b, &p); err != nil {
+			t.Errorf("payload %s: %v", b, err)
+		}
+		r.events = append(r.events, event{req.Header.Get("X-GitHub-Delivery"), p})
+	}))
+	t.Cleanup(r.srv.Close)
+	return r
+}
+
+func (r *receiver) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func (r *receiver) got() []event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]event(nil), r.events...)
+}
+
+func (r *receiver) webhook(name string, repos ...string) Webhook {
+	return Webhook{Name: name, URL: r.srv.URL, Repos: repos, secret: r.secret}
+}
+
+// clock is a fake clock that tests move by hand.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// env is a bucket that holds the repository acme/app, with a writer whose entry times come
+// from a clock the test moves.
+type env struct {
+	t      *testing.T
+	s      *fake.Store
+	ks     *fake.Store
+	w      *wal.Writer
+	clock  *clock
+	repoID string
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	e := &env{t: t, s: fake.New(nil), ks: fake.New(nil), clock: &clock{t: time.Now()}}
+	e.w = wal.NewWriter(e.s, signingtest.Signer(), e.clock.now)
+	e.repoID = ulid.New(time.Now())
+	if _, err := e.w.Create(t.Context(), e.repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: e.repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *env) push(updates ...*margitv1.RefUpdate) uint64 {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	snap, err = e.w.Push(e.t.Context(), e.repoID, snap, updates, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return snap.Manifest.GetSeq()
+}
+
+func (e *env) bridge(hooks ...Webhook) *Bridge {
+	return New(Config{
+		Store:     e.s,
+		Verifier:  signingtest.Verifier(e.t, e.ks),
+		Webhooks:  hooks,
+		Sender:    NewSender("test"),
+		PublicURL: "https://git.example.com",
+		Log:       slog.New(slog.DiscardHandler),
+		Now:       e.clock.now,
+	})
+}
+
+func (e *env) sweep(b *Bridge) {
+	e.t.Helper()
+	if !b.hold(e.t.Context()) {
+		e.t.Fatal("the bridge doesn't hold the lease")
+	}
+	b.sweep(e.t.Context())
+}
+
+func (e *env) delivered() map[string]uint64 {
+	e.t.Helper()
+	c, _, err := readCursor(e.t.Context(), e.s, e.repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return c.GetDelivered()
+}
+
+func create(ref, oid string) *margitv1.RefUpdate {
+	return &margitv1.RefUpdate{Ref: []byte(ref), NewOid: oid}
+}
+
+func TestDeliver(t *testing.T) {
+	e := newEnv(t)
+	seq := e.push(create("refs/heads/main", oidA), create("refs/tags/v1", oidB))
+	r := newReceiver(t, "s3cret")
+	b := e.bridge(r.webhook("tekton", "acme/*"))
+	e.sweep(b)
+
+	got := r.got()
+	if len(got) != 2 || got[0].push.Ref != "refs/heads/main" || got[1].push.Ref != "refs/tags/v1" {
+		t.Fatalf("events = %+v, want main then v1", got)
+	}
+	if got[0].id != EventID(e.repoID, seq, []byte("refs/heads/main")) {
+		t.Errorf("event ID = %s", got[0].id)
+	}
+	if p := got[0].push; !p.Created || p.After != oidA || p.Repository.FullName != "acme/app" || !p.Repository.Private {
+		t.Errorf("payload = %+v", p)
+	}
+	if d := e.delivered(); d["tekton"] != seq {
+		t.Fatalf("cursor = %v, want tekton at %d", d, seq)
+	}
+
+	e.sweep(b)
+	if n := len(r.got()); n != 2 {
+		t.Fatalf("a second sweep sent %d events, want none new", n-2)
+	}
+	next := e.push(&margitv1.RefUpdate{Ref: []byte("refs/heads/main"), OldOid: oidA, NewOid: oidB})
+	e.sweep(b)
+	if got := r.got(); len(got) != 3 || got[2].push.Before != oidA || got[2].push.After != oidB {
+		t.Fatalf("events = %+v, want the update last", got)
+	}
+	if d := e.delivered(); d["tekton"] != next {
+		t.Fatalf("cursor = %v, want tekton at %d", d, next)
+	}
+}
+
+func TestStartSkipsOldEntries(t *testing.T) {
+	e := newEnv(t)
+	e.clock.add(-2 * startAge)
+	e.push(create("refs/heads/old", oidA))
+	e.clock.add(2*startAge - time.Minute)
+	e.push(create("refs/heads/new", oidB))
+	e.clock.add(time.Minute)
+
+	r := newReceiver(t, "s")
+	e.sweep(e.bridge(r.webhook("flux", "acme/app")))
+	if got := r.got(); len(got) != 1 || got[0].push.Ref != "refs/heads/new" {
+		t.Fatalf("events = %+v, want only the push younger than an hour", got)
+	}
+}
+
+func TestRetryAfterBackoff(t *testing.T) {
+	e := newEnv(t)
+	seq := e.push(create("refs/heads/main", oidA))
+	r := newReceiver(t, "s")
+	r.fail = 2
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+
+	e.sweep(b)
+	if len(r.got()) != 0 {
+		t.Fatal("a failed delivery counted")
+	}
+	// The create entry before the push sends no event, so it counts as
+	// delivered.
+	if d := e.delivered()["tekton"]; d != seq-1 {
+		t.Fatalf("cursor = %v, want tekton at %d, short of the failed push", e.delivered(), seq-1)
+	}
+
+	e.sweep(b)
+	if r.callCount() != 1 {
+		t.Fatalf("%d calls, want no retry before the backoff", r.callCount())
+	}
+	e.clock.add(minBackoff)
+	e.sweep(b)
+	if r.callCount() != 2 || len(r.got()) != 0 {
+		t.Fatalf("%d calls, want a second failed try", r.callCount())
+	}
+	e.clock.add(minBackoff)
+	e.sweep(b)
+	if r.callCount() != 2 {
+		t.Fatal("the backoff didn't double")
+	}
+	e.clock.add(minBackoff)
+	e.sweep(b)
+	if len(r.got()) != 1 || e.delivered()["tekton"] != seq {
+		t.Fatalf("events %d, cursor %v, want the event delivered at last", len(r.got()), e.delivered())
+	}
+}
+
+// TestFirstDeliveryFailsThenRestart checks that a webhook whose first
+// delivery fails gets the event from a new pod more than an hour later. The
+// repository is older than an hour, so the push is the only entry above the
+// start.
+func TestFirstDeliveryFailsThenRestart(t *testing.T) {
+	e := newEnv(t)
+	e.clock.add(2 * startAge)
+	e.push(create("refs/heads/main", oidA))
+	r := newReceiver(t, "s")
+	r.fail = 1
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+	e.sweep(b)
+	if err := b.lease.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	e.clock.add(2 * startAge)
+	e.sweep(e.bridge(r.webhook("tekton", "acme/app")))
+	if got := r.got(); len(got) != 1 || got[0].push.Ref != "refs/heads/main" {
+		t.Fatalf("events = %+v, want the push that failed first", got)
+	}
+}
+
+func TestFailingWebhookDelaysOnlyItself(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/main", oidA))
+	down, up := newReceiver(t, "a"), newReceiver(t, "b")
+	down.fail = 100
+	e.sweep(e.bridge(down.webhook("down", "acme/app"), up.webhook("up", "acme/*")))
+	if len(up.got()) != 1 {
+		t.Fatalf("the working webhook got %d events, want 1", len(up.got()))
+	}
+}
+
+func TestUnmatchedRepository(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/main", oidA))
+	r := newReceiver(t, "s")
+	e.sweep(e.bridge(r.webhook("tekton", "other/*", "acme/app2")))
+	if r.callCount() != 0 {
+		t.Fatal("a webhook got events of a repository it doesn't match")
+	}
+	if _, _, err := readCursor(t.Context(), e.s, e.repoID); err == nil {
+		t.Fatal("an unmatched repository got a cursor")
+	}
+}
+
+func TestUnverifiedEntryNotDelivered(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/main", oidA))
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+	// Trusts a key ID that signed nothing.
+	b.cfg.Verifier = signing.NewVerifier(e.ks, []string{strings.Repeat("0", 94) + "ff"})
+	e.sweep(b)
+	if r.callCount() != 0 {
+		t.Fatal("an entry that doesn't verify was delivered")
+	}
+	if _, _, err := readCursor(t.Context(), e.s, e.repoID); err == nil {
+		t.Fatal("a cursor was written without verified entries")
+	}
+}
+
+func TestCursorSchemaVersion(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/main", oidA))
+	b, err := proto.Marshal(&margitv1.Cursor{SchemaVersion: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), CursorKey(e.repoID), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	r := newReceiver(t, "s")
+	e.sweep(e.bridge(r.webhook("tekton", "acme/app")))
+	if r.callCount() != 0 {
+		t.Fatal("delivered past a cursor of an unknown schema version")
+	}
+}
+
+func TestOnlyLeaseHolderSweeps(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b1, b2 := e.bridge(r.webhook("a", "acme/app")), e.bridge(r.webhook("a", "acme/app"))
+	if !b1.hold(t.Context()) {
+		t.Fatal("the first bridge didn't take the lease")
+	}
+	if b2.hold(t.Context()) {
+		t.Fatal("the second bridge took a held lease")
+	}
+	e.clock.add(lease.RenewEvery)
+	if !b1.hold(t.Context()) {
+		t.Fatal("the holder lost the lease while renewing")
+	}
+	e.clock.add(lease.TTL)
+	if b2.hold(t.Context()) {
+		t.Fatal("the second bridge took a renewed lease at first sight")
+	}
+}
+
+func TestRun(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/main", oidA))
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+	b.cfg.Now = time.Now
+	b.lease = lease.New(e.s, LeaseKey, bytes.Repeat([]byte{1}, 16), time.Now)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		b.Run(ctx)
+		close(done)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); len(r.got()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("Run delivered nothing")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	o, err := e.s.Get(t.Context(), LeaseKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	raw, _ := io.ReadAll(o.Body)
+	l, err := lease.Decode(raw)
+	if err != nil || len(l.GetHolder()) != 0 {
+		t.Fatalf("lease after Run = %v, %v, want free", l, err)
+	}
+}
+
+func TestSortedEntries(t *testing.T) {
+	m := &margitv1.Manifest{Entries: []*margitv1.ObjectRef{
+		{Key: "repos/" + repoID + "/wal/00000000000000000010-x"},
+		{Key: "repos/" + repoID + "/wal/00000000000000000002-y"},
+	}}
+	got, err := sortedEntries(repoID, m)
+	if err != nil || len(got) != 2 || got[0].seq != 2 || got[1].seq != 10 {
+		t.Fatalf("sortedEntries = %v, %v", got, err)
+	}
+	for _, key := range []string{"repos/other/wal/00000000000000000001-x", "repos/" + repoID + "/wal/x-y", "repos/" + repoID + "/wal/1"} {
+		if _, err := sortedEntries(repoID, &margitv1.Manifest{Entries: []*margitv1.ObjectRef{{Key: key}}}); err == nil {
+			t.Errorf("sortedEntries accepted %q", key)
+		}
+	}
+}
+
+// TestStopsWhenLeaseLost checks that a sweep sends nothing once its lease
+// has passed its deadline, even inside an entry, and that the cursor doesn't
+// pass an entry it delivered only in part. Stopping is no failure, and it
+// leaves the backoff of every webhook as it was.
+func TestStopsWhenLeaseLost(t *testing.T) {
+	e := newEnv(t)
+	first := e.push(create("refs/heads/a", oidA))
+	e.push(create("refs/heads/b", oidB), create("refs/heads/c", oidB))
+	r, other := newReceiver(t, "s"), newReceiver(t, "o")
+	r.onCall = func() {
+		if r.calls == 2 {
+			e.clock.add(lease.Validity)
+		}
+	}
+	b := e.bridge(r.webhook("tekton", "acme/app"), other.webhook("other", "acme/app"))
+	due := retry{next: e.clock.now(), delay: maxBackoff}
+	b.retries[retryKey{e.repoID, "other"}] = due
+	e.sweep(b)
+	if got := r.got(); len(got) != 2 || got[1].push.Ref != "refs/heads/b" {
+		t.Fatalf("events = %+v, want a and b", got)
+	}
+	if d := e.delivered()["tekton"]; d != first {
+		t.Fatalf("cursor at %d, want %d", d, first)
+	}
+	if other.callCount() != 0 {
+		t.Fatal("the sweep went on to another webhook after it lost the lease")
+	}
+	if _, ok := b.retries[retryKey{e.repoID, "tekton"}]; ok {
+		t.Fatal("stopping counted as a failure")
+	}
+	if b.retries[retryKey{e.repoID, "other"}] != due {
+		t.Fatal("stopping changed another webhook's backoff")
+	}
+}
+
+// TestProgressResetsBackoff checks that a webhook that accepts an entry and
+// then fails starts its backoff again from the minimum.
+func TestProgressResetsBackoff(t *testing.T) {
+	e := newEnv(t)
+	first := e.push(create("refs/heads/a", oidA))
+	e.push(create("refs/heads/b", oidB))
+	r := newReceiver(t, "s")
+	r.onCall = func() {
+		if r.calls == 2 {
+			r.fail = 1
+		}
+	}
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+	b.retries[retryKey{e.repoID, "tekton"}] = retry{next: e.clock.now(), delay: maxBackoff}
+	e.sweep(b)
+	if d := e.delivered()["tekton"]; d != first {
+		t.Fatalf("cursor at %d, want %d", d, first)
+	}
+	if rt := b.retries[retryKey{e.repoID, "tekton"}]; rt.delay != minBackoff {
+		t.Fatalf("backoff = %v, want %v after progress", rt.delay, minBackoff)
+	}
+}
+
+// TestUnreadableNewestEntry checks that an entry that fails verification
+// blocks no earlier entry, even while a new webhook can't find its start.
+func TestUnreadableNewestEntry(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/a", oidA))
+	old, added := newReceiver(t, "o"), newReceiver(t, "n")
+	b := e.bridge(old.webhook("old", "acme/app"))
+	e.sweep(b)
+	e.push(create("refs/heads/b", oidB))
+	e.push(create("refs/heads/c", oidB))
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := snap.Manifest.GetEntries()[len(snap.Manifest.GetEntries())-1].GetKey()
+	o, err := e.s.Get(t.Context(), newest, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = o.Body.Close()
+	if _, err := e.s.Put(t.Context(), newest, bytes.NewReader([]byte("junk")), 4, objectstore.IfMatch(o.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	b.cfg.Webhooks = append(b.cfg.Webhooks, added.webhook("added", "acme/app"))
+	e.sweep(b)
+	if got := old.got(); len(got) != 2 || got[1].push.Ref != "refs/heads/b" {
+		t.Fatalf("old got %+v, want a and b", got)
+	}
+	if added.callCount() != 0 {
+		t.Fatal("a webhook without a start got events")
+	}
+}
+
+// TestPanicDelaysOnlyItsWebhook checks that a delivery that panics counts as
+// a failure with backoff, and the other webhook still gets its events.
+func TestPanicDelaysOnlyItsWebhook(t *testing.T) {
+	e := newEnv(t)
+	seq := e.push(create("refs/heads/main", oidA))
+	bad, good := newReceiver(t, "a"), newReceiver(t, "b")
+	b := e.bridge(bad.webhook("bad", "acme/app"), good.webhook("good", "acme/app"))
+	send := b.sendEvent
+	b.sendEvent = func(ctx context.Context, w Webhook, id string, body []byte) error {
+		if w.Name == "bad" {
+			panic("boom")
+		}
+		return send(ctx, w, id, body)
+	}
+
+	e.sweep(b)
+	if len(good.got()) != 1 || e.delivered()["good"] != seq {
+		t.Fatalf("good got %d events, cursor %v", len(good.got()), e.delivered())
+	}
+	if e.delivered()["bad"] == seq {
+		t.Fatal("a panicked delivery counted")
+	}
+	if rt := b.retries[retryKey{e.repoID, "bad"}]; rt.delay != minBackoff {
+		t.Fatalf("backoff after a panic = %v, want %v", rt.delay, minBackoff)
+	}
+
+	b.sendEvent = send
+	e.clock.add(minBackoff)
+	e.sweep(b)
+	if len(bad.got()) != 1 || e.delivered()["bad"] != seq {
+		t.Fatalf("bad got %d events after the panic, cursor %v", len(bad.got()), e.delivered())
+	}
+}
+
+// TestStopsOnShutdown checks that a sweep sends nothing after its context
+// ends, and doesn't count that as a failure.
+func TestStopsOnShutdown(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/a", oidA), create("refs/heads/b", oidB))
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+	if !b.hold(t.Context()) {
+		t.Fatal("the bridge doesn't hold the lease")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	r.onCall = cancel
+	b.sweep(ctx)
+	if n := r.callCount(); n != 1 {
+		t.Fatalf("%d calls, want none after shutdown began", n)
+	}
+	if _, ok := b.retries[retryKey{e.repoID, "tekton"}]; ok {
+		t.Fatal("shutdown counted as a failure")
+	}
+	if b.keep(ctx) || b.hold(ctx) {
+		t.Fatal("the bridge would go on sweeping after shutdown")
+	}
+	if d := e.delivered()["tekton"]; d != 1 {
+		t.Fatalf("cursor at %d, want the create entry before shutdown recorded", d)
+	}
+}
+
+// TestEachCursorWriteHasItsOwnTimeout checks that a pass longer than the
+// write timeout still records what it delivered.
+func TestEachCursorWriteHasItsOwnTimeout(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/a", oidA))
+	last := e.push(create("refs/heads/b", oidB))
+	slow, fast := newReceiver(t, "s"), newReceiver(t, "f")
+	slow.onCall = func() { time.Sleep(150 * time.Millisecond) }
+	b := e.bridge(slow.webhook("slow", "acme/app"), fast.webhook("fast", "acme/app"))
+	b.writeTimeout = 100 * time.Millisecond
+	e.sweep(b)
+	if d := e.delivered(); d["slow"] != last || d["fast"] != last {
+		t.Fatalf("cursor = %v, want both at %d", d, last)
+	}
+}
+
+// TestCursorWriteFailureKeepsGoing checks that a cursor write that fails
+// still sets the webhook's backoff and serves the next webhook.
+func TestCursorWriteFailureKeepsGoing(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/a", oidA))
+	w1, w2 := newReceiver(t, "1"), newReceiver(t, "2")
+	b := e.bridge(w1.webhook("w1", "acme/app"), w2.webhook("w2", "acme/app"))
+	b.writeTimeout = 50 * time.Millisecond
+	e.sweep(b)
+	e.push(create("refs/heads/b", oidB))
+	e.push(create("refs/heads/c", oidB))
+	w1.onCall = func() {
+		if w1.calls == 3 {
+			w1.fail = 1
+		}
+	}
+	e.s.Add(fake.Rule{Op: fake.OpPut, Key: CursorKey(e.repoID), Fault: fake.Fail(errors.New("store down"))})
+	e.sweep(b)
+	if _, ok := b.retries[retryKey{e.repoID, "w1"}]; !ok {
+		t.Fatal("w1 failed without a backoff")
+	}
+	if n := len(w2.got()); n != 3 {
+		t.Fatalf("w2 got %d events, want 3", n)
+	}
+}
+
+// TestStartNewUnknownSchema checks that a cursor that turns out to have an
+// unknown schema version while new webhooks start lets no webhook go on.
+func TestStartNewUnknownSchema(t *testing.T) {
+	e := newEnv(t)
+	b := e.bridge()
+	raw, err := proto.Marshal(&margitv1.Cursor{SchemaVersion: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), CursorKey(e.repoID), bytes.NewReader(raw), int64(len(raw)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	p := &pass{b: b, repo: Repo{ID: e.repoID}, read: map[uint64]*margitv1.Entry{}, keep: func() bool { return true }}
+	c := &margitv1.Cursor{SchemaVersion: CursorSchemaVersion, Delivered: map[string]uint64{"old": 1}}
+	if _, hooks := p.startNew(t.Context(), c, []Webhook{{Name: "old"}, {Name: "added"}}); len(hooks) != 0 {
+		t.Fatalf("hooks = %v, want none", hooks)
+	}
+}
