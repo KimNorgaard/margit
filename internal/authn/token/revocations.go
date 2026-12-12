@@ -214,20 +214,41 @@ func NewRevocationCache(g objectstore.Getter, now func() time.Time) *RevocationC
 func (c *RevocationCache) Revoked(ctx context.Context, t *margitv1.AccessToken) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.now()
-	if c.ids == nil || now.Sub(c.fetched) >= MaxStale {
-		r, version, err := readRevocations(ctx, c.g, c.version)
-		switch {
-		case errors.Is(err, objectstore.ErrNotModified):
-		case err != nil:
-			return false, err
-		default:
-			c.load(r, version)
-		}
-		c.fetched = now
+	if err := c.refresh(ctx); err != nil {
+		return false, err
 	}
 	before, ok := c.subjects[t.GetSubject()]
 	return c.ids[t.GetId()] || ok && ulid.Time(t.GetId()).Before(before), nil
+}
+
+// SubjectBefore returns the time before which subject's tokens are revoked,
+// and whether there is one. It fails as Revoked does.
+func (c *RevocationCache) SubjectBefore(ctx context.Context, subject string) (time.Time, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.refresh(ctx); err != nil {
+		return time.Time{}, false, err
+	}
+	before, ok := c.subjects[subject]
+	return before, ok, nil
+}
+
+// refresh revalidates the copy once it is MaxStale old. c.mu must be held.
+func (c *RevocationCache) refresh(ctx context.Context) error {
+	now := c.now()
+	if c.ids != nil && now.Sub(c.fetched) < MaxStale {
+		return nil
+	}
+	r, version, err := readRevocations(ctx, c.g, c.version)
+	switch {
+	case errors.Is(err, objectstore.ErrNotModified):
+	case err != nil:
+		return err
+	default:
+		c.load(r, version)
+	}
+	c.fetched = now
+	return nil
 }
 
 func (c *RevocationCache) load(r *margitv1.Revocations, version objectstore.Version) {
