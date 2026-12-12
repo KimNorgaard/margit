@@ -362,6 +362,23 @@ func TestFindReadError(t *testing.T) {
 	}
 }
 
+// An endorsement that a later revocation left unendorsed fails readers of its
+// scope, and doesn't stop a revocation of another pair.
+func TestFindSkipsOtherEndorsements(t *testing.T) {
+	e := newEnv(t)
+	other := signingtest.NewSigner(t)
+	if _, err := signing.Publish(t.Context(), e.st, other.PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	e.endorse(t, other, "unendorsed", [][]byte{signing.Digest([]byte("x"))})
+	_, err := revokekey.Find(t.Context(), e.st, revokekey.Config{
+		KeyIDs: ids(e.cur), Before: e.now, Trusted: ids(e.cur), Revoked: slices.Concat(ids(e.old), ids(other)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An earlier revocation's endorsements are read as readers read them, so one
 // stored at another scope's key fails Find.
 func TestFindMisplacedEndorsement(t *testing.T) {

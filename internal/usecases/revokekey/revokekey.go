@@ -91,7 +91,7 @@ func Find(ctx context.Context, st store, c Config) (*Plan, error) {
 		return nil, err
 	}
 	for _, id := range c.Revoked {
-		if err := p.findEndorsements(ctx, st, v.v, id); err != nil {
+		if err := p.findEndorsements(ctx, st, v, id); err != nil {
 			return nil, err
 		}
 	}
@@ -124,10 +124,14 @@ type pairOnly struct {
 }
 
 func (o pairOnly) Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error {
-	if !slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(o.ids, s.GetKeyId()) }) {
+	if !o.signed(sigs) {
 		return nil
 	}
 	return o.v.Verify(ctx, scope, msg, sigs)
+}
+
+func (o pairOnly) signed(sigs []*margitv1.Signature) bool {
+	return slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(o.ids, s.GetKeyId()) })
 }
 
 // repoIDs returns the IDs of the named repositories. A repository no name
@@ -206,15 +210,21 @@ func (p *Plan) findAudit(ctx context.Context, st store, v pairOnly) error {
 
 // findEndorsements reads the endorsements of an earlier revocation of key ID
 // revoked. An endorsement this pair signed needs its own endorsement.
-func (p *Plan) findEndorsements(ctx context.Context, st store, v *signing.Verifier, revoked string) error {
+func (p *Plan) findEndorsements(ctx context.Context, st store, v pairOnly, revoked string) error {
 	lm, err := lastModified(ctx, st, signing.EndorsementKey(revoked, ""))
 	if err != nil {
 		return err
 	}
 	prefix := signing.EndorsementKey(revoked, "")
 	for _, key := range slices.Sorted(maps.Keys(lm)) {
-		se, _, err := v.ReadEndorsement(ctx, revoked, strings.TrimPrefix(key, prefix))
+		se, err := signing.GetEndorsement(ctx, st, key)
 		if err != nil {
+			return fmt.Errorf("revokekey: %w", err)
+		}
+		if !v.signed(se.GetSignatures()) {
+			continue
+		}
+		if _, _, err := v.v.ReadEndorsement(ctx, revoked, strings.TrimPrefix(key, prefix)); err != nil {
 			return fmt.Errorf("revokekey: %w", err)
 		}
 		msg := signing.EndorsementMessage(se.GetEndorsement())

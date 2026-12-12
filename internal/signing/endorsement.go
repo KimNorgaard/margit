@@ -111,24 +111,34 @@ func (v *Verifier) ReadEndorsement(ctx context.Context, keyID, scope string) (*m
 	return v.loadEndorsement(ctx, keyID, scope, len(v.revoked))
 }
 
-// loadEndorsement reads, verifies and decodes one endorsement.
-func (v *Verifier) loadEndorsement(ctx context.Context, keyID, scope string, depth int) (*margitv1.SignedEndorsement, *margitv1.Endorsement, error) {
-	key := EndorsementKey(keyID, scope)
-	o, err := v.g.Get(ctx, key, "")
+// GetEndorsement reads and decodes the signed endorsement at key without
+// verifying it. An object too large or that doesn't decode is ErrSignature.
+func GetEndorsement(ctx context.Context, g objectstore.Getter, key string) (*margitv1.SignedEndorsement, error) {
+	o, err := g.Get(ctx, key, "")
 	if err != nil {
-		return nil, nil, fmt.Errorf("signing: read %s: %w", key, err)
+		return nil, fmt.Errorf("signing: read %s: %w", key, err)
 	}
 	defer func() { _ = o.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(o.Body, maxEndorsementSize+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("signing: read %s: %w", key, err)
+		return nil, fmt.Errorf("signing: read %s: %w", key, err)
 	}
 	if len(b) > maxEndorsementSize {
-		return nil, nil, fmt.Errorf("%w: %s is over %d bytes", ErrSignature, key, maxEndorsementSize)
+		return nil, fmt.Errorf("%w: %s is over %d bytes", ErrSignature, key, maxEndorsementSize)
 	}
 	se := &margitv1.SignedEndorsement{}
 	if err := proto.Unmarshal(b, se); err != nil {
-		return nil, nil, fmt.Errorf("%w: decode %s: %w", ErrSignature, key, err)
+		return nil, fmt.Errorf("%w: decode %s: %w", ErrSignature, key, err)
+	}
+	return se, nil
+}
+
+// loadEndorsement reads, verifies and decodes one endorsement.
+func (v *Verifier) loadEndorsement(ctx context.Context, keyID, scope string, depth int) (*margitv1.SignedEndorsement, *margitv1.Endorsement, error) {
+	key := EndorsementKey(keyID, scope)
+	se, err := GetEndorsement(ctx, v.g, key)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	for _, sig := range se.GetSignatures() {
