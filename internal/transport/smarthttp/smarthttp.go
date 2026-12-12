@@ -1,5 +1,6 @@
 // Package smarthttp serves clone, fetch and push over the git Smart HTTP
-// protocol. See docs/adr/0017-clone-and-fetch.md and docs/adr/0019-push.md.
+// protocol. See docs/adr/0017-clone-and-fetch.md, docs/adr/0019-push.md and
+// docs/adr/0030-push-concurrency-limit.md.
 package smarthttp
 
 import (
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/admission"
@@ -34,8 +36,17 @@ const (
 	receivePack     = "receive-pack"
 )
 
-// maxPush bounds a spooled push body. A variable, so tests can lower it.
-var maxPush int64 = 2 << 30
+// Variables, so tests can lower them.
+var (
+	// maxPush bounds a spooled push body.
+	maxPush int64 = 2 << 30
+
+	// pushWait bounds the wait for a repository's turn and a push slot.
+	pushWait = 30 * time.Second
+
+	// readIdle bounds the time a push body may make no progress.
+	readIdle = 60 * time.Second
+)
 
 // Config holds what the handler needs.
 type Config struct {
@@ -52,6 +63,9 @@ type Config struct {
 	Admit    admission.Admitter
 	Log      *slog.Logger
 
+	// MaxPushes is the number of pushes that may run at once.
+	MaxPushes int
+
 	// Committed, if set, is called after a push commits. It must not block,
 	// because git is still waiting for the hook.
 	Committed func(repoID, org, repo string)
@@ -59,11 +73,21 @@ type Config struct {
 
 type handler struct {
 	Config
+	slots chan struct{}
+
+	mu sync.Mutex
+	// turns lets one push per repository wait for or hold a slot. It only
+	// grows, as the cache's locks do.
+	turns map[string]chan struct{}
 }
 
-// New returns the Smart HTTP handler.
+// New returns the Smart HTTP handler. It panics if c.MaxPushes is below 1,
+// because no push could run.
 func New(c Config) http.Handler {
-	return &handler{c}
+	if c.MaxPushes < 1 {
+		panic("smarthttp: MaxPushes below 1")
+	}
+	return &handler{Config: c, slots: make(chan struct{}, c.MaxPushes), turns: map[string]chan struct{}{}}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -250,21 +274,39 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
 		return
 	}
+	release, ok := h.acquire(r, repoID)
+	if !ok {
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, "too many pushes on this server, try again later", http.StatusTooManyRequests)
+		return
+	}
+	defer release()
+
 	spool, err := os.CreateTemp(h.SpoolDir, "push-")
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
-	if _, err := io.Copy(spool, http.MaxBytesReader(w, r.Body, maxPush)); err != nil {
+	rc := http.NewResponseController(w)
+	if _, err := io.Copy(spool, &idleReader{r: http.MaxBytesReader(w, r.Body, maxPush), rc: rc}); err != nil {
 		// A spool write fails with a *fs.PathError, and a body read never
-		// does.
-		if _, ok := errors.AsType[*fs.PathError](err); ok {
+		// does. A writer without a read deadline is a server fault too.
+		if _, ok := errors.AsType[*fs.PathError](err); ok || errors.Is(err, http.ErrNotSupported) {
 			h.fail(w, r, err)
 			return
 		}
 		status := bodyStatus(err)
+		w.Header().Set("Connection", "close")
 		http.Error(w, http.StatusText(status), status)
+		return
+	}
+
+	// The deadline covers only the body. net/http clears it too when it starts
+	// watching an HTTP/1.1 connection for a disconnect.
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		h.fail(w, r, err)
 		return
 	}
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
@@ -286,6 +328,56 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		return h.git(r, gitDir, spool, out, receivePack, false, env)
 	})
 	h.finish(w, r, out, err)
+}
+
+// acquire waits up to pushWait for repoID's turn and then for a slot. Holding
+// the turn while waiting for the slot keeps pushes queued on one repository's
+// lock from holding every slot. release returns both.
+func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bool) {
+	h.mu.Lock()
+	turn := h.turns[repoID]
+	if turn == nil {
+		turn = make(chan struct{}, 1)
+		h.turns[repoID] = turn
+	}
+	h.mu.Unlock()
+
+	// ponytail: a refusal is only logged, #28 counts it.
+	refuse := func() (func(), bool) {
+		h.Log.WarnContext(r.Context(), "push refused, no free slot", "path", r.URL.Path)
+		return nil, false
+	}
+	timer := time.NewTimer(pushWait)
+	defer timer.Stop()
+	select {
+	case turn <- struct{}{}:
+	case <-timer.C:
+		return refuse()
+	case <-r.Context().Done():
+		return refuse()
+	}
+	select {
+	case h.slots <- struct{}{}:
+		return func() { <-h.slots; <-turn }, true
+	case <-timer.C:
+	case <-r.Context().Done():
+	}
+	<-turn
+	return refuse()
+}
+
+// idleReader moves the connection's read deadline readIdle ahead before each
+// read, so a body that stops arriving fails.
+type idleReader struct {
+	r  io.Reader
+	rc *http.ResponseController
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	if err := i.rc.SetReadDeadline(time.Now().Add(readIdle)); err != nil {
+		return 0, err
+	}
+	return i.r.Read(p)
 }
 
 // commit runs from the pre-receive hook. git shows the message as remote:
@@ -357,6 +449,9 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int) {
 func bodyStatus(err error) int {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return http.StatusRequestEntityTooLarge
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return http.StatusRequestTimeout
 	}
 	return http.StatusBadRequest
 }

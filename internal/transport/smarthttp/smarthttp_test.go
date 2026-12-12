@@ -85,6 +85,10 @@ type env struct {
 	url  string
 	head string
 	n    int
+
+	// run is the spool directory of the server at url, and lastRun that of
+	// the server serve started last.
+	run, lastRun string
 }
 
 // access is what the handler authenticates, authorizes and admits with.
@@ -93,6 +97,7 @@ type access struct {
 	authz     authz.Authorizer
 	admit     admission.Admitter
 	committed func(repoID, org, repo string)
+	maxPushes int
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -132,6 +137,7 @@ func newEnv(t *testing.T, a access) *env {
 	git(t, src, "init", "-q", "-b", "main")
 	e := &env{t: t, s: s, w: w, id: id, snap: snap, src: src}
 	e.url = e.serve(a)
+	e.run = e.lastRun
 	return e
 }
 
@@ -151,6 +157,7 @@ func (e *env) serve(a access) string {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() { _ = os.RemoveAll(run) })
+	e.lastRun = run
 	log := slog.New(slog.DiscardHandler)
 	hooks, err := hook.Listen(e.t.Context(), run, exe, log)
 	if err != nil {
@@ -164,7 +171,7 @@ func (e *env) serve(a access) string {
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
 		Store: e.s, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
-		Committed: a.committed,
+		Committed: a.committed, MaxPushes: max(a.maxPushes, 1),
 	}))
 	e.t.Cleanup(srv.Close)
 	return srv.URL
