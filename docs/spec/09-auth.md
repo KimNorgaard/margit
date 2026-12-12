@@ -470,7 +470,8 @@ When verifying the cookie, the pod runs these checks in order.
 1. Reject if `schema_version` is not `1`.
 1. Reject if `state`, `nonce`, or `code_verifier` is empty.
 1. Reject if the current time is greater than or equal to `expires_at`.
-1. Reject if `expires_at` is strictly greater than the current time plus 10 minutes.
+1. Reject if `expires_at` is strictly greater than the current time plus 11 minutes.
+   The extra minute allows the starting pod's clock to run up to 1 minute ahead of the verifying pod's, as for access tokens.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
 

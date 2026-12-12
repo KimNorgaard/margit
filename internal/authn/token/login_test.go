@@ -31,6 +31,15 @@ func TestLogin(t *testing.T) {
 	if ls.GetState() != "s" || ls.GetNonce() != "n" || ls.GetCodeVerifier() != "v" {
 		t.Errorf("login %v", ls)
 	}
+
+	// A login started on a pod whose clock runs MaxSkew ahead.
+	ahead, err := SealLogin(old, login(now.Add(LoginLifetime+MaxSkew)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenLogin(Keys{old.ID: old}, ahead, now); err != nil {
+		t.Errorf("clock skew: %v", err)
+	}
 }
 
 func TestOpenLoginRefused(t *testing.T) {
@@ -70,7 +79,7 @@ func TestOpenLoginRefused(t *testing.T) {
 		"unknown key":    other,
 		"access token":   strings.TrimPrefix(tok, Prefix),
 		"expired":        seal(login(now)),
-		"expires late":   seal(login(now.Add(LoginLifetime + time.Second))),
+		"expires late":   seal(login(now.Add(LoginLifetime + MaxSkew + time.Second))),
 		"schema version": with(func(ls *margitv1.LoginState) { ls.SchemaVersion = 2 }),
 		"empty state":    with(func(ls *margitv1.LoginState) { ls.State = "" }),
 		"empty nonce":    with(func(ls *margitv1.LoginState) { ls.Nonce = "" }),
