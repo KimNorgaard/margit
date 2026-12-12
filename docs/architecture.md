@@ -163,6 +163,8 @@ sequenceDiagram
 
 All of the push logic runs in `pre-receive`, while the pushed objects are still in git's quarantine:
 
+1. Refuse every update that git would refuse after `pre-receive`, because by then the push is durable ([ADR 0019](adr/0019-push.md)).
+   That covers names git can't store as loose refs, non-commit objects on branches, pushes from shallow clones and directory/file conflicts in the order git applies them.
 1. Read the manifest and check that every pushed ref's old OID matches it.
    A push that updates several refs becomes one WAL entry and one CAS, so it succeeds or fails as a whole, with or without `--atomic`.
 1. Run admission against the quarantined objects (see [policy](#policy)).
@@ -177,10 +179,15 @@ All of the push logic runs in `pre-receive`, while the pushed objects are still 
 
 A push is never acknowledged before its WAL entry is published.
 
+The hook runs `margit-store hook pre-receive`, which calls the server over a Unix socket in `<cache-dir>/.run/`.
+The server registers each push under a random ID before it starts `receive-pack`, and the push's commit runs in the server with the request's context.
+The push body is spooled to disk before the cache's exclusive lock is taken, so a slow client doesn't block fetches.
+
 margit runs `git receive-pack` with configuration that makes this hold:
 
 - `receive.unpackLimit=1`, so every push with objects arrives as a pack, not as loose objects.
-- No `receive.deny*` rules.
+- `receive.fsckObjects=true`, so malformed objects fail before `pre-receive`.
+- `receive.denyDeleteCurrent=ignore`, and no other `receive.deny*` rules.
   Git must not reject a ref update after `pre-receive` has already made it durable.
   All such rules live in margit's policy.
 - `receive.certNonceSeed` from a Secret shared by all pods, and `receive.certNonceSlop`, so push certificates verify when the two HTTP requests of a push hit different pods.
@@ -198,6 +205,9 @@ margit runs `git receive-pack` with configuration that makes this hold:
   A cold pod builds a repository from the manifest alone, which names every ref and live pack.
 - A local pack is named `pack-<ulid>`, after the ULID in its bucket key.
 - A pod deletes its cached repositories at startup, because a crash can leave one half written.
+  It also recreates `<cache-dir>/.run/`, with mode 0700, for the hook script, the hook socket and spooled push bodies.
+- `-cache-dir` is resolved to an absolute path without symlinks at startup.
+  git resolves a relative `core.hooksPath` from the repository, and a missing hook counts as passing.
 - A per-repository lock on each pod serializes cache changes.
   A fetch holds a shared lock while `upload-pack` runs.
   A push and a reconcile hold the exclusive lock.

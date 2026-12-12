@@ -23,6 +23,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
@@ -57,8 +58,17 @@ func gitErr(t *testing.T, dir string, args ...string) (string, error) {
 
 // env is the repository acme/widgets in a fake store, served by the handler,
 // and a working repository that produces its commits.
+// TestMain makes the test binary the pre-receive hook command.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
+		os.Exit(hook.Run(context.Background(), os.Stdin, os.Stderr, os.Getenv)) //nolint:forbidigo // the test binary is the hook process here
+	}
+	m.Run()
+}
+
 type env struct {
 	t    *testing.T
+	s    *fake.Store
 	w    *wal.Writer
 	id   string
 	snap manifest.Snapshot
@@ -68,7 +78,7 @@ type env struct {
 	n    int
 }
 
-func allow(*http.Request, string, string) error { return nil }
+func allow(*http.Request, string, string, smarthttp.Access) error { return nil }
 
 func newEnv(t *testing.T, authorize smarthttp.Authorize) *env {
 	t.Helper()
@@ -86,11 +96,45 @@ func newEnv(t *testing.T, authorize smarthttp.Authorize) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(smarthttp.New(s, cache.New(t.TempDir(), s), authorize, slog.New(slog.DiscardHandler)))
-	t.Cleanup(srv.Close)
 	src := t.TempDir()
 	git(t, src, "init", "-q", "-b", "main")
-	return &env{t: t, w: w, id: id, snap: snap, src: src, url: srv.URL, head: ""}
+	e := &env{t: t, s: s, w: w, id: id, snap: snap, src: src}
+	e.url = e.serve(authorize)
+	return e
+}
+
+// serve starts a handler with its own cache over the env's store, as another
+// pod, and returns its URL.
+func (e *env) serve(authorize smarthttp.Authorize) string {
+	e.t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+
+	// t.TempDir holds the test's name, which can push the socket path past
+	// 104 bytes on macOS.
+	run, err := os.MkdirTemp("", "margit-run-")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = os.RemoveAll(run) })
+	log := slog.New(slog.DiscardHandler)
+	hooks, err := hook.Listen(e.t.Context(), run, exe, log)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = hooks.Close() })
+	dir, err := filepath.EvalSymlinks(e.t.TempDir())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
+		Store: e.s, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
+		SpoolDir: run, Authorize: authorize, Log: log,
+	}))
+	e.t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 // commit adds a commit to main and pushes it through the WAL.
@@ -224,8 +268,9 @@ func TestNotFound(t *testing.T) {
 		{http.MethodGet, "/Acme/widgets/info/refs?service=git-upload-pack"},
 		{http.MethodGet, "/acme/widgets.git.git/info/refs?service=git-upload-pack"},
 		{http.MethodGet, "/acme/widgets/info/refs"},
-		{http.MethodGet, "/acme/widgets/info/refs?service=git-receive-pack"},
-		{http.MethodPost, "/acme/widgets/git-receive-pack"},
+		{http.MethodGet, "/acme/widgets/info/refs?service=git-annex"},
+		{http.MethodPost, "/acme/widgets/receive-pack"},
+		{http.MethodGet, "/acme/widgets/info/refs?service=receive-pack"},
 		{http.MethodPost, "/acme/widgets/info/refs?service=git-upload-pack"},
 		{http.MethodGet, "/acme/widgets/git-upload-pack"},
 		{http.MethodGet, "/acme/widgets/HEAD"},
@@ -248,10 +293,10 @@ func TestAuthorize(t *testing.T) {
 		status    int
 	}{
 		{"deny all", smarthttp.DenyAll, http.StatusUnauthorized},
-		{"wrapped", func(*http.Request, string, string) error {
+		{"wrapped", func(*http.Request, string, string, smarthttp.Access) error {
 			return fmt.Errorf("token expired: %w", smarthttp.ErrUnauthenticated)
 		}, http.StatusUnauthorized},
-		{"forbidden", func(*http.Request, string, string) error { return forbidden }, http.StatusForbidden},
+		{"forbidden", func(*http.Request, string, string, smarthttp.Access) error { return forbidden }, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t, tc.authorize)
