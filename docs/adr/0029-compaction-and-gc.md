@@ -1,6 +1,6 @@
 # 0029. Compaction, retention and GC
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Compaction, retention and GC (phase 1), [#21](https://github.com/KimNorgaard/margit/issues/21)
 
