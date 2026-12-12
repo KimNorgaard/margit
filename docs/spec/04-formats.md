@@ -88,7 +88,7 @@ We use SHA-384 across object hashes, key IDs, and ECDSA signatures to align with
 
 ## 3. Manifest
 
-`Manifest` lives at `repos/<id>/manifest` and is the only mutable object inside a repository's key prefix in this specification (per-repository maintenance leases, not specified yet, will be another).
+`Manifest` lives at `repos/<id>/manifest` and is the only mutable object inside a repository's key prefix.
 Every repository change becomes visible at the single compare-and-swap that replaces this object ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
 Because every commit reads and rewrites the manifest, we keep it small and leave out data that belongs elsewhere.
@@ -109,6 +109,7 @@ Repository rename and transfer are not specified yet (the planned design records
 | 6 | `entries` | `repeated ObjectRef` | WAL entries above the latest checkpoint, ordered oldest first. |
 | 7 | `default_branch` | `bytes` | Full branch ref name under `refs/heads/`, such as `refs/heads/main`. |
 | 8 | `visibility` | `Visibility` | Repository visibility, unset for a new repository, which is private. |
+| 9 | `checkpoint` | `ObjectRef` | The latest checkpoint (Section 3.3), unset before the first. |
 
 A reader MUST enforce these validation rules when decoding a `Manifest`:
 
@@ -150,6 +151,37 @@ Both objects share one ULID in their keys, `repos/<id>/packs/<ulid>.pack` and `r
 | --- | --- | --- | --- |
 | 1 | `data` | `ObjectRef` | Reference to the `.pack` object. |
 | 2 | `index` | `ObjectRef` | Reference to the `.idx` object. |
+
+### 3.3. Checkpoint
+
+A manifest that listed every WAL entry since the repository was created would grow with every push, and every commit rewrites it.
+So compaction moves the descriptors of older entries out of `Manifest.entries` into a `Checkpoint`, a write-once object at `repos/<id>/checkpoints/<ulid>`.
+Each checkpoint names the one before it, and the manifest names the latest, so a reader that starts at the manifest and follows `previous` reaches every committed entry.
+Compaction and garbage collection are not specified yet.
+
+A checkpoint also records the packs that the same compaction took out of the live set.
+Those packs are no longer needed for reads, but a pod that read the previous manifest may still be downloading them.
+The checkpoint's upload time is when they went out of use, which a pack's own upload time can't tell.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `repo_id` | `string` | The ULID of the repository the checkpoint belongs to. |
+| 3 | `entries` | `repeated ObjectRef` | WAL entries folded out of the manifest, ordered oldest first. |
+| 4 | `replaced` | `repeated Pack` | Packs taken out of the live set by the compaction that wrote this checkpoint. |
+| 5 | `previous` | `ObjectRef` | The previous checkpoint, unset for the first. |
+
+`Checkpoint` carries no writer token, because it is written once with a create-only write and never rewritten.
+Like the manifest, it is not signed.
+The entries it names are, and a reader checks each one against its key as for entries the manifest names ([Spec 7, Signatures](07-signatures.md)).
+
+A reader MUST enforce these rules before it trusts a `Checkpoint`:
+
+- It MUST refuse a key that is not `repos/<id>/checkpoints/<ulid>`, where `<id>` is the repository being read and `<ulid>` is a valid ULID, before it sends any request.
+  The key comes from an unsigned manifest or checkpoint, and this check stops one from naming an object of another repository.
+- It MUST refuse bytes whose length or SHA-384 digest differs from the `ObjectRef` that named them.
+- It MUST refuse a `schema_version` of `0` or any value it does not recognize.
+- It MUST refuse a `repo_id` that is not a valid ULID or that differs from the repository being read.
 
 ## 4. Entries
 
@@ -436,7 +468,7 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Checkpoints (`repos/<id>/checkpoints/<ulid>`), post-push events, signing-key revocation, and SSH keys are not specified yet.
+Post-push events, signing-key revocation, and SSH keys are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
@@ -463,8 +495,8 @@ This document relies on the BCP 14 requirement keywords and references the compa
 
 ## Appendix A. Protobuf definitions
 
-Package `margit.v1` consists of nine `.proto` files.
-The five `.proto` files below define the normative wire schema for the messages detailed in this document.
+Package `margit.v1` consists of thirteen `.proto` files.
+The nine `.proto` files below define the normative wire schema for the messages detailed in this document.
 The other four files (`token.proto`, `login.proto`, `revocations.proto`, and `admission.proto`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ### A.1. manifest.proto
@@ -494,11 +526,13 @@ message Manifest {
   bytes default_branch = 7;
   // Unset for a new repository, which is private.
   Visibility visibility = 8;
+  // The latest checkpoint, unset before the first compaction.
+  ObjectRef checkpoint = 9;
 }
 
 // Visibility decides who may read a repository. Readers treat every value
 // other than VISIBILITY_PUBLIC as private, including values a later release
-// adds.
+// adds. See docs/adr/0021-visibility-and-builtin-authorizer.md.
 enum Visibility {
   VISIBILITY_UNSPECIFIED = 0;
   VISIBILITY_PRIVATE = 1;
@@ -783,5 +817,34 @@ message SigningKeyAdded {
 message OrganizationCreated {
   string org_id = 1;
   string name = 2;
+}
+```
+
+### A.9. checkpoint.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/manifest.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Checkpoint is the immutable object at repos/<id>/checkpoints/<ulid>, written
+// by compaction. Walking previous from the manifest reaches every committed
+// WAL entry. See docs/adr/0029-compaction-and-gc.md.
+message Checkpoint {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The repository's ULID. A reader refuses a checkpoint of another repository.
+  string repo_id = 2;
+  // WAL entries this compaction folded out of the manifest, oldest first.
+  repeated ObjectRef entries = 3;
+  // Packs this compaction took out of the live set. GC counts their age from
+  // this checkpoint.
+  repeated Pack replaced = 4;
+  // The previous checkpoint, unset for the first.
+  ObjectRef previous = 5;
 }
 ```

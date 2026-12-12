@@ -26,7 +26,8 @@ func valid() *margitv1.Manifest {
 			Data:  &margitv1.ObjectRef{Key: "repos/r/packs/a.pack", Size: 10, Sha384: []byte{1}},
 			Index: &margitv1.ObjectRef{Key: "repos/r/packs/a.idx", Size: 5, Sha384: []byte{2}},
 		}},
-		Entries: []*margitv1.ObjectRef{{Key: "repos/r/wal/3-a", Size: 9, Sha384: []byte{3}}},
+		Entries:    []*margitv1.ObjectRef{{Key: "repos/r/wal/3-a", Size: 9, Sha384: []byte{3}}},
+		Checkpoint: &margitv1.ObjectRef{Key: "repos/r/checkpoints/c", Size: 7, Sha384: []byte{4}},
 	}
 }
 

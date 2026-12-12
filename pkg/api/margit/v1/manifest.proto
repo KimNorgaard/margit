@@ -22,6 +22,8 @@ message Manifest {
   bytes default_branch = 7;
   // Unset for a new repository, which is private.
   Visibility visibility = 8;
+  // The latest checkpoint, unset before the first compaction.
+  ObjectRef checkpoint = 9;
 }
 
 // Visibility decides who may read a repository. Readers treat every value

@@ -91,7 +91,9 @@ type Manifest struct {
 	// Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
 	DefaultBranch []byte `protobuf:"bytes,7,opt,name=default_branch,json=defaultBranch,proto3" json:"default_branch,omitempty"`
 	// Unset for a new repository, which is private.
-	Visibility    Visibility `protobuf:"varint,8,opt,name=visibility,proto3,enum=margit.v1.Visibility" json:"visibility,omitempty"`
+	Visibility Visibility `protobuf:"varint,8,opt,name=visibility,proto3,enum=margit.v1.Visibility" json:"visibility,omitempty"`
+	// The latest checkpoint, unset before the first compaction.
+	Checkpoint    *ObjectRef `protobuf:"bytes,9,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -180,6 +182,13 @@ func (x *Manifest) GetVisibility() Visibility {
 		return x.Visibility
 	}
 	return Visibility_VISIBILITY_UNSPECIFIED
+}
+
+func (x *Manifest) GetCheckpoint() *ObjectRef {
+	if x != nil {
+		return x.Checkpoint
+	}
+	return nil
 }
 
 type Ref struct {
@@ -353,7 +362,7 @@ var File_margit_v1_manifest_proto protoreflect.FileDescriptor
 
 const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\n" +
-	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xbf\x02\n" +
+	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xf5\x02\n" +
 	"\bManifest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12!\n" +
 	"\fwriter_token\x18\x02 \x01(\fR\vwriterToken\x12\x10\n" +
@@ -364,7 +373,10 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\x0edefault_branch\x18\a \x01(\fR\rdefaultBranch\x125\n" +
 	"\n" +
 	"visibility\x18\b \x01(\x0e2\x15.margit.v1.VisibilityR\n" +
-	"visibility\"+\n" +
+	"visibility\x124\n" +
+	"\n" +
+	"checkpoint\x18\t \x01(\v2\x14.margit.v1.ObjectRefR\n" +
+	"checkpoint\"+\n" +
 	"\x03Ref\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\fR\x04name\x12\x10\n" +
 	"\x03oid\x18\x02 \x01(\tR\x03oid\"I\n" +
@@ -407,13 +419,14 @@ var file_margit_v1_manifest_proto_depIdxs = []int32{
 	4, // 1: margit.v1.Manifest.packs:type_name -> margit.v1.Pack
 	3, // 2: margit.v1.Manifest.entries:type_name -> margit.v1.ObjectRef
 	0, // 3: margit.v1.Manifest.visibility:type_name -> margit.v1.Visibility
-	3, // 4: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
-	3, // 5: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	3, // 4: margit.v1.Manifest.checkpoint:type_name -> margit.v1.ObjectRef
+	3, // 5: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
+	3, // 6: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_manifest_proto_init() }
