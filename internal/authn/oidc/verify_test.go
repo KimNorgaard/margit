@@ -127,6 +127,11 @@ func (is *issuer) provider(t *testing.T, cfg Config) *Provider {
 	return p
 }
 
+// alice returns alice's subject at this issuer.
+func (is *issuer) alice() string {
+	return "oidc-" + issuerKey(is.URL) + ":alice"
+}
+
 // claimsFor returns valid ID token claims for client cli.
 func (is *issuer) claimsFor() map[string]any {
 	return map[string]any{
@@ -168,7 +173,7 @@ func TestVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Claims{Subject: "oidc:alice", Groups: []string{"dev", "ops"}, Scopes: []string{"acme/*:write", "acme/app:read"}}
+	want := Claims{Subject: is.alice(), Groups: []string{"dev", "ops"}, Scopes: []string{"acme/*:write", "acme/app:read"}}
 	if id.Claims.Subject != want.Subject || !slices.Equal(id.Claims.Groups, want.Groups) || !slices.Equal(id.Claims.Scopes, want.Scopes) {
 		t.Errorf("claims %+v, want %+v", id.Claims, want)
 	}
@@ -273,6 +278,44 @@ func TestVerifyRefused(t *testing.T) {
 	}
 }
 
+func TestIssuerKey(t *testing.T) {
+	for issuer, want := range map[string]string{
+		"https://idp.example.com":  "6e2977ae82314db30124ba2850e1a8d5",
+		"https://idp.example.com/": "d36c3be4d3fed734f7d833ccbe7061d3",
+	} {
+		if got := issuerKey(issuer); got != want {
+			t.Errorf("issuerKey(%q) = %s, want %s", issuer, got, want)
+		}
+	}
+}
+
+// Two issuers can give the same sub to different people.
+func TestVerifyIssuers(t *testing.T) {
+	is1, is2 := newIssuer(t), newIssuer(t)
+	s := fake.New(clock)
+	if err := token.RevokeSubject(t.Context(), s, is1.alice(), now, now); err != nil {
+		t.Fatal(err)
+	}
+	cfg1, cfg2 := is1.config(t), is2.config(t)
+	cfg1.RevokedBefore = token.NewRevocationCache(s, clock).SubjectBefore
+	cfg2.RevokedBefore = cfg1.RevokedBefore
+	p1, p2 := is1.provider(t, cfg1), is2.provider(t, cfg2)
+
+	issued := is1.claimsFor()
+	issued["iat"] = now.Add(-time.Minute).Unix()
+	if _, err := p1.Verify(t.Context(), sign(t, keys[0], "", issued), "cli", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("revoked issuer: %v, want ErrInvalid", err)
+	}
+	issued["iss"] = is2.URL
+	id, err := p2.Verify(t.Context(), sign(t, keys[0], "", issued), "cli", "")
+	if err != nil {
+		t.Fatalf("other issuer: %v", err)
+	}
+	if id.Claims.Subject != is2.alice() || id.Claims.Subject == is1.alice() {
+		t.Errorf("subject %s, want %s", id.Claims.Subject, is2.alice())
+	}
+}
+
 func TestVerifyRevoked(t *testing.T) {
 	is := newIssuer(t)
 	p := is.provider(t, is.config(t))
@@ -282,16 +325,20 @@ func TestVerifyRevoked(t *testing.T) {
 	ahead["iat"] = now.Add(40 * time.Second).Unix()
 
 	for name, tc := range map[string]struct {
-		before time.Time
-		claims map[string]any
-		err    error
+		subject string
+		before  time.Time
+		claims  map[string]any
+		err     error
 	}{
-		"revoked after iat":            {now.Add(-time.Second), issued, ErrInvalid},
-		"revoked before iat but ahead": {now.Add(30 * time.Second), ahead, ErrInvalid},
-		"revoked before iat":           {now.Add(-time.Hour), issued, nil},
+		"revoked after iat":                   {is.alice(), now.Add(-time.Second), issued, ErrInvalid},
+		"revoked before iat but ahead":        {is.alice(), now.Add(30 * time.Second), ahead, ErrInvalid},
+		"revoked before iat":                  {is.alice(), now.Add(-time.Hour), issued, nil},
+		"legacy revoked after iat":            {"oidc:alice", now.Add(-time.Second), issued, ErrInvalid},
+		"legacy revoked before iat but ahead": {"oidc:alice", now.Add(30 * time.Second), ahead, ErrInvalid},
+		"legacy revoked before iat":           {"oidc:alice", now.Add(-time.Hour), issued, nil},
 	} {
 		s := fake.New(clock)
-		if err := token.RevokeSubject(t.Context(), s, "oidc:alice", tc.before, now); err != nil {
+		if err := token.RevokeSubject(t.Context(), s, tc.subject, tc.before, now); err != nil {
 			t.Fatal(err)
 		}
 		p.cfg.RevokedBefore = token.NewRevocationCache(s, clock).SubjectBefore
@@ -301,10 +348,20 @@ func TestVerifyRevoked(t *testing.T) {
 		}
 	}
 
-	// An unreadable revocations object isn't a refused login.
+	// An unreadable revocations object isn't a refused login, whichever
+	// subject's lookup fails.
 	p.cfg.RevokedBefore = token.NewRevocationCache(fake.New(clock), clock).SubjectBefore
 	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", ""); err == nil || errors.Is(err, ErrInvalid) {
 		t.Errorf("missing revocations: %v, want a non-ErrInvalid error", err)
+	}
+	p.cfg.RevokedBefore = func(_ context.Context, subject string) (time.Time, bool, error) {
+		if subject == "oidc:alice" {
+			return time.Time{}, false, errors.New("unreadable")
+		}
+		return time.Time{}, false, nil
+	}
+	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", ""); err == nil || errors.Is(err, ErrInvalid) {
+		t.Errorf("legacy lookup fails: %v, want a non-ErrInvalid error", err)
 	}
 }
 

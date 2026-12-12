@@ -127,7 +127,7 @@ func TestExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Subject != "oidc:alice" || !slices.Equal(p.Groups, []string{"dev", "ops"}) || !slices.Equal(p.Scopes, []string{"acme/*:write", "acme/app:read"}) {
+	if p.Subject != e.is.alice() || !slices.Equal(p.Groups, []string{"dev", "ops"}) || !slices.Equal(p.Scopes, []string{"acme/*:write", "acme/app:read"}) {
 		t.Errorf("principal %+v", p)
 	}
 }

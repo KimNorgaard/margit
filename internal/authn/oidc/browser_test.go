@@ -179,7 +179,7 @@ func TestBrowserLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at.GetSubject() != "oidc:alice" {
+	if at.GetSubject() != e.is.alice() {
 		t.Errorf("subject %q", at.GetSubject())
 	}
 }

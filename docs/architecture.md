@@ -365,7 +365,9 @@ A principal carries a subject, groups and token scopes.
   A key ID is the SHA-384 of a domain prefix and the key, never the plain hash of the key.
 - Human tokens live 8 hours and are refreshed through OIDC ([ADR 0023](adr/0023-oidc-login.md)).
   With `-oidc-issuer`, `serve` issues them under `/-/auth/`, for an ID token from the device flow or at the end of a browser login.
-  Their subject is `oidc:` and the ID token's `sub`, and a scope map turns the IdP's groups into token scopes.
+  Their subject is `oidc-<issuer-key>:<sub>`, where the issuer key is the first 16 bytes of the SHA-256 of `-oidc-issuer` in hex ([ADR 0025](adr/0025-oidc-subject-issuer.md)).
+  A scope map turns the IdP's groups into token scopes.
+  The token authenticator refuses a token whose subject is in the old `oidc:<sub>` format.
   The browser login keeps its state in a cookie MACed with the token keys, so any pod can end it.
   Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh.
   `margit-store token issue` makes them offline, with the subject `serviceaccount:<name>`.
