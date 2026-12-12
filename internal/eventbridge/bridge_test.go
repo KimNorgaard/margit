@@ -3,8 +3,10 @@ package eventbridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -129,7 +132,7 @@ func newEnv(t *testing.T) *env {
 	e := &env{t: t, s: fake.New(nil), ks: fake.New(nil), clock: &clock{t: time.Now()}}
 	e.w = wal.NewWriter(e.s, signingtest.Signer(), e.clock.now)
 	e.repoID = ulid.New(time.Now())
-	if _, err := e.w.Create(t.Context(), e.repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+	if _, err := e.w.Create(t.Context(), wal.Actor{}, e.repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
 		t.Fatal(err)
 	}
 	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: e.repoID})
@@ -148,7 +151,7 @@ func (e *env) push(updates ...*margitv1.RefUpdate) uint64 {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	snap, err = e.w.Push(e.t.Context(), e.repoID, snap, updates, nil)
+	snap, err = e.w.Push(e.t.Context(), wal.Actor{}, e.repoID, snap, updates, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -718,5 +721,64 @@ func TestRunNudge(t *testing.T) {
 			t.Fatal("no delivery within half a sweep")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// commitBare commits an entry without a body, as a reader sees a body type
+// it doesn't know, and returns its seq.
+func (e *env) commitBare() uint64 {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	next := proto.CloneOf(snap.Manifest)
+	next.Seq++
+	eb, err := wal.Encode(&margitv1.Entry{Seq: next.GetSeq(), RepoId: e.repoID, Time: timestamppb.New(e.clock.now())}, signingtest.Signer())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	key := fmt.Sprintf("repos/%s/wal/%020d-%s", e.repoID, next.GetSeq(), ulid.New(e.clock.now()))
+	if _, err := e.s.Put(e.t.Context(), key, bytes.NewReader(eb), int64(len(eb)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+	h := sha512.Sum384(eb)
+	next.Entries = append(next.Entries, &margitv1.ObjectRef{Key: key, Size: uint64(len(eb)), Sha384: h[:]})
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.s.Put(e.t.Context(), manifest.Key(e.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+		e.t.Fatal(err)
+	}
+	return next.GetSeq()
+}
+
+func TestSkipsOtherEntries(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.sweep(b)
+
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.repoID, snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+		t.Fatal(err)
+	}
+	bare := e.commitBare()
+	e.sweep(b)
+	if n := r.callCount(); n != 0 {
+		t.Fatalf("sent %d events for entries that aren't pushes", n)
+	}
+	if d := e.delivered(); d["flux"] != bare {
+		t.Fatalf("cursor = %v, want flux at %d", d, bare)
+	}
+
+	seq := e.push(create("refs/heads/main", oidA))
+	e.sweep(b)
+	if got := r.got(); len(got) != 1 || got[0].id != EventID(e.repoID, seq, []byte("refs/heads/main")) {
+		t.Fatalf("events = %+v, want only the push", got)
 	}
 }

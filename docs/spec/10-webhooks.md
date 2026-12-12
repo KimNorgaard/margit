@@ -74,7 +74,8 @@ A pod MUST write each byte of `ref` and `repository.default_branch` that is not 
 The event ID is computed from the raw ref name, so two such refs still get different IDs.
 
 GitHub's `forced`, `pusher`, `sender` and `compare` members are absent.
-Telling a forced update from a fast-forward needs the Git objects, and push entries do not record the pusher.
+Telling a forced update from a fast-forward needs the Git objects.
+Push entries record the pusher's subject in `Entry.actor` ([Spec 4, Data formats](04-formats.md)), but the payload does not carry it, because GitHub's `pusher` and `sender` describe user accounts, which margit does not have.
 A receiver that needs commit details SHOULD fetch them from the repository.
 
 ## 3. Request

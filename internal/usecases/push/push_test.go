@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
@@ -56,6 +59,10 @@ type env struct {
 	// admit decides every push. It admits all of them unless a test
 	// replaces it.
 	admit admitFunc
+
+	// ctx is the context pushes run with, t.Context() unless a test
+	// replaces it.
+	ctx context.Context
 }
 
 type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
@@ -73,14 +80,14 @@ func newEnv(t *testing.T) *env {
 	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	id, err := createrepo.Create(t.Context(), s, w, "acme", "widgets", nil)
+	id, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "widgets", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := t.TempDir()
 	git(t, src, "", "init", "-q", "-b", "main")
 	admitAll := func(context.Context, *margitv1.AdmissionRequest) error { return nil }
-	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s), id: id, src: src, admit: admitAll}
+	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s), id: id, src: src, admit: admitAll, ctx: t.Context()}
 }
 
 func (e *env) commit() string {
@@ -115,7 +122,7 @@ func (e *env) push(lines string, revs []string) error {
 				git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 			}
 		}
-		return push.Commit(e.t.Context(), push.Request{
+		return push.Commit(e.ctx, push.Request{
 			WAL: e.w, Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
@@ -343,7 +350,7 @@ func TestQuarantine(t *testing.T) {
 
 func TestAdmissionRequest(t *testing.T) {
 	e := newEnv(t)
-	if _, err := e.w.SetVisibility(t.Context(), e.id, e.manifest(), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+	if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, e.manifest(), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
 		t.Fatal(err)
 	}
 	c1 := e.commit()
@@ -404,5 +411,26 @@ func TestAdmissionDenies(t *testing.T) {
 		if seq := e.manifest().Manifest.GetSeq(); seq != before {
 			t.Errorf("%s: manifest at seq %d, want %d", tc.name, seq, before)
 		}
+	}
+}
+
+func TestPushRecordsActor(t *testing.T) {
+	e := newEnv(t)
+	requestid.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		e.ctx = r.Context()
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	c1 := e.commit()
+	if err := e.push(line(zero, c1, "refs/heads/main"), []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+
+	es := e.manifest().Manifest.GetEntries()
+	_, entry, err := wal.Read(t.Context(), e.s, signingtest.Verifier(t, fake.New(nil)), e.id, es[len(es)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := requestid.FromContext(e.ctx)
+	if entry.GetActor() != alice.Subject || entry.GetActorTokenId() != alice.TokenID || entry.GetRequestId() != id || id == "" {
+		t.Errorf("entry = %v, want actor %s, token %s and request %s", entry, alice.Subject, alice.TokenID, id)
 	}
 }

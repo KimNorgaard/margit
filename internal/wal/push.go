@@ -53,6 +53,17 @@ var (
 	ErrUnknownOutcome = errors.New("wal: commit outcome unknown")
 )
 
+// Actor is who caused an entry. Every field may be empty, such as for a
+// command, which has no request or token.
+type Actor struct {
+	// Subject is the principal's subject.
+	Subject string
+	// TokenID is the ID of the token the principal authenticated with.
+	TokenID string
+	// RequestID is the ID of the HTTP request.
+	RequestID string
+}
+
 // Pack is a pack and its index, uploaded with a push.
 type Pack struct {
 	Data, Index io.ReadSeeker
@@ -83,7 +94,7 @@ func NewWriter(s interface {
 // Push commits ref updates, and pack when it isn't nil, on top of snap. It
 // returns the snapshot that holds the push: the manifest it wrote, or the one
 // it read back, whose seq may be past snap's.
-func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack) (manifest.Snapshot, error) {
+func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor.
 	if err := checkVersion(repoID, snap); err != nil {
 		return manifest.Snapshot{}, err
 	}
@@ -113,7 +124,7 @@ func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot
 		next.Packs = append(next.Packs, p)
 	}
 
-	return w.commitEntry(ctx, repoID, snap, next, &margitv1.Entry{
+	return w.commitEntry(ctx, a, repoID, snap, next, &margitv1.Entry{
 		Time: timestamppb.New(now),
 		Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
 	})
@@ -122,7 +133,7 @@ func (w *Writer) Push(ctx context.Context, repoID string, snap manifest.Snapshot
 // Create writes a new repository's first manifest at seq 1, with a
 // CreateRepository entry. The manifest is written create-only, and repoID must
 // be new, so no other writer contends for it.
-func (w *Writer) Create(ctx context.Context, repoID, org, name string, branch []byte) (manifest.Snapshot, error) {
+func (w *Writer) Create(ctx context.Context, a Actor, repoID, org, name string, branch []byte) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor.
 	if err := refname.CheckBranch(branch); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: create %s: %w", repoID, err)
 	}
@@ -132,7 +143,7 @@ func (w *Writer) Create(ctx context.Context, repoID, org, name string, branch []
 		Seq:           1,
 		DefaultBranch: branch,
 	}
-	return w.commitEntry(ctx, repoID, manifest.Snapshot{}, next, &margitv1.Entry{
+	return w.commitEntry(ctx, a, repoID, manifest.Snapshot{}, next, &margitv1.Entry{
 		Time: timestamppb.New(w.now()),
 		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{Org: org, Name: name, DefaultBranch: branch}},
 	})
@@ -141,7 +152,7 @@ func (w *Writer) Create(ctx context.Context, repoID, org, name string, branch []
 // SetDefaultBranch commits a new default branch on top of snap. branch must be
 // a ref in snap, or it returns ErrStale before any write. Setting the current
 // default branch writes nothing and returns snap.
-func (w *Writer) SetDefaultBranch(ctx context.Context, repoID string, snap manifest.Snapshot, branch []byte) (manifest.Snapshot, error) {
+func (w *Writer) SetDefaultBranch(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, branch []byte) (manifest.Snapshot, error) {
 	if err := refname.CheckBranch(branch); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: set default branch of %s: %w", repoID, err)
 	}
@@ -160,7 +171,7 @@ func (w *Writer) SetDefaultBranch(ctx context.Context, repoID string, snap manif
 		return manifest.Snapshot{}, err
 	}
 	next.DefaultBranch = branch
-	return w.commitEntry(ctx, repoID, snap, next, &margitv1.Entry{
+	return w.commitEntry(ctx, a, repoID, snap, next, &margitv1.Entry{
 		Time: timestamppb.New(w.now()),
 		Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{Old: old, New: branch}},
 	})
@@ -169,7 +180,7 @@ func (w *Writer) SetDefaultBranch(ctx context.Context, repoID string, snap manif
 // SetVisibility commits a new visibility on top of snap. v must be private or
 // public. An unset visibility counts as private, so setting private on it
 // writes nothing and returns snap. An unknown value differs from both.
-func (w *Writer) SetVisibility(ctx context.Context, repoID string, snap manifest.Snapshot, v margitv1.Visibility) (manifest.Snapshot, error) {
+func (w *Writer) SetVisibility(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, v margitv1.Visibility) (manifest.Snapshot, error) {
 	if err := manifest.CheckVisibility(v); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: set visibility of %s: %w", repoID, err)
 	}
@@ -188,7 +199,7 @@ func (w *Writer) SetVisibility(ctx context.Context, repoID string, snap manifest
 		return manifest.Snapshot{}, err
 	}
 	next.Visibility = v
-	return w.commitEntry(ctx, repoID, snap, next, &margitv1.Entry{
+	return w.commitEntry(ctx, a, repoID, snap, next, &margitv1.Entry{
 		Time: timestamppb.New(w.now()),
 		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: old, New: v}},
 	})
@@ -203,11 +214,12 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 	return nil
 }
 
-// commitEntry fills in e's seq and repository, signs it, uploads it, names it
+// commitEntry fills in e's seq, repository and actor, signs it, uploads it, names it
 // in next and commits next on top of snap. e's time also sets its key's ULID.
-func (w *Writer) commitEntry(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, e *margitv1.Entry) (manifest.Snapshot, error) {
+func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId = seq, repoID
+	e.Actor, e.ActorTokenId, e.RequestId = a.Subject, a.TokenID, a.RequestID
 	eb, err := Encode(e, w.signer)
 	if err != nil {
 		return manifest.Snapshot{}, err

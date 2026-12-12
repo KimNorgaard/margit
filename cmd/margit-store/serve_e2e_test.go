@@ -26,8 +26,11 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/lease"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
+	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -220,7 +223,8 @@ func TestServeToken(t *testing.T) {
 	if err := createorg.Create(t.Context(), store, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), "acme", "widgets", nil); err != nil {
+	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -236,6 +240,7 @@ func TestServeToken(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	checkPusher(t, store, signer, repoID, wal.Actor{Subject: "serviceaccount:ci", TokenID: strings.TrimSpace(id.String())})
 
 	revoke := []string{"token", "revoke", "-store=s3", "-bucket=" + bucket, "-s3-endpoint=" + s3Endpoint(), "-s3-path-style", "-id=" + strings.TrimSpace(id.String())}
 	if err := run(t.Context(), revoke, io.Discard, io.Discard); err != nil {
@@ -252,6 +257,31 @@ func TestServeToken(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("GET info/refs with a revoked token = %d, want 401", resp.StatusCode)
+	}
+	if rid := resp.Header.Get(requestid.Header); !ulid.Valid(rid) {
+		t.Errorf("%s = %q, want a ULID", requestid.Header, rid)
+	}
+}
+
+// checkPusher checks that the newest WAL entry of repoID is a push by want's
+// subject and token, with a request ID.
+func checkPusher(t *testing.T, store *s3.Store, signer *signing.Signer, repoID string, want wal.Actor) {
+	t.Helper()
+	snap, err := manifest.Read(t.Context(), store, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := make([]string, 0, 2)
+	for _, k := range signer.PublicKeys() {
+		trusted = append(trusted, signing.KeyID(k))
+	}
+	es := snap.Manifest.GetEntries()
+	_, e, err := wal.Read(t.Context(), store, signing.NewVerifier(store, trusted), repoID, es[len(es)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.GetPush() == nil || e.GetActor() != want.Subject || e.GetActorTokenId() != want.TokenID || !ulid.Valid(e.GetRequestId()) {
+		t.Errorf("entry = %v, want a push by %+v with a request ID", e, want)
 	}
 }
 
@@ -283,7 +313,7 @@ func TestServeWebhooks(t *testing.T) {
 	if err := createorg.Create(t.Context(), store, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), "acme", "widgets", nil); err != nil {
+	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil); err != nil {
 		t.Fatal(err)
 	}
 	var tok strings.Builder

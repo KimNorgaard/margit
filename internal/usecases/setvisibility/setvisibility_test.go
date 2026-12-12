@@ -28,7 +28,7 @@ func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
 	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	id, err := createrepo.Create(t.Context(), s, w, "acme", "app", nil)
+	id, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "app", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func keys(t *testing.T, s *fake.Store) []string {
 
 func TestSet(t *testing.T) {
 	s, w, id := newRepo(t)
-	if err := setvisibility.Set(t.Context(), s, w, "acme", "app", public); err != nil {
+	if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	snap, err := manifest.Read(t.Context(), s, id)
@@ -85,7 +85,7 @@ func TestSetRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, w, _ := newRepo(t)
 			before := keys(t, s)
-			if err := setvisibility.Set(t.Context(), s, w, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
+			if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
 			if after := keys(t, s); !slices.Equal(before, after) {
@@ -98,7 +98,7 @@ func TestSetRefused(t *testing.T) {
 func TestSetUnchanged(t *testing.T) {
 	s, w, _ := newRepo(t)
 	before := keys(t, s)
-	if err := setvisibility.Set(t.Context(), s, w, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE); err != nil {
+	if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	if after := keys(t, s); !slices.Equal(before, after) {
@@ -110,7 +110,7 @@ func TestSetManifestUnreadable(t *testing.T) {
 	s, w, _ := newRepo(t)
 	errRead := errors.New("read failed")
 	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errRead)})
-	if err := setvisibility.Set(t.Context(), s, w, "acme", "app", public); !errors.Is(err, errRead) {
+	if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public); !errors.Is(err, errRead) {
 		t.Fatalf("got %v, want the read error", err)
 	}
 }

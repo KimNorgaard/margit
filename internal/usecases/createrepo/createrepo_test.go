@@ -82,7 +82,7 @@ func lookup(t *testing.T, s store) *margitv1.Manifest {
 
 func TestCreate(t *testing.T) {
 	s := withOrg(t)
-	id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+	id, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestCreate(t *testing.T) {
 
 func TestCreateBranch(t *testing.T) {
 	s := withOrg(t)
-	if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", []byte("refs/heads/trunk")); err != nil {
+	if _, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", []byte("refs/heads/trunk")); err != nil {
 		t.Fatal(err)
 	}
 	if b := lookup(t, s).GetDefaultBranch(); string(b) != "refs/heads/trunk" {
@@ -129,7 +129,7 @@ func TestCreateRefused(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			s := withOrg(t)
-			if _, err := createrepo.Create(t.Context(), s, writer(s), tt.org, tt.repo, tt.branch); !errors.Is(err, tt.want) {
+			if _, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, tt.org, tt.repo, tt.branch); !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
 			if ks := append(keys(t, s, "repos/"), keys(t, s, "names/")...); len(ks) != 0 {
@@ -141,12 +141,12 @@ func TestCreateRefused(t *testing.T) {
 
 func TestCreateExists(t *testing.T) {
 	s := withOrg(t)
-	id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+	id, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := keys(t, s, "")
-	if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil); !errors.Is(err, createrepo.ErrExists) {
+	if _, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil); !errors.Is(err, createrepo.ErrExists) {
 		t.Fatalf("got %v, want ErrExists", err)
 	}
 	if after := keys(t, s, ""); !slices.Equal(before, after) {
@@ -164,7 +164,7 @@ func TestCreateLostReply(t *testing.T) {
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "names/*/*", Times: 1, Fault: fake.DropResponse()})
 	// Skip the existence check before the writes.
 	s.Add(fake.Rule{Op: fake.OpGet, Key: "names/*/*", Skip: 1, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+	id, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestCreateLostReply(t *testing.T) {
 func TestCreateUnknownOutcome(t *testing.T) {
 	s := withOrg(t)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "names/*/*", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil); !errors.Is(err, createrepo.ErrUnknownOutcome) {
+	if _, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil); !errors.Is(err, createrepo.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
 }
@@ -192,7 +192,7 @@ func TestCreateFailsBeforeClaim(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := withOrg(t)
 			s.Add(r)
-			_, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+			_, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil)
 			if err == nil || errors.Is(err, createrepo.ErrUnknownOutcome) {
 				t.Fatalf("got %v, want a definite error", err)
 			}
@@ -218,7 +218,7 @@ func TestCreateCrash(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := withOrg(t)
 			s.Add(tt.rule)
-			if _, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil); !errors.Is(err, errCrash) {
+			if _, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil); !errors.Is(err, errCrash) {
 				t.Fatalf("got %v, want the crash", err)
 			}
 			if got := lookup(t, s) != nil; got != tt.exists {
@@ -260,7 +260,7 @@ func concurrentCreates(t *testing.T, s store, n int) []string {
 	)
 	for range n {
 		wg.Go(func() {
-			id, err := createrepo.Create(t.Context(), s, writer(s), "acme", "app", nil)
+			id, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil)
 			switch {
 			case err == nil:
 				mu.Lock()

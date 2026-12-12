@@ -45,7 +45,7 @@ var mainBranch = []byte("refs/heads/main")
 // The name claim is written last, so a name always resolves to a manifest.
 // Any error before the claim leaves at most an unnamed repos/<id>/, which GC
 // removes.
-func Create(ctx context.Context, s store, w *wal.Writer, orgName, repoName string, branch []byte) (string, error) { //nolint:revive // argument-limit: ADR 0013 sets this signature.
+func Create(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, branch []byte) (string, error) { //nolint:revive // argument-limit: ADR 0013 sets this signature, and ADR 0026 adds the actor.
 	if err := errors.Join(names.CheckOrg(orgName), names.CheckRepo(repoName)); err != nil {
 		return "", err
 	}
@@ -71,7 +71,7 @@ func Create(ctx context.Context, s store, w *wal.Writer, orgName, repoName strin
 	}
 
 	id := ulid.New(time.Now())
-	if _, err := w.Create(ctx, id, orgName, repoName, branch); err != nil {
+	if _, err := w.Create(ctx, a, id, orgName, repoName, branch); err != nil {
 		return "", fmt.Errorf("createrepo: %s/%s: %w", orgName, repoName, err)
 	}
 
