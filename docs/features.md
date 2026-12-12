@@ -18,6 +18,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | OIDC login and access tokens | Storage | 1 | Browser and device flow, HMAC-SHA-384 tokens, scoped service-account tokens, revocation by token ID | [#15](https://github.com/KimNorgaard/margit/issues/15) |
 | Signing key set and rotation | Storage | 1 | Algorithm and key ID on every signature, retired keys stay verify-only | [#16](https://github.com/KimNorgaard/margit/issues/16) |
 | Signed WAL entries | Storage | 1 | Hybrid ML-DSA-87 + ECDSA P-384 | [#17](https://github.com/KimNorgaard/margit/issues/17) |
+| Signing key revocation | Storage | 1 | Revoked key IDs in configuration, entries signed before the cut-off endorsed by a current key | [#101](https://github.com/KimNorgaard/margit/issues/101) |
 | Admission and read-authz interfaces | Storage | 1 | Called from `pre-receive` and on every read | [#18](https://github.com/KimNorgaard/margit/issues/18) |
 | Built-in authorizer | Storage | 1 | Visibility and token scopes | [#19](https://github.com/KimNorgaard/margit/issues/19) |
 | Webhooks from WAL | Storage | 1 | Signed, at-least-once, event IDs. Tekton Triggers, Flux receivers | [#20](https://github.com/KimNorgaard/margit/issues/20) |
