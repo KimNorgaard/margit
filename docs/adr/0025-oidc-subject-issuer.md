@@ -1,6 +1,6 @@
 # 0025. Issuer in the OIDC subject
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: OIDC login and access tokens (phase 1), [#15](https://github.com/KimNorgaard/margit/issues/15)
 - Supersedes: the human subject format in [0023](0023-oidc-login.md)
