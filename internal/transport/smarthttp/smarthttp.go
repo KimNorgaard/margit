@@ -126,8 +126,12 @@ func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 	case r.Method == http.MethodPost && len(parts) == 4:
 		name = parts[3]
 	}
-	service, found := strings.CutPrefix(name, "git-")
-	if !found || service != uploadPack && service != receivePack {
+	switch name {
+	case "git-" + uploadPack:
+		service = uploadPack
+	case "git-" + receivePack:
+		service = receivePack
+	default:
 		return "", "", "", false, false
 	}
 	org, repo = parts[1], strings.TrimSuffix(parts[2], ".git")
