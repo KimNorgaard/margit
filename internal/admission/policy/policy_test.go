@@ -1,0 +1,90 @@
+package policy_test
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+func request() *margitv1.AdmissionRequest {
+	return &margitv1.AdmissionRequest{
+		SchemaVersion: admission.SchemaVersion,
+		RepoId:        "01ARYZ6S41TSV4RRFFQ69G5FAV",
+		Org:           "acme",
+		Repo:          "app",
+		Principal: &margitv1.Principal{
+			Subject: "alice",
+			Groups:  []string{"dev"},
+			Scopes:  []string{"acme/app:write"},
+			TokenId: "t1",
+		},
+		Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: "c1"}},
+	}
+}
+
+type call struct {
+	p   authn.Principal
+	act authz.Action
+	res authz.Resource
+}
+
+func recorder(ok bool, err error, calls *[]call) authz.Func {
+	return func(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+		*calls = append(*calls, call{p, act, res})
+		return ok, err
+	}
+}
+
+func TestAdmitAllows(t *testing.T) {
+	var calls []call
+	if err := policy.New(recorder(true, nil, &calls)).Admit(t.Context(), request()); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{{
+		p:   authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/app:write"}, TokenID: "t1"},
+		act: authz.Write,
+		res: authz.Resource{Org: "acme", Repo: "app"},
+	}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("checked %+v, want %+v", calls, want)
+	}
+}
+
+func TestAdmitDenies(t *testing.T) {
+	var calls []call
+	err := policy.New(recorder(false, nil, &calls)).Admit(t.Context(), request())
+	if !errors.Is(err, admission.ErrDenied) {
+		t.Fatalf("got %v, want ErrDenied", err)
+	}
+	if got, want := err.Error(), "admission: denied: no write access to acme/app"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestAdmitCheckFails(t *testing.T) {
+	var calls []call
+	boom := errors.New("openfga: connection refused")
+	err := policy.New(recorder(true, boom, &calls)).Admit(t.Context(), request())
+	if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
+		t.Errorf("got %v, want an error that wraps the check's and not ErrDenied", err)
+	}
+}
+
+func TestAdmitSchemaVersion(t *testing.T) {
+	for _, v := range []uint32{0, admission.SchemaVersion + 1} {
+		var calls []call
+		req := request()
+		req.SchemaVersion = v
+		err := policy.New(recorder(true, nil, &calls)).Admit(t.Context(), req)
+		if err == nil || errors.Is(err, admission.ErrDenied) || len(calls) != 0 {
+			t.Errorf("version %d: got %v after %d checks, want no decision and no check", v, err, len(calls))
+		}
+	}
+}

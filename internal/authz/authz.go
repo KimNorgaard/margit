@@ -1,0 +1,44 @@
+// Package authz decides whether a principal may act on a resource. See
+// docs/adr/0020-authn-authz-admission.md.
+package authz
+
+import (
+	"context"
+
+	"github.com/KimNorgaard/margit/internal/authn"
+)
+
+// Action is what a principal does to a resource. The zero Action is no
+// action, and every authorizer denies it.
+type Action int
+
+// The actions a principal can ask for.
+const (
+	Read Action = iota + 1
+	Write
+)
+
+// Resource is a repository.
+type Resource struct {
+	Org, Repo string
+}
+
+// Authorizer is the authorization seam.
+type Authorizer interface {
+	// Check decides whether p may perform act on res. false is a denial,
+	// and an error is no decision, which callers also treat as a denial.
+	Check(ctx context.Context, p authn.Principal, act Action, res Resource) (bool, error)
+}
+
+// Func is an Authorizer written as a function.
+type Func func(ctx context.Context, p authn.Principal, act Action, res Resource) (bool, error)
+
+// Check calls f.
+func (f Func) Check(ctx context.Context, p authn.Principal, act Action, res Resource) (bool, error) {
+	return f(ctx, p, act, res)
+}
+
+// DenyAll denies every action.
+var DenyAll Authorizer = Func(func(context.Context, authn.Principal, Action, Resource) (bool, error) {
+	return false, nil
+})
