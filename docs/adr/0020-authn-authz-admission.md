@@ -1,6 +1,6 @@
 # 0020. Authentication, authorization and admission seams
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Admission and read-authz interfaces (phase 1), [#18](https://github.com/KimNorgaard/margit/issues/18)
 
