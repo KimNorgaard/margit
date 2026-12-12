@@ -142,12 +142,12 @@ Reserved keys for maintenance leases (`repos/<id>/leases/<name>`), event-bridge 
 Writers MUST obey four rules for every contended object:
 
 1. Create the object with a create-only write (`If-None-Match: *` on S3, `ifGenerationMatch=0` on GCS).
-2. Update an existing object only with a compare-and-swap (`If-Match` on S3, `ifGenerationMatch=<generation>` on GCS) against the version returned when the object was read.
+1. Update an existing object only with a compare-and-swap (`If-Match` on S3, `ifGenerationMatch=<generation>` on GCS) against the version returned when the object was read.
    A writer MUST NOT inspect an object's version in one request and issue an unconditional write in another, and MUST disable SDK retries on every PUT ([Spec 2, The object store contract](02-object-store.md)).
-3. Never delete a contended object.
+1. Never delete a contended object.
    Deleting a manifest, name claim, organization, or signing key set allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers, hands a claimed name to another repository, or destroys version history.
    Future maintenance leases will be released by a conditional write that marks the lease free, avoiding any reliance on conditional delete.
-4. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, and `KeySet` ([Spec 4, Data formats](04-formats.md)).
+1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, and `KeySet` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
 In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest` and `auth/signing-keys` are updated with `If-Match`.
@@ -186,9 +186,9 @@ To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
 
 1. Issue a `GET` for `names/<org>/<repo>`, decode the `NameClaim`, and verify that its `repo_id` is a valid ULID.
    If the object is absent, the repository does not exist.
-2. Issue a `GET` for `repos/<id>/manifest` and decode the `Manifest`.
-3. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
-4. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
+1. Issue a `GET` for `repos/<id>/manifest` and decode the `Manifest`.
+1. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
+1. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
 
 Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, and `auth/signing-keys` when loading or refreshing public signing keys.
 

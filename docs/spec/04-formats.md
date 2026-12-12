@@ -322,11 +322,11 @@ Every change to a `margit.v1` message MUST obey these rules:
 
 1. Field numbers MUST NOT be reused, and the wire type of an existing field MUST NOT change.
    Reusing a field number or changing a type causes older objects in a bucket to decode with wrong values or fail decoding.
-2. Writers MUST preserve unknown protobuf fields when decoding, modifying, and re-encoding any message.
+1. Writers MUST preserve unknown protobuf fields when decoding, modifying, and re-encoding any message.
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
-3. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
+1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-4. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, or `KeySet` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, or `KeySet` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy

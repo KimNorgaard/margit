@@ -121,12 +121,12 @@ New package `internal/authz/builtin`, with `builtin.Authorizer` and `builtin.New
 - `docs/architecture.md` changes in the implementation:
   the unknown-visibility rule under visibility, the order of checks and the scope table under policy.
 - Tests:
-  - `builtin.Check` against a table of principals, scopes, actions and visibilities, including malformed scopes, `*` inside a name, another organization's wildcard, the zero `Action`, an empty repository name and an anonymous principal with scopes.
-  - `manifest.Public` reads every value other than `VISIBILITY_PUBLIC`, including an unknown one, as private.
-  - `SetVisibility` resolves 412s and dropped replies like `SetDefaultBranch`, and refuses every value other than private and public.
-    It writes no entry when setting private on an unset visibility, and writes one when setting private over an unknown value.
-  - Smart HTTP with `builtin`: anonymous clone of a public repository works, anonymous push to it gets 401, and a private one gets 401.
-    An unknown name gets 401 for an anonymous client, 403 for a principal without a matching scope, and 404 for one with `acme/*:read`.
-    A manifest with an unknown schema version gets 401 for an anonymous client and 500 for one with a matching scope.
-  - A push to a public repository reaches admission with `VISIBILITY_PUBLIC`, and `policy` checks a public resource.
-  - Under `e2e`, `margit-store serve` answers 401 to `git ls-remote` of an unknown repository.
+    - `builtin.Check` against a table of principals, scopes, actions and visibilities, including malformed scopes, `*` inside a name, another organization's wildcard, the zero `Action`, an empty repository name and an anonymous principal with scopes.
+    - `manifest.Public` reads every value other than `VISIBILITY_PUBLIC`, including an unknown one, as private.
+    - `SetVisibility` resolves 412s and dropped replies like `SetDefaultBranch`, and refuses every value other than private and public.
+      It writes no entry when setting private on an unset visibility, and writes one when setting private over an unknown value.
+    - Smart HTTP with `builtin`: anonymous clone of a public repository works, anonymous push to it gets 401, and a private one gets 401.
+      An unknown name gets 401 for an anonymous client, 403 for a principal without a matching scope, and 404 for one with `acme/*:read`.
+      A manifest with an unknown schema version gets 401 for an anonymous client and 500 for one with a matching scope.
+    - A push to a public repository reaches admission with `VISIBILITY_PUBLIC`, and `policy` checks a public resource.
+    - Under `e2e`, `margit-store serve` answers 401 to `git ls-remote` of an unknown repository.

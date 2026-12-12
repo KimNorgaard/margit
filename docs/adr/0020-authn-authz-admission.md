@@ -187,13 +187,13 @@ func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest) erro
 - `docs/architecture.md` changes in the implementation.
   The write path runs admission right after the lines are parsed, before the checks that read the manifest or the objects.
 - Tests:
-  - Each row of the Smart HTTP table, for upload-pack and receive-pack, with `authz.Func` recording the action and resource.
-  - `authn.Anonymous` gives the anonymous principal without a header and `ErrUnauthenticated` with one.
-  - An authenticator that returns `ErrUnauthenticated` gives 401 even when `Check` would allow.
-  - A push whose admission denies exits 1 with the denial's text, and the manifest doesn't change.
-  - A push whose admission returns another error is refused with the generic message.
-  - `Policy.Admit` wraps `ErrDenied` when `Check` returns false, and returns an error that doesn't wrap it when `Check` fails.
-    The resource it checks names the push's organization and repository.
-  - A push of only no-op deletes is denied when admission denies.
-  - The principal reaches `Admit` unchanged from `Authenticate`.
-  - Under `e2e`, `margit-store serve` still answers 401 to `git ls-remote` and `git push`.
+    - Each row of the Smart HTTP table, for upload-pack and receive-pack, with `authz.Func` recording the action and resource.
+    - `authn.Anonymous` gives the anonymous principal without a header and `ErrUnauthenticated` with one.
+    - An authenticator that returns `ErrUnauthenticated` gives 401 even when `Check` would allow.
+    - A push whose admission denies exits 1 with the denial's text, and the manifest doesn't change.
+    - A push whose admission returns another error is refused with the generic message.
+    - `Policy.Admit` wraps `ErrDenied` when `Check` returns false, and returns an error that doesn't wrap it when `Check` fails.
+      The resource it checks names the push's organization and repository.
+    - A push of only no-op deletes is denied when admission denies.
+    - The principal reaches `Admit` unchanged from `Authenticate`.
+    - Under `e2e`, `margit-store serve` still answers 401 to `git ls-remote` and `git push`.

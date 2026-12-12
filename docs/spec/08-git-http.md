@@ -63,11 +63,11 @@ Every request MUST pass these checks in order:
 
 1. Match the route and validate the `<org>` and `<repo>` syntax after stripping an optional trailing `.git`.
    Unmatched routes and invalid names receive HTTP 404.
-2. Run authorization before reading the bucket.
+1. Run authorization before reading the bucket.
    Both `git-upload-pack` routes MUST ask for read access, and both `git-receive-pack` routes MUST ask for write access.
    An unauthenticated request MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, and any other denial MUST receive HTTP 403.
    A denied request fails at this step even if the repository does not exist or the request body is invalid or oversized.
-3. Read `names/<org>/<repo>` to resolve the repository ID ([Spec 6, Names and repository creation](06-names.md)).
+1. Read `names/<org>/<repo>` to resolve the repository ID ([Spec 6, Names and repository creation](06-names.md)).
    If no name claim exists, the server MUST return HTTP 404.
    A push MUST NOT create a repository, so a typo in a remote URL never creates state in the bucket.
 
@@ -109,19 +109,19 @@ Under the exclusive lock, reconciliation executes these steps in order:
 
 1. Read `repos/<id>/manifest`.
    If the cache already holds a snapshot with the same object-store version, stop without modifying disk.
-2. Forget the cached snapshot before changing any file.
+1. Forget the cached snapshot before changing any file.
    If a later step fails mid-reconcile, the cache stays unmarked so the next request reconciles rather than reading a half-built directory.
-3. Validate every pack key in the manifest.
+1. Validate every pack key in the manifest.
    Each data key MUST match `repos/<id>/packs/<ulid>.pack` with a valid ULID, and its index key MUST match `repos/<id>/packs/<ulid>.idx` with the same ULID.
    The pod MUST refuse the manifest if any key fails this check, so a manifest cannot direct local writes outside `objects/pack/`.
-4. Download every pack missing from disk.
+1. Download every pack missing from disk.
    A pack counts as present only when both `.pack` and `.idx` exist.
    Each file MUST stream to a temporary file in `objects/pack/`, MUST be verified against the byte size and SHA-384 digest in the manifest's `ObjectRef` ([Spec 4, Data formats](04-formats.md), Invariant 8 of [Spec 1, Overview and terminology](01-overview.md)), and MUST be renamed into place only after both checks pass.
    The `.pack` file MUST be renamed into place before `.idx`, because Git ignores a pack that lacks an index.
-5. Delete every file and directory outside the layout.
+1. Delete every file and directory outside the layout.
    This removes packs the manifest no longer names, loose refs written by `git receive-pack`, lock files such as `packed-refs.lock`, and quarantine directories left behind by a killed `git receive-pack`.
-6. Write `config`, `packed-refs`, and `HEAD` to temporary files and rename each into place.
-7. Record the snapshot that the cache now matches.
+1. Write `config`, `packed-refs`, and `HEAD` to temporary files and rename each into place.
+1. Record the snapshot that the cache now matches.
 
 ### 4.3. Locking and process isolation
 
@@ -279,20 +279,20 @@ The pod MUST run these steps in order:
    A ref name MUST NOT appear on more than one line.
    An update MUST NOT create a directory/file conflict against the current ref set (such as `refs/heads/a` alongside `refs/heads/a/b`), checked in the order lines arrive because Git updates refs one by one in that order.
    A directory/file swap succeeds when the delete arrives before the create and is refused otherwise.
-2. Check that every created or updated branch (`refs/heads/...`) points at a commit object, using `git cat-file --batch-check` with the quarantine directory as the object directory and the repository's `objects/` directory as the alternate.
+1. Check that every created or updated branch (`refs/heads/...`) points at a commit object, using `git cat-file --batch-check` with the quarantine directory as the object directory and the repository's `objects/` directory as the alternate.
    This refuses annotated tags, trees, and blobs pushed to branches.
-3. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.
+1. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.
    Every reachable object MUST be present, which refuses pushes from shallow clones that lack parent commits and prevents `refs/replace/` entries from masking missing parents or non-commit objects.
-4. Drop any line whose old and new OIDs are both all zeros when the ref does not exist in the snapshot (a delete of a ref that does not exist).
+1. Drop any line whose old and new OIDs are both all zeros when the ref does not exist in the snapshot (a delete of a ref that does not exist).
    If the ref exists in the snapshot, the line stays and is refused as stale in step 6.
    If no updates remain, the push changes nothing, so the pod MUST write nothing to the bucket and reply with exit 0.
-5. Find the single pack in the quarantine directory when `GIT_QUARANTINE_PATH` is set.
+1. Find the single pack in the quarantine directory when `GIT_QUARANTINE_PATH` is set.
    Any entry at the top level of the quarantine directory other than `pack/` MUST refuse the push.
    Inside `pack/`, any `*.pack` file counts as the pack, and there MUST be at most one, paired with its matching `.idx` file.
    Any `.keep` and `.rev` files are ignored, and any other file or a second pack MUST refuse the push.
    A `.pack` file without its `.idx` file fails the push and is reported as `margit: the push failed`.
    A push carrying no objects (such as a delete or a ref pointed at an existing commit) has no pack.
-6. Run the commit protocol of [Spec 5, The write-ahead log and commit protocol](05-wal.md) against the snapshot obtained during reconciliation.
+1. Run the commit protocol of [Spec 5, The write-ahead log and commit protocol](05-wal.md) against the snapshot obtained during reconciliation.
    Before uploading any object, the commit protocol checks every ref's old OID against the snapshot and refuses a stale push without writing to the bucket.
    Otherwise, when the push has a pack, it uploads `.pack` and `.idx` create-only, then uploads the signed WAL entry create-only and issues the manifest compare-and-swap.
 

@@ -109,42 +109,42 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
    Every pack, pack index, and signed WAL entry receives a fresh ULID in its key and is uploaded with a create-only write, so a delayed request or a local cache can never observe two different payloads under one key.
    The startup probe object at `probe/<hex>` is the one non-contended object that is ever overwritten, and each pod start chooses a new random 128-bit key for it ([Spec 2, The object store contract](02-object-store.md)).
 
-2. Every mutation of a contended object MUST be a conditional write.
+1. Every mutation of a contended object MUST be a conditional write.
    Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, and `auth/signing-keys` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
    Checking a version in one request and issuing an unconditional write in another lets a concurrent writer's update disappear without notice, and automatic PUT retries hide whether an ambiguous write landed ([Spec 2, The object store contract](02-object-store.md)).
 
-3. Contended objects MUST NOT be deleted.
+1. Contended objects MUST NOT be deleted.
    Deleting a manifest, name claim, organization, or signing key set allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers or breaks version history.
 
-4. A failed commit MUST NOT delete any object it uploaded.
+1. A failed commit MUST NOT delete any object it uploaded.
    When a manifest compare-and-swap returns precondition failed or unknown outcome, the writer leaves its pack, pack index, and signed entry in the bucket.
    Deleting after an unknown outcome can destroy bytes referenced by a manifest that actually won the race, while unreferenced uploads from lost races stay harmless until garbage collection removes them ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
-5. Readers MUST NOT discover packs, WAL entries, or checkpoints by listing the bucket.
+1. Readers MUST NOT discover packs, WAL entries, or checkpoints by listing the bucket.
    Readers reach every live pack and WAL entry of a repository through `repos/<id>/manifest`.
    Listing `repos/<id>/` would pick up unreferenced uploads from in-flight or failed commits instead of an atomic manifest snapshot.
 
-6. A commit MUST upload objects in dependency order, with the manifest compare-and-swap last.
+1. A commit MUST upload objects in dependency order, with the manifest compare-and-swap last.
    A writer uploads the pack data, then the pack index if the push carries objects, then the signed WAL entry, and issues the manifest compare-and-swap only after all of them succeed.
    Because readers follow only keys named in the manifest, this order means every referenced object already exists when the new manifest becomes visible ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
-7. A push MUST NOT be acknowledged to the client before its commit succeeds.
+1. A push MUST NOT be acknowledged to the client before its commit succeeds.
    The server permits a push to succeed only after the manifest compare-and-swap returns success, or after a read-back following an ambiguous result confirms that the manifest lists this writer's own entry key.
    Acknowledging earlier would report Git commits as durable while they still exist only in a disposable pod or as unreferenced objects ([Spec 8, Git over HTTP](08-git-http.md)).
 
-8. Every object reference MUST carry the target object's byte size and SHA-384 digest, and readers MUST verify both before using the bytes.
+1. Every object reference MUST carry the target object's byte size and SHA-384 digest, and readers MUST verify both before using the bytes.
    Each `ObjectRef` in a manifest records the expected size and SHA-384 hash of its pack, pack index, or signed entry.
    Verifying both stops truncated transfers or corrupted objects from entering a pod's local cache or a WAL consumer ([Spec 4, Data formats](04-formats.md)).
 
-9. Readers MUST verify a signed entry's signatures and key binding before trusting its body.
+1. Readers MUST verify a signed entry's signatures and key binding before trusting its body.
    Because `repos/<id>/manifest` is unsigned, a reader of a `SignedEntry` MUST verify both required signatures (`ML-DSA-87` and `ECDSA-P384-SHA384`) against trusted key IDs and MUST check that the decoded entry's `repo_id` and `seq` match the key the manifest supplied.
    This check prevents an altered manifest from substituting a valid signed entry taken from another repository or another sequence number ([Spec 7, Signatures](07-signatures.md)).
 
-10. Contended protobuf formats MUST carry a schema version, readers MUST refuse unknown schema versions, and new features MUST add types without modifying existing ones.
+1. Contended protobuf formats MUST carry a schema version, readers MUST refuse unknown schema versions, and new features MUST add types without modifying existing ones.
     `Manifest`, `NameClaim`, `Organization`, and `KeySet` carry `schema_version` (currently 1), and writers MUST preserve unknown protobuf fields when rewriting a message so an older pod does not drop fields added by a newer release.
     Refusing an unknown schema version fails closed on incompatible layouts, while typed WAL `Entry` bodies allow consumers to skip entry types they do not recognize ([Spec 4, Data formats](04-formats.md)).
 
-11. A pod MUST run the conditional-write startup probe and MUST refuse to start if the probe fails.
+1. A pod MUST run the conditional-write startup probe and MUST refuse to start if the probe fails.
     Because some S3-compatible stores misimplement or ignore `If-Match` or create-only headers, each pod verifies eight probe steps covering conditional writes and reads against a fresh `probe/<hex>` key before serving requests ([Spec 2, The object store contract](02-object-store.md)).
 
 ## 6. The series

@@ -118,14 +118,14 @@ One server running `git http-backend` has the same race.
 - Requires git with protocol v2 (2.18 or later).
   The release image has 2.56.1.
 - Tests, with real git against an `httptest` server running the handler over the fake store:
-  - Clone over protocol v0 and v2, with and without `.git`, then fetch after a new push.
-  - Shallow clone with `--depth 1`, and a clone of a repository with no refs.
-  - An unknown repository and an invalid name give 404, and a dumb `info/refs` and `service=git-receive-pack` give 404.
-  - `DenyAll` and `ErrUnauthenticated` give 401 with `WWW-Authenticate`, and another error gives 403, also for an unknown repository.
-  - A refused request with an oversized or invalid body still gets 401.
-  - A gzip request body works, another encoding or content type gives 415, invalid gzip gives 400, and a body over 10 MiB as sent or after decompression gives 413.
-  - A `Git-Protocol` header asking for v2 that fails the check gets a v0 advertisement with the service header.
-  - An `upload-pack` that fails before it writes gives 500 with no advertisement, and one that fails mid-response leaves the client with an error.
-  - Cancelling a clone during packing leaves no git process of the request running.
-  - A git wrapper earlier on `PATH` records its environment, which holds no variable outside the table.
-  - Under `e2e`, `margit-store serve` answers 401 to `git ls-remote`.
+    - Clone over protocol v0 and v2, with and without `.git`, then fetch after a new push.
+    - Shallow clone with `--depth 1`, and a clone of a repository with no refs.
+    - An unknown repository and an invalid name give 404, and a dumb `info/refs` and `service=git-receive-pack` give 404.
+    - `DenyAll` and `ErrUnauthenticated` give 401 with `WWW-Authenticate`, and another error gives 403, also for an unknown repository.
+    - A refused request with an oversized or invalid body still gets 401.
+    - A gzip request body works, another encoding or content type gives 415, invalid gzip gives 400, and a body over 10 MiB as sent or after decompression gives 413.
+    - A `Git-Protocol` header asking for v2 that fails the check gets a v0 advertisement with the service header.
+    - An `upload-pack` that fails before it writes gives 500 with no advertisement, and one that fails mid-response leaves the client with an error.
+    - Cancelling a clone during packing leaves no git process of the request running.
+    - A git wrapper earlier on `PATH` records its environment, which holds no variable outside the table.
+    - Under `e2e`, `margit-store serve` answers 401 to `git ls-remote`.

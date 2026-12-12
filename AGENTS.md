@@ -43,6 +43,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 
 - Follow the rules in [docs/principles.md](docs/principles.md#testing).
 - Run `just race` and `just lint` before declaring a change done.
+  A change to Markdown also runs `just mdlint`.
 - A change to a path in the `paths` list of `.github/workflows/backends.yml` also runs `just up` and `just e2e`.
   Its tests against real servers are tagged `e2e`, so `just race` skips them.
 

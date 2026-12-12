@@ -155,18 +155,18 @@ Eviction comes later, if the cache-size metric from #28 shows the need.
 - No change to the encoding of any stored format.
 - New flag `-cache-dir`, with its test.
 - Tests:
-  - Reconcile from the fake store, with packs built by `git pack-objects` and `git index-pack` and pushed through `wal.Writer`.
-    Real git then runs `fsck --full`, `log` and `clone` against the cache.
-  - A newer manifest replaces refs, `HEAD` and packs, and deletes loose refs and packs it no longer names.
-  - Reconcile deletes `packed-refs.lock`, an `objects/incoming-*` directory and a stray file in `objects/pack/`.
-  - A `Read` whose manifest read is older than the cached snapshot writes nothing, and a `Write` after another `Write` reconciles to the newer manifest, not to the one it could have read before the lock.
-  - A reconcile that fails after deleting files leaves no snapshot, so a concurrent `Read` that read the older manifest reconciles instead of running `fn`.
-  - A pack whose size or hash doesn't match, or whose body fails mid-download through the fake's faults, fails the call and leaves no file under its name.
-    The next call succeeds.
-  - A pack key outside `repos/<id>/packs/`, or with a path separator or `..`, is refused before any download.
-  - `Read` and `Write` refuse a `repoID` with `/` or `..` and create nothing on disk.
-  - A same-`seq` manifest with a new version, written while a `Read` waits, ends that `Read` after one reconcile.
-  - Many concurrent `Read` and `Write` calls under `-race`, while a writer pushes new manifests.
-    Each `fn` sees a cache whose `packed-refs` matches its snapshot, and `git fsck` passes at the end.
-  - `serve` deletes `<ulid>.git` entries at startup and keeps other files.
-  - `manifest.Decode` refuses ref names that `git check-ref-format` refuses, OIDs that aren't 40 lowercase hex characters, the all-zero OID, and directory/file conflicts such as `refs/heads/a` with `refs/heads/a-1` and `refs/heads/a/b`, checked in a table and a fuzz test against the git binary.
+    - Reconcile from the fake store, with packs built by `git pack-objects` and `git index-pack` and pushed through `wal.Writer`.
+      Real git then runs `fsck --full`, `log` and `clone` against the cache.
+    - A newer manifest replaces refs, `HEAD` and packs, and deletes loose refs and packs it no longer names.
+    - Reconcile deletes `packed-refs.lock`, an `objects/incoming-*` directory and a stray file in `objects/pack/`.
+    - A `Read` whose manifest read is older than the cached snapshot writes nothing, and a `Write` after another `Write` reconciles to the newer manifest, not to the one it could have read before the lock.
+    - A reconcile that fails after deleting files leaves no snapshot, so a concurrent `Read` that read the older manifest reconciles instead of running `fn`.
+    - A pack whose size or hash doesn't match, or whose body fails mid-download through the fake's faults, fails the call and leaves no file under its name.
+      The next call succeeds.
+    - A pack key outside `repos/<id>/packs/`, or with a path separator or `..`, is refused before any download.
+    - `Read` and `Write` refuse a `repoID` with `/` or `..` and create nothing on disk.
+    - A same-`seq` manifest with a new version, written while a `Read` waits, ends that `Read` after one reconcile.
+    - Many concurrent `Read` and `Write` calls under `-race`, while a writer pushes new manifests.
+      Each `fn` sees a cache whose `packed-refs` matches its snapshot, and `git fsck` passes at the end.
+    - `serve` deletes `<ulid>.git` entries at startup and keeps other files.
+    - `manifest.Decode` refuses ref names that `git check-ref-format` refuses, OIDs that aren't 40 lowercase hex characters, the all-zero OID, and directory/file conflicts such as `refs/heads/a` with `refs/heads/a-1` and `refs/heads/a/b`, checked in a table and a fuzz test against the git binary.

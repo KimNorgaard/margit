@@ -61,8 +61,8 @@ The two signing algorithms do not sign `SignedEntry.entry` directly.
 They sign a domain-prefixed byte sequence formed by concatenating three parts in order:
 
 1. The 15 ASCII bytes `margit.v1.Entry`.
-2. One zero byte (`0x00`).
-3. The exact bytes of `SignedEntry.entry`.
+1. One zero byte (`0x00`).
+1. The exact bytes of `SignedEntry.entry`.
 
 The domain prefix separates WAL entry signatures from other messages that future specifications may sign with the same keys, such as host-level audit events.
 Each signed message type uses its own prefix, so a valid signature for one type cannot verify as another.
@@ -124,13 +124,13 @@ If publication fails, the pod MUST refuse to start.
 Publication runs in a loop until it succeeds or its 30-second startup deadline expires:
 
 1. Read `auth/signing-keys` with GET.
-2. If the object exists, decode `KeySet`.
+1. If the object exists, decode `KeySet`.
    If `schema_version` is `0` or greater than `1`, fail immediately without writing.
    If every public key loaded by the pod is already present in `keys`, publication succeeds and the loop ends.
-3. Build the replacement `KeySet` with `schema_version` set to `1` and a new 16-byte random `writer_token`.
+1. Build the replacement `KeySet` with `schema_version` set to `1` and a new 16-byte random `writer_token`.
    If `auth/signing-keys` did not exist, populate `keys` with the pod's public keys and issue a create-only PUT.
    If `auth/signing-keys` existed, clone the decoded `KeySet`, append the missing public keys, and issue a compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS) against the version returned in step 1.
-4. If the conditional write succeeds, publication is complete.
+1. If the conditional write succeeds, publication is complete.
 
 Any failure during the loop (a failed read, a decode error, or a failed write, including precondition failed or unknown outcome) restarts from step 1 with backoff until the 30-second deadline expires.
 Only an unknown `schema_version` or an invalid key stops publication at once.
@@ -176,12 +176,12 @@ The verifier applies these rules to `SignedEntry.signatures`:
 
 1. Skip any `Signature` whose `algorithm` is neither `ML-DSA-87` nor `ECDSA-P384-SHA384`.
    Skipping unrecognized algorithms allows a future release to add a new algorithm beside the current pair without breaking older readers.
-2. Skip any `Signature` whose `key_id` is not in the configured trusted list.
-3. For every remaining `Signature`, the verifier MUST confirm all three conditions below, and MUST fail verification if any one of them does not hold:
+1. Skip any `Signature` whose `key_id` is not in the configured trusted list.
+1. For every remaining `Signature`, the verifier MUST confirm all three conditions below, and MUST fail verification if any one of them does not hold:
    - A public key whose computed key ID equals `Signature.key_id` exists in `auth/signing-keys`.
    - That public key's algorithm matches `Signature.algorithm`.
    - `Signature.value` verifies over the signed message under that public key.
-4. The verified signatures MUST cover both `ML-DSA-87` and `ECDSA-P384-SHA384` with at least one valid signature each.
+1. The verified signatures MUST cover both `ML-DSA-87` and `ECDSA-P384-SHA384` with at least one valid signature each.
    If either algorithm is missing, verification MUST fail.
 
 Rule 3 requires every remaining signature to pass.
@@ -231,12 +231,12 @@ Rotation takes two rollouts so every pod trusts the new key IDs before any pod s
 
 1. Generate a new `ML-DSA-87` private key (32-byte FIPS 204 seed) and a new `ECDSA-P384-SHA384` private key.
    Compute the key ID (lowercase hex SHA-384 of the DER `SubjectPublicKeyInfo`) for each new public key.
-2. Add both new key IDs to the configured trusted list alongside the current key IDs, and roll out every pod and any external verifier.
+1. Add both new key IDs to the configured trusted list alongside the current key IDs, and roll out every pod and any external verifier.
    Leave the mounted private keys unchanged during this rollout.
-3. Replace the private keys in the mounted Secret with the new keys, and roll out every pod.
+1. Replace the private keys in the mounted Secret with the new keys, and roll out every pod.
    At startup, each pod checks that its new key IDs are in its trusted list and publishes the new public keys to `auth/signing-keys` before signing any entry.
    Running peers that have not cached the updated key set refresh `auth/signing-keys` via conditional GET the first time they verify an entry signed with the new keys.
-4. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
+1. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
    Because no pod holds the old private keys anymore, the old keys remain verify-only while their public keys stay in `auth/signing-keys`.
 
 Combining steps 2 and 3 into one rollout creates a window where a newly restarted pod signs entries with the new keys while older pods do not yet trust the new key IDs.

@@ -106,6 +106,10 @@ lint:
     {{ buf }} lint
     tmp="$(mktemp -d)" && trap 'rm -rf "$tmp"' EXIT && {{ buf }} generate -o "$tmp" && diff -r -x '*.proto' "$tmp/pkg/api" pkg/api
 
+# Lint Markdown with the rules in .markdownlint.yaml.
+mdlint:
+    markdownlint $(git ls-files '*.md')
+
 fmt:
     golangci-lint fmt
 
