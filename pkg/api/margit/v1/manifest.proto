@@ -20,6 +20,17 @@ message Manifest {
   repeated ObjectRef entries = 6;
   // Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
   bytes default_branch = 7;
+  // Unset for a new repository, which is private.
+  Visibility visibility = 8;
+}
+
+// Visibility decides who may read a repository. Readers treat every value
+// other than VISIBILITY_PUBLIC as private, including values a later release
+// adds. See docs/adr/0021-visibility-and-builtin-authorizer.md.
+enum Visibility {
+  VISIBILITY_UNSPECIFIED = 0;
+  VISIBILITY_PRIVATE = 1;
+  VISIBILITY_PUBLIC = 2;
 }
 
 message Ref {

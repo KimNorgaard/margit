@@ -166,6 +166,34 @@ func (w *Writer) SetDefaultBranch(ctx context.Context, repoID string, snap manif
 	})
 }
 
+// SetVisibility commits a new visibility on top of snap. v must be private or
+// public. An unset visibility counts as private, so setting private on it
+// writes nothing and returns snap. An unknown value differs from both.
+func (w *Writer) SetVisibility(ctx context.Context, repoID string, snap manifest.Snapshot, v margitv1.Visibility) (manifest.Snapshot, error) {
+	if err := manifest.CheckVisibility(v); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: set visibility of %s: %w", repoID, err)
+	}
+	if err := checkVersion(repoID, snap); err != nil {
+		return manifest.Snapshot{}, err
+	}
+	old := snap.Manifest.GetVisibility()
+	if old == margitv1.Visibility_VISIBILITY_UNSPECIFIED {
+		old = margitv1.Visibility_VISIBILITY_PRIVATE
+	}
+	if old == v {
+		return snap, nil
+	}
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	next.Visibility = v
+	return w.commitEntry(ctx, repoID, snap, next, &margitv1.Entry{
+		Time: timestamppb.New(w.now()),
+		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: old, New: v}},
+	})
+}
+
 // checkVersion refuses a snapshot without a store version, because commit
 // writes the manifest create-only for one.
 func checkVersion(repoID string, snap manifest.Snapshot) error {

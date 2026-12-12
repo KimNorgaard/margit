@@ -21,6 +21,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Visibility decides who may read a repository. Readers treat every value
+// other than VISIBILITY_PUBLIC as private, including values a later release
+// adds. See docs/adr/0021-visibility-and-builtin-authorizer.md.
+type Visibility int32
+
+const (
+	Visibility_VISIBILITY_UNSPECIFIED Visibility = 0
+	Visibility_VISIBILITY_PRIVATE     Visibility = 1
+	Visibility_VISIBILITY_PUBLIC      Visibility = 2
+)
+
+// Enum value maps for Visibility.
+var (
+	Visibility_name = map[int32]string{
+		0: "VISIBILITY_UNSPECIFIED",
+		1: "VISIBILITY_PRIVATE",
+		2: "VISIBILITY_PUBLIC",
+	}
+	Visibility_value = map[string]int32{
+		"VISIBILITY_UNSPECIFIED": 0,
+		"VISIBILITY_PRIVATE":     1,
+		"VISIBILITY_PUBLIC":      2,
+	}
+)
+
+func (x Visibility) Enum() *Visibility {
+	p := new(Visibility)
+	*p = x
+	return p
+}
+
+func (x Visibility) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Visibility) Descriptor() protoreflect.EnumDescriptor {
+	return file_margit_v1_manifest_proto_enumTypes[0].Descriptor()
+}
+
+func (Visibility) Type() protoreflect.EnumType {
+	return &file_margit_v1_manifest_proto_enumTypes[0]
+}
+
+func (x Visibility) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Visibility.Descriptor instead.
+func (Visibility) EnumDescriptor() ([]byte, []int) {
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{0}
+}
+
 // Manifest is the current state of one repository, rewritten by CAS.
 type Manifest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -38,6 +90,8 @@ type Manifest struct {
 	Entries []*ObjectRef `protobuf:"bytes,6,rep,name=entries,proto3" json:"entries,omitempty"`
 	// Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
 	DefaultBranch []byte `protobuf:"bytes,7,opt,name=default_branch,json=defaultBranch,proto3" json:"default_branch,omitempty"`
+	// Unset for a new repository, which is private.
+	Visibility    Visibility `protobuf:"varint,8,opt,name=visibility,proto3,enum=margit.v1.Visibility" json:"visibility,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -119,6 +173,13 @@ func (x *Manifest) GetDefaultBranch() []byte {
 		return x.DefaultBranch
 	}
 	return nil
+}
+
+func (x *Manifest) GetVisibility() Visibility {
+	if x != nil {
+		return x.Visibility
+	}
+	return Visibility_VISIBILITY_UNSPECIFIED
 }
 
 type Ref struct {
@@ -292,7 +353,7 @@ var File_margit_v1_manifest_proto protoreflect.FileDescriptor
 
 const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\n" +
-	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\x88\x02\n" +
+	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xbf\x02\n" +
 	"\bManifest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12!\n" +
 	"\fwriter_token\x18\x02 \x01(\fR\vwriterToken\x12\x10\n" +
@@ -300,7 +361,10 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\x04refs\x18\x04 \x03(\v2\x0e.margit.v1.RefR\x04refs\x12%\n" +
 	"\x05packs\x18\x05 \x03(\v2\x0f.margit.v1.PackR\x05packs\x12.\n" +
 	"\aentries\x18\x06 \x03(\v2\x14.margit.v1.ObjectRefR\aentries\x12%\n" +
-	"\x0edefault_branch\x18\a \x01(\fR\rdefaultBranch\"+\n" +
+	"\x0edefault_branch\x18\a \x01(\fR\rdefaultBranch\x125\n" +
+	"\n" +
+	"visibility\x18\b \x01(\x0e2\x15.margit.v1.VisibilityR\n" +
+	"visibility\"+\n" +
 	"\x03Ref\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\fR\x04name\x12\x10\n" +
 	"\x03oid\x18\x02 \x01(\tR\x03oid\"I\n" +
@@ -310,7 +374,12 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\x06sha384\x18\x03 \x01(\fR\x06sha384\"\\\n" +
 	"\x04Pack\x12(\n" +
 	"\x04data\x18\x01 \x01(\v2\x14.margit.v1.ObjectRefR\x04data\x12*\n" +
-	"\x05index\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x05indexB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x05index\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x05index*W\n" +
+	"\n" +
+	"Visibility\x12\x1a\n" +
+	"\x16VISIBILITY_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12VISIBILITY_PRIVATE\x10\x01\x12\x15\n" +
+	"\x11VISIBILITY_PUBLIC\x10\x02B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_manifest_proto_rawDescOnce sync.Once
@@ -324,24 +393,27 @@ func file_margit_v1_manifest_proto_rawDescGZIP() []byte {
 	return file_margit_v1_manifest_proto_rawDescData
 }
 
+var file_margit_v1_manifest_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_margit_v1_manifest_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_margit_v1_manifest_proto_goTypes = []any{
-	(*Manifest)(nil),  // 0: margit.v1.Manifest
-	(*Ref)(nil),       // 1: margit.v1.Ref
-	(*ObjectRef)(nil), // 2: margit.v1.ObjectRef
-	(*Pack)(nil),      // 3: margit.v1.Pack
+	(Visibility)(0),   // 0: margit.v1.Visibility
+	(*Manifest)(nil),  // 1: margit.v1.Manifest
+	(*Ref)(nil),       // 2: margit.v1.Ref
+	(*ObjectRef)(nil), // 3: margit.v1.ObjectRef
+	(*Pack)(nil),      // 4: margit.v1.Pack
 }
 var file_margit_v1_manifest_proto_depIdxs = []int32{
-	1, // 0: margit.v1.Manifest.refs:type_name -> margit.v1.Ref
-	3, // 1: margit.v1.Manifest.packs:type_name -> margit.v1.Pack
-	2, // 2: margit.v1.Manifest.entries:type_name -> margit.v1.ObjectRef
-	2, // 3: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
-	2, // 4: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	2, // 0: margit.v1.Manifest.refs:type_name -> margit.v1.Ref
+	4, // 1: margit.v1.Manifest.packs:type_name -> margit.v1.Pack
+	3, // 2: margit.v1.Manifest.entries:type_name -> margit.v1.ObjectRef
+	0, // 3: margit.v1.Manifest.visibility:type_name -> margit.v1.Visibility
+	3, // 4: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
+	3, // 5: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_manifest_proto_init() }
@@ -354,13 +426,14 @@ func file_margit_v1_manifest_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_manifest_proto_rawDesc), len(file_margit_v1_manifest_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_margit_v1_manifest_proto_goTypes,
 		DependencyIndexes: file_margit_v1_manifest_proto_depIdxs,
+		EnumInfos:         file_margit_v1_manifest_proto_enumTypes,
 		MessageInfos:      file_margit_v1_manifest_proto_msgTypes,
 	}.Build()
 	File_margit_v1_manifest_proto = out.File

@@ -1,0 +1,116 @@
+package setvisibility_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/usecases/setvisibility"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const public = margitv1.Visibility_VISIBILITY_PUBLIC
+
+// newRepo creates acme/app and returns the store, a writer and the repository
+// ID.
+func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
+	t.Helper()
+	s := fake.New(nil)
+	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := createrepo.Create(t.Context(), s, w, "acme", "app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, w, id
+}
+
+func keys(t *testing.T, s *fake.Store) []string {
+	t.Helper()
+	var ks []string
+	for e, err := range s.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ks = append(ks, e.Key)
+	}
+	return ks
+}
+
+func TestSet(t *testing.T) {
+	s, w, id := newRepo(t)
+	if err := setvisibility.Set(t.Context(), s, w, "acme", "app", public); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	snap, err := manifest.Read(t.Context(), s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := snap.Manifest.GetVisibility(); v != public {
+		t.Fatalf("visibility = %v", v)
+	}
+	es := snap.Manifest.GetEntries()
+	_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(nil)), id, es[len(es)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sv := e.GetSetVisibility(); sv.GetOld() != margitv1.Visibility_VISIBILITY_PRIVATE || sv.GetNew() != public {
+		t.Fatalf("entry = %v", e)
+	}
+}
+
+func TestSetRefused(t *testing.T) {
+	tests := map[string]struct {
+		org, repo string
+		v         margitv1.Visibility
+		want      error
+	}{
+		// The repository is missing too, so this fails before any read.
+		"unspecified":   {"acme", "other", margitv1.Visibility_VISIBILITY_UNSPECIFIED, manifest.ErrVisibility},
+		"unknown":       {"acme", "app", 3, manifest.ErrVisibility},
+		"no repository": {"acme", "other", public, objectstore.ErrNotFound},
+		"no org":        {"other", "app", public, objectstore.ErrNotFound},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, w, _ := newRepo(t)
+			before := keys(t, s)
+			if err := setvisibility.Set(t.Context(), s, w, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if after := keys(t, s); !slices.Equal(before, after) {
+				t.Fatalf("Set wrote %v", after)
+			}
+		})
+	}
+}
+
+func TestSetUnchanged(t *testing.T) {
+	s, w, _ := newRepo(t)
+	before := keys(t, s)
+	if err := setvisibility.Set(t.Context(), s, w, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if after := keys(t, s); !slices.Equal(before, after) {
+		t.Fatalf("Set wrote %v", after)
+	}
+}
+
+func TestSetManifestUnreadable(t *testing.T) {
+	s, w, _ := newRepo(t)
+	errRead := errors.New("read failed")
+	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errRead)})
+	if err := setvisibility.Set(t.Context(), s, w, "acme", "app", public); !errors.Is(err, errRead) {
+		t.Fatalf("got %v, want the read error", err)
+	}
+}

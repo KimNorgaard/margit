@@ -325,6 +325,8 @@ Names map to immutable ULIDs, so a rename or a transfer between organizations do
 | Public | Anyone, including anonymous clients | Members with write access |
 
 - Visibility is stored in the repository's manifest, so a change is atomic and recorded in the WAL.
+- Readers treat every visibility other than public as private, including one a later release adds.
+  Writers store only private or public ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
 - A public repository allows anonymous clone and fetch.
   Its API reads and browse pages are public too.
 - The host baseline policy can forbid public repositories entirely, which suits internal deployments.

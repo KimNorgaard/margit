@@ -30,7 +30,25 @@ var (
 	// ErrDefaultBranch means the default branch isn't a valid ref under
 	// refs/heads/.
 	ErrDefaultBranch = errors.New("manifest: invalid default branch")
+
+	// ErrVisibility means a visibility to set is neither private nor public.
+	ErrVisibility = errors.New("manifest: visibility must be private or public")
 )
+
+// Public reports whether v lets anyone read the repository. Every other
+// value, including one a later release adds, reads as private.
+func Public(v margitv1.Visibility) bool {
+	return v == margitv1.Visibility_VISIBILITY_PUBLIC
+}
+
+// CheckVisibility refuses a visibility other than private and public, so no
+// writer stores a value a later release could give a wider meaning.
+func CheckVisibility(v margitv1.Visibility) error {
+	if v != margitv1.Visibility_VISIBILITY_PRIVATE && v != margitv1.Visibility_VISIBILITY_PUBLIC {
+		return fmt.Errorf("%w: %d", ErrVisibility, v)
+	}
+	return nil
+}
 
 // Encode validates m and encodes it. Unknown fields from Decode are kept.
 func Encode(m *margitv1.Manifest) ([]byte, error) {
