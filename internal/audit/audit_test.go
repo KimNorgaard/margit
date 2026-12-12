@@ -76,7 +76,7 @@ func TestWrite(t *testing.T) {
 	if !ulid.Valid(id) || !ulid.Time(id).Equal(at) {
 		t.Fatalf("key = %s, want audit/<ULID at %v>", key, at)
 	}
-	got, err := audit.Read(t.Context(), s, verifier(t), key)
+	_, got, err := audit.Read(t.Context(), s, verifier(t), key)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestWrite(t *testing.T) {
 // a Timestamp would hide a wrong clock behind the ID check.
 func TestWriteTime(t *testing.T) {
 	s := fake.New(nil)
-	got, err := audit.Read(t.Context(), s, verifier(t), write(t, s))
+	_, got, err := audit.Read(t.Context(), s, verifier(t), write(t, s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestWriteLostReply(t *testing.T) {
 	s := fake.New(nil)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Times: 1, Fault: fake.DropResponse()})
 	key := write(t, s)
-	if _, err := audit.Read(t.Context(), s, verifier(t), key); err != nil {
+	if _, _, err := audit.Read(t.Context(), s, verifier(t), key); err != nil {
 		t.Fatalf("Read: %v", err)
 	}
 }
@@ -170,7 +170,7 @@ func TestReadWrongKey(t *testing.T) {
 	b := get(t, s, write(t, s))
 	for _, key := range []string{audit.Prefix + "01JF0000000000000000000009", audit.Prefix + "x", "other/01JF0000000000000000000009"} {
 		put(t, s, key, b)
-		if _, err := audit.Read(t.Context(), s, verifier(t), key); !errors.Is(err, audit.ErrCorrupt) {
+		if _, _, err := audit.Read(t.Context(), s, verifier(t), key); !errors.Is(err, audit.ErrCorrupt) {
 			t.Errorf("Read %s = %v, want ErrCorrupt", key, err)
 		}
 	}
@@ -190,7 +190,7 @@ func TestReadTampered(t *testing.T) {
 	}
 	other := audit.Prefix + "01JF0000000000000000000009"
 	put(t, s, other, b)
-	if _, err := audit.Read(t.Context(), s, verifier(t), other); err == nil || errors.Is(err, audit.ErrCorrupt) {
+	if _, _, err := audit.Read(t.Context(), s, verifier(t), other); err == nil || errors.Is(err, audit.ErrCorrupt) {
 		t.Fatalf("Read = %v, want a signature error", err)
 	}
 }
@@ -215,7 +215,7 @@ func TestReadUnknownBody(t *testing.T) {
 	}
 	s := fake.New(nil)
 	put(t, s, audit.Prefix+id, b)
-	got, err := audit.Read(t.Context(), s, verifier(t), audit.Prefix+id)
+	_, got, err := audit.Read(t.Context(), s, verifier(t), audit.Prefix+id)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -233,13 +233,13 @@ func TestReadTooLarge(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, s, key, b)
-	if _, err := audit.Read(t.Context(), s, verifier(t), key); !errors.Is(err, audit.ErrCorrupt) {
+	if _, _, err := audit.Read(t.Context(), s, verifier(t), key); !errors.Is(err, audit.ErrCorrupt) {
 		t.Fatalf("Read = %v, want ErrCorrupt", err)
 	}
 }
 
 func TestReadMissing(t *testing.T) {
-	_, err := audit.Read(t.Context(), fake.New(nil), verifier(t), audit.Prefix+"01JF0000000000000000000009")
+	_, _, err := audit.Read(t.Context(), fake.New(nil), verifier(t), audit.Prefix+"01JF0000000000000000000009")
 	if !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("Read = %v, want ErrNotFound", err)
 	}
@@ -272,7 +272,7 @@ func FuzzRead(f *testing.F) {
 		key := audit.Prefix + "01JF0000000000000000000009"
 		put(t, s, key, b)
 		// Any input either decodes or fails. It must never panic.
-		_, _ = audit.Read(t.Context(), s, acceptAll{}, key)
+		_, _, _ = audit.Read(t.Context(), s, acceptAll{}, key)
 	})
 }
 
@@ -289,7 +289,7 @@ func (v scopeVerifier) Verify(_ context.Context, scope string, _ []byte, _ []*ma
 // Endorsements of audit events use the scope signing.ScopeAudit.
 func TestReadScope(t *testing.T) {
 	s := fake.New(nil)
-	if _, err := audit.Read(t.Context(), s, scopeVerifier(signing.ScopeAudit), write(t, s)); err != nil {
+	if _, _, err := audit.Read(t.Context(), s, scopeVerifier(signing.ScopeAudit), write(t, s)); err != nil {
 		t.Fatalf("Read: %v", err)
 	}
 }

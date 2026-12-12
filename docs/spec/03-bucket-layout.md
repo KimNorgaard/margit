@@ -204,13 +204,14 @@ Second, `repos/<id>/packs/` and `repos/<id>/wal/` hold unreferenced objects uplo
 Listing those prefixes exposes partial or uncommitted writes instead of the atomic point-in-time state recorded in `repos/<id>/manifest`.
 
 No current reader lists the bucket.
-`LIST` is permitted only for two purposes:
+`LIST` is permitted only for these purposes:
 
 - Enumerating repositories (not specified yet) by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
 - Garbage collection (not specified yet), which will list prefixes to locate unreferenced objects older than the retention window.
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
+- Revoking a signing key, which lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
 
 ## 6. Unreferenced objects
 

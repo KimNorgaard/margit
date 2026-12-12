@@ -110,6 +110,16 @@ func TestRunUsage(t *testing.T) {
 		"s3 path style with gcs": serve(append(gcs, "-s3-path-style=false")...),
 		"argument after flags":   serve(append(base, "-s3-path-style", "false")...),
 		"no push slots":          serve(append(base, "-max-pushes=0")...),
+		"key without command":    {"key"},
+		"key unknown command":    {"key", "rotate"},
+		"key revoke no flags":    {"key", "revoke"},
+		"key revoke argument":    keyRevoke(t, "x"),
+		"key revoke no before":   keyRevoke(t, "-before="),
+		"key revoke bad before":  keyRevoke(t, "-before=yesterday"),
+		"key revoke short ID":    keyRevoke(t, "-key-ids=abc"),
+		"key revoke untrusted":   keyRevoke(t, "-key-ids="+strings.Repeat("d", 96)),
+		"key revoke both lists":  keyRevoke(t, "-revoked-key-ids="+trustedIDs(t)[0]),
+		"key revoke s3 with gcs": keyRevoke(t, "-store=gcs"),
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -154,6 +164,44 @@ func TestMaxPushesFlag(t *testing.T) {
 		if c.maxPushes != tc.want {
 			t.Errorf("parseFlags(%q).maxPushes = %d, want %d", tc.args, c.maxPushes, tc.want)
 		}
+	}
+}
+
+// keyRevoke returns valid key revoke arguments that revoke the key ID
+// cccc..., with extra appended.
+func keyRevoke(t *testing.T, extra ...string) []string {
+	t.Helper()
+	other := strings.Repeat("c", 96)
+	return append([]string{
+		"key", "revoke", "-store=s3", "-bucket=b", "-s3-endpoint=http://127.0.0.1:1", "-signing-key-dir=" + keyDir,
+		"-key-ids=" + other, "-before=2026-12-01T00:00:00Z", "-trusted-key-ids=" + strings.Join(append(trustedIDs(t), other), ","),
+	}, extra...)
+}
+
+// The signing keys that would sign the endorsements can't be the ones revoked,
+// and must be trusted. Both fail before the store sees a request.
+func TestKeyRevokeOwnKey(t *testing.T) {
+	isolate(t)
+	srv, n := countingServer(t, http.StatusOK)
+	own := trustedIDs(t)
+	other := strings.Repeat("c", 96)
+	for name, args := range map[string][]string{
+		"revokes own key":   {"-key-ids=" + own[0], "-trusted-key-ids=" + strings.Join(own, ",")},
+		"own key untrusted": {"-key-ids=" + other, "-trusted-key-ids=" + other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := append([]string{
+				"key", "revoke", "-store=s3", "-bucket=b", "-s3-endpoint=" + srv.URL, "-s3-path-style",
+				"-signing-key-dir=" + keyDir, "-before=2026-12-01T00:00:00Z",
+			}, args...)
+			err := run(t.Context(), args, io.Discard, io.Discard)
+			if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), "-signing-key-dir") {
+				t.Fatalf("run = %v, want a signing key error", err)
+			}
+		})
+	}
+	if n.Load() != 0 {
+		t.Fatalf("%d store requests before the key check failed", n.Load())
 	}
 }
 

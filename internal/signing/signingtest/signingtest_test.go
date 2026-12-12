@@ -1,6 +1,7 @@
 package signingtest_test
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -20,5 +21,12 @@ func TestSignVerify(t *testing.T) {
 	}
 	if err := v.Verify(t.Context(), "scope", []byte("other"), sigs); err == nil {
 		t.Fatal("Verify accepted a signature over another message")
+	}
+}
+
+func TestNewSigner(t *testing.T) {
+	a, b := signingtest.NewSigner(t), signingtest.NewSigner(t)
+	if bytes.Equal(a.PublicKeys()[0], b.PublicKeys()[0]) {
+		t.Fatal("two signers share a key")
 	}
 }

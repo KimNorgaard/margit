@@ -29,8 +29,8 @@ type Verifier interface {
 // same keys.
 const messagePrefix = "margit.v1.Entry\x00"
 
-// message returns the bytes the signatures over entry cover.
-func message(entry []byte) []byte {
+// Message returns the bytes the signatures over entry cover.
+func Message(entry []byte) []byte {
 	return append([]byte(messagePrefix), entry...)
 }
 
@@ -40,7 +40,7 @@ func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}
-	sigs, err := s.Sign(message(eb))
+	sigs, err := s.Sign(Message(eb))
 	if err != nil {
 		return nil, fmt.Errorf("wal: sign entry: %w", err)
 	}

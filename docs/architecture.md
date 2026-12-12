@@ -275,7 +275,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Compaction doesn't fold entries younger than twice `wal.CommitTimeout` by their store `LastModified`, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.
-  LIST is used only to enumerate repositories and names, to read the audit log under `audit/`, and by GC.
+  LIST is used only to enumerate repositories and names, to read the audit log under `audit/`, by GC, and by `margit-store key revoke`.
+  `key revoke` lists `repos/<id>/wal/` only for each entry's `LastModified`, and finds the entries through the manifest and its checkpoints ([ADR 0031](adr/0031-signing-key-revocation.md)).
   An audit event depends on no object but its signing keys, so listing `audit/` can't expose a partial write.
 - Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
@@ -514,7 +515,7 @@ Most of the work is trust-root management: which keys are valid for which identi
   They are signed and committed with the change, so the record can't diverge from it.
 - Every HTTP request gets a ULID as its request ID.
   The server returns it in `X-Request-Id`, adds it to the request's log lines, and ignores a client's value.
-- Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation) are signed events under `audit/<ulid>`, written create-only ([Spec 11](spec/11-audit-log.md)).
+- Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation and revocation) are signed events under `audit/<ulid>`, written create-only ([Spec 11](spec/11-audit-log.md)).
   An event's ID is inside the signed bytes and must equal the ULID in its key.
 - A host action writes its event first and fails if the write fails, so no action goes unrecorded.
   A pod's new signing key is the exception: its event follows the key's publication, and a crash in between loses the event.

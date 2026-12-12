@@ -97,6 +97,7 @@ type AuditEvent struct {
 	//	*AuditEvent_TokenRevoked
 	//	*AuditEvent_SigningKeyAdded
 	//	*AuditEvent_OrganizationCreated
+	//	*AuditEvent_SigningKeyRevoked
 	Body          isAuditEvent_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -210,6 +211,15 @@ func (x *AuditEvent) GetOrganizationCreated() *OrganizationCreated {
 	return nil
 }
 
+func (x *AuditEvent) GetSigningKeyRevoked() *SigningKeyRevoked {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SigningKeyRevoked); ok {
+			return x.SigningKeyRevoked
+		}
+	}
+	return nil
+}
+
 type isAuditEvent_Body interface {
 	isAuditEvent_Body()
 }
@@ -230,6 +240,10 @@ type AuditEvent_OrganizationCreated struct {
 	OrganizationCreated *OrganizationCreated `protobuf:"bytes,19,opt,name=organization_created,json=organizationCreated,proto3,oneof"`
 }
 
+type AuditEvent_SigningKeyRevoked struct {
+	SigningKeyRevoked *SigningKeyRevoked `protobuf:"bytes,20,opt,name=signing_key_revoked,json=signingKeyRevoked,proto3,oneof"`
+}
+
 func (*AuditEvent_TokenIssued) isAuditEvent_Body() {}
 
 func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
@@ -237,6 +251,8 @@ func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
 func (*AuditEvent_SigningKeyAdded) isAuditEvent_Body() {}
 
 func (*AuditEvent_OrganizationCreated) isAuditEvent_Body() {}
+
+func (*AuditEvent_SigningKeyRevoked) isAuditEvent_Body() {}
 
 // TokenIssued records a new access token. It never holds the token itself.
 type TokenIssued struct {
@@ -476,6 +492,60 @@ func (x *OrganizationCreated) GetName() string {
 	return ""
 }
 
+// SigningKeyRevoked records that an operator endorsed the messages a revoked
+// key pair signed before a cut-off. See docs/adr/0031-signing-key-revocation.md.
+type SigningKeyRevoked struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	KeyIds        []string               `protobuf:"bytes,1,rep,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty"`
+	Before        *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=before,proto3" json:"before,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SigningKeyRevoked) Reset() {
+	*x = SigningKeyRevoked{}
+	mi := &file_margit_v1_audit_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SigningKeyRevoked) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SigningKeyRevoked) ProtoMessage() {}
+
+func (x *SigningKeyRevoked) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SigningKeyRevoked.ProtoReflect.Descriptor instead.
+func (*SigningKeyRevoked) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SigningKeyRevoked) GetKeyIds() []string {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+func (x *SigningKeyRevoked) GetBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Before
+	}
+	return nil
+}
+
 var File_margit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_margit_v1_audit_proto_rawDesc = "" +
@@ -485,7 +555,7 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x05event\x18\x01 \x01(\fR\x05event\x124\n" +
 	"\n" +
 	"signatures\x18\x02 \x03(\v2\x14.margit.v1.SignatureR\n" +
-	"signatures\"\xcb\x03\n" +
+	"signatures\"\x9b\x04\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
@@ -497,7 +567,8 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\ftoken_issued\x18\x10 \x01(\v2\x16.margit.v1.TokenIssuedH\x00R\vtokenIssued\x12>\n" +
 	"\rtoken_revoked\x18\x11 \x01(\v2\x17.margit.v1.TokenRevokedH\x00R\ftokenRevoked\x12H\n" +
 	"\x11signing_key_added\x18\x12 \x01(\v2\x1a.margit.v1.SigningKeyAddedH\x00R\x0fsigningKeyAdded\x12S\n" +
-	"\x14organization_created\x18\x13 \x01(\v2\x1e.margit.v1.OrganizationCreatedH\x00R\x13organizationCreatedB\x06\n" +
+	"\x14organization_created\x18\x13 \x01(\v2\x1e.margit.v1.OrganizationCreatedH\x00R\x13organizationCreated\x12N\n" +
+	"\x13signing_key_revoked\x18\x14 \x01(\v2\x1c.margit.v1.SigningKeyRevokedH\x00R\x11signingKeyRevokedB\x06\n" +
 	"\x04body\"\x90\x01\n" +
 	"\vTokenIssued\x12\x19\n" +
 	"\btoken_id\x18\x01 \x01(\tR\atokenId\x12\x18\n" +
@@ -513,7 +584,10 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\talgorithm\x18\x02 \x01(\tR\talgorithm\"@\n" +
 	"\x13OrganizationCreated\x12\x15\n" +
 	"\x06org_id\x18\x01 \x01(\tR\x05orgId\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04nameB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x04name\x18\x02 \x01(\tR\x04name\"`\n" +
+	"\x11SigningKeyRevoked\x12\x17\n" +
+	"\akey_ids\x18\x01 \x03(\tR\x06keyIds\x122\n" +
+	"\x06before\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x06beforeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_audit_proto_rawDescOnce sync.Once
@@ -527,7 +601,7 @@ func file_margit_v1_audit_proto_rawDescGZIP() []byte {
 	return file_margit_v1_audit_proto_rawDescData
 }
 
-var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_margit_v1_audit_proto_goTypes = []any{
 	(*SignedAuditEvent)(nil),      // 0: margit.v1.SignedAuditEvent
 	(*AuditEvent)(nil),            // 1: margit.v1.AuditEvent
@@ -535,23 +609,26 @@ var file_margit_v1_audit_proto_goTypes = []any{
 	(*TokenRevoked)(nil),          // 3: margit.v1.TokenRevoked
 	(*SigningKeyAdded)(nil),       // 4: margit.v1.SigningKeyAdded
 	(*OrganizationCreated)(nil),   // 5: margit.v1.OrganizationCreated
-	(*Signature)(nil),             // 6: margit.v1.Signature
-	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
+	(*SigningKeyRevoked)(nil),     // 6: margit.v1.SigningKeyRevoked
+	(*Signature)(nil),             // 7: margit.v1.Signature
+	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
 }
 var file_margit_v1_audit_proto_depIdxs = []int32{
-	6, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
-	7, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
-	2, // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
-	3, // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
-	4, // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
-	5, // 5: margit.v1.AuditEvent.organization_created:type_name -> margit.v1.OrganizationCreated
-	7, // 6: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
-	7, // 7: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
-	8, // [8:8] is the sub-list for method output_type
-	8, // [8:8] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	7,  // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
+	8,  // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	2,  // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
+	3,  // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
+	4,  // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
+	5,  // 5: margit.v1.AuditEvent.organization_created:type_name -> margit.v1.OrganizationCreated
+	6,  // 6: margit.v1.AuditEvent.signing_key_revoked:type_name -> margit.v1.SigningKeyRevoked
+	8,  // 7: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
+	8,  // 8: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
+	8,  // 9: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_audit_proto_init() }
@@ -565,6 +642,7 @@ func file_margit_v1_audit_proto_init() {
 		(*AuditEvent_TokenRevoked)(nil),
 		(*AuditEvent_SigningKeyAdded)(nil),
 		(*AuditEvent_OrganizationCreated)(nil),
+		(*AuditEvent_SigningKeyRevoked)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -572,7 +650,7 @@ func file_margit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_audit_proto_rawDesc), len(file_margit_v1_audit_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

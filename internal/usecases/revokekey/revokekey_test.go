@@ -1,0 +1,337 @@
+package revokekey_test
+
+import (
+	"bytes"
+	"crypto/sha512"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/usecases/revokekey"
+	"github.com/KimNorgaard/margit/internal/usecases/setvisibility"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var t0 = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+// env is a bucket where old signed a repository and an organization before
+// the cut-off and one entry after it, and cur signed an entry after the
+// rotation. The repository's first entry is folded into a checkpoint.
+type env struct {
+	st       *fake.Store
+	now      time.Time
+	old, cur *signing.Signer
+	repoID   string
+	early    *margitv1.ObjectRef // by old, before the cut-off, in the checkpoint
+	late     *margitv1.ObjectRef // by old, after the cut-off
+	rotated  *margitv1.ObjectRef // by cur
+	before   time.Time
+}
+
+func ids(s *signing.Signer) []string {
+	out := make([]string, 0, 2)
+	for _, k := range s.PublicKeys() {
+		out = append(out, signing.KeyID(k))
+	}
+	return out
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	e := &env{now: t0, old: signingtest.NewSigner(t), cur: signingtest.NewSigner(t), before: t0.Add(time.Hour)}
+	e.st = fake.New(func() time.Time { return e.now })
+	clock := func() time.Time { return e.now }
+	for _, s := range []*signing.Signer{e.old, e.cur} {
+		if _, err := signing.Publish(t.Context(), e.st, s.PublicKeys()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := createorg.Create(t.Context(), e.st, audit.NewWriter(e.st, e.old, clock), wal.Actor{}, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if e.repoID, err = createrepo.Create(t.Context(), e.st, wal.NewWriter(e.st, e.old, clock), wal.Actor{}, "acme", "app", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.early = e.fold(t)
+
+	e.now = t0.Add(2 * time.Hour)
+	e.late = e.setVisibility(t, e.old, margitv1.Visibility_VISIBILITY_PUBLIC)
+	e.now = t0.Add(3 * time.Hour)
+	e.rotated = e.setVisibility(t, e.cur, margitv1.Visibility_VISIBILITY_PRIVATE)
+	return e
+}
+
+func (e *env) setVisibility(t *testing.T, s *signing.Signer, v margitv1.Visibility) *margitv1.ObjectRef {
+	t.Helper()
+	w := wal.NewWriter(e.st, s, func() time.Time { return e.now })
+	if err := setvisibility.Set(t.Context(), e.st, w, wal.Actor{}, "acme", "app", v); err != nil {
+		t.Fatal(err)
+	}
+	entries := e.manifest(t).Manifest.GetEntries()
+	return entries[len(entries)-1]
+}
+
+func (e *env) manifest(t *testing.T) manifest.Snapshot {
+	t.Helper()
+	snap, err := manifest.Read(t.Context(), e.st, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+// fold moves the manifest's entries into a checkpoint, as compaction does, and
+// returns the first.
+func (e *env) fold(t *testing.T) *margitv1.ObjectRef {
+	t.Helper()
+	snap := e.manifest(t)
+	b, err := checkpoint.Encode(&margitv1.Checkpoint{SchemaVersion: 1, RepoId: e.repoID, Entries: snap.Manifest.GetEntries()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := checkpoint.Key(e.repoID, ulid.New(e.now))
+	put(t, e.st, key, b, objectstore.CreateOnly())
+	sum := sha512.Sum384(b)
+	m := proto.CloneOf(snap.Manifest)
+	m.Entries = nil
+	m.Checkpoint = &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+	mb, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, e.st, manifest.Key(e.repoID), mb, objectstore.IfMatch(snap.Version))
+	return snap.Manifest.GetEntries()[0]
+}
+
+func put(t *testing.T, st *fake.Store, key string, b []byte, cond objectstore.Condition) {
+	t.Helper()
+	if _, err := st.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), cond); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *env) config() revokekey.Config {
+	return revokekey.Config{KeyIDs: ids(e.old), Before: e.before, Trusted: slices.Concat(ids(e.old), ids(e.cur))}
+}
+
+func (e *env) find(t *testing.T, c revokekey.Config) *revokekey.Plan {
+	t.Helper()
+	p, err := revokekey.Find(t.Context(), e.st, c)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	return p
+}
+
+func (e *env) write(t *testing.T, p *revokekey.Plan, s *signing.Signer) error {
+	t.Helper()
+	return p.Write(t.Context(), s, audit.NewWriter(e.st, s, func() time.Time { return e.now }), "operator")
+}
+
+// afterRevocation returns a verifier configured as pods are after the
+// revocation.
+func (e *env) afterRevocation() *signing.Verifier {
+	return signing.NewVerifier(e.st, ids(e.cur), ids(e.old))
+}
+
+func keys(t *testing.T, st *fake.Store, prefix string) []string {
+	t.Helper()
+	var out []string
+	for e, err := range st.List(t.Context(), prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e.Key)
+	}
+	return out
+}
+
+func TestRevoke(t *testing.T) {
+	e := newEnv(t)
+	p := e.find(t, e.config())
+	if n := len(p.Endorse[e.repoID]); n != 1 {
+		t.Errorf("repository: %d messages before the cut-off, want the create entry", n)
+	}
+	if n := len(p.Endorse[signing.ScopeAudit]); n != 1 {
+		t.Errorf("audit: %d messages before the cut-off, want the organization event", n)
+	}
+	if len(p.Later) != 1 || p.Later[0].Key != e.late.GetKey() || !p.Later[0].LastModified.Equal(t0.Add(2*time.Hour)) {
+		t.Errorf("later = %+v, want only %s", p.Later, e.late.GetKey())
+	}
+	if got := keys(t, e.st, "auth/endorsements/"); len(got) != 0 {
+		t.Fatalf("Find wrote %v", got)
+	}
+
+	if err := e.write(t, p, e.cur); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if got := keys(t, e.st, "auth/endorsements/"); len(got) != 4 {
+		t.Errorf("endorsements = %v, want two scopes for each of two keys", got)
+	}
+	v := e.afterRevocation()
+	for name, ref := range map[string]*margitv1.ObjectRef{"early": e.early, "rotated": e.rotated} {
+		if _, _, err := wal.Read(t.Context(), e.st, v, e.repoID, ref); err != nil {
+			t.Errorf("%s entry after the revocation: %v", name, err)
+		}
+	}
+	if _, _, err := wal.Read(t.Context(), e.st, v, e.repoID, e.late); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("late entry after the revocation: got %v, want ErrSignature", err)
+	}
+	var revoked int
+	for _, key := range keys(t, e.st, audit.Prefix) {
+		_, ev, err := audit.Read(t.Context(), e.st, v, key)
+		if err != nil {
+			t.Errorf("audit event %s after the revocation: %v", key, err)
+		}
+		if r := ev.GetSigningKeyRevoked(); r != nil {
+			revoked++
+			if !slices.Equal(r.GetKeyIds(), ids(e.old)) || !r.GetBefore().AsTime().Equal(e.before) || ev.GetActor() != "operator" {
+				t.Errorf("SigningKeyRevoked event = %v", ev)
+			}
+		}
+	}
+	if revoked != 1 {
+		t.Errorf("%d SigningKeyRevoked events, want 1", revoked)
+	}
+}
+
+// A run that stopped between endorsements continues where it stopped.
+func TestRevokeResumes(t *testing.T) {
+	e := newEnv(t)
+	e.st.Add(fake.Rule{Op: fake.OpPut, Key: "auth/endorsements/*/*", Skip: 1, Times: 1, Fault: fake.Fail(errors.New("crash"))})
+	if err := e.write(t, e.find(t, e.config()), e.cur); err == nil {
+		t.Fatal("Write succeeded through a failed write")
+	}
+	first := keys(t, e.st, "auth/endorsements/")
+	if len(first) != 1 {
+		t.Fatalf("endorsements after the crash = %v, want one", first)
+	}
+
+	p := e.find(t, e.config())
+	if len(p.Errors) != 0 || !p.Done[first[0]] {
+		t.Fatalf("rerun: errors %v, done %v, want %s done", p.Errors, p.Done, first[0])
+	}
+	if err := e.write(t, p, e.cur); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	if _, _, err := wal.Read(t.Context(), e.st, e.afterRevocation(), e.repoID, e.early); err != nil {
+		t.Errorf("early entry after the rerun: %v", err)
+	}
+}
+
+func TestRevokeRefuses(t *testing.T) {
+	tests := map[string]func(t *testing.T, e *env){
+		"planted by the revoked key": func(t *testing.T, e *env) {
+			t.Helper()
+			e.endorse(t, e.old, e.repoID, nil)
+		},
+		"different digests": func(t *testing.T, e *env) {
+			t.Helper()
+			e.endorse(t, e.cur, e.repoID, [][]byte{signing.Digest([]byte("x"))})
+		},
+		"another scope's endorsement at this key": func(t *testing.T, e *env) {
+			t.Helper()
+			digests := e.find(t, e.config()).Endorse[e.repoID]
+			for _, id := range ids(e.old) {
+				b, err := signing.Endorse(e.cur, id, "other", digests)
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, e.st, signing.EndorsementKey(id, e.repoID), b, objectstore.CreateOnly())
+			}
+		},
+		"a scope with no messages": func(t *testing.T, e *env) {
+			t.Helper()
+			e.endorse(t, e.cur, ulid.New(t0), [][]byte{signing.Digest([]byte("x"))})
+		},
+	}
+	for name, setup := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			setup(t, e)
+			before := keys(t, e.st, "")
+			p := e.find(t, e.config())
+			if len(p.Errors) == 0 {
+				t.Fatal("no errors")
+			}
+			if err := e.write(t, p, e.cur); !errors.Is(err, revokekey.ErrNotClean) {
+				t.Fatalf("Write = %v, want ErrNotClean", err)
+			}
+			if after := keys(t, e.st, ""); !slices.Equal(before, after) {
+				t.Errorf("Write changed the bucket: %v", after)
+			}
+		})
+	}
+}
+
+// endorse writes, for each key of old, an endorsement by s in scope. A nil
+// digests endorses what Find would.
+func (e *env) endorse(t *testing.T, s *signing.Signer, scope string, digests [][]byte) {
+	t.Helper()
+	if digests == nil {
+		digests = e.find(t, e.config()).Endorse[scope]
+	}
+	for _, id := range ids(e.old) {
+		b, err := signing.Endorse(s, id, scope, digests)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, e.st, signing.EndorsementKey(id, scope), b, objectstore.CreateOnly())
+	}
+}
+
+// Revoking the key that signed an earlier revocation's endorsements endorses
+// those endorsements, so the first revocation's messages still verify.
+func TestRevokeTwice(t *testing.T) {
+	e := newEnv(t)
+	// The first revocation endorses every entry of old. An unendorsed one would
+	// fail the second run's reads, as it fails every reader.
+	e.before = t0.Add(150 * time.Minute)
+	if err := e.write(t, e.find(t, e.config()), e.cur); err != nil {
+		t.Fatal(err)
+	}
+	next := signingtest.NewSigner(t)
+	if _, err := signing.Publish(t.Context(), e.st, next.PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	e.now = t0.Add(4 * time.Hour)
+	p := e.find(t, revokekey.Config{
+		KeyIDs: ids(e.cur), Before: e.now, Trusted: slices.Concat(ids(e.cur), ids(next)), Revoked: ids(e.old),
+	})
+	if n := len(p.Endorse[signing.ScopeEndorsements]); n != 4 {
+		t.Errorf("%d endorsements to endorse, want the four of the first revocation", n)
+	}
+	if err := e.write(t, p, next); err != nil {
+		t.Fatal(err)
+	}
+	v := signing.NewVerifier(e.st, ids(next), slices.Concat(ids(e.old), ids(e.cur)))
+	for name, ref := range map[string]*margitv1.ObjectRef{"first revocation": e.early, "second revocation": e.rotated} {
+		if _, _, err := wal.Read(t.Context(), e.st, v, e.repoID, ref); err != nil {
+			t.Errorf("entry endorsed by the %s: %v", name, err)
+		}
+	}
+}
+
+// A message that can't be read fails Find, because its time can't be judged.
+func TestFindReadError(t *testing.T) {
+	e := newEnv(t)
+	e.st.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/wal/*", Fault: fake.Fail(errors.New("503"))})
+	if _, err := revokekey.Find(t.Context(), e.st, e.config()); err == nil {
+		t.Fatal("Find succeeded")
+	}
+}

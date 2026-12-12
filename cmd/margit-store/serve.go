@@ -111,14 +111,12 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	if c.maxPushes < 1 {
 		return fail("-max-pushes must be at least 1")
 	}
-	c.trusted = strings.Split(trusted, ",")
-	if revoked != "" {
-		c.revoked = strings.Split(revoked, ",")
+	var err error
+	if c.trusted, err = keyIDs(trusted); err != nil {
+		return fail("-trusted-key-ids: %v", err)
 	}
-	for _, id := range append(slices.Clone(c.trusted), c.revoked...) {
-		if len(id) != 96 || strings.Trim(id, "0123456789abcdef") != "" {
-			return fail("key ID %q isn't 96 lowercase hex characters", id)
-		}
+	if c.revoked, err = keyIDs(revoked); err != nil {
+		return fail("-revoked-key-ids: %v", err)
 	}
 	for _, id := range c.revoked {
 		if slices.Contains(c.trusted, id) {
