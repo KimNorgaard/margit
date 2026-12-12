@@ -1,6 +1,6 @@
 # 0027. Wants under protocol v2
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Smart HTTP (clone, fetch, push) (phase 1), [#11](https://github.com/KimNorgaard/margit/issues/11)
 - Supersedes: the want check in "Pods and manifests" in [0017](0017-clone-and-fetch.md)
