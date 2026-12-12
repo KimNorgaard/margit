@@ -1,6 +1,6 @@
 # 0022. Access tokens and revocation
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: OIDC login and access tokens (phase 1), [#15](https://github.com/KimNorgaard/margit/issues/15)
 
