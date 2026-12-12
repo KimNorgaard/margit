@@ -22,6 +22,9 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -122,13 +125,15 @@ func TestLargePush(t *testing.T) {
 }
 
 func TestConcurrentPushes(t *testing.T) {
-	e := newEnv(t, allow)
+	a := allow
+	a.pushes = metrics.NewRegistry().Counter("pushes_total", "Pushes.", "result")
+	e := newEnv(t, a)
 	base := work(t, e.url+"/acme/widgets")
 	git(t, base, "checkout", "-q", "-b", "main")
 	commitFile(t, base, "a", []byte("a"))
 	git(t, base, "push", "-q", "origin", "main")
 
-	urls := []string{e.url, e.serve(allow)}
+	urls := []string{e.url, e.serve(a)}
 	works := make([]string, len(urls))
 	commits := make([]string, len(urls))
 	for i, url := range urls {
@@ -151,6 +156,9 @@ func TestConcurrentPushes(t *testing.T) {
 	}
 	if got := e.refs()["refs/heads/main"]; got != winner {
 		t.Fatalf("main = %s, want the winner %s", got, winner)
+	}
+	if c, n := a.pushes.Value("committed"), a.pushes.Value("conflict"); c != 2 || n != 1 {
+		t.Fatalf("pushes committed %v, conflict %v, want 2 and 1", c, n)
 	}
 	fresh := work(t, e.serve(allow)+"/acme/widgets")
 	if _, err := gitErr(t, fresh, "cat-file", "-e", loser); err == nil {
@@ -375,5 +383,39 @@ func TestPushCommitted(t *testing.T) {
 	defer mu.Unlock()
 	if want := e.id + " acme/widgets"; len(got) != 1 || got[0] != want {
 		t.Fatalf("committed = %v, want [%s]", got, want)
+	}
+}
+
+// Each push that reaches the commit is counted by its result.
+func TestPushResults(t *testing.T) {
+	a := allow
+	a.pushes = metrics.NewRegistry().Counter("pushes_total", "Pushes.", "result")
+	e := newEnv(t, a)
+	w := newWork(t, e.url+"/acme/widgets")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+	if _, err := gitErr(t, w, "push", "origin", "main:refs/foo"); err == nil {
+		t.Fatal("a one-level ref was accepted")
+	}
+
+	// A manifest CAS whose outcome stays unknown through every resend.
+	e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	commitFile(t, w, "b", []byte("b"))
+	if _, err := gitErr(t, w, "push", "origin", "main"); err == nil {
+		t.Fatal("a push with an unknown outcome succeeded")
+	}
+
+	// A pack upload fails before the CAS.
+	e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/packs/*", Times: 1, Fault: fake.Fail(errors.New("boom"))})
+	commitFile(t, w, "c", []byte("c"))
+	if _, err := gitErr(t, w, "push", "origin", "main"); err == nil {
+		t.Fatal("a push whose pack upload failed succeeded")
+	}
+
+	want := map[string]float64{"committed": 1, "denied": 1, "unknown_outcome": 1, "error": 1, "conflict": 0, "busy": 0}
+	for r, n := range want {
+		if got := a.pushes.Value(r); got != n {
+			t.Errorf("pushes{result=%q} = %v, want %v", r, got, n)
+		}
 	}
 }

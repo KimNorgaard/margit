@@ -17,6 +17,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -132,11 +133,16 @@ func TestPushWaitsForSlot(t *testing.T) {
 
 func TestPushRefusedWhenFull(t *testing.T) {
 	defer smarthttp.SetPushWait(100 * time.Millisecond)()
-	e := newEnv(t, allow)
+	a := allow
+	a.pushes = metrics.NewRegistry().Counter("pushes_total", "Pushes.", "result")
+	e := newEnv(t, a)
 	w := newWork(t, e.url+"/acme/widgets")
 	e.hold(nil)
 	if err := <-pushAsync(t, w); err == nil || !strings.Contains(err.Error(), "HTTP 429") {
 		t.Fatalf("push = %v, want HTTP 429", err)
+	}
+	if got := a.pushes.Value("busy"); got != 1 {
+		t.Fatalf("pushes{result=busy} = %v, want 1", got)
 	}
 
 	// A refused client that never sends its body still gets its answer, and

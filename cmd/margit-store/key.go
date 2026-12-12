@@ -99,7 +99,7 @@ func revokeKey(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err != nil {
 		return err
 	}
-	st, err := newStore(ctx, c)
+	st, err := newStore(ctx, c, nil)
 	if err != nil {
 		return err
 	}

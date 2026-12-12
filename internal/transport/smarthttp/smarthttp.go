@@ -22,6 +22,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
@@ -69,7 +70,14 @@ type Config struct {
 	// Committed, if set, is called after a push commits. It must not block,
 	// because git is still waiting for the hook.
 	Committed func(repoID, org, repo string)
+
+	// Pushes, if set, counts pushes by result, with one label: committed,
+	// conflict, denied, busy, unknown_outcome or error.
+	Pushes *metrics.Counter
 }
+
+// pushResults are the values of the Pushes label.
+var pushResults = []string{"committed", "conflict", "denied", "busy", "unknown_outcome", "error"}
 
 type handler struct {
 	Config
@@ -86,6 +94,9 @@ type handler struct {
 func New(c Config) http.Handler {
 	if c.MaxPushes < 1 {
 		panic("smarthttp: MaxPushes below 1")
+	}
+	for _, r := range pushResults {
+		c.Pushes.Add(0, r)
 	}
 	return &handler{Config: c, slots: make(chan struct{}, c.MaxPushes), turns: map[string]chan struct{}{}}
 }
@@ -342,8 +353,8 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 	}
 	h.mu.Unlock()
 
-	// ponytail: a refusal is only logged, #28 counts it.
 	refuse := func() (func(), bool) {
+		h.Pushes.Inc("busy")
 		h.Log.WarnContext(r.Context(), "push refused, no free slot", "path", r.URL.Path)
 		return nil, false
 	}
@@ -387,18 +398,23 @@ func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
 	repoID := req.RepoID
 	switch {
 	case err == nil:
+		h.Pushes.Inc("committed")
 		if h.Committed != nil {
 			h.Committed(repoID, req.Org, req.Repo)
 		}
 		return hook.Response{}
 	case errors.Is(err, push.ErrRefused), errors.Is(err, admission.ErrDenied):
+		h.Pushes.Inc("denied")
 		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}
 	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
+		h.Pushes.Inc("conflict")
 		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}
 	case errors.Is(err, wal.ErrUnknownOutcome):
+		h.Pushes.Inc("unknown_outcome")
 		h.Log.ErrorContext(r.Context(), "push outcome unknown", "repo", repoID, "error", err)
 		return hook.Response{Exit: 1, Message: "margit: the push may have succeeded, so fetch to check"}
 	default:
+		h.Pushes.Inc("error")
 		h.Log.ErrorContext(r.Context(), "push failed", "repo", repoID, "error", err)
 		return hook.Response{Exit: 1, Message: "margit: the push failed"}
 	}

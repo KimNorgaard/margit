@@ -82,11 +82,11 @@ func TestOIDCUsage(t *testing.T) {
 	isolate(t)
 	base := oidcArgs(t, "http://127.0.0.1:1")
 	noOIDC := set(base, "oidc-issuer", "")
-	if err := run(t.Context(), append([]string{"serve"}, only(noOIDC, "")...), io.Discard, io.Discard); errors.Is(err, errUsage) {
+	if err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, only(noOIDC, "")...), io.Discard, io.Discard); errors.Is(err, errUsage) {
 		t.Fatalf("no OIDC flags: %v", err)
 	}
 	var msg strings.Builder
-	_ = run(t.Context(), append([]string{"serve", "-oidc-issuer="}, only(noOIDC, "oidc-client-id")...), io.Discard, &msg)
+	_ = run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0", "-oidc-issuer="}, only(noOIDC, "oidc-client-id")...), io.Discard, &msg)
 	if !strings.Contains(msg.String(), "-oidc-client-id needs -oidc-issuer") {
 		t.Errorf("empty issuer: %q", msg.String())
 	}
@@ -122,7 +122,7 @@ func TestOIDCUsage(t *testing.T) {
 		"HS256":                     set(base, "oidc-algorithms", "RS256,HS256"),
 		"empty algorithms":          append(set(base, "oidc-algorithms", ""), "-oidc-algorithms="),
 	} {
-		err := run(t.Context(), append([]string{"serve"}, args...), io.Discard, io.Discard)
+		err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, args...), io.Discard, io.Discard)
 		if !errors.Is(err, errUsage) {
 			t.Errorf("%s: %v, want errUsage", name, err)
 		}
@@ -155,7 +155,7 @@ func TestOIDCFiles(t *testing.T) {
 		"scope map not JSON":  {set(base, "oidc-scope-map", write("x.json", `x`)), "scope map"},
 		"scope map with null": {set(base, "oidc-scope-map", write("null.json", `{"a": null}`)), "scope map"},
 	} {
-		err := run(t.Context(), append([]string{"serve"}, tc.args...), io.Discard, io.Discard)
+		err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, tc.args...), io.Discard, io.Discard)
 		if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want an error with %q", name, err, tc.want)
 		}
@@ -170,7 +170,7 @@ func TestOIDCFiles(t *testing.T) {
 func TestOIDCDiscoveryFails(t *testing.T) {
 	isolate(t)
 	srv, n := countingServer(t, http.StatusOK)
-	err := run(t.Context(), append([]string{"serve"}, oidcArgs(t, srv.URL)...), io.Discard, io.Discard)
+	err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, oidcArgs(t, srv.URL)...), io.Discard, io.Discard)
 	if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), "discovery") {
 		t.Fatalf("run = %v, want a discovery error", err)
 	}
