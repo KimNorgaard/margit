@@ -262,8 +262,8 @@ Their parent dies first, so they are reparented to PID 1, and Go's `Wait` reaps 
 margit rules:
 
 - Run an init process in the container that reaps orphans.
-  The image runs `margit-store` as PID 1 with no init today ([#172](https://github.com/KimNorgaard/margit/issues/172)).
-  A reaping loop inside `margit-store` would race with `os/exec`, which waits for its own children.
+  The image runs `margit-store` under `tini` ([#172](https://github.com/KimNorgaard/margit/issues/172)).
+  A `wait(-1)` loop inside `margit-store` would race with `os/exec`, because it reaps children that `Wait` waits for.
 - Every git command sets `WaitDelay`, so `Wait` can't block on a pipe that a surviving child still holds.
 - `serve` resolves the `git` binary once at startup and checks its version.
 
