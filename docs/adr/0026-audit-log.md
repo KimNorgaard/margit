@@ -1,6 +1,6 @@
 # 0026. Audit log
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Audit log (phase 1), [#23](https://github.com/KimNorgaard/margit/issues/23)
 - Supersedes: the `margit-store token issue` and `token revoke` flags in [0022](0022-access-tokens.md)
