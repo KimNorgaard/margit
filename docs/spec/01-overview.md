@@ -8,7 +8,7 @@
 This document introduces the storage model, shared vocabulary, and invariants of margit, a Git server that keeps all durable state in an object store.
 Server pods hold no durable state and serve any repository from a local cache built from the bucket.
 Every repository change becomes visible through a single conditional write to one manifest object, while packs and write-ahead log entries are written once.
-The rules stated here are the assumptions that the remaining eight specifications in this series depend on.
+The rules stated here are the assumptions that the remaining specifications in this series depend on.
 
 ## 1. Introduction
 
@@ -33,7 +33,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## 3. Terminology
 
-The terms below carry a fixed meaning across all nine documents in this series.
+The terms below carry a fixed meaning across all documents in this series.
 One term deserves care in a Git specification.
 Unless qualified as a Git commit, "commit" in this series means the manifest compare-and-swap that makes a repository change visible.
 
@@ -150,7 +150,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 
 ## 6. The series
 
-This specification is divided into nine documents, ordered from the object-store primitive up to the Git HTTP protocol and the authentication and authorization that guard it.
+This specification is divided into ten documents, ordered from the object-store primitive up to the Git HTTP protocol, the authentication and authorization that guard it, and the webhooks that follow a push.
 Each document builds on the vocabulary and invariants defined here and specifies one layer of the storage protocol.
 
 | Document | Scope |
@@ -164,6 +164,7 @@ Each document builds on the vocabulary and invariants defined here and specifies
 | [Spec 7, Signatures](07-signatures.md) | Hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` entry signatures, key IDs, `auth/signing-keys`, verification, and rotation. |
 | [Spec 8, Git over HTTP](08-git-http.md) | Smart HTTP endpoints, stateless `git upload-pack` and `git receive-pack`, local cache reconciliation, and push hooks. |
 | [Spec 9, Authentication and authorization](09-auth.md) | Access tokens, token revocations, OIDC login, principal resolution, repository read and write checks, and admission. |
+| [Spec 10, Webhooks](10-webhooks.md) | Push events for Tekton and Flux receivers, event IDs, payload, signature headers, and what counts as a delivery. |
 
 ## 7. Not specified yet
 
@@ -174,8 +175,8 @@ The capabilities below are planned parts of margit that do not yet have specific
   They will define how live packs are repacked and how older WAL entries are folded into `repos/<id>/checkpoints/<ulid>` without folding entries younger than twice the commit bound.
 - Garbage collection is not specified yet.
   It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
-- Events and webhooks are not specified yet.
-  They will define signed, at-least-once post-push event delivery and bucket cursor objects.
+- Event delivery is not specified yet beyond the requests in [Spec 10, Webhooks](10-webhooks.md).
+  It will define at-least-once delivery and bucket cursor objects.
 - Ref policy rules are not specified yet.
   They will define host baseline rules, ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
 - The audit log is not specified yet.
@@ -198,3 +199,4 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 10, Webhooks](10-webhooks.md).
