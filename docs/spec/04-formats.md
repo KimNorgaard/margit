@@ -1,0 +1,549 @@
+# 4. Data formats
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+This document specifies the byte format of every object margit writes to a bucket and the rules for evolving those formats over time.
+All structured objects are encoded as Protocol Buffers (`proto3`) in package `margit.v1`, while Git packfiles and pack indexes are stored as raw Git bytes.
+Contended objects carry a schema version and a random writer token, object references pin target bytes with a size and a SHA-384 digest, and write-ahead log entries keep signatures outside the signed payload so verifiers never re-encode a message.
+
+## 1. Introduction
+
+Every structured object in a margit bucket is a Protocol Buffers (`proto3`) message in package `margit.v1` ([ADR 0008](../adr/0008-protobuf-formats.md)).
+We chose one binary encoding for all metadata objects so implementations carry one parser and so unknown fields survive a rewrite.
+A pod that decodes a manifest, updates its refs, and re-encodes it keeps fields added by a newer release, whereas a text format such as JSON typically drops fields a decoder does not know.
+
+Git packfiles and pack indexes are not wrapped in protobuf.
+margit stores `.pack` and `.idx` objects in Git's own binary formats, unchanged, so a pod downloads them straight into its local bare repository after checking their digests.
+The startup probe object at `probe/<hex>` holds fixed-length opaque test payloads and carries no schema ([Spec 2, The object store contract](02-object-store.md)).
+
+The table below maps every bucket object defined in [Spec 3, Bucket layout](03-bucket-layout.md) to its byte format.
+
+| Bucket key | Byte format | Write mode |
+| --- | --- | --- |
+| `repos/<id>/manifest` | `margit.v1.Manifest` | Create-only, then CAS |
+| `repos/<id>/wal/<seq>-<ulid>` | `margit.v1.SignedEntry` | Create-only |
+| `repos/<id>/packs/<ulid>.pack` | Git packfile (raw bytes) | Create-only |
+| `repos/<id>/packs/<ulid>.idx` | Git pack index (raw bytes) | Create-only |
+| `names/<org>/<repo>` | `margit.v1.NameClaim` | Create-only |
+| `orgs/<org>/org` | `margit.v1.Organization` | Create-only |
+| `auth/signing-keys` | `margit.v1.KeySet` | Create-only, then CAS |
+
+Every Git object ID in these formats is a 40-character lowercase hexadecimal SHA-1 string, not all zeros.
+SHA-256 Git repositories are not specified yet.
+The normative `.proto` definitions for all `margit.v1` messages appear in Appendix A.
+
+## 2. Common fields
+
+Three patterns repeat across the `margit.v1` messages because every contended object and every bucket pointer faces the same object-store failures.
+Contended objects share `schema_version` and `writer_token`, and every pointer to a write-once object uses `ObjectRef`.
+
+### 2.1. Schema version
+
+`Manifest`, `NameClaim`, `Organization`, and `KeySet` each carry `uint32 schema_version` as field `1`.
+In this specification, `schema_version` is `1`.
+
+A writer MUST set `schema_version` to `1` when encoding any of these four messages.
+A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
+When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
+
+Refusing unknown versions fails closed on incompatible changes.
+A future release that changes the meaning of an object, such as adding a redirect to `NameClaim`, raises `schema_version` so an older pod stops rather than acting on stale logic.
+Write-once WAL entries do not carry `schema_version`, because they are typed through a `oneof` body that lets older readers skip entry types they do not recognize.
+
+### 2.2. Writer token
+
+`Manifest`, `NameClaim`, `Organization`, and `KeySet` each carry `bytes writer_token` as field `2`.
+A writer MUST fill `writer_token` with 16 fresh random bytes on every write.
+
+Object-store versions are opaque strings, and on S3 and S3-compatible stores the version is the ETag ([Spec 2, The object store contract](02-object-store.md)).
+ETags are derived from object content, so two writes that carry identical bytes can receive the same ETag.
+If a repository moves from state A to state B and later returns to state A, a stalled writer holding state A's ETag could pass an `If-Match` check against the newer state and overwrite concurrent commits.
+Putting 16 fresh random bytes into every write keeps each serialized payload distinct, so versions do not repeat when logical fields revert.
+
+`NameClaim` and `Organization` carry `writer_token` even though current writes are create-only, because later features will rewrite them with compare-and-swap.
+WAL entry references in `Manifest.entries` carry no separate writer token.
+Each WAL object key (`repos/<id>/wal/<seq>-<ulid>`) already includes a fresh ULID per write attempt, so the key identifies the writer's commit during read-back ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+
+### 2.3. ObjectRef
+
+`ObjectRef` names a write-once object in the bucket and pins its exact bytes.
+`Manifest` and `Push` use `ObjectRef` for every pack, pack index, and WAL entry.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `key` | `string` | Bucket key of the referenced object. |
+| 2 | `size` | `uint64` | Exact length of the object in bytes. |
+| 3 | `sha384` | `bytes` | Raw 48-byte SHA-384 digest of the object's bytes. |
+
+Before using the bytes of any object fetched through an `ObjectRef`, a reader MUST verify that the byte count equals `size` and that the SHA-384 digest of the fetched bytes equals `sha384`.
+If either check fails, the reader MUST reject the object as corrupt and MUST NOT install it in the local cache or decode it.
+Checking both size and hash catches truncated downloads, bit errors, and unexpected substitutions before they reach Git or a WAL consumer.
+We use SHA-384 across object hashes, key IDs, and ECDSA signatures to align with CNSA 2.0 ([ADR 0008](../adr/0008-protobuf-formats.md)).
+
+## 3. Manifest
+
+`Manifest` lives at `repos/<id>/manifest` and is the only mutable object inside a repository's key prefix in this specification (leases, not specified yet, will be another).
+Every repository change becomes visible at the single compare-and-swap that replaces this object ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+
+Because every commit reads and rewrites the manifest, we keep it small and leave out data that belongs elsewhere.
+`Manifest` holds no WAL entry bodies, only `ObjectRef` pointers to the write-once `SignedEntry` objects above the latest checkpoint.
+`Manifest` is not signed.
+Readers verify the signed WAL entries instead, and check each entry's `repo_id` and `seq` against the key the manifest named ([Spec 7, Signatures](07-signatures.md)).
+`Manifest` also carries no separate `HEAD` field and, in this specification, no repository name.
+`HEAD` is derived from `default_branch` when a pod reconciles its local cache ([Spec 8, Git over HTTP](08-git-http.md)), and repository names live in `NameClaim` objects under `names/`.
+Repository rename and transfer are not specified yet (the planned design records a pending name in the manifest).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `seq` | `uint64` | Sequence number of the newest committed WAL entry. |
+| 4 | `refs` | `repeated Ref` | Live Git refs, sorted in ascending byte order by `name`, with no duplicates. |
+| 5 | `packs` | `repeated Pack` | Live Git packs that hold the repository's objects. |
+| 6 | `entries` | `repeated ObjectRef` | WAL entries above the latest checkpoint, ordered oldest first. |
+| 7 | `default_branch` | `bytes` | Full branch ref name under `refs/heads/`, such as `refs/heads/main`. |
+
+A reader MUST enforce these validation rules when decoding a `Manifest`:
+
+- It MUST refuse a `schema_version` of `0` or any value it does not recognize.
+- It MUST refuse `refs` that are not sorted in ascending byte order by `name` or that contain duplicate `name` values.
+- It MUST refuse any ref whose `name` fails Git's ref-name rules.
+- It MUST refuse `refs` where one ref `name` is a directory prefix of another, such as `refs/heads/a` and `refs/heads/a/b`.
+- It MUST refuse any ref whose `oid` is not exactly 40 lowercase hexadecimal characters or is all zeros.
+- It MUST refuse a `default_branch` that is not of the form `refs/heads/<name>`, where `<name>` passes Git's branch name rules (`git check-ref-format --branch`).
+
+`default_branch` does not have to appear in `refs`.
+A newly created repository has an empty `refs` list and a valid `default_branch`, and a push may delete the default branch, leaving `HEAD` pointing at an unborn branch ([Spec 6, Names and repository creation](06-names.md), [Spec 8, Git over HTTP](08-git-http.md)).
+
+### 3.1. Ref
+
+`Ref` pairs a Git reference name with the object ID it points to.
+Git permits ref names that are not valid UTF-8, while protobuf `string` fields require UTF-8 and `proto3` forbids `bytes` as a map key.
+Storing refs as a sorted repeated message with `bytes name` represents every valid Git ref name without loss ([ADR 0008](../adr/0008-protobuf-formats.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `name` | `bytes` | Full Git ref name, such as `refs/heads/main`. |
+| 2 | `oid` | `string` | 40-character lowercase hexadecimal SHA-1 object ID, not all zeros. |
+
+Writers MUST sort `Manifest.refs` by `name` in ascending byte order and MUST NOT include duplicate names.
+
+### 3.2. Pack
+
+`Pack` groups the two write-once objects that make up one Git packfile.
+Both objects share one ULID in their keys, `repos/<id>/packs/<ulid>.pack` and `repos/<id>/packs/<ulid>.idx`, and each carries its own `ObjectRef` so a pod verifies the size and SHA-384 digest of both files before adding them to its local cache.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `data` | `ObjectRef` | Reference to the `.pack` object. |
+| 2 | `index` | `ObjectRef` | Reference to the `.idx` object. |
+
+## 4. Entries
+
+Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
+Because `Manifest` is unsigned, the write-ahead log is the signed history of a repository.
+
+```mermaid
+flowchart LR
+    se["SignedEntry"]
+    raw["entry (encoded Entry bytes)"]
+    sigs["signatures (ML-DSA-87, ECDSA-P384-SHA384)"]
+    entry["Entry (seq, time, repo_id)"]
+    push["Push"]
+    create["CreateRepository"]
+    defbr["SetDefaultBranch"]
+
+    se --> raw
+    se --> sigs
+    sigs -.->|"covers prefix + exact bytes"| raw
+    raw -->|"decode after verify"| entry
+    entry --> push
+    entry --> create
+    entry --> defbr
+```
+
+### 4.1. SignedEntry and Signature
+
+`SignedEntry` stores the encoded `Entry` bytes in a `bytes` field and places the signatures beside them rather than inside `Entry`.
+Protobuf serialization is not canonical, so decoding a message and re-encoding it can produce different bytes depending on field ordering, unknown fields, or encoder behavior.
+Signing the raw `SignedEntry.entry` bytes means a verifier never re-encodes a decoded `Entry` ([ADR 0008](../adr/0008-protobuf-formats.md)).
+
+The signed message is the ASCII bytes `margit.v1.Entry`, followed by one zero byte (`0x00`), followed by the exact bytes of `SignedEntry.entry` ([Spec 7, Signatures](07-signatures.md)).
+After checking the `ObjectRef` size and SHA-384 digest, a reader MUST verify the signatures over `SignedEntry.entry` before decoding the `Entry` inside it.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `entry` | `bytes` | Protobuf-encoded `Entry` message. |
+| 2 | `signatures` | `repeated Signature` | Signatures covering the prefix and exact `entry` bytes. |
+
+Each `Signature` names its algorithm, identifies the signing key by hash, and carries the raw signature bytes.
+Every entry carries two signatures today, one `ML-DSA-87` and one `ECDSA-P384-SHA384`, which together add about 5 KB per entry ([ADR 0012](../adr/0012-signing.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `algorithm` | `string` | Algorithm name, `"ML-DSA-87"` or `"ECDSA-P384-SHA384"`. |
+| 2 | `key_id` | `string` | Lowercase hexadecimal SHA-384 digest of the signing key's PKIX DER bytes. |
+| 3 | `value` | `bytes` | Raw signature bytes (FIPS 204 with empty context for `ML-DSA-87`, ASN.1 DER over SHA-384 for `ECDSA-P384-SHA384`). |
+
+Key trust, verification rules, and rotation are specified in [Spec 7, Signatures](07-signatures.md).
+
+### 4.2. Entry
+
+`Entry` is the signed message encoded inside `SignedEntry.entry`.
+It carries three header fields (`seq`, `time`, and `repo_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `seq` | `uint64` | Sequence number of this entry in the repository's WAL. |
+| 2 | `time` | `google.protobuf.Timestamp` | Timestamp from the writing pod's clock. |
+| 3 | `repo_id` | `string` | ULID of the repository that owns this entry. |
+| 16 | `push` | `Push` | `oneof body` case for a Git push. |
+| 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
+| 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
+
+`Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
+Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
+After decoding `Entry`, a reader MUST verify that `Entry.repo_id` equals the repository ID being read and that the entry key supplied by the manifest begins with `repos/<repo_id>/wal/<seq>-`, where `<seq>` is `Entry.seq` formatted as a 20-digit zero-padded decimal number ([Spec 3, Bucket layout](03-bucket-layout.md), [Spec 7, Signatures](07-signatures.md)).
+If either check fails, the reader MUST reject the entry as corrupt.
+
+`Entry.time` records the writing pod's local clock when the entry was assembled and is informational only.
+Pods do not share a synchronized clock, so log order comes from `seq`, never from `time`.
+
+When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
+Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
+Additional entry body types, such as attestations, are not specified yet.
+
+### 4.3. Push and RefUpdate
+
+`Push` records a Git push that updates one or more refs and optionally adds one pack.
+When a push deletes refs or moves refs to commits already in the bucket, `pack` is left unset.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `updates` | `repeated RefUpdate` | Ref creations, updates, and deletions in the push. |
+| 2 | `pack` | `Pack` | Pack uploaded by the push, unset when the push adds no objects. |
+
+Each element of `Push.updates` is a `RefUpdate`.
+Like `Ref.name`, `RefUpdate.ref` is `bytes` because Git allows non-UTF-8 ref names.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `ref` | `bytes` | Full Git ref name being changed. |
+| 2 | `old_oid` | `string` | Hexadecimal OID before the push, empty for a new ref. |
+| 3 | `new_oid` | `string` | Hexadecimal OID after the push, empty for a deleted ref. |
+
+### 4.4. CreateRepository
+
+`CreateRepository` is always the first entry of a repository, written at `seq` `1` so the signed log starts with creation ([Spec 6, Names and repository creation](06-names.md)).
+It records the organization name, the repository name at creation, and the initial default branch.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `org` | `string` | Organization name at creation. |
+| 2 | `name` | `string` | Repository name at creation. |
+| 3 | `default_branch` | `bytes` | Initial default branch ref name under `refs/heads/`. |
+
+### 4.5. SetDefaultBranch
+
+`SetDefaultBranch` records a change to `Manifest.default_branch` ([Spec 6, Names and repository creation](06-names.md)).
+Both fields hold full ref names under `refs/heads/`.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `old` | `bytes` | Previous default branch ref name. |
+| 2 | `new` | `bytes` | New default branch ref name. |
+
+## 5. NameClaim, Organization, and KeySet
+
+Three structured objects live outside `repos/<id>/` and hold namespace bindings and public signing keys.
+All three are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
+
+### 5.1. NameClaim
+
+`NameClaim` lives at `names/<org>/<repo>` and maps a repository's name to its immutable repository ULID ([Spec 6, Names and repository creation](06-names.md)).
+Writing the claim create-only is the commit point of repository creation.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `repo_id` | `string` | Immutable repository ULID, set at creation and never changed. |
+
+A reader MUST refuse a `NameClaim` whose `schema_version` is `0` or unknown.
+A reader MUST refuse a `NameClaim` whose `repo_id` is empty or is not a valid ULID, because `repo_id` becomes part of bucket keys and local cache paths ([Spec 3, Bucket layout](03-bucket-layout.md)).
+During create-only read-back after an ambiguous write, a writer recognizes its own claim by comparing `repo_id` against the ULID it generated ([Spec 6, Names and repository creation](06-names.md)).
+
+Repository rename and transfer are not specified yet.
+When redirects are added to `NameClaim`, they will raise `schema_version` so older pods refuse claims they cannot interpret ([ADR 0013](../adr/0013-orgs-and-repositories.md)).
+
+### 5.2. Organization
+
+`Organization` lives at `orgs/<org>/org` and records a top-level namespace that owns repositories ([Spec 6, Names and repository creation](06-names.md)).
+Like a name claim, it is written create-only and carries an immutable ULID that lets a writer recognize its own creation during read-back.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `id` | `string` | Immutable organization ULID, set at creation and never changed. |
+
+A reader MUST refuse an `Organization` whose `schema_version` is `0` or unknown.
+A reader MUST refuse an `Organization` whose `id` is empty or is not a valid ULID.
+
+### 5.3. KeySet
+
+`KeySet` lives at `auth/signing-keys` and publishes the public signing keys used to verify WAL entry signatures ([Spec 7, Signatures](07-signatures.md)).
+Keeping the public keys in the bucket lets third parties fetch them directly, while trust comes from configured key IDs rather than membership in `KeySet`.
+Pods append their public keys at startup with a compare-and-swap loop, and keys are never removed so older entries stay verifiable.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `keys` | `repeated bytes` | Public keys encoded as DER `SubjectPublicKeyInfo` (PKIX). |
+
+Each key is stored as PKIX DER so its ASN.1 algorithm OID travels with the key and its SHA-384 digest yields `Signature.key_id` without a custom encoding ([ADR 0012](../adr/0012-signing.md)).
+A reader MUST refuse a `KeySet` whose `schema_version` is `0` or unknown.
+A reader MUST keep entries in `keys` that it cannot parse or whose algorithm it does not recognize, and a writer MUST preserve those entries when rewriting `KeySet` during a compare-and-swap.
+Only signature verification skips keys of unknown algorithms.
+
+## 6. Evolution rules
+
+During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
+If a newer release changed a wire type or an older pod stripped fields it did not recognize during a manifest compare-and-swap, concurrent pods would corrupt repository state.
+The rules below separate wire-level evolution requirements from the release compatibility policy ([ADR 0003](../adr/0003-versioning.md), [ADR 0008](../adr/0008-protobuf-formats.md)).
+
+### 6.1. Wire and schema rules
+
+Every change to a `margit.v1` message MUST obey these rules:
+
+1. Field numbers MUST NOT be reused, and the wire type of an existing field MUST NOT change.
+   Reusing a field number or changing a type causes older objects in a bucket to decode with wrong values or fail decoding.
+2. Writers MUST preserve unknown protobuf fields when decoding, modifying, and re-encoding any message.
+   Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
+3. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
+   Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
+4. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, or `KeySet` whose `schema_version` is `0` or any value they do not support.
+   Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
+
+### 6.2. Release compatibility policy
+
+margit follows [Semantic Versioning 2.0.0](https://semver.org/).
+Until the bucket formats and storage API are declared stable at `v0.1.0`, every release is a pre-release of `0.0.0`, such as `v0.0.0-alpha.1` and `v0.0.0-alpha.2` ([ADR 0003](../adr/0003-versioning.md)).
+
+Before `v0.1.0`, there is no compatibility between pre-releases.
+Any pre-release may change bucket formats, rolling upgrades across pre-releases are not supported, and existing buckets may need to be recreated when upgrading.
+Contended objects still carry `schema_version` and readers still refuse unknown versions during pre-release development, so a mismatched pod fails closed rather than writing corrupt state.
+
+From `v0.1.0` onward, two adjacent minor releases MUST be able to operate against the same bucket concurrently.
+Every new format, field, or entry body type MUST follow a two-release rollout.
+Release N adds support for reading the new format, and release N+1 is the earliest release that MAY write it.
+Because pods on release N already read the new format or preserve unknown fields through rewrites, release N and release N+1 can share a bucket during a rolling upgrade.
+
+### 6.3. Formats not specified yet
+
+Checkpoints (`repos/<id>/checkpoints/<ulid>`), leases, audit events, post-push events, event cursors, admission requests, key revocations, and SSH keys are not specified yet.
+When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
+
+## References
+
+This document relies on the BCP 14 requirement keywords and references the companion specifications and architecture decision records below.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- T. Preston-Werner, [Semantic Versioning 2.0.0](https://semver.org/).
+- [Spec 1, Overview and terminology](01-overview.md).
+- [Spec 2, The object store contract](02-object-store.md).
+- [Spec 3, Bucket layout](03-bucket-layout.md).
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 6, Names and repository creation](06-names.md).
+- [Spec 7, Signatures](07-signatures.md).
+- [Spec 8, Git over HTTP](08-git-http.md).
+- [ADR 0003, Versioning and compatibility](../adr/0003-versioning.md).
+- [ADR 0008, Protobuf formats](../adr/0008-protobuf-formats.md).
+- [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
+- [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
+
+## Appendix A. Protobuf definitions
+
+The five `.proto` files below define the normative wire schema for package `margit.v1`.
+
+### A.1. manifest.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Manifest is the current state of one repository, rewritten by CAS.
+message Manifest {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so manifest versions never repeat.
+  bytes writer_token = 2;
+  // Sequence of the newest WAL entry.
+  uint64 seq = 3;
+  // Sorted by name, no duplicates.
+  repeated Ref refs = 4;
+  // Live packs.
+  repeated Pack packs = 5;
+  // WAL entries above the latest checkpoint, oldest first.
+  repeated ObjectRef entries = 6;
+  // Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
+  bytes default_branch = 7;
+}
+
+message Ref {
+  // Git allows ref names that aren't UTF-8.
+  bytes name = 1;
+  // Hex object ID.
+  string oid = 2;
+}
+
+// ObjectRef describes an object in the bucket. Readers verify size and hash.
+message ObjectRef {
+  string key = 1;
+  uint64 size = 2;
+  bytes sha384 = 3;
+}
+
+message Pack {
+  ObjectRef data = 1;
+  ObjectRef index = 2;
+}
+```
+
+### A.2. wal.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/manifest.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedEntry is the content of one WAL object.
+message SignedEntry {
+  // An encoded Entry. Signatures cover these exact bytes.
+  bytes entry = 1;
+  repeated Signature signatures = 2;
+}
+
+message Signature {
+  string algorithm = 1;
+  string key_id = 2;
+  bytes value = 3;
+}
+
+// Entry is one WAL entry. A reader that doesn't know the body type skips it.
+message Entry {
+  uint64 seq = 1;
+  // Pod clock.
+  google.protobuf.Timestamp time = 2;
+  string repo_id = 3;
+  oneof body {
+    Push push = 16;
+    CreateRepository create_repository = 17;
+    SetDefaultBranch set_default_branch = 18;
+  }
+}
+
+message Push {
+  repeated RefUpdate updates = 1;
+  // Unset when the push adds no objects.
+  Pack pack = 2;
+}
+
+message RefUpdate {
+  bytes ref = 1;
+  // Empty for a new ref.
+  string old_oid = 2;
+  // Empty for a deleted ref.
+  string new_oid = 3;
+}
+
+// CreateRepository is the first entry of every repository, at seq 1.
+message CreateRepository {
+  string org = 1;
+  // The repository's name at creation.
+  string name = 2;
+  bytes default_branch = 3;
+}
+
+message SetDefaultBranch {
+  bytes old = 1;
+  bytes new = 2;
+}
+```
+
+### A.3. names.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// NameClaim is the object at names/<org>/<repo>, created once and never
+// deleted. See docs/adr/0013-orgs-and-repositories.md.
+message NameClaim {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // The repository's ULID, set at create and never changed.
+  string repo_id = 3;
+}
+```
+
+### A.4. org.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Organization is the object at orgs/<org>/org, created once and never
+// deleted. See docs/adr/0013-orgs-and-repositories.md.
+message Organization {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // ULID set at create and never changed. A create finds its own write by it.
+  string id = 3;
+}
+```
+
+### A.5. keyset.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// KeySet holds the public signing keys at auth/signing-keys, rewritten by CAS.
+// See docs/adr/0012-signing.md.
+message KeySet {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so key set versions never repeat.
+  bytes writer_token = 2;
+  // DER SubjectPublicKeyInfo (PKIX). Keys are never removed, and a reader keeps
+  // keys of algorithms it doesn't know.
+  repeated bytes keys = 3;
+}
+```

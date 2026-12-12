@@ -1,0 +1,326 @@
+# 5. The write-ahead log and commit protocol
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+This document specifies how a writer commits a change to a repository's write-ahead log and manifest in margit.
+A commit uploads any new pack data, pack index, and signed log entry as write-once objects, then makes them visible with one compare-and-swap on `repos/<id>/manifest`.
+When that compare-and-swap returns a precondition failure or an unknown outcome, the writer resolves what happened by reading the manifest back within a bounded time window.
+The protocol provides linearizable, atomic commits per repository using only single-object conditional writes from the object store.
+
+## 1. Introduction
+
+Every change to a repository in margit becomes one entry in its write-ahead log and one replacement of `repos/<id>/manifest`.
+There is no lock service, no coordinator node, and no database holding ref state.
+The object store's conditional write is the only synchronization between pods.
+
+Because a pod holds no durable state of its own, any pod can commit to any repository by reading a snapshot of `repos/<id>/manifest`, uploading write-once objects for its change, and racing to replace the manifest with a compare-and-swap ([Spec 1, Overview and terminology](01-overview.md)).
+If two pods commit at the same time, the object store lets one compare-and-swap succeed and rejects the other.
+The winner's change becomes visible as a unit, and the loser's uploads remain unreferenced and invisible.
+
+When every request returns cleanly, the protocol is four PUTs in sequence.
+When the network drops the reply to a compare-and-swap, the writer does not know whether its change landed, and neither does anyone else until they read the manifest back.
+This document defines the write-ahead log, the commit sequence, the time bounds, the read-back procedure that resolves ambiguous writes, and the guarantees that callers and readers get.
+For conditional-write semantics and outcome classification, see [Spec 2, The object store contract](02-object-store.md).
+For protobuf message layouts, see [Spec 4, Data formats](04-formats.md).
+
+## 2. The log
+
+A repository's write-ahead log is an ordered sequence of immutable objects, one per committed change.
+Each entry carries a strictly increasing sequence number, `seq`, starting at 1 when the repository is created ([Spec 6, Names and repository creation](06-names.md)).
+Every subsequent commit advances `Manifest.seq` by exactly one.
+
+Each entry lives at `repos/<id>/wal/<seq>-<ulid>`, where `<seq>` is the decimal sequence number zero-padded to 20 digits and `<ulid>` is a fresh ULID chosen for that commit attempt ([Spec 3, Bucket layout](03-bucket-layout.md)).
+Zero-padding makes lexical key order match numeric sequence order.
+Readers MUST NOT discover log entries by listing `repos/<id>/wal/`.
+Instead, `Manifest.entries` holds an `ObjectRef` for every committed entry, ordered from oldest to newest.
+Compaction (not specified yet) may later fold older entries out.
+Storing descriptors rather than entry bodies keeps `repos/<id>/manifest` small as the log grows.
+
+Each WAL object contains a `SignedEntry` protobuf message whose `entry` field holds the encoded bytes of an `Entry` message.
+`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, and a typed `oneof` `body` (`Push`, `CreateRepository`, or `SetDefaultBranch`).
+New change types add new `oneof` cases, so an older consumer decodes an unknown case with no body and skips it ([Spec 4, Data formats](04-formats.md)).
+
+Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` signatures from the writing pod ([Spec 7, Signatures](07-signatures.md)), the log also serves as the repository's signed audit trail.
+`repos/<id>/manifest` itself is unsigned, so a reader of any entry referenced by a manifest MUST check three things before trusting its `body`:
+
+1. The fetched bytes match the `size` and `sha384` recorded in the `ObjectRef`.
+2. Both required signatures verify against trusted key IDs over the domain-prefixed message built from the exact `SignedEntry.entry` bytes ([Spec 7, Signatures](07-signatures.md)).
+3. The decoded `Entry.repo_id` and `Entry.seq` match the repository ID and sequence number in the key that the manifest supplied.
+
+That third check prevents an altered manifest from substituting a valid signed entry taken from another repository or another sequence number.
+
+## 3. Committing a change
+
+A commit starts from a snapshot, which is a decoded `Manifest` paired with the object-store version returned when `repos/<id>/manifest` was read.
+Repository creation at `seq` 1 has no prior manifest and writes the first manifest with a create-only PUT ([Spec 6, Names and repository creation](06-names.md)).
+Every commit after creation replaces an existing manifest with a compare-and-swap against the snapshot version.
+
+### 3.1. Preconditions
+
+Before writing any object to the bucket, the writer MUST validate the snapshot, the proposed change, and the resulting manifest.
+Checking preconditions first avoids uploading packs and log entries for a change that is invalid or already out of date.
+
+For a `Push` entry, the writer MUST check `updates` against `Manifest.refs`:
+
+- `updates` MUST contain at least one `RefUpdate`.
+- If `old_oid` is empty, the ref MUST be absent from the snapshot.
+- If `old_oid` is non-empty, the ref MUST exist in the snapshot with that exact OID.
+- A push MUST NOT list the same ref name more than once in `updates`.
+
+If any of those checks fails, the writer MUST reject the commit as stale without writing any object to the bucket.
+At the HTTP layer, a push that changes no ref, such as deleting only refs that do not exist, writes nothing ([Spec 8, Git over HTTP](08-git-http.md)).
+For a `SetDefaultBranch` entry, the target branch MUST exist in `Manifest.refs`, unless it is already `Manifest.default_branch`, in which case nothing is written ([Spec 6, Names and repository creation](06-names.md)).
+
+For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
+Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
+Those failures are reported as failed before commit rather than stale, and none of them writes any object to the bucket.
+
+### 3.2. Manifest construction and upload order
+
+Readers reach packs and log entries only through `repos/<id>/manifest`, so objects uploaded before the manifest compare-and-swap stay invisible until the swap lands.
+Because those earlier uploads are unreferenced, a failed commit leaves the visible repository state untouched without needing to delete anything.
+
+A writer MUST construct the next manifest from the decoded snapshot while preserving any unknown protobuf fields ([Spec 4, Data formats](04-formats.md)).
+The next manifest carries:
+
+- `schema_version` set to 1.
+- A fresh 16-byte random `writer_token`.
+- `seq` set to `snapshot.seq + 1`.
+- The updated `refs`, sorted by ref name with no duplicates.
+- The existing `packs`, with the new `Pack` (data and index `ObjectRef`s) appended if the commit adds objects.
+- The existing `entries`, with the new signed entry's `ObjectRef` appended at the end.
+- The updated `default_branch`, if the entry changes it.
+
+The writer computes each `ObjectRef`'s byte `size` and `sha384` digest from the bytes it uploads.
+Every upload before the manifest MUST use a create-only PUT, and SDK retries MUST be disabled on every PUT ([Spec 2, The object store contract](02-object-store.md)).
+The writer MUST send the uploads in this order:
+
+1. Pack data at `repos/<id>/packs/<ulid>.pack`, if the commit adds objects.
+2. Pack index at `repos/<id>/packs/<ulid>.idx`, sharing the pack data's ULID, if the commit adds objects.
+3. Signed WAL entry at `repos/<id>/wal/<seq>-<ulid>`, where `<seq>` is `snapshot.seq + 1` zero-padded to 20 digits and `<ulid>` is a fresh ULID.
+4. Manifest at `repos/<id>/manifest` with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS) against the snapshot version.
+
+Each step comes before the objects that point to it.
+Uploading pack data before its index keeps an index from existing before its pack data.
+Uploading both pack objects before the signed entry means the objects named by `Push.pack` already exist in the bucket, with `size` and `sha384` computed from the uploaded bytes, before the entry is signed and written.
+Uploading the signed entry before the manifest compare-and-swap means every object named by the new manifest is already durable at the instant the manifest becomes visible.
+
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, or a default-branch change, skips steps 1 and 2 and uploads only the signed entry before the manifest compare-and-swap.
+If step 1, 2, or 3 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
+Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
+If the first compare-and-swap in step 4 fails locally before anything is sent, the writer MUST report failed before commit.
+If step 4 returns success with a new version, the commit is durable and the writer returns the new manifest paired with that version.
+
+```mermaid
+sequenceDiagram
+    participant W as Writer
+    participant S as Object store
+
+    W->>S: PUT repos/<id>/packs/<ulid>.pack (create-only)
+    S-->>W: 200 OK
+    W->>S: PUT repos/<id>/packs/<ulid>.idx (create-only)
+    S-->>W: 200 OK
+    W->>S: PUT repos/<id>/wal/<seq>-<ulid> (create-only)
+    S-->>W: 200 OK
+    W->>S: PUT repos/<id>/manifest (If-Match: v1)
+    S-->>W: 200 OK (version v2)
+```
+
+## 4. Time bounds
+
+A commit separates pack uploads from metadata writes because their transfer sizes differ by orders of magnitude.
+A Git push request body can be up to 2 GiB ([Spec 8, Git over HTTP](08-git-http.md)), so pack data and pack index uploads MUST NOT be bound by the short metadata deadlines.
+Pack uploads run under the caller's request deadline instead.
+
+Once any pack uploads finish, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
+Each individual object-store request inside that phase (the signed entry PUT, each manifest PUT, and each manifest GET during read-back) MUST carry its own 10-second timeout.
+A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
+The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.
+
+| Phase or request | Time bound | Reason |
+| --- | --- | --- |
+| Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
+| Entry PUT, manifest CAS, and read-back combined | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Each entry PUT, manifest PUT, or manifest GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
+
+## 5. Resolving a failed CAS
+
+When the manifest compare-and-swap returns precondition failed or unknown outcome ([Spec 2, The object store contract](02-object-store.md)), the writer cannot tell from that reply alone whether its commit landed.
+An unknown outcome is ambiguous because a timeout, 5xx response, or dropped connection can happen after the store already applied the write.
+A precondition failure is also ambiguous.
+Even with SDK retries disabled, an earlier compare-and-swap whose reply was lost can land while a resend is in flight, causing the resend to fail with HTTP 412 against the writer's own manifest, and an intermediate proxy can replay a request on its own.
+
+To resolve either result, the writer reads `repos/<id>/manifest` back with GET requests (each under its 10-second timeout), retrying every failed read until the commit deadline expires, including a missing manifest (for commits after creation) or one that fails to decode.
+Only an unrecognized `schema_version` stops read-back at once, in which case the writer MUST NOT retry and MUST immediately report unknown outcome.
+If the commit deadline expires before a decision is reached, the writer MUST report unknown outcome.
+
+Once the writer reads and decodes the manifest, it applies the rules below in order and stops at the first matching rule:
+
+1. `Manifest.entries` contains this writer's own entry key (`repos/<id>/wal/<seq>-<ulid>`).
+   The commit landed.
+   The writer returns the read-back manifest and its version as committed, even if later commits have already moved `Manifest.seq` past `snapshot.seq + 1`.
+2. The read-back version equals the snapshot version.
+   The compare-and-swap did not land.
+   The writer sends the exact same manifest compare-and-swap again, at most 3 times.
+   After 3 resends without landing or seeing another version, the writer MUST stop and report unknown outcome.
+   If a resend fails with an error before sending, the writer MUST report unknown outcome, because an earlier compare-and-swap may still land.
+   For repository creation at `seq` 1, where the first manifest is written create-only, finding no manifest on read-back counts as unchanged and resends the create-only write under the same 3-resend limit.
+3. `Manifest.seq` equals `snapshot.seq` (the manifest changed without advancing `seq`), or `Manifest.entries` lists a different entry key at `snapshot.seq + 1`.
+   Another writer replaced the manifest first.
+   The writer reports conflict.
+4. Any other manifest state.
+   The entry at `snapshot.seq + 1` may already have been folded by compaction (not specified yet), so the writer cannot tell who won that sequence number.
+   The writer MUST report unknown outcome.
+
+```mermaid
+flowchart TD
+    get["GET manifest (retry errors until deadline)"]
+    fail{"Deadline expired or unknown schema?"}
+    own{"Own entry key in entries?"}
+    ver{"Version equals snapshot version?"}
+    lim{"Resends #lt; 3?"}
+    resend["Resend same CAS"]
+    other{"seq == snapshot.seq, or other key at seq + 1?"}
+    ok["Committed"]
+    conf["Conflict"]
+    unk["Unknown outcome"]
+
+    get --> fail
+    fail -->|"Yes"| unk
+    fail -->|"No"| own
+    own -->|"Yes"| ok
+    own -->|"No"| ver
+    ver -->|"Yes"| lim
+    lim -->|"Yes"| resend
+    lim -->|"No"| unk
+    resend -->|"Success"| ok
+    resend -->|"Precondition failed or unknown"| get
+    resend -->|"Error before sending"| unk
+    ver -->|"No"| other
+    other -->|"Yes"| conf
+    other -->|"No"| unk
+```
+
+The entry key works as proof of commit because it is globally unique to this attempt and known only to this writer.
+Each commit attempt generates a fresh ULID for `repos/<id>/wal/<seq>-<ulid>`, and no WAL entry key is ever reused.
+No other writer could place that key in `Manifest.entries`, so finding it there proves this writer's compare-and-swap succeeded even if later commits already landed on top of it.
+
+The `writer_token` field makes rule 3 safe.
+Because every manifest write carries a fresh 16-byte random `writer_token`, an object-store version never repeats even when two manifests carry identical refs ([Spec 1, Overview and terminology](01-overview.md)).
+Once `repos/<id>/manifest` has a version different from the snapshot version, no delayed copy of this writer's `If-Match` request can ever succeed later.
+
+```mermaid
+sequenceDiagram
+    participant W as Writer
+    participant S as Object store
+
+    W->>S: PUT repos/<id>/manifest (If-Match: v1)
+    Note over S: v1 matches, manifest replaced with v2
+    S--xW: Reply lost (timeout or dropped connection)
+    Note over W: Unknown outcome, start read-back
+    W->>S: GET repos/<id>/manifest
+    S-->>W: 200 OK (version v2, entries lists writer's key)
+    Note over W: Own entry key found, commit succeeded
+```
+
+## 6. Outcomes reported to the caller
+
+Every commit attempt ends in one of five outcomes.
+Callers rely on the boundary between errors before the compare-and-swap and errors after it, because reporting an ambiguous result when no manifest write was ever attempted misleads users into thinking a rejected push might have landed ([Spec 8, Git over HTTP](08-git-http.md)).
+
+A writer MUST report unknown outcome only after it has sent a manifest compare-and-swap.
+Every error before the first compare-and-swap is sent, including validation failures, a missing snapshot version, a cancelled request, upload errors (even a timeout or lost reply on a pack or signed entry upload), or a first compare-and-swap rejected locally before sending, falls under failed before commit and means the change definitely did not happen.
+Once a compare-and-swap has been sent, a resend that fails before sending reports unknown outcome, because the earlier compare-and-swap may still land.
+A writer that loses a race MUST NOT retry on top of the newer manifest, because preconditions and admission ran against the old snapshot and a retry needs a new sequence number and entry key.
+Instead, the caller or Git client fetches and retries from a fresh snapshot.
+On any outcome other than committed, the writer MUST NOT delete any object it uploaded.
+
+| Outcome | Condition | Change happened? | Caller response |
+| --- | --- | --- | --- |
+| Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
+| Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
+| Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1` | Definitely no | Tell the client the repository changed and to fetch and push again |
+| Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, or a first CAS rejected locally) | Definitely no | Report failure and let the client retry |
+| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, 3 unchanged resends, a resend error before sending, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
+
+## 7. Guarantees
+
+Commits to one repository are linearizable.
+Each successful commit takes effect atomically at the instant the object store applies its manifest compare-and-swap, in strict `seq` order.
+A push that updates multiple refs produces one `SignedEntry` and one manifest compare-and-swap, so every ref update in that push becomes visible together or not at all, with or without `--atomic`.
+
+An acknowledged commit is durable.
+Its pack objects, its signed entry, and the updated manifest are all stored in the bucket before the writer returns committed, and every later read of `repos/<id>/manifest` observes a `seq` at or above that commit's sequence number.
+
+An unacknowledged commit, whether it returned unknown outcome or its pod crashed mid-flight, either took effect as a whole or did not take effect at all.
+Because readers follow only `repos/<id>/manifest`, no reader ever sees half-updated refs or a manifest pointing at objects that have not been uploaded yet.
+A reader that fetches `repos/<id>/manifest` can find a writer's entry key in `Manifest.entries` only while that entry is still listed.
+Matching refs in `Manifest.refs` does not prove which writer made a change.
+
+One consequence cannot be eliminated over an asynchronous network that loses replies.
+If a writer times out and returns unknown outcome while its compare-and-swap is still in flight, that request can still reach the object store and succeed later if the manifest is still at the snapshot version.
+The manifest remains consistent and the history remains linearizable at the moment the store applies the write, even though the caller saw an unknown outcome.
+
+| Crash or fault point | Objects left in the bucket | Visible to readers | Resulting commit state |
+| --- | --- | --- | --- |
+| After pack data or pack index upload | Unreferenced `.pack` (and `.idx`, if uploaded) under `repos/<id>/packs/` | No, manifest is unchanged | Definitely did not happen |
+| After signed entry upload, before CAS | Unreferenced pack objects and signed entry under `repos/<id>/packs/` and `repos/<id>/wal/` | No, manifest is unchanged | Definitely did not happen |
+| CAS sent, reply lost or pod crashes in flight | Either manifest is unchanged, or manifest advanced atomically to `seq + 1` | Either none of the change or all of it | Unknown until `repos/<id>/manifest` is read |
+| After CAS succeeds, before caller acknowledgment | Manifest at `seq + 1` references the new pack and signed entry | Yes, entire commit is visible | Durable, caller must fetch to observe it |
+
+## 8. Interaction with compaction
+
+Checkpoints and compaction are not specified yet.
+A future specification will define how maintenance repacks live packs and folds older entries from `Manifest.entries` into `repos/<id>/checkpoints/<ulid>`.
+
+One constraint on compaction is fixed by this commit protocol.
+Compaction MUST NOT fold any WAL entry younger than twice the 60-second commit bound (120 seconds).
+How compaction learns an object's age is not specified yet.
+A writer resolving an ambiguous compare-and-swap can spend up to 60 seconds retrying manifest reads.
+Doubling that bound leaves margin so a freshly committed entry stays listed in `Manifest.entries` while its writer is reading the manifest back.
+Without that margin, compaction could fold an entry while its writer is still in read-back, forcing the writer to report unknown outcome for a commit that actually succeeded.
+
+Garbage collection is not specified yet.
+A future specification will define the retention window after which unreferenced packs, WAL entries, checkpoints, and unnamed repositories are deleted.
+
+## 9. What this protocol learned from prior systems
+
+Three rules in this protocol come directly from bugs documented in earlier object-store Git servers, specifically `tobi/walgit` ([ADR 0010](../adr/0010-wal-write-path.md)).
+
+### 9.1. A 412 does not mean you lost
+
+Object-store SDKs retry conditional PUTs by default.
+When a manifest compare-and-swap succeeded on the store but its reply was lost, the retry received HTTP 412 from the writer's own committed manifest.
+Because `tobi/walgit` treated every 412 as a lost race and deleted its uploaded log segment inline, it deleted the segment that the newly committed manifest pointed at and corrupted the repository for every later reader.
+We prevent that failure by disabling SDK retries on every PUT, resolving both precondition failed and unknown outcome through manifest read-back, and never deleting uploaded objects when a commit fails.
+
+### 9.2. Never reuse an object key
+
+When log entries live at one key per sequence slot, such as `log/<seq>.pb`, deleting a committed segment frees that slot for a stale writer to overwrite with an uncommitted entry.
+In `tobi/walgit`, a later replay applied that stale entry and a checkpoint made it permanent.
+Pure content-addressed keys do not eliminate key reuse either, because retrying the same pack would reuse an orphan's key that garbage collection could delete after the retry committed.
+Every pack and WAL entry in margit gets a fresh ULID and a create-only write, so no pack or WAL entry key is ever overwritten or reused.
+
+### 9.3. Compaction must not outrun read-back
+
+In `tobi/walgit`, compaction folded log entries before consumers read them, and a check-then-use race took bounds from one manifest while reading log entries through a newer one.
+In margit, every operation reads through one manifest snapshot, compaction leaves entries younger than twice the commit bound in `Manifest.entries` so read-back finds them, and compaction deletes nothing.
+
+## References
+
+This specification depends on BCP 14 for requirement keywords, builds on the companion specifications in this series, and draws its design history from the ADRs below.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 1, Overview and terminology](01-overview.md).
+- [Spec 2, The object store contract](02-object-store.md).
+- [Spec 3, Bucket layout](03-bucket-layout.md).
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 6, Names and repository creation](06-names.md).
+- [Spec 7, Signatures](07-signatures.md).
+- [Spec 8, Git over HTTP](08-git-http.md).
+- [ADR 0008](../adr/0008-protobuf-formats.md).
+- [ADR 0010](../adr/0010-wal-write-path.md).
