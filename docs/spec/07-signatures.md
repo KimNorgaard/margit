@@ -162,7 +162,7 @@ Because `auth/signing-keys` lives in the bucket, anyone with bucket write access
 If verifiers trusted every key found in `auth/signing-keys`, bucket write access would let an attacker add a key pair, forge signed WAL entries, and point a repository manifest at them.
 Keeping the trusted list in operator configuration outside the bucket blocks that attack.
 
-- A verifier MUST NOT verify a signature with any key whose computed key ID is absent from its configured trusted list.
+- A verifier MUST NOT verify a signature with any key whose computed key ID is absent from its configured trusted list, except a key in its configured revoked list, under the rules of section 9.
 - A pod MUST validate its configured trusted list at startup and MUST refuse to start if any configured key ID is not 96 lowercase hexadecimal characters.
 - A pod MUST check at startup that both of its own signing key IDs appear in its configured trusted list, and MUST refuse to start if either is missing.
 
@@ -190,7 +190,7 @@ The verifier applies these rules to `SignedEntry.signatures`:
 1. Skip any `Signature` whose `algorithm` is neither `ML-DSA-87` nor `ECDSA-P384-SHA384`.
    Skipping unrecognized algorithms allows a future release to add a new algorithm beside the current pair without breaking older readers.
 1. Skip any `Signature` whose `key_id` is in neither the configured trusted list nor the configured revoked list.
-1. For every remaining `Signature`, the verifier MUST confirm all three conditions below, and MUST fail verification if any one of them does not hold:
+1. For every remaining `Signature`, the verifier MUST confirm all conditions below, and MUST fail verification if any one of them does not hold:
    - A public key whose computed key ID equals `Signature.key_id` exists in `auth/signing-keys`.
    - That public key's algorithm matches `Signature.algorithm`.
    - `Signature.value` verifies over the signed message under that public key.
@@ -203,7 +203,7 @@ If an entry carries one valid trusted `ML-DSA-87` signature and one invalid trus
 
 Verifiers cache the decoded `KeySet` and its object-store version to avoid fetching `auth/signing-keys` on every WAL read.
 During a key rotation, another pod can publish a newly trusted key to `auth/signing-keys` after a verifier has already populated its cache.
-If rule 3 encounters a trusted `key_id` that is not in the cached `KeySet`, the verifier MUST refresh `auth/signing-keys` before failing verification.
+If rule 3 encounters a trusted or revoked `key_id` that is not in the cached `KeySet`, the verifier MUST refresh `auth/signing-keys` before failing verification.
 If the verifier holds a cached version, it issues a conditional GET with `If-None-Match` set to that version ([Spec 2, The object store contract](02-object-store.md)).
 If the cache is empty, it issues an unconditional GET.
 If the store returns a new body and version, the verifier decodes `KeySet` (failing on an unknown `schema_version`), updates its cache, and checks `key_id` again.
@@ -290,7 +290,7 @@ A key that was revoked after it signed an endorsement therefore needs an endorse
 
 - A verifier MUST fail verification if the endorsement is missing, fails verification, has an unknown `schema_version`, or names a key ID or scope other than those in its object key.
 - A verifier MUST fail verification if any signature on an endorsement is by the key ID the endorsement is for.
-- A verifier MUST NOT follow more endorsements, while verifying one message, than there are key IDs in its revoked list, and MUST fail verification when it would.
+- A verifier MUST NOT follow a chain of endorsements, each needed to verify the one before it, longer than the number of key IDs in its revoked list, and MUST fail verification when it would.
 - A verifier MAY cache an endorsement it has verified, because endorsements are immutable.
   It MUST NOT cache a missing endorsement, so that one written after the verifier started is found.
 

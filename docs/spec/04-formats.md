@@ -326,8 +326,9 @@ When the previous visibility was unset in the manifest, the writer records `old`
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
-Six structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, token revocations, leases, and webhook progress.
-All six are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
+Seven structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, token revocations, leases, webhook progress, and endorsements.
+The first six are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
+An endorsement is written once and carries `schema_version` but no `writer_token` (section 5.7).
 
 ### 5.1. NameClaim
 
