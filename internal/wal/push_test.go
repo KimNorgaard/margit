@@ -700,3 +700,9 @@ func TestCommitDelayCountsPackUpload(t *testing.T) {
 		t.Fatalf("main at %s, want no commit", got)
 	}
 }
+
+func TestWriterNow(t *testing.T) {
+	if got := wal.NewWriter(fake.New(nil), signingtest.Signer(), clock).Now(); !got.Equal(clock()) {
+		t.Fatalf("Now = %v, want the writer's clock at %v", got, clock())
+	}
+}
