@@ -86,9 +86,10 @@ type env struct {
 
 // access is what the handler authenticates, authorizes and admits with.
 type access struct {
-	authn authn.Authenticator
-	authz authz.Authorizer
-	admit admission.Admitter
+	authn     authn.Authenticator
+	authz     authz.Authorizer
+	admit     admission.Admitter
+	committed func(repoID, org, repo string)
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -96,7 +97,7 @@ var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, a
 })
 
 // allow lets anonymous clients do anything.
-var allow = access{authn.Anonymous, allowAll, policy.New(allowAll)}
+var allow = access{authn: authn.Anonymous, authz: allowAll, admit: policy.New(allowAll)}
 
 type authnFunc func(*http.Request) (authn.Principal, error)
 
@@ -160,6 +161,7 @@ func (e *env) serve(a access) string {
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
 		Store: e.s, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
+		Committed: a.committed,
 	}))
 	e.t.Cleanup(srv.Close)
 	return srv.URL
@@ -339,7 +341,7 @@ func TestAuthorize(t *testing.T) {
 		{"denied", alice, authz.DenyAll, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newEnv(t, access{tc.authn, tc.authz, policy.New(tc.authz)})
+			e := newEnv(t, access{authn: tc.authn, authz: tc.authz, admit: policy.New(tc.authz)})
 			e.commit()
 			for _, r := range []struct {
 				method, path string
@@ -560,9 +562,9 @@ func TestVisibility(t *testing.T) {
 		alice := authnFunc(func(*http.Request) (authn.Principal, error) {
 			return authn.Principal{Subject: "alice", Scopes: scopes}, nil
 		})
-		return access{alice, b, policy.New(b)}
+		return access{authn: alice, authz: b, admit: policy.New(b)}
 	}
-	anonymous := access{authn.Anonymous, b, policy.New(b)}
+	anonymous := access{authn: authn.Anonymous, authz: b, admit: policy.New(b)}
 	e := newEnv(t, anonymous)
 	e.commit()
 	status := func(a access, path string) int {

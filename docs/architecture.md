@@ -83,8 +83,8 @@ Gitaly, Gitea and Forgejo split the work the same way.
 
 - git does pack negotiation, delta compression, bitmaps, protocol v2, `index-pack` and connectivity checks.
   Reimplementing these is where walgit's and objgit's own implementations went wrong ([prior art](prior-art.md#check-connectivity-on-every-push)).
-- margit installs two hooks, `pre-receive` and `post-receive`.
-  Each runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
+- margit installs one hook, `pre-receive`.
+  It runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
 - git runs with an environment built from scratch, so it never sees the store credentials, and in its own process group, so a canceled request kills every git process it started ([ADR 0017](adr/0017-clone-and-fetch.md)).
 - The cost is one process per Git request and a `git` dependency in the container image.
 
@@ -153,10 +153,10 @@ sequenceDiagram
     S->>B: PUT wal/<seq>-<ulid> (signed entry)
     S->>B: CAS manifest
     alt CAS ok
+        S->>S: nudge the event bridge
         S-->>G: exit 0
         G->>G: migrate objects, update local refs
         G-->>C: ok
-        G->>S: post-receive (events, compaction)
     else CAS conflict or deny
         S-->>G: exit 1
         G->>G: discard quarantine
@@ -178,8 +178,9 @@ All of the push logic runs in `pre-receive`, while the pushed objects are still 
 1. CAS the manifest.
    If it wins, the push is durable and `pre-receive` exits 0.
    If it loses, `pre-receive` exits 1, and git discards the quarantine, so rejected objects never reach the local cache.
-1. `post-receive` runs only after a durable push.
-   It nudges the event bridge and schedules compaction, and it can never fail the push.
+1. After the CAS wins, the server nudges the event bridge in process.
+   The nudge never blocks and can never fail the push.
+   A `post-receive` hook would add a process and a socket round trip and still guarantee nothing, because the sweep is what makes delivery reliable ([ADR 0024](adr/0024-webhooks.md)).
 
 A push is never acknowledged before its WAL entry is published.
 
@@ -239,6 +240,8 @@ The upgrade path is per-request ref views that share one object directory.
 - The event bridge runs inside the storage pods when `-webhooks` is set.
   One lease, `events/lease`, picks the pod that sweeps every 10 seconds.
 - The sweep lists `names/`, reads each matching repository's manifest with a plain GET, and sends each webhook the signed entries above its value in `events/cursors/<repo-id>`.
+- After a push commits, the pushing pod delivers the new entry itself, with or without the lease, when it is the only entry any matching webhook lacks.
+  Otherwise the next sweep delivers it, at most about 10 seconds later.
 - Delivery is at least once and in sequence order per webhook and repository.
   A cursor value rises only after the receiver accepted every event up to it, and cursor writes only raise values, so the cursor is safe without the lease.
 - A failing receiver is retried with backoff up to 5 minutes, forever, and delays only its own events.

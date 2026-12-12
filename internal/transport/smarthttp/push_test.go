@@ -231,7 +231,7 @@ func TestPushAccess(t *testing.T) {
 		seen = nil
 		return a
 	}
-	e := newEnv(t, access{authn.Anonymous, record, policy.New(record)})
+	e := newEnv(t, access{authn: authn.Anonymous, authz: record, admit: policy.New(record)})
 	w := work(t, e.url+"/acme/widgets")
 	git(t, w, "checkout", "-q", "-b", "main")
 	commitFile(t, w, "a", []byte("a"))
@@ -260,7 +260,7 @@ func TestPushAdmission(t *testing.T) {
 		return reason
 	})
 	asAlice := authnFunc(func(*http.Request) (authn.Principal, error) { return alice, nil })
-	e := newEnv(t, access{asAlice, allowAll, admit})
+	e := newEnv(t, access{authn: asAlice, authz: allowAll, admit: admit})
 	w := work(t, e.url+"/acme/widgets")
 	git(t, w, "checkout", "-q", "-b", "main")
 	commitFile(t, w, "a", []byte("a"))
@@ -350,4 +350,30 @@ func gitIn(t *testing.T, dir, stdin string, args ...string) string {
 		t.Fatalf("git %v: %v", args, err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// A committed push reports the repository, and a refused one reports
+// nothing.
+func TestPushCommitted(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	a := allow
+	a.committed = func(repoID, org, repo string) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, repoID+" "+org+"/"+repo)
+	}
+	e := newEnv(t, a)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+	if _, err := gitErr(t, w, "push", "origin", "main:refs/foo"); err == nil {
+		t.Fatal("a one-level ref was accepted")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := e.id + " acme/widgets"; len(got) != 1 || got[0] != want {
+		t.Fatalf("committed = %v, want [%s]", got, want)
+	}
 }

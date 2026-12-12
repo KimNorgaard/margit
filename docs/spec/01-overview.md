@@ -175,7 +175,6 @@ The capabilities below are planned parts of margit that do not yet have specific
   They will define how live packs are repacked and how older WAL entries are folded into `repos/<id>/checkpoints/<ulid>` without folding entries younger than twice the commit bound.
 - Garbage collection is not specified yet.
   It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
-- Event delivery right after a push is not specified yet beyond the sweep in [Spec 10, Webhooks](10-webhooks.md).
 - Ref policy rules are not specified yet.
   They will define host baseline rules, ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
 - The audit log is not specified yet.

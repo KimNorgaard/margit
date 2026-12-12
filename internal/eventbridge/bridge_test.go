@@ -638,3 +638,85 @@ func TestStartNewUnknownSchema(t *testing.T) {
 		t.Fatalf("hooks = %v, want none", hooks)
 	}
 }
+
+// TestNudge checks that a nudged pod delivers the newest entry without the
+// lease when every matching webhook has the rest, and leaves anything else
+// to the sweep.
+func TestNudge(t *testing.T) {
+	e := newEnv(t)
+	r1, r2 := newReceiver(t, "1"), newReceiver(t, "2")
+	holder := e.bridge()
+	if !holder.hold(t.Context()) {
+		t.Fatal("the holder didn't take the lease")
+	}
+	b := e.bridge(r1.webhook("w1", "acme/app"), r2.webhook("w2", "acme/*"))
+	if _, err := advance(t.Context(), e.s, e.repoID, map[string]uint64{"w1": 1, "w2": 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	seq := e.push(create("refs/heads/a", oidA))
+	b.nudged(t.Context(), target{id: e.repoID, org: "acme", repo: "app", next: true})
+	if len(r1.got()) != 1 || len(r2.got()) != 1 || e.delivered()["w1"] != seq || e.delivered()["w2"] != seq {
+		t.Fatalf("got %d and %d events, cursor %v, want the push delivered", len(r1.got()), len(r2.got()), e.delivered())
+	}
+
+	// w2 falls behind, so the next push waits for the sweep.
+	r2.fail = 1
+	e.push(create("refs/heads/b", oidB))
+	b.nudged(t.Context(), target{id: e.repoID, org: "acme", repo: "app", next: true})
+	e.push(create("refs/heads/c", oidB))
+	b.nudged(t.Context(), target{id: e.repoID, org: "acme", repo: "app", next: true})
+	if n1, n2 := len(r1.got()), r2.callCount(); n1 != 2 || n2 != 2 {
+		t.Fatalf("w1 got %d events and w2 %d calls, want 2 and 2", n1, n2)
+	}
+}
+
+func TestNudgeNeverBlocks(t *testing.T) {
+	b := newEnv(t).bridge()
+	done := make(chan struct{})
+	go func() {
+		for range 2 * nudgeQueue {
+			b.Nudge("id", "acme", "app")
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Nudge blocked on a full queue")
+	}
+}
+
+// TestRunNudge checks that Run delivers a nudged push long before the next
+// sweep.
+func TestRunNudge(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("tekton", "acme/app"))
+	b.cfg.Now = time.Now
+	b.lease = lease.New(e.s, LeaseKey, bytes.Repeat([]byte{1}, 16), time.Now)
+	if _, err := advance(t.Context(), e.s, e.repoID, map[string]uint64{"tekton": 1}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		b.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// The first sweep finds nothing, so a delivery now comes from the nudge.
+	time.Sleep(100 * time.Millisecond)
+	e.push(create("refs/heads/main", oidA))
+	b.Nudge(e.repoID, "acme", "app")
+	for deadline := time.Now().Add(SweepEvery / 2); len(r.got()) == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("no delivery within half a sweep")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

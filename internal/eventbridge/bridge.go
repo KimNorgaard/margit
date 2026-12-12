@@ -33,6 +33,9 @@ const (
 	// least this old, so adding a webhook replays at most this much.
 	startAge = time.Hour
 
+	// nudgeQueue bounds the nudges waiting for delivery.
+	nudgeQueue = 64
+
 	minBackoff = time.Second
 	maxBackoff = 5 * time.Minute
 )
@@ -79,6 +82,8 @@ type Bridge struct {
 
 	retries map[retryKey]retry
 
+	nudges chan target
+
 	// writeTimeout bounds each cursor write. Tests shorten it.
 	writeTimeout time.Duration
 
@@ -99,6 +104,7 @@ func New(cfg Config) *Bridge {
 	}
 	b.sendEvent = cfg.Sender.Send
 	b.writeTimeout = lease.Validity
+	b.nudges = make(chan target, nudgeQueue)
 	return b
 }
 
@@ -115,13 +121,18 @@ func (b *Bridge) writeContext(ctx context.Context) (context.Context, context.Can
 func (b *Bridge) Run(ctx context.Context) {
 	t := time.NewTicker(SweepEvery)
 	defer t.Stop()
+	due := true
 	for ctx.Err() == nil {
-		if b.hold(ctx) {
+		if due && b.hold(ctx) {
 			b.sweep(ctx)
 		}
 		select {
 		case <-ctx.Done():
 		case <-t.C:
+			due = true
+		case n := <-b.nudges:
+			due = false
+			b.nudged(ctx, n)
 		}
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -183,12 +194,7 @@ func (b *Bridge) sweep(ctx context.Context) {
 		}
 		org, repo := path.Split(strings.TrimPrefix(e.Key, "names/"))
 		org = strings.TrimSuffix(org, "/")
-		var hooks []Webhook
-		for _, w := range b.cfg.Webhooks {
-			if w.Matches(org, repo) {
-				hooks = append(hooks, w)
-			}
-		}
+		hooks := b.matching(org, repo)
 		if len(hooks) == 0 {
 			continue
 		}
@@ -202,16 +208,55 @@ func (b *Bridge) sweep(ctx context.Context) {
 			id = c.GetRepoId()
 			b.ids[org+"/"+repo] = id
 		}
-		if !b.deliver(ctx, target{id, org, repo, hooks}, func() bool { return b.keep(ctx) }) {
+		if !b.deliver(ctx, target{id: id, org: org, repo: repo, hooks: hooks}, func() bool { return b.keep(ctx) }) {
 			return
 		}
 	}
+}
+
+func (b *Bridge) matching(org, repo string) []Webhook {
+	var hooks []Webhook
+	for _, w := range b.cfg.Webhooks {
+		if w.Matches(org, repo) {
+			hooks = append(hooks, w)
+		}
+	}
+	return hooks
+}
+
+// Nudge tells the bridge that a push to the repository just committed. It
+// never blocks. When the queue is full it drops the nudge, and the next sweep
+// delivers the push.
+func (b *Bridge) Nudge(repoID, org, repo string) {
+	select {
+	case b.nudges <- target{id: repoID, org: org, repo: repo, next: true}:
+	default:
+	}
+}
+
+// nudged delivers a nudged repository's newest entry when it is the only one
+// any matching webhook lacks. This pod may not hold the lease, so the pass
+// renews the lease only if held, and anything else waits for the sweep.
+func (b *Bridge) nudged(ctx context.Context, t target) {
+	if t.hooks = b.matching(t.org, t.repo); len(t.hooks) == 0 {
+		return
+	}
+	b.deliver(ctx, t, func() bool {
+		if b.lease.Held() {
+			b.keep(ctx)
+		}
+		return ctx.Err() == nil
+	})
 }
 
 // target is a repository and the webhooks that match it.
 type target struct {
 	id, org, repo string
 	hooks         []Webhook
+
+	// next limits delivery to a nudge's case, where the newest entry is the
+	// only one any matching webhook lacks.
+	next bool
 }
 
 // deliver sends each webhook the events of t above its cursor value, in
@@ -233,6 +278,13 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 	case err != nil:
 		log.ErrorContext(ctx, "read cursor", "error", err)
 		return true
+	}
+	if t.next {
+		for _, w := range t.hooks {
+			if v, ok := c.GetDelivered()[w.Name]; !ok || v+1 != snap.Manifest.GetSeq() {
+				return true
+			}
+		}
 	}
 	entries, err := sortedEntries(t.id, snap.Manifest)
 	if err != nil {
