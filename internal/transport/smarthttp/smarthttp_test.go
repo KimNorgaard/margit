@@ -19,6 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -78,9 +82,31 @@ type env struct {
 	n    int
 }
 
-func allow(*http.Request, string, string, smarthttp.Access) error { return nil }
+// access is what the handler authenticates, authorizes and admits with.
+type access struct {
+	authn authn.Authenticator
+	authz authz.Authorizer
+	admit admission.Admitter
+}
 
-func newEnv(t *testing.T, authorize smarthttp.Authorize) *env {
+var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	return true, nil
+})
+
+// allow lets anonymous clients do anything.
+var allow = access{authn.Anonymous, allowAll, policy.New(allowAll)}
+
+type authnFunc func(*http.Request) (authn.Principal, error)
+
+func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, error) { return f(r) }
+
+type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
+
+func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
+	return f(ctx, req)
+}
+
+func newEnv(t *testing.T, a access) *env {
 	t.Helper()
 	ctx := t.Context()
 	s := fake.New(nil)
@@ -99,13 +125,13 @@ func newEnv(t *testing.T, authorize smarthttp.Authorize) *env {
 	src := t.TempDir()
 	git(t, src, "init", "-q", "-b", "main")
 	e := &env{t: t, s: s, w: w, id: id, snap: snap, src: src}
-	e.url = e.serve(authorize)
+	e.url = e.serve(a)
 	return e
 }
 
 // serve starts a handler with its own cache over the env's store, as another
 // pod, and returns its URL.
-func (e *env) serve(authorize smarthttp.Authorize) string {
+func (e *env) serve(a access) string {
 	e.t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -131,7 +157,7 @@ func (e *env) serve(authorize smarthttp.Authorize) string {
 	}
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
 		Store: e.s, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
-		SpoolDir: run, Authorize: authorize, Log: log,
+		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 	}))
 	e.t.Cleanup(srv.Close)
 	return srv.URL
@@ -285,21 +311,33 @@ func TestNotFound(t *testing.T) {
 }
 
 func TestAuthorize(t *testing.T) {
-	forbidden := errors.New("no")
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice"}, nil
+	})
+	expired := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, fmt.Errorf("token expired: %w", authn.ErrUnauthenticated)
+	})
+	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, errors.New("revocations unreadable")
+	})
+	fails := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+		return true, errors.New("openfga unreachable")
+	})
 	big := strings.Repeat("x", 11<<20)
 	for _, tc := range []struct {
-		name      string
-		authorize smarthttp.Authorize
-		status    int
+		name   string
+		authn  authn.Authenticator
+		authz  authz.Authorizer
+		status int
 	}{
-		{"deny all", smarthttp.DenyAll, http.StatusUnauthorized},
-		{"wrapped", func(*http.Request, string, string, smarthttp.Access) error {
-			return fmt.Errorf("token expired: %w", smarthttp.ErrUnauthenticated)
-		}, http.StatusUnauthorized},
-		{"forbidden", func(*http.Request, string, string, smarthttp.Access) error { return forbidden }, http.StatusForbidden},
+		{"anonymous denied", authn.Anonymous, authz.DenyAll, http.StatusUnauthorized},
+		{"credentials refused", expired, allowAll, http.StatusUnauthorized},
+		{"authentication fails", broken, allowAll, http.StatusInternalServerError},
+		{"check fails", alice, fails, http.StatusInternalServerError},
+		{"denied", alice, authz.DenyAll, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newEnv(t, tc.authorize)
+			e := newEnv(t, access{tc.authn, tc.authz, policy.New(tc.authz)})
 			e.commit()
 			for _, r := range []struct {
 				method, path string
@@ -312,6 +350,8 @@ func TestAuthorize(t *testing.T) {
 				{http.MethodPost, "/acme/widgets/git-upload-pack", post(), big},
 				{http.MethodPost, "/acme/widgets/git-upload-pack", http.Header{"Content-Type": {requestType}, "Content-Encoding": {"gzip"}}, "junk"},
 				{http.MethodPost, "/acme/widgets/git-upload-pack", http.Header{"Content-Type": {"text/plain"}}, ""},
+				{http.MethodGet, "/acme/widgets/info/refs?service=git-receive-pack", nil, ""},
+				{http.MethodPost, "/acme/widgets/git-receive-pack", http.Header{"Content-Type": {"application/x-git-receive-pack-request"}}, "0000"},
 			} {
 				resp, body := e.do(r.method, r.path, r.header, strings.NewReader(r.body))
 				if resp.StatusCode != tc.status {

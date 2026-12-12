@@ -19,6 +19,9 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"golang.org/x/oauth2/google"
 
+	"github.com/KimNorgaard/margit/internal/admission/policy"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
@@ -162,16 +165,18 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer func() { _ = hooks.Close() }()
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
-	// DenyAll answers 401 to every git request until authorization (#18)
-	// exists.
+	// Anonymous clients and DenyAll get 401 on every git request until the
+	// built-in authorizer (#19) and tokens (#15) exist.
 	h := smarthttp.New(smarthttp.Config{
-		Store:     st,
-		Cache:     cache.New(cacheDir, st),
-		WAL:       wal.NewWriter(st, signer, time.Now),
-		Hooks:     hooks,
-		SpoolDir:  run,
-		Authorize: smarthttp.DenyAll,
-		Log:       log,
+		Store:    st,
+		Cache:    cache.New(cacheDir, st),
+		WAL:      wal.NewWriter(st, signer, time.Now),
+		Hooks:    hooks,
+		SpoolDir: run,
+		Authn:    authn.Anonymous,
+		Authz:    authz.DenyAll,
+		Admit:    policy.New(authz.DenyAll),
+		Log:      log,
 	})
 	return serveHTTP(ctx, ln, h)
 }

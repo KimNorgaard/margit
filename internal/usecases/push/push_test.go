@@ -11,6 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -19,6 +23,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 const zero = "0000000000000000000000000000000000000000"
@@ -47,7 +52,19 @@ type env struct {
 	id  string
 	src string
 	n   int
+
+	// admit decides every push. It admits all of them unless a test
+	// replaces it.
+	admit admitFunc
 }
+
+type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
+
+func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
+	return f(ctx, req)
+}
+
+var alice = authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenID: "t1"}
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
@@ -62,7 +79,8 @@ func newEnv(t *testing.T) *env {
 	}
 	src := t.TempDir()
 	git(t, src, "", "init", "-q", "-b", "main")
-	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s), id: id, src: src}
+	admitAll := func(context.Context, *margitv1.AdmissionRequest) error { return nil }
+	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s), id: id, src: src, admit: admitAll}
 }
 
 func (e *env) commit() string {
@@ -97,7 +115,11 @@ func (e *env) push(lines string, revs []string) error {
 				git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 			}
 		}
-		return push.Commit(e.t.Context(), e.w, e.id, snap, gitDir, q, []byte(lines))
+		return push.Commit(e.t.Context(), push.Request{
+			WAL: e.w, Admit: e.admit, Principal: alice,
+			Org: "acme", Repo: "widgets", RepoID: e.id,
+			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
+		})
 	})
 }
 
@@ -308,10 +330,75 @@ func TestQuarantine(t *testing.T) {
 			if err := tc.plant(q); err != nil {
 				return err
 			}
-			return push.Commit(t.Context(), e.w, e.id, snap, gitDir, q, []byte(line(zero, c1, "refs/heads/main")))
+			return push.Commit(t.Context(), push.Request{
+				WAL: e.w, Admit: e.admit, RepoID: e.id,
+				Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
+			})
 		})
 		if !errors.Is(err, push.ErrRefused) {
 			t.Errorf("%s: Commit = %v, want ErrRefused", tc.name, err)
+		}
+	}
+}
+
+func TestAdmissionRequest(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	var got *margitv1.AdmissionRequest
+	e.admit = func(_ context.Context, req *margitv1.AdmissionRequest) error {
+		got = req
+		return nil
+	}
+	lines := line(zero, c1, "refs/heads/main") + line(zero, zero, "refs/heads/gone")
+	if err := e.push(lines, []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+	want := &margitv1.AdmissionRequest{
+		SchemaVersion: admission.SchemaVersion,
+		RepoId:        e.id,
+		Org:           "acme",
+		Repo:          "widgets",
+		Principal:     &margitv1.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenId: "t1"},
+		Updates: []*margitv1.RefUpdate{
+			{Ref: []byte("refs/heads/main"), NewOid: c1},
+			{Ref: []byte("refs/heads/gone")},
+		},
+	}
+	if !proto.Equal(got, want) {
+		t.Errorf("admission request\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestAdmissionDenies(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	if err := e.push(line(zero, c1, "refs/heads/main"), []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+	before := e.manifest().Manifest.GetSeq()
+	c2 := e.commit()
+	denied := fmt.Errorf("%w: no write access", admission.ErrDenied)
+	broken := errors.New("openfga: connection refused")
+	for _, tc := range []struct {
+		name   string
+		lines  string
+		revs   []string
+		reason error
+	}{
+		{"update", line(c1, c2, "refs/heads/main"), []string{c2}, denied},
+		{"no-op delete", line(zero, zero, "refs/heads/gone"), noQuarantine, denied},
+		// Without admission first, these would fail on the existing ref.
+		{"stale", line(zero, c2, "refs/heads/main"), []string{c2}, denied},
+		{"directory conflict", line(zero, c2, "refs/heads/main/x"), []string{c2}, denied},
+		{"no decision", line(c1, c2, "refs/heads/main"), []string{c2}, broken},
+	} {
+		e.admit = func(context.Context, *margitv1.AdmissionRequest) error { return tc.reason }
+		err := e.push(tc.lines, tc.revs)
+		if !errors.Is(err, tc.reason) || errors.Is(err, push.ErrRefused) {
+			t.Errorf("%s: Commit = %v, want %v", tc.name, err, tc.reason)
+		}
+		if seq := e.manifest().Manifest.GetSeq(); seq != before {
+			t.Errorf("%s: manifest at seq %d, want %d", tc.name, seq, before)
 		}
 	}
 }

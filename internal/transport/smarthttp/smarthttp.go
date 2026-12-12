@@ -14,6 +14,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -22,27 +25,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
-
-// Access is what a request does to a repository.
-type Access int
-
-// The accesses a request can ask for.
-const (
-	Read Access = iota
-	Write
-)
-
-// Authorize decides whether the request may access org/repo. It returns
-// ErrUnauthenticated when the request carries no valid credentials.
-type Authorize func(r *http.Request, org, repo string, a Access) error
-
-// ErrUnauthenticated makes the handler answer 401.
-var ErrUnauthenticated = errors.New("smarthttp: unauthenticated")
-
-// DenyAll refuses every request.
-func DenyAll(*http.Request, string, string, Access) error {
-	return ErrUnauthenticated
-}
 
 const (
 	maxBody         = 10 << 20
@@ -63,9 +45,11 @@ type Config struct {
 	Hooks *hook.Server
 
 	// SpoolDir holds push bodies until receive-pack reads them.
-	SpoolDir  string
-	Authorize Authorize
-	Log       *slog.Logger
+	SpoolDir string
+	Authn    authn.Authenticator
+	Authz    authz.Authorizer
+	Admit    admission.Admitter
+	Log      *slog.Logger
 }
 
 type handler struct {
@@ -83,16 +67,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	access := Read
-	if service == receivePack {
-		access = Write
-	}
-	if err := h.Authorize(r, org, repo, access); errors.Is(err, ErrUnauthenticated) {
-		w.Header().Set("WWW-Authenticate", `Basic realm="margit"`)
-		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-		return
-	} else if err != nil {
-		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+	p, ok := h.authorize(w, r, org, repo, service)
+	if !ok {
 		return
 	}
 	claim, err := names.Read(r.Context(), h.Store, org, repo)
@@ -110,8 +86,42 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case service == uploadPack:
 		h.uploadPack(w, r, claim.GetRepoId())
 	default:
-		h.receivePack(w, r, claim.GetRepoId())
+		h.receivePack(w, r, p, org, repo, claim.GetRepoId())
 	}
+}
+
+// authorize authenticates the request and checks its access to org/repo. It
+// answers the request and returns false when the request may not go on.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, org, repo, service string) (authn.Principal, bool) {
+	act := authz.Read
+	if service == receivePack {
+		act = authz.Write
+	}
+	p, err := h.Authn.Authenticate(r)
+	if errors.Is(err, authn.ErrUnauthenticated) {
+		unauthorized(w)
+		return p, false
+	} else if err != nil {
+		h.fail(w, r, err)
+		return p, false
+	}
+	allowed, err := h.Authz.Check(r.Context(), p, act, authz.Resource{Org: org, Repo: repo})
+	switch {
+	case err != nil:
+		h.fail(w, r, err)
+	case allowed:
+		return p, true
+	case p.Anonymous():
+		unauthorized(w)
+	default:
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+	}
+	return p, false
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Basic realm="margit"`)
+	http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 }
 
 // route returns the names in the path, the service and whether the request
@@ -181,7 +191,7 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, repoID stri
 
 // receivePack spools the body before it takes the exclusive lock, so a slow
 // client doesn't block fetches of the repository.
-func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, repoID string) {
+func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Principal, org, repo, repoID string) { //nolint:revive // argument-limit: the request plus the repository's names and ID
 	if r.Header.Get("Content-Type") != "application/x-git-receive-pack-request" || r.Header.Get("Content-Encoding") != "" {
 		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
 		return
@@ -212,7 +222,11 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, repoID str
 	out := &flushWriter{w: w}
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
-			return h.commit(r, repoID, snap, gitDir, quarantine, updates)
+			return h.commit(r, push.Request{
+				WAL: h.WAL, Admit: h.Admit, Principal: p,
+				Org: org, Repo: repo, RepoID: repoID,
+				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
+			})
 		})
 		defer done()
 		return h.git(r, gitDir, spool, out, receivePack, false, env)
@@ -222,12 +236,13 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, repoID str
 
 // commit runs from the pre-receive hook. git shows the message as remote:
 // lines.
-func (h *handler) commit(r *http.Request, repoID string, snap manifest.Snapshot, gitDir, quarantine string, updates []byte) hook.Response { //nolint:revive // argument-limit: the hook's arguments plus the push's
-	err := push.Commit(r.Context(), h.WAL, repoID, snap, gitDir, quarantine, updates)
+func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
+	err := push.Commit(r.Context(), req)
+	repoID := req.RepoID
 	switch {
 	case err == nil:
 		return hook.Response{}
-	case errors.Is(err, push.ErrRefused):
+	case errors.Is(err, push.ErrRefused), errors.Is(err, admission.ErrDenied):
 		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}
 	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
 		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}
