@@ -27,7 +27,7 @@ func published(t *testing.T, s *signing.Signer) (*fake.Store, *signing.Verifier)
 	if _, err := signing.Publish(t.Context(), st, s.PublicKeys()); err != nil {
 		t.Fatal(err)
 	}
-	return st, signing.NewVerifier(st, ids(s))
+	return st, signing.NewVerifier(st, ids(s), nil)
 }
 
 func sign(t *testing.T, s *signing.Signer) []*margitv1.Signature {
@@ -42,7 +42,7 @@ func sign(t *testing.T, s *signing.Signer) []*margitv1.Signature {
 func TestVerify(t *testing.T) {
 	s := newSigner(t)
 	_, v := published(t, s)
-	if err := v.Verify(t.Context(), msg, sign(t, s)); err != nil {
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, s)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -81,7 +81,7 @@ func TestVerifyRejects(t *testing.T) {
 		"ECDSA relabeled as ML-DSA":   {msg, []*margitv1.Signature{ml, relabel(ec, signing.MLDSA87)}},
 	}
 	for name, tt := range tests {
-		if err := v.Verify(t.Context(), tt.msg, tt.sigs); !errors.Is(err, signing.ErrSignature) {
+		if err := v.Verify(t.Context(), "scope", tt.msg, tt.sigs); !errors.Is(err, signing.ErrSignature) {
 			t.Errorf("%s: got %v, want ErrSignature", name, err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestVerifySkips(t *testing.T) {
 		&margitv1.Signature{Algorithm: "SLH-DSA", KeyId: good[0].GetKeyId(), Value: []byte("x")},
 		&margitv1.Signature{Algorithm: signing.MLDSA87, KeyId: ids(other)[0], Value: []byte("x")},
 	)
-	if err := v.Verify(t.Context(), msg, sigs); err != nil {
+	if err := v.Verify(t.Context(), "scope", msg, sigs); err != nil {
 		t.Errorf("got %v, want unknown algorithms and untrusted keys skipped", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestVerifyWeakerKeys(t *testing.T) {
 	if _, err := signing.Publish(t.Context(), st, [][]byte{mPub, ePub}); err != nil {
 		t.Fatal(err)
 	}
-	v := signing.NewVerifier(st, append(ids(good), signing.KeyID(mPub), signing.KeyID(ePub)))
+	v := signing.NewVerifier(st, append(ids(good), signing.KeyID(mPub), signing.KeyID(ePub)), nil)
 	goodSigs := sign(t, good)
 	weakML := &margitv1.Signature{Algorithm: signing.MLDSA87, KeyId: signing.KeyID(mPub), Value: mSig}
 	weakEC := &margitv1.Signature{Algorithm: signing.ECDSAP384, KeyId: signing.KeyID(ePub), Value: eSig}
@@ -144,7 +144,7 @@ func TestVerifyWeakerKeys(t *testing.T) {
 		"ML-DSA-65": {weakML, goodSigs[1]},
 		"P-256":     {goodSigs[0], weakEC},
 	} {
-		if err := v.Verify(t.Context(), msg, sigs); !errors.Is(err, signing.ErrSignature) {
+		if err := v.Verify(t.Context(), "scope", msg, sigs); !errors.Is(err, signing.ErrSignature) {
 			t.Errorf("%s: got %v, want ErrSignature", name, err)
 		}
 	}
@@ -153,8 +153,8 @@ func TestVerifyWeakerKeys(t *testing.T) {
 func TestVerifyOnlyOneKeyTrusted(t *testing.T) {
 	s := newSigner(t)
 	st, _ := published(t, s)
-	v := signing.NewVerifier(st, ids(s)[:1])
-	if err := v.Verify(t.Context(), msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
+	v := signing.NewVerifier(st, ids(s)[:1], nil)
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
 		t.Errorf("got %v, want ErrSignature", err)
 	}
 }
@@ -162,30 +162,30 @@ func TestVerifyOnlyOneKeyTrusted(t *testing.T) {
 func TestVerifyReadsRotatedKeys(t *testing.T) {
 	old, next := newSigner(t), newSigner(t)
 	st, _ := published(t, old)
-	v := signing.NewVerifier(st, append(ids(old), ids(next)...))
-	if err := v.Verify(t.Context(), msg, sign(t, old)); err != nil {
+	v := signing.NewVerifier(st, append(ids(old), ids(next)...), nil)
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, old)); err != nil {
 		t.Fatal(err)
 	}
 
 	// The verifier has cached a set without next's keys.
-	if err := v.Verify(t.Context(), msg, sign(t, next)); !errors.Is(err, signing.ErrSignature) {
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, next)); !errors.Is(err, signing.ErrSignature) {
 		t.Errorf("before publish: got %v, want ErrSignature", err)
 	}
 	if _, err := signing.Publish(t.Context(), st, next.PublicKeys()); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Verify(t.Context(), msg, sign(t, next)); err != nil {
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, next)); err != nil {
 		t.Errorf("after publish: %v", err)
 	}
-	if err := v.Verify(t.Context(), msg, sign(t, old)); err != nil {
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, old)); err != nil {
 		t.Errorf("old key after rotation: %v", err)
 	}
 }
 
 func TestVerifyNoKeySet(t *testing.T) {
 	s := newSigner(t)
-	v := signing.NewVerifier(fake.New(now), ids(s))
-	if err := v.Verify(t.Context(), msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
+	v := signing.NewVerifier(fake.New(now), ids(s), nil)
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
 		t.Errorf("got %v, want ErrSignature", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestVerifyStoreError(t *testing.T) {
 	s := newSigner(t)
 	st, v := published(t, s)
 	st.Add(fake.Rule{Op: fake.OpGet, Fault: fake.Fail(errors.New("503"))})
-	err := v.Verify(t.Context(), msg, sign(t, s))
+	err := v.Verify(t.Context(), "scope", msg, sign(t, s))
 	if err == nil || errors.Is(err, signing.ErrSignature) {
 		t.Errorf("got %v, want the store error", err)
 	}

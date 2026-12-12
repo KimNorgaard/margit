@@ -45,7 +45,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("entry = %v, want %v", got, e)
 	}
 	msg := append([]byte("margit.v1.Entry\x00"), se.GetEntry()...)
-	if err := signingtest.Verifier(t, fake.New(time.Now)).Verify(t.Context(), msg, se.GetSignatures()); err != nil {
+	if err := signingtest.Verifier(t, fake.New(time.Now)).Verify(t.Context(), "scope", msg, se.GetSignatures()); err != nil {
 		t.Fatalf("signatures over the prefixed entry bytes: %v", err)
 	}
 

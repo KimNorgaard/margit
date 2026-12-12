@@ -178,7 +178,7 @@ func TestServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := signing.NewVerifier(store, ids).Verify(t.Context(), msg, sigs); err != nil {
+	if err := signing.NewVerifier(store, ids, nil).Verify(t.Context(), "scope", msg, sigs); err != nil {
 		t.Fatalf("verify against the published key set: %v", err)
 	}
 
@@ -279,7 +279,7 @@ func checkPusher(t *testing.T, store *s3.Store, signer *signing.Signer, repoID s
 		trusted = append(trusted, signing.KeyID(k))
 	}
 	es := snap.Manifest.GetEntries()
-	_, e, err := wal.Read(t.Context(), store, signing.NewVerifier(store, trusted), repoID, es[len(es)-1])
+	_, e, err := wal.Read(t.Context(), store, signing.NewVerifier(store, trusted, nil), repoID, es[len(es)-1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func checkAudit(t *testing.T, store *s3.Store, signer *signing.Signer, tokenID s
 	for _, k := range signer.PublicKeys() {
 		trusted = append(trusted, signing.KeyID(k))
 	}
-	v := signing.NewVerifier(store, trusted)
+	v := signing.NewVerifier(store, trusted, nil)
 	counts := map[string]int{}
 	for o, err := range store.List(t.Context(), audit.Prefix, "") {
 		if err != nil {

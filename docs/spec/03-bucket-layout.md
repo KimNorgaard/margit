@@ -32,6 +32,7 @@ Repository creation writes the first WAL entry under `repos/<id>/wal/`, the firs
 A Git push uploads a pack pair under `repos/<id>/packs/` (pack data, then its index) only when it adds objects, uploads a WAL entry under `repos/<id>/wal/`, and then compare-and-swaps `repos/<id>/manifest`.
 Repository metadata updates (such as changing the default branch or visibility) upload only a WAL entry under `repos/<id>/wal/` and then compare-and-swap `repos/<id>/manifest`.
 Revoking an access token rewrites `auth/revocations` with `If-Match`, or creates it with a create-only write if it is missing.
+Revoking a signing key writes endorsements under `auth/endorsements/`, each once.
 
 In the table below, "Create-only" means `If-None-Match: *` on S3 and `ifGenerationMatch=0` on GCS, and "`If-Match`" means `If-Match` on S3 and `ifGenerationMatch=<generation>` on GCS ([Spec 2, The object store contract](02-object-store.md)).
 All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, Data formats](04-formats.md), except `Revocations`, which is defined in [Spec 9, Authentication and authorization](09-auth.md).
@@ -47,6 +48,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/checkpoints/<ulid>` | `Checkpoint` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
+| `auth/endorsements/<key-id>/<scope>` | `SignedEndorsement` protobuf | Create-only | Immutable (fixed key, see section 4.1) | [Spec 7, Signatures](07-signatures.md) |
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `audit/<ulid>` | `SignedAuditEvent` protobuf | Create-only | Immutable (never deleted) | [Spec 11, Audit log](11-audit-log.md) |
@@ -127,6 +129,13 @@ Content-addressed keys do not avoid this hazard either, because retrying a faile
 Using a fresh ULID per upload removes both failures.
 Two concurrent pushes never write to the same pack or entry key, and a pod's local cache can store a pack under its ULID without re-checking whether the object's bytes changed in the bucket.
 
+Endorsements (`auth/endorsements/<key-id>/<scope>`) are immutable but carry no ULID.
+A reader has to find the one endorsement for a revoked key and a scope with a single `GET`, so its key is fixed ([Spec 7, Signatures](07-signatures.md)).
+Neither failure above applies.
+An endorsement is written once, with a create-only write, and nothing deletes it in normal operation, so no stale writer can reuse its key.
+Its signed bytes name the key ID and the scope, so a reader detects an endorsement moved to another key.
+A writer MUST NOT overwrite an endorsement.
+
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
@@ -186,7 +195,7 @@ To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
 1. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
 1. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
 
-Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, and `auth/revocations` when reading token revocations ([Spec 9, Authentication and authorization](09-auth.md)).
+Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, `auth/endorsements/<key-id>/<scope>` when verifying a signature by a revoked key, and `auth/revocations` when reading token revocations ([Spec 9, Authentication and authorization](09-auth.md)).
 
 Readers MUST NOT use `LIST` to discover packs, pack indexes, WAL entries, or checkpoints.
 Listing a repository prefix fails in two ways.

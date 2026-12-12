@@ -21,7 +21,8 @@ type Signer interface {
 // it.
 type Verifier interface {
 	// Verify returns an error unless sigs prove that trusted keys signed msg.
-	Verify(ctx context.Context, msg []byte, sigs []*margitv1.Signature) error
+	// scope names what a revoked key's endorsement must cover.
+	Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error
 }
 
 // messagePrefix separates signed WAL entries from other data signed with the

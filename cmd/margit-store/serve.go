@@ -58,6 +58,7 @@ type config struct {
 	keyDir      string
 	tokenKeyDir string
 	trusted     []string
+	revoked     []string
 	cacheDir    string
 	oidc        oidcConfig
 	webhooks    []eventbridge.Webhook
@@ -71,7 +72,7 @@ type store interface {
 
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
-	var trusted, webhooks string
+	var trusted, revoked, webhooks string
 	fs := flag.NewFlagSet("margit-store serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
@@ -80,6 +81,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
+	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	if err := fs.Parse(args); err != nil {
@@ -105,9 +107,17 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	c.trusted = strings.Split(trusted, ",")
-	for _, id := range c.trusted {
+	if revoked != "" {
+		c.revoked = strings.Split(revoked, ",")
+	}
+	for _, id := range append(slices.Clone(c.trusted), c.revoked...) {
 		if len(id) != 96 || strings.Trim(id, "0123456789abcdef") != "" {
 			return fail("key ID %q isn't 96 lowercase hex characters", id)
+		}
+	}
+	for _, id := range c.revoked {
+		if slices.Contains(c.trusted, id) {
+			return fail("key ID %s is in both -trusted-key-ids and -revoked-key-ids", id)
 		}
 	}
 	if msg := checkOIDCFlags(fs, &c.oidc); msg != "" {
@@ -249,7 +259,7 @@ func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nud
 	}
 	bridge := eventbridge.New(eventbridge.Config{
 		Store:     st,
-		Verifier:  signing.NewVerifier(st, c.trusted),
+		Verifier:  signing.NewVerifier(st, c.trusted, c.revoked),
 		Webhooks:  c.webhooks,
 		Sender:    eventbridge.NewSender(version()),
 		PublicURL: c.oidc.publicURL,

@@ -70,5 +70,5 @@ func Verifier(tb testing.TB, ks interface {
 	for _, k := range s.PublicKeys() {
 		ids = append(ids, signing.KeyID(k))
 	}
-	return signing.NewVerifier(ks, ids)
+	return signing.NewVerifier(ks, ids, nil)
 }

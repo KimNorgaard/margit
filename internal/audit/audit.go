@@ -34,6 +34,9 @@ const maxSize = 64 << 10
 // data signed with the same keys.
 const messagePrefix = "margit.v1.AuditEvent\x00"
 
+// endorsementScope is the scope of endorsements of audit events, signing.ScopeAudit.
+const endorsementScope = "audit"
+
 // ErrCorrupt means an object under Prefix isn't an event, or holds the event
 // of another key.
 var ErrCorrupt = errors.New("audit: object isn't the event its key names")
@@ -50,7 +53,8 @@ type Signer interface {
 // Verifier checks the signatures of events. internal/signing implements it.
 type Verifier interface {
 	// Verify returns an error unless sigs prove that trusted keys signed msg.
-	Verify(ctx context.Context, msg []byte, sigs []*margitv1.Signature) error
+	// scope names what a revoked key's endorsement must cover.
+	Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error
 }
 
 type store interface {
@@ -131,7 +135,7 @@ func Read(ctx context.Context, g objectstore.Getter, v Verifier, key string) (*m
 	if err != nil {
 		return nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
-	if err := v.Verify(ctx, message(se.GetEvent()), se.GetSignatures()); err != nil {
+	if err := v.Verify(ctx, endorsementScope, message(se.GetEvent()), se.GetSignatures()); err != nil {
 		return nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
 	e, err := decodeEvent(se)

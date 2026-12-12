@@ -23,40 +23,66 @@ var ErrSignature = errors.New("signing: signature not valid")
 type Verifier struct {
 	g       objectstore.Getter
 	trusted map[string]bool
+	revoked map[string]bool
 
 	// ponytail: one lock, held across the key set read on a cache miss. Misses
 	// happen only after a rotation, so verifications rarely wait on it.
 	mu      sync.Mutex
 	version objectstore.Version
 	keys    map[string]any
+
+	// ponytail: endorsements are cached forever, about 48 bytes per endorsed
+	// message. Evict by scope if a deployment revokes keys of a huge history.
+	emu          sync.Mutex
+	endorsements map[string]map[string]bool
 }
 
-// NewVerifier returns a Verifier that accepts signatures only from the
-// trusted key IDs. It reads public keys from the key set in g.
-func NewVerifier(g objectstore.Getter, trusted []string) *Verifier {
-	t := make(map[string]bool, len(trusted))
-	for _, id := range trusted {
-		t[id] = true
+// NewVerifier returns a Verifier that accepts signatures from the trusted key
+// IDs, and from the revoked key IDs for endorsed messages only. It reads public
+// keys and endorsements from g.
+func NewVerifier(g objectstore.Getter, trusted, revoked []string) *Verifier {
+	set := func(ids []string) map[string]bool {
+		m := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			m[id] = true
+		}
+		return m
 	}
-	return &Verifier{g: g, trusted: t, keys: map[string]any{}}
+	return &Verifier{g: g, trusted: set(trusted), revoked: set(revoked), keys: map[string]any{}, endorsements: map[string]map[string]bool{}}
 }
 
 // Verify returns nil if sigs prove that trusted keys of both algorithms signed
-// msg. It skips signatures of algorithms it doesn't know or from untrusted key
-// IDs. Every other signature must verify, or Verify returns ErrSignature.
-func (v *Verifier) Verify(ctx context.Context, msg []byte, sigs []*margitv1.Signature) error {
+// msg. It skips signatures of algorithms it doesn't know or from key IDs that
+// are neither trusted nor revoked. Every other signature must verify, and one
+// by a revoked key needs an endorsement of msg in scope, or Verify returns
+// ErrSignature.
+func (v *Verifier) Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error {
+	return v.check(ctx, scope, msg, sigs, len(v.revoked))
+}
+
+// check is Verify with a bound on the endorsements it may follow.
+func (v *Verifier) check(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature, depth int) error {
 	covered := map[string]bool{}
 	for _, sig := range sigs {
-		alg := sig.GetAlgorithm()
-		if (alg != MLDSA87 && alg != ECDSAP384) || !v.trusted[sig.GetKeyId()] {
+		alg, id := sig.GetAlgorithm(), sig.GetKeyId()
+		if (alg != MLDSA87 && alg != ECDSAP384) || (!v.trusted[id] && !v.revoked[id]) {
 			continue
 		}
-		pub, err := v.key(ctx, sig.GetKeyId())
+		pub, err := v.key(ctx, id)
 		if err != nil {
 			return err
 		}
 		if !verify(alg, pub, msg, sig.GetValue()) {
-			return fmt.Errorf("%w: %s signature by key %s", ErrSignature, alg, sig.GetKeyId())
+			return fmt.Errorf("%w: %s signature by key %s", ErrSignature, alg, id)
+		}
+		if v.revoked[id] {
+			ok, err := v.endorsed(ctx, id, scope, Digest(msg), depth)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("%w: revoked key %s signed a message it has no endorsement for in scope %q", ErrSignature, id, scope)
+			}
 		}
 		covered[alg] = true
 	}

@@ -116,6 +116,7 @@ repos/<id>/leases/<name>        maintenance leases
 audit/<ulid>                    host-level audit events
 auth/signing-keys               public signing keys
 auth/revocations                revoked token IDs and subjects
+auth/endorsements/<key>/<scope> messages a revoked signing key signed that still count
 auth/                           SSH keys
 events/lease                    event bridge lease
 events/cursors/<repo-id>        webhook progress per repository
@@ -261,8 +262,10 @@ These invariants come from bugs in the walgit and objgit implementations, and fr
 See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 
 - Every uploaded object gets a fresh ULID in its key, and keys are never overwritten or reused.
+  Endorsements are the exception, with a fixed key so readers find them by GET, written once and never overwritten.
   The manifest records each object's hash and size, and readers verify both.
-- Readers verify both signatures of a WAL entry or an audit event before they decode it.
+- Readers verify both signatures of a WAL entry, an audit event or an endorsement before they decode it.
+  A signature by a revoked key counts only for a message an endorsement lists ([ADR 0031](adr/0031-signing-key-revocation.md)).
   The entry's repository ID and sequence number must match its key, because the manifest that names the key isn't signed ([ADR 0012](adr/0012-signing.md)).
 - A timeout or 5xx on a conditional write means the outcome is unknown.
   The writer reads the manifest back and looks for its own entry's key.
@@ -287,7 +290,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, checkpoints, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
+  The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
@@ -413,6 +416,9 @@ Wherever margit chooses the algorithm, it doesn't rely on Ed25519, X25519 or P-2
   A key ID is the SHA-384 of the key's DER `SubjectPublicKeyInfo`.
   Anyone with bucket write access can add a key, but it isn't trusted until an operator configures its ID.
 - Retired keys stay in the key set and the configuration, verify-only, for as long as data signed with them exists.
+- A compromised key is revoked, not retired.
+  Its ID moves to a separate revoked list, and a signature by it counts only for a message that an endorsement lists.
+  An endorsement is signed by a key that wasn't compromised, and lists the digests of the messages the revoked key signed before the cut-off, per repository and for the audit log ([ADR 0031](adr/0031-signing-key-revocation.md)).
 - TLS prefers SecP384r1MLKEM1024 and also accepts X25519MLKEM768 for clients that lack it.
   A hybrid key exchange stays secure if either half holds, so X25519 is never the only protection.
 - OIDC ID tokens are signed by the issuer.

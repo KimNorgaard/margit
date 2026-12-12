@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,6 +104,8 @@ func TestRunUsage(t *testing.T) {
 		"unknown store":          serve(append(without("-store"), "-store=azure")...),
 		"uppercase key ID":       serve(append(base, "-trusted-key-ids="+strings.ToUpper(ids))...),
 		"short key ID":           serve(append(base, "-trusted-key-ids=abc")...),
+		"short revoked key ID":   serve(append(base, "-revoked-key-ids=abc")...),
+		"trusted and revoked":    serve(append(base, "-revoked-key-ids="+trustedIDs(t)[0])...),
 		"s3 endpoint with gcs":   serve(append(gcs, "-s3-endpoint=http://127.0.0.1:1")...),
 		"s3 path style with gcs": serve(append(gcs, "-s3-path-style=false")...),
 		"argument after flags":   serve(append(base, "-s3-path-style", "false")...),
@@ -114,6 +117,25 @@ func TestRunUsage(t *testing.T) {
 				t.Fatalf("run(%q) = %v, want errUsage", args, err)
 			}
 		})
+	}
+}
+
+func TestParseFlagsRevoked(t *testing.T) {
+	revoked := []string{strings.Repeat("a", 96), strings.Repeat("b", 96)}
+	args := []string{
+		"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir,
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-revoked-key-ids=" + strings.Join(revoked, ","),
+	}
+	c, err := parseFlags(args, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.revoked, revoked) {
+		t.Errorf("revoked = %q, want %q", c.revoked, revoked)
+	}
+	c, err = parseFlags(args[:len(args)-1], io.Discard)
+	if err != nil || c.revoked != nil {
+		t.Errorf("without the flag: revoked = %q, %v, want none", c.revoked, err)
 	}
 }
 

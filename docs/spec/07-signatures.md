@@ -7,7 +7,7 @@
 
 Every write-ahead log entry in margit is signed by the pod that writes it with both `ML-DSA-87` and `ECDSA-P384-SHA384`.
 Public signing keys live in the bucket at `auth/signing-keys` so any reader can verify repository history years later, while private keys stay outside the bucket and trust comes only from operator configuration.
-This specification defines the signature algorithms, the signed message format, key identification, key-set publication, verification rules, and key rotation.
+This specification defines the signature algorithms, the signed message format, key identification, key-set publication, verification rules, key rotation, and key revocation.
 
 ## 1. Introduction
 
@@ -69,6 +69,7 @@ They sign a domain-prefixed byte sequence formed by concatenating three parts in
 
 The domain prefix separates WAL entry signatures from other messages signed with the same keys, such as host-level audit events, which use `margit.v1.AuditEvent` ([Spec 11, Audit log](11-audit-log.md)).
 Each signed or MAC-authenticated message type uses its own prefix, so a valid signature or MAC for one type cannot verify as another.
+Endorsements of messages signed by a revoked key use `margit.v1.Endorsement` (section 9).
 The MACs and key IDs in [Spec 9, Authentication and authorization](09-auth.md) follow the same convention, using `margit.v1.AccessToken`, `margit.v1.LoginState`, and the key ID prefix `margit.v1.TokenKeyID`, each followed by `0x00`.
 We place the prefix in the signed message rather than in the ML-DSA context string because ECDSA has no context-string parameter, so one rule covers both algorithms ([ADR 0012](../adr/0012-signing.md)).
 
@@ -161,7 +162,7 @@ Because `auth/signing-keys` lives in the bucket, anyone with bucket write access
 If verifiers trusted every key found in `auth/signing-keys`, bucket write access would let an attacker add a key pair, forge signed WAL entries, and point a repository manifest at them.
 Keeping the trusted list in operator configuration outside the bucket blocks that attack.
 
-- A verifier MUST NOT verify a signature with any key whose computed key ID is absent from its configured trusted list.
+- A verifier MUST NOT verify a signature with any key whose computed key ID is absent from its configured trusted list, except a key in its configured revoked list, under the rules of section 9.
 - A pod MUST validate its configured trusted list at startup and MUST refuse to start if any configured key ID is not 96 lowercase hexadecimal characters.
 - A pod MUST check at startup that both of its own signing key IDs appear in its configured trusted list, and MUST refuse to start if either is missing.
 
@@ -169,6 +170,14 @@ Checking the format at startup catches typos, wrong lengths, and uppercase hex t
 Checking the pod's own key IDs at startup stops a misconfigured pod from signing WAL entries that it and its peers would then reject.
 Pods do not implicitly trust their loaded private keys without configuration, because after a rotation the retired keys are no longer mounted on any pod.
 Listing every accepted key ID, active and retired alike, in one configured set keeps verification behavior explicit across rotations ([ADR 0012](../adr/0012-signing.md)).
+
+A second configured list names revoked key IDs.
+A signature by a revoked key counts only for a message that an endorsement lists (section 9).
+A key ID belongs in one list or the other, never both.
+
+- A pod MUST validate its configured revoked list at startup with the same format rule as the trusted list.
+- A pod MUST refuse to start if a key ID appears in both lists.
+  Because a pod's own key IDs must be trusted, a pod with a revoked own key also refuses to start.
 
 ## 7. Verification
 
@@ -180,11 +189,12 @@ The verifier applies these rules to `SignedEntry.signatures`:
 
 1. Skip any `Signature` whose `algorithm` is neither `ML-DSA-87` nor `ECDSA-P384-SHA384`.
    Skipping unrecognized algorithms allows a future release to add a new algorithm beside the current pair without breaking older readers.
-1. Skip any `Signature` whose `key_id` is not in the configured trusted list.
-1. For every remaining `Signature`, the verifier MUST confirm all three conditions below, and MUST fail verification if any one of them does not hold:
+1. Skip any `Signature` whose `key_id` is in neither the configured trusted list nor the configured revoked list.
+1. For every remaining `Signature`, the verifier MUST confirm all conditions below, and MUST fail verification if any one of them does not hold:
    - A public key whose computed key ID equals `Signature.key_id` exists in `auth/signing-keys`.
    - That public key's algorithm matches `Signature.algorithm`.
    - `Signature.value` verifies over the signed message under that public key.
+   - If `Signature.key_id` is revoked, the endorsement for that key ID and the reader's scope lists the SHA-384 of the signed message (section 9).
 1. The verified signatures MUST cover both `ML-DSA-87` and `ECDSA-P384-SHA384` with at least one valid signature each.
    If either algorithm is missing, verification MUST fail.
 
@@ -193,12 +203,12 @@ If an entry carries one valid trusted `ML-DSA-87` signature and one invalid trus
 
 Verifiers cache the decoded `KeySet` and its object-store version to avoid fetching `auth/signing-keys` on every WAL read.
 During a key rotation, another pod can publish a newly trusted key to `auth/signing-keys` after a verifier has already populated its cache.
-If rule 3 encounters a trusted `key_id` that is not in the cached `KeySet`, the verifier MUST refresh `auth/signing-keys` before failing verification.
+If rule 3 encounters a trusted or revoked `key_id` that is not in the cached `KeySet`, the verifier MUST refresh `auth/signing-keys` before failing verification.
 If the verifier holds a cached version, it issues a conditional GET with `If-None-Match` set to that version ([Spec 2, The object store contract](02-object-store.md)).
 If the cache is empty, it issues an unconditional GET.
 If the store returns a new body and version, the verifier decodes `KeySet` (failing on an unknown `schema_version`), updates its cache, and checks `key_id` again.
 If the store returns not modified (HTTP 304) or not found, or if the refreshed set still lacks `key_id`, verification MUST fail.
-Because untrusted key IDs are skipped in rule 2, a forged entry naming an unknown untrusted key ID never triggers a bucket request.
+Because key IDs that are neither trusted nor revoked are skipped in rule 2, a forged entry naming an unknown key ID never triggers a bucket request.
 
 ```mermaid
 sequenceDiagram
@@ -247,10 +257,50 @@ Rotation takes two rollouts so every pod trusts the new key IDs before any pod s
 Combining steps 2 and 3 into one rollout creates a window where a newly restarted pod signs entries with the new keys while older pods do not yet trust the new key IDs.
 Those older pods reject the new entries until their rollout completes.
 
-## 9. Not specified yet
+## 9. Revocation
 
-- Key revocation for a compromised signing key that invalidates signatures made after compromise while keeping older WAL entries valid is not specified yet.
-  Removing a key ID from the configured trusted list today causes every existing WAL entry signed by that key to fail verification.
+Rotation retires a key that is still safe.
+Revocation handles a key that isn't.
+Whoever holds a compromised private key can sign any entry, with any time and any `seq`, so nothing inside a signed message can say whether it was signed before the compromise.
+The manifest is unsigned, and an object's store timestamp can be set by some S3-compatible stores and is reset by copies and bucket migrations ([ADR 0031](../adr/0031-signing-key-revocation.md)).
+Removing the key ID from the trusted list stops forgeries, and also fails every entry the key ever signed.
+
+margit keeps the older messages by having a key that wasn't compromised vouch for them, once, after the fact.
+An endorsement lists the SHA-384 digests of messages that a revoked key signed and that still count, for one revoked key ID and one scope.
+Its object key is `auth/endorsements/<key-id>/<scope>`, and its format is `SignedEndorsement` ([Spec 4, Data formats](04-formats.md)).
+The scope is the repository ID for WAL entries, `audit` for host-level audit events, and `endorsements` for endorsements signed by a key that was revoked later.
+
+| Message | Scope |
+| --- | --- |
+| WAL entry of repository `<id>` | `<id>` |
+| Audit event | `audit` |
+| Endorsement | `endorsements` |
+
+An endorsement is signed like any other message.
+Its signed message is the 21 ASCII bytes `margit.v1.Endorsement`, one zero byte, and the exact bytes of `SignedEndorsement.endorsement`.
+
+- A writer MUST write an endorsement with a create-only write, and MUST NOT overwrite it.
+- A writer MUST sign an endorsement with trusted keys that are not revoked.
+- An endorsement's digests MUST be the SHA-384 of the full signed message, domain prefix and zero byte included.
+  The prefix makes the digest of an entry differ from the digest of an audit event with the same bytes.
+
+A verifier that meets a signature by a revoked key reads the endorsement for that key ID and the scope of the message with a `GET`.
+It verifies the endorsement by the rules of section 7, in the scope `endorsements`, before it trusts any digest in it.
+A key that was revoked after it signed an endorsement therefore needs an endorsement of that endorsement, written by a key that is still trusted.
+
+- A verifier MUST fail verification if the endorsement is missing, fails verification, has an unknown `schema_version`, or names a key ID or scope other than those in its object key.
+- A verifier MUST fail verification if any signature on an endorsement is by the key ID the endorsement is for.
+- A verifier MUST NOT follow a chain of endorsements, each needed to verify the one before it, longer than the number of key IDs in its revoked list, and MUST fail verification when it would.
+- A verifier MAY cache an endorsement it has verified, because endorsements are immutable.
+  It MUST NOT cache a missing endorsement, so that one written after the verifier started is found.
+
+Revocation protects every message written after its endorsements exist.
+A message that the attacker wrote before then, and that the endorsements list, verifies.
+This is the window between the compromise and the revocation, and no rule inside the bucket can close it.
+
+## 10. Not specified yet
+
+- How an operator finds the messages a revoked key signed, chooses the cut-off, and writes the endorsements is not specified yet.
 - Signatures on attestations are not specified yet.
   They will use the same hybrid algorithm pair with their own domain prefix.
   Host-level audit events use the prefix `margit.v1.AuditEvent` ([Spec 11, Audit log](11-audit-log.md)).
@@ -270,3 +320,4 @@ This specification relies on the BCP 14 requirement keywords, the FIPS 204 stand
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 11, Audit log](11-audit-log.md).
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
+- [ADR 0031, Signing key revocation](../adr/0031-signing-key-revocation.md).

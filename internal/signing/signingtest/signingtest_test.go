@@ -15,10 +15,10 @@ func TestSignVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := signingtest.Verifier(t, fake.New(nil))
-	if err := v.Verify(t.Context(), msg, sigs); err != nil {
+	if err := v.Verify(t.Context(), "scope", msg, sigs); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if err := v.Verify(t.Context(), []byte("other"), sigs); err == nil {
+	if err := v.Verify(t.Context(), "scope", []byte("other"), sigs); err == nil {
 		t.Fatal("Verify accepted a signature over another message")
 	}
 }
