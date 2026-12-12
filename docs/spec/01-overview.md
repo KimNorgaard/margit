@@ -164,7 +164,7 @@ Each document builds on the vocabulary and invariants defined here and specifies
 | [Spec 7, Signatures](07-signatures.md) | Hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` entry signatures, key IDs, `auth/signing-keys`, verification, and rotation. |
 | [Spec 8, Git over HTTP](08-git-http.md) | Smart HTTP endpoints, stateless `git upload-pack` and `git receive-pack`, local cache reconciliation, and push hooks. |
 | [Spec 9, Authentication and authorization](09-auth.md) | Access tokens, token revocations, OIDC login, principal resolution, repository read and write checks, and admission. |
-| [Spec 10, Webhooks](10-webhooks.md) | Push events for Tekton and Flux receivers, event IDs, payload, signature headers, and what counts as a delivery. |
+| [Spec 10, Webhooks](10-webhooks.md) | Push events for Tekton and Flux receivers, event IDs, payload, signature headers, at-least-once delivery, cursors, and retries. |
 
 ## 7. Not specified yet
 
@@ -175,8 +175,7 @@ The capabilities below are planned parts of margit that do not yet have specific
   They will define how live packs are repacked and how older WAL entries are folded into `repos/<id>/checkpoints/<ulid>` without folding entries younger than twice the commit bound.
 - Garbage collection is not specified yet.
   It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
-- Event delivery is not specified yet beyond the requests in [Spec 10, Webhooks](10-webhooks.md).
-  It will define at-least-once delivery and bucket cursor objects.
+- Event delivery right after a push is not specified yet beyond the sweep in [Spec 10, Webhooks](10-webhooks.md).
 - Ref policy rules are not specified yet.
   They will define host baseline rules, ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
 - The audit log is not specified yet.

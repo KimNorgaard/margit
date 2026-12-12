@@ -70,9 +70,23 @@ func readCursor(ctx context.Context, g objectstore.Getter, repoID string) (*marg
 // unknown outcome it reads again, which finds a write whose reply was lost.
 // It retries until ctx ends.
 func advance(ctx context.Context, s getPutter, repoID string, to map[string]uint64) (*margitv1.Cursor, error) {
+	return writeCursor(ctx, s, repoID, to, func(have uint64, ok bool, seq uint64) bool { return !ok || seq > have })
+}
+
+// start records start values for the webhooks of to that the cursor of
+// repoID doesn't hold yet, and leaves every other value alone. A start skips
+// entries without delivering them, so it must never raise a value another pod
+// has already recorded.
+func start(ctx context.Context, s getPutter, repoID string, to map[string]uint64) (*margitv1.Cursor, error) {
+	return writeCursor(ctx, s, repoID, to, func(_ uint64, ok bool, _ uint64) bool { return !ok })
+}
+
+// writeCursor rewrites the cursor of repoID, setting each value of to for which
+// set returns true, until it lands or ctx ends.
+func writeCursor(ctx context.Context, s getPutter, repoID string, to map[string]uint64, set func(have uint64, ok bool, seq uint64) bool) (*margitv1.Cursor, error) {
 	backoff := 50 * time.Millisecond
 	for {
-		c, err := advanceOnce(ctx, s, repoID, to)
+		c, err := updateOnce(ctx, s, repoID, to, set)
 		if err == nil || errors.Is(err, ErrCursorSchemaVersion) {
 			return c, err
 		}
@@ -87,7 +101,7 @@ func advance(ctx context.Context, s getPutter, repoID string, to map[string]uint
 	}
 }
 
-func advanceOnce(ctx context.Context, s getPutter, repoID string, to map[string]uint64) (*margitv1.Cursor, error) {
+func updateOnce(ctx context.Context, s getPutter, repoID string, to map[string]uint64, set func(uint64, bool, uint64) bool) (*margitv1.Cursor, error) {
 	c, version, err := readCursor(ctx, s, repoID)
 	cond := objectstore.IfMatch(version)
 	switch {
@@ -108,7 +122,7 @@ func advanceOnce(ctx context.Context, s getPutter, repoID string, to map[string]
 	}
 	changed := false
 	for name, seq := range to {
-		if seq > next.GetDelivered()[name] || !hasKey(next.GetDelivered(), name) {
+		if have, ok := next.GetDelivered()[name]; set(have, ok, seq) {
 			next.Delivered[name] = seq
 			changed = true
 		}
@@ -127,9 +141,4 @@ func advanceOnce(ctx context.Context, s getPutter, repoID string, to map[string]
 		return nil, fmt.Errorf("eventbridge: write cursor of %s: %w", repoID, err)
 	}
 	return next, nil
-}
-
-func hasKey(m map[string]uint64, k string) bool {
-	_, ok := m[k]
-	return ok
 }

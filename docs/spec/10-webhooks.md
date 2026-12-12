@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the HTTP requests margit sends to webhook receivers after a push.
+This document specifies the HTTP requests margit sends to webhook receivers after a push, and how pods deliver them at least once and in order.
 Each request carries one push event for one ref, in the shape of GitHub's push event, signed with HMAC-SHA256 under a secret the receiver shares.
 Tekton Triggers and Flux receivers accept these requests without changes.
 Every event has an ID that stays the same across retries, so a receiver can drop duplicates.
@@ -109,10 +109,74 @@ Every other status, a transport error and a timeout count as failure.
 - A pod reads at most 64 KiB of the response body and ignores its content.
 - A pod MUST NOT log the secret or the body.
 
-## 5. Not specified yet
+## 5. Delivery
 
-- When events are delivered, how pods share the work, and the cursors that record what each webhook has received are not specified yet.
-  They will define at-least-once delivery, retries with backoff, and per-webhook ordering.
+Delivery is at least once.
+A pod records that a webhook has an entry's events only after the receiver accepted every one of them, so a crash between the send and the record repeats the events and never drops them.
+The event ID stays the same on every repeat, which is what lets a receiver drop the duplicate.
+
+Each webhook gets each repository's events in sequence order, and within one entry in the order the entry lists its ref updates.
+A pod does not send the events of an entry until the webhook has accepted every event before them.
+A receiver that fails holds up only its own events.
+Other webhooks, and the same webhook's events for other repositories, go on.
+
+### 5.1. Cursors
+
+What each webhook has received lives in the repository's cursor at `events/cursors/<repo-id>` ([Spec 4, Data formats](04-formats.md)).
+It maps each webhook name to the highest sequence number whose events the webhook has accepted.
+The cursor is the only delivery state in the bucket, and it is safe without the lease, because its values only rise.
+
+A pod MUST raise a webhook's value only after the receiver answered 2xx to every event of every entry up to the new value.
+An entry with no ref updates, such as the entry that creates a repository, has no events and counts as delivered.
+A pod reads the entries above the cursor through the manifest it read in the same pass ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), and it MUST verify each entry's signatures before it sends anything from it ([Spec 7, Signatures](07-signatures.md)).
+An entry that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.3).
+It is never skipped.
+
+A webhook name that the cursor does not hold gets a start value the first time a pod delivers for that repository.
+The start is the newest entry in the manifest whose signed time is at least one hour old, or `0` when there is none.
+The pod MUST write the start to the cursor before it sends any event, so a webhook whose first delivery fails keeps its place.
+A start MUST NOT replace a value the cursor already holds, because a start skips entries without delivering them, and another pod may have recorded an earlier value first.
+A pod that cannot find a start, because an entry does not verify, delivers only to the webhooks that already have a value.
+Without that write, a pod that starts more than an hour later would choose a newer start and skip the events that failed.
+
+The hour bounds two cases.
+A webhook added to the configuration gets at most the last hour of pushes again.
+A new repository loses events only if no pod delivers for it for an hour, and that needs every pod to be down, because another pod takes over the lease in about 30 seconds.
+Pod clocks that differ by minutes change neither case.
+
+A pod that reads a cursor whose `schema_version` is `0` or unknown MUST NOT deliver for that repository.
+
+### 5.2. Sweep
+
+One pod at a time sweeps every repository.
+The pods choose it with the lease at `events/lease` ([Spec 4, Data formats](04-formats.md)).
+Every pod tries to take the lease every 10 seconds, and the holder sweeps every 10 seconds.
+Before each repository and each event, the holder renews the lease if 5 seconds have passed since its last renew, and it sends nothing once its lease has passed the deadline that Spec 4 sets.
+What it recorded in cursors before then stays, and stopping is no failure, so it changes no webhook's retry delay.
+A pod that shuts down stops sending the same way, and still records in the cursor what receivers accepted before it stopped.
+On shutdown, the holder writes the lease free, so another pod can take it at once.
+
+A sweep lists `names/` to find every repository ([Spec 2, The object store contract](02-object-store.md)).
+A name claim's repository ID never changes ([Spec 6, Names and repository creation](06-names.md)), so a pod reads each claim once and remembers the ID.
+For each repository that at least one webhook matches, the pod reads the manifest with a plain GET and the cursor, then delivers the events of the entries above each webhook's value.
+
+Two pods can still send the same event.
+A holder that pauses in the middle of a send can finish it after another pod has taken over, and the new holder sends the event again, because the old one had not recorded it.
+Both raise the cursor, so neither loses the other's progress, and the receiver drops the repeat by event ID.
+
+### 5.3. Retries
+
+A pod retries a failed delivery after a delay that starts at 1 second and doubles after each failure, up to 5 minutes.
+It never gives up.
+A fault in the pod's own code while it builds or sends a webhook's events counts as a failed delivery for that webhook only, because delivery runs in the process that serves Git and must not take it down.
+An accepted entry resets the delay.
+The delay is kept in the pod's memory, so a new holder retries at once.
+
+## 6. Not specified yet
+
+- Delivery right after a push, without waiting for the next sweep, is not specified yet.
+- Webhooks whose cursor value falls below the oldest entry the manifest still lists are not specified yet.
+  Nothing removes entries from the manifest today.
 
 ## References
 

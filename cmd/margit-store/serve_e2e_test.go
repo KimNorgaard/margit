@@ -4,14 +4,18 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +24,8 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/eventbridge"
+	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
@@ -72,17 +78,17 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// startServe runs serve on a new bucket until it answers. stop ends it, and
-// done then receives what run returned.
-func startServe(t *testing.T) (addr, bucket string, store *s3.Store, stop context.CancelFunc, done <-chan error) {
+// startServe runs serve with extra flags on a new bucket until it answers.
+// stop ends it, and done then receives what run returned.
+func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.Store, stop context.CancelFunc, done <-chan error) {
 	t.Helper()
 	isolate(t)
 	bucket, store = newBucket(t)
 	addr = freeAddr(t)
-	args := []string{
+	args := append([]string{
 		"serve", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(), "-s3-path-style",
-	}
+	}, extra...)
 
 	// The cleanup waits for run to return, so serve is gone before the
 	// bucket, the cache directory and the environment are torn down.
@@ -246,5 +252,79 @@ func TestServeToken(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("GET info/refs with a revoked token = %d, want 401", resp.StatusCode)
+	}
+}
+
+// A push reaches a webhook as a signed GitHub push event, and shutdown frees
+// the event lease.
+func TestServeWebhooks(t *testing.T) {
+	got := make(chan *http.Request, 10)
+	bodies := make(chan []byte, 10)
+	recv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- r
+		bodies <- b
+	}))
+	t.Cleanup(recv.Close)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("s3cret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"webhooks": [{"name": "tekton", "url": "` + recv.URL + `", "repos": ["acme/*"], "secret_file": "` + filepath.Join(dir, "secret") + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "webhooks.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	addr, _, store, cancel, done := startServe(t, "-public-url=https://git.example.com", "-webhooks="+filepath.Join(dir, "webhooks.json"))
+	signer, err := signing.LoadSigner(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createorg.Create(t.Context(), store, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), "acme", "widgets", nil); err != nil {
+		t.Fatal(err)
+	}
+	var tok strings.Builder
+	if err := run(t.Context(), []string{"token", "issue", "-token-key-dir=" + tokenKeyDir, "-key-id=" + tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"}, &tok, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	url := "http://ci:" + strings.TrimSpace(tok.String()) + "@" + addr + "/acme/widgets.git"
+	work := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "a"}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
+		if out, err := git(t, work, args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	select {
+	case r := <-got:
+		b := <-bodies
+		mac := hmac.New(sha256.New, []byte("s3cret"))
+		mac.Write(b)
+		if want := "sha256=" + hex.EncodeToString(mac.Sum(nil)); r.Header.Get("X-Hub-Signature-256") != want {
+			t.Errorf("X-Hub-Signature-256 = %q, want %q", r.Header.Get("X-Hub-Signature-256"), want)
+		}
+		if r.Header.Get("X-GitHub-Event") != "push" || !strings.Contains(string(b), `"ref":"refs/heads/main"`) ||
+			!strings.Contains(string(b), `"clone_url":"https://git.example.com/acme/widgets.git"`) {
+			t.Errorf("event %v %s", r.Header, b)
+		}
+	case <-time.After(2 * eventbridge.SweepEvery):
+		t.Fatal("no event within two sweeps")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run = %v after shutdown", err)
+	}
+	o, err := store.Get(t.Context(), eventbridge.LeaseKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, _ := io.ReadAll(o.Body)
+	if l, err := lease.Decode(b); err != nil || len(l.GetHolder()) != 0 {
+		t.Fatalf("event lease after shutdown = %v, %v, want free", l, err)
 	}
 }

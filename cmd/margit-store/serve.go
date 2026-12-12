@@ -24,6 +24,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -56,16 +57,18 @@ type config struct {
 	trusted     []string
 	cacheDir    string
 	oidc        oidcConfig
+	webhooks    []eventbridge.Webhook
 }
 
 type store interface {
 	objectstore.Getter
 	objectstore.Putter
+	objectstore.Lister
 }
 
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
-	var trusted string
+	var trusted, webhooks string
 	fs := flag.NewFlagSet("margit-store serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
@@ -75,6 +78,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	addOIDCFlags(fs, &c.oidc)
+	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
 	}
@@ -105,6 +109,17 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	}
 	if msg := checkOIDCFlags(fs, &c.oidc); msg != "" {
 		return fail("%s", msg)
+	}
+	if msg := checkPublicURL(fs, &c.oidc.publicURL, c.oidc.issuer != "" || webhooks != ""); msg != "" {
+		return fail("%s", msg)
+	}
+
+	// An error in the file isn't a usage error.
+	if webhooks != "" {
+		var err error
+		if c.webhooks, err = eventbridge.LoadConfig(webhooks); err != nil {
+			return c, err
+		}
 	}
 	return c, nil
 }
@@ -219,7 +234,35 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Admit: policy.New(authorizer),
 		Log:   log,
 	})
+	defer startBridge(ctx, st, c, log)()
 	return serveHTTP(ctx, ln, withAuth(h, auth))
+}
+
+// startBridge delivers push events to webhooks until ctx ends or stop is
+// called. stop returns once the bridge has released its lease.
+func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (stop func()) {
+	if len(c.webhooks) == 0 {
+		return func() {}
+	}
+	bridge := eventbridge.New(eventbridge.Config{
+		Store:     st,
+		Verifier:  signing.NewVerifier(st, c.trusted),
+		Webhooks:  c.webhooks,
+		Sender:    eventbridge.NewSender(version()),
+		PublicURL: c.oidc.publicURL,
+		Log:       log,
+		Now:       time.Now,
+	})
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		bridge.Run(ctx)
+		close(done)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // prepareStore probes the bucket, publishes the signing keys and creates the

@@ -33,17 +33,17 @@ Making every write conditional catches accidental key reuse on write-once object
 
 | Operation | S3 HTTP mapping | Primary uses in margit |
 | --- | --- | --- |
-| GET | `GET /<key>` | Reading manifests, name claims, organizations, signing keys, revocations, WAL entries, packs, and indexes |
-| Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys`, revalidating `auth/revocations`, and future manifest sweeps (not specified yet) |
-| PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing packs, indexes, WAL entries, name claims, organizations, and initial manifests |
-| PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest` and updating `auth/signing-keys` and `auth/revocations` |
-| LIST | `GET /?list-type=2` (`ListObjectsV2`) | Reserved for enumerating repositories through `names/` and scanning prefixes during GC (both not specified yet) |
+| GET | `GET /<key>` | Reading manifests, name claims, organizations, signing keys, revocations, leases, cursors, WAL entries, packs, and indexes |
+| Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys` and revalidating `auth/revocations` |
+| PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing packs, indexes, WAL entries, name claims, organizations, and the first revision of manifests, leases, and cursors |
+| PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest`, updating `auth/signing-keys` and `auth/revocations`, and rewriting `events/lease` and `events/cursors/<repo-id>` |
+| LIST | `GET /?list-type=2` (`ListObjectsV2`) | Enumerating repositories through `names/`, and scanning prefixes during GC (not specified yet) |
 | DELETE | `DELETE /<key>` | Removing unreferenced objects and old probe objects during GC |
 
 ### 2.1. GET
 
 GET reads the object stored at a key and returns its bytes, its exact byte size, and its store-assigned version.
-margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, signed WAL entries, packs, and pack indexes.
+margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, `events/lease`, `events/cursors/<repo-id>`, signed WAL entries, packs, and pack indexes.
 
 A store MUST return the exact bytes of the latest committed PUT together with that revision's version.
 If no object exists at the key, the store MUST return not found.
@@ -53,7 +53,7 @@ If no object exists at the key, the store MUST return not found.
 Conditional GET reads an object only when its current version differs from a version supplied by the caller, sent on S3 in the `If-None-Match` header.
 Today, pods use conditional GET to re-read `auth/signing-keys` when an entry names a trusted key ID the reader has not loaded ([Spec 7, Signatures](07-signatures.md)).
 They also use it to revalidate their cached `auth/revocations` when that copy is at least 10 seconds old ([Spec 9, Authentication and authorization](09-auth.md)).
-The event-bridge sweep (not specified yet) will use it on `repos/<id>/manifest`.
+The webhook sweep reads each manifest with a plain GET ([Spec 10, Webhooks](10-webhooks.md)), because a 304 saves only the bytes of a small object and still costs a request.
 
 If the object's current version matches the supplied version, the store MUST return not modified (HTTP 304) with no body.
 If the object's current version differs from the supplied version, the store MUST return the current object body, its byte size, and its current version.
@@ -62,7 +62,7 @@ If no object exists at the key, the store MUST return not found.
 ### 2.3. PUT create-only
 
 PUT create-only writes an object only when no object exists at the target key, sent on S3 with `If-None-Match: *`.
-margit uses create-only writes for every write-once object (packs, pack indexes, and signed WAL entries), for `names/<org>/<repo>` and `orgs/<org>/org`, for the first revision of `repos/<id>/manifest`, `auth/signing-keys`, and `auth/revocations`, and during the startup probe.
+margit uses create-only writes for every write-once object (packs, pack indexes, and signed WAL entries), for `names/<org>/<repo>` and `orgs/<org>/org`, for the first revision of `repos/<id>/manifest`, `auth/signing-keys`, `auth/revocations`, `events/lease`, and `events/cursors/<repo-id>`, and during the startup probe.
 Write-once objects already carry fresh ULIDs in their keys, and we still upload them create-only because the precondition costs no extra round trip and turns accidental key reuse into an immediate failure.
 
 If no object exists at the key, the store MUST store the body and return the new version.
@@ -80,8 +80,8 @@ An `If-Match` write MUST NOT create an object when the target key is absent.
 ### 2.5. LIST
 
 LIST enumerates objects whose keys start with a given prefix, optionally grouping keys after the prefix up to a delimiter such as `/`, using `ListObjectsV2` on S3.
-LIST has no caller today.
-It is reserved for enumerating repositories through `names/` (not specified yet) and for scanning prefixes during garbage collection (not specified yet).
+The webhook sweep lists `names/` to enumerate repositories ([Spec 10, Webhooks](10-webhooks.md)).
+LIST is also reserved for scanning prefixes during garbage collection (not specified yet).
 Organizations are not enumerated by listing.
 Readers MUST NOT use LIST to discover packs, WAL entries, or checkpoints ([Spec 1, Overview and terminology](01-overview.md)).
 
@@ -118,7 +118,7 @@ Second, a writer resolving an unknown outcome reads `repos/<id>/manifest` back i
 Once a PUT creates a key, any subsequent LIST covering that prefix MUST include the key.
 Once a DELETE removes a key, any subsequent LIST MUST omit it.
 
-Future repository enumeration through `names/` (not specified yet) will depend on observing newly created `names/<org>/<repo>` objects without delay.
+The webhook sweep depends on observing newly created `names/<org>/<repo>` objects without delay, or a new repository's first pushes wait for a later sweep.
 Garbage collection (not specified yet) will rely on accurate prefix listings when diffing bucket keys against live manifests, and will judge object age from the store's `LastModified` clock because pod clocks can drift.
 
 ### 3.3. Atomic conditional writes
@@ -148,7 +148,6 @@ It MUST NOT return not modified or an error.
 
 Pods rely on this behavior to re-read `auth/signing-keys` when an entry arrives signed by a trusted key ID the reader has not loaded ([Spec 7, Signatures](07-signatures.md)).
 They also rely on it to revalidate `auth/revocations` ([Spec 9, Authentication and authorization](09-auth.md)).
-The event-bridge sweep (not specified yet) will also use conditional GET on `repos/<id>/manifest` to detect updates.
 
 ## 4. Outcomes of a write
 

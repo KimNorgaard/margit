@@ -55,7 +55,7 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 	if c.issuer == "" {
 		var set string
 		fs.Visit(func(f *flag.Flag) {
-			if (strings.HasPrefix(f.Name, "oidc-") && f.Name != "oidc-issuer") || f.Name == "public-url" || f.Name == "token-issue-key-id" {
+			if (strings.HasPrefix(f.Name, "oidc-") && f.Name != "oidc-issuer") || f.Name == "token-issue-key-id" {
 				set = f.Name
 			}
 		})
@@ -64,7 +64,6 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 		}
 		return ""
 	}
-	// The https check below refuses an empty -public-url.
 	for _, f := range []struct{ name, v string }{
 		{"oidc-client-id", c.clientID},
 		{"oidc-client-secret-file", c.secretFile},
@@ -79,13 +78,6 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 	if u, err := url.Parse(c.issuer); err != nil || u.Scheme != "https" || u.Host == "" {
 		return "-oidc-issuer must be an https URL"
 	}
-	u, err := url.Parse(c.publicURL)
-	// url.Parse drops an empty fragment, so the raw string is checked for #.
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
-		u.RawQuery != "" || u.ForceQuery || strings.Contains(c.publicURL, "#") || (u.Path != "" && u.Path != "/") {
-		return "-public-url must be https://host[:port] with no user, path, query or fragment"
-	}
-	c.publicURL = strings.TrimSuffix(c.publicURL, "/")
 	if c.clientID == c.cliClientID {
 		return "-oidc-client-id and -oidc-cli-client-id must differ"
 	}
@@ -99,6 +91,27 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 	if err := oidc.CheckAlgorithms(strings.Split(c.algorithms, ",")); err != nil {
 		return fmt.Sprintf("-oidc-algorithms: %v", err)
 	}
+	return ""
+}
+
+// checkPublicURL returns what is wrong with -public-url, which OIDC and
+// webhooks need and nothing else reads, or "". It trims a trailing slash.
+func checkPublicURL(fs *flag.FlagSet, publicURL *string, needed bool) string {
+	if !needed {
+		set := false
+		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "public-url" })
+		if set {
+			return "-public-url needs -oidc-issuer or -webhooks"
+		}
+		return ""
+	}
+	u, err := url.Parse(*publicURL)
+	// url.Parse drops an empty fragment, so the raw string is checked for #.
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(*publicURL, "#") || (u.Path != "" && u.Path != "/") {
+		return "-public-url must be https://host[:port] with no user, path, query or fragment"
+	}
+	*publicURL = strings.TrimSuffix(*publicURL, "/")
 	return ""
 }
 

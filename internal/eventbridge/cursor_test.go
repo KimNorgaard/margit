@@ -204,3 +204,18 @@ func TestAdvancePerRepository(t *testing.T) {
 		t.Fatalf("cursor of %s = %v, %v", other, c.GetDelivered(), err)
 	}
 }
+
+func TestStartKeepsRecordedValues(t *testing.T) {
+	s := fake.New(nil)
+	if _, err := advance(t.Context(), s, repoID, map[string]uint64{"tekton": 1}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := start(t.Context(), s, repoID, map[string]uint64{"tekton": 2, "flux": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]uint64{"tekton": 1, "flux": 2}
+	if stored, _ := storedCursor(t, s); !maps.Equal(stored.GetDelivered(), want) || !maps.Equal(c.GetDelivered(), want) {
+		t.Fatalf("delivered = %v, returned %v, want %v", stored.GetDelivered(), c.GetDelivered(), want)
+	}
+}
