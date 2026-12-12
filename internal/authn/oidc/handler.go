@@ -1,0 +1,149 @@
+package oidc
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+// TokenLifetime is how long a human's margit token lives.
+const TokenLifetime = 8 * time.Hour
+
+const (
+	grantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	typeIDToken        = "urn:ietf:params:oauth:token-type:id_token"
+	typeAccessToken    = "urn:ietf:params:oauth:token-type:access_token"
+
+	// maxForm caps the exchange body, which comes from unauthenticated
+	// clients.
+	maxForm = 16 << 10
+
+	invalidRequest = "invalid_request"
+	invalidGrant   = "invalid_grant"
+)
+
+// Issuer signs a margit token for c, valid for TokenLifetime, and returns
+// it and its ID.
+type Issuer func(c Claims) (tok, id string, err error)
+
+// HandlerConfig configures the OIDC endpoints.
+type HandlerConfig struct {
+	Provider    *Provider
+	Issuer      string
+	CLIClientID string
+	Scopes      []string
+	Issue       Issuer
+	Log         *slog.Logger
+}
+
+type handler struct{ HandlerConfig }
+
+// NewHandler serves the OIDC endpoints under /-/auth/. They ignore the
+// Authorization header.
+func NewHandler(cfg HandlerConfig) http.Handler {
+	h := &handler{cfg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /-/auth/config", h.config)
+	mux.HandleFunc("POST /-/auth/token", h.exchange)
+	return mux
+}
+
+// config tells the CLI which issuer and client to run the device flow with.
+func (h *handler) config(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"issuer": h.Issuer, "client_id": h.CLIClientID, "scopes": h.Scopes})
+}
+
+// exchange is the RFC 8693 token exchange of an ID token for a margit token.
+func (h *handler) exchange(w http.ResponseWriter, r *http.Request) {
+	form, err := readForm(w, r)
+	if err != nil {
+		h.refuse(w, r, http.StatusBadRequest, invalidRequest, err)
+		return
+	}
+	switch grant := form.Get("grant_type"); {
+	case grant == "":
+		h.refuse(w, r, http.StatusBadRequest, invalidRequest, errors.New("no grant_type"))
+		return
+	case grant != grantTokenExchange:
+		h.refuse(w, r, http.StatusBadRequest, "unsupported_grant_type", errors.New("grant_type isn't token exchange"))
+		return
+	}
+	for name := range form {
+		if name != "grant_type" && name != "subject_token" && name != "subject_token_type" {
+			h.refuse(w, r, http.StatusBadRequest, invalidRequest, errors.New("unknown parameter"))
+			return
+		}
+	}
+	if form.Get("subject_token") == "" || form.Get("subject_token_type") != typeIDToken {
+		h.refuse(w, r, http.StatusBadRequest, invalidRequest, errors.New("no ID token as subject_token"))
+		return
+	}
+
+	id, err := h.Provider.Verify(r.Context(), form.Get("subject_token"), h.CLIClientID, "")
+	switch {
+	case errors.Is(err, ErrInvalid):
+		h.refuse(w, r, http.StatusBadRequest, invalidGrant, err)
+		return
+	case err != nil:
+		h.refuse(w, r, http.StatusInternalServerError, "server_error", err)
+		return
+	}
+	tok, tokenID, err := h.Issue(id.Claims)
+	if err != nil {
+		h.refuse(w, r, http.StatusBadRequest, invalidGrant, err)
+		return
+	}
+	h.Log.InfoContext(r.Context(), "issued token", "subject", id.Claims.Subject, "email", id.Email, "token_id", tokenID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":      tok,
+		"issued_token_type": typeAccessToken,
+		"token_type":        "Bearer",
+		"expires_in":        int(TokenLifetime.Seconds()),
+	})
+}
+
+// readForm reads the urlencoded body, at most maxForm bytes. It refuses a
+// query string, another content type, a body over the limit, or a repeated
+// parameter. Its errors never hold a parameter value, which may be a token.
+func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
+	if r.URL.RawQuery != "" {
+		return nil, errors.New("query string")
+	}
+	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/x-www-form-urlencoded" {
+		return nil, errors.New("content type isn't application/x-www-form-urlencoded")
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxForm))
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+	form, err := url.ParseQuery(string(b))
+	if err != nil {
+		return nil, errors.New("malformed body")
+	}
+	for _, v := range form {
+		if len(v) != 1 {
+			return nil, errors.New("repeated parameter")
+		}
+	}
+	return form, nil
+}
+
+// refuse answers with an OAuth error and no detail. The reason goes to the
+// log.
+func (h *handler) refuse(w http.ResponseWriter, r *http.Request, status int, code string, reason error) {
+	h.Log.InfoContext(r.Context(), "token exchange refused", "error", code, "reason", reason)
+	writeJSON(w, status, map[string]string{"error": code})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
