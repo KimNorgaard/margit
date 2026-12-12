@@ -1,6 +1,6 @@
 # 0021. Repository visibility and the built-in authorizer
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Public and private repositories (phase 1), [#26](https://github.com/KimNorgaard/margit/issues/26), and Built-in authorizer (phase 1), [#19](https://github.com/KimNorgaard/margit/issues/19)
 
