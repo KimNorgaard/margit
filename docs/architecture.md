@@ -112,13 +112,13 @@ repos/<id>/wal/<seq>-<ulid>     one signed WAL entry per object
 repos/<id>/packs/<ulid>.pack    pack data
 repos/<id>/packs/<ulid>.idx     pack index
 repos/<id>/checkpoints/<ulid>   folded entries and replaced packs
-repos/<id>/leases/<name>        maintenance leases
 audit/<ulid>                    host-level audit events
 auth/signing-keys               public signing keys
 auth/revocations                revoked token IDs and subjects
 auth/endorsements/<key>/<scope> messages a revoked signing key signed that still count
 auth/                           SSH keys
 events/lease                    event bridge lease
+maintenance/lease               compaction lease
 events/cursors/<repo-id>        webhook progress per repository
 probe/<id>                      startup CAS probe, one per pod start
 ```
@@ -229,7 +229,9 @@ The upgrade path is per-request ref views that share one object directory.
 
 ### Compaction, retention and GC
 
-- A maintenance role, coordinated with per-repository leases, compacts each repository.
+- Every pod runs maintenance, and one lease, `maintenance/lease`, picks the pod that works.
+  Every minute it compacts each repository that lists 16 packs or more, or 256 entries or more old enough to fold.
+  It folds only entries up to the highest `seq` it read in a manifest at least 120 seconds earlier on its own monotonic clock.
   Compaction repacks the live packs into one pack that keeps every object, unreachable ones included, folds old entries into a checkpoint, and commits by CAS at the same `seq`.
   It merges a push that won first, refuses to merge over another checkpoint, and deletes nothing ([ADR 0029](adr/0029-compaction-and-gc.md)).
 - GC deletes an object only when it is older than the retention window and no current state references it.

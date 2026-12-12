@@ -387,7 +387,7 @@ Its remaining fields, revocation semantics, and verification rules are specified
 
 ### 5.5. Lease
 
-A `Lease` gives one process at a time the right to do some piece of work, such as sweeping repositories for webhooks.
+A `Lease` gives one process at a time the right to do some piece of work, such as sweeping repositories for webhooks or compacting them.
 It is a hint that stops pods from doing the same work twice.
 Every write that work makes is still a conditional write that stays safe without the lease, because a lease can't stop a paused process from sending one more request.
 

@@ -1,0 +1,291 @@
+package maintenance
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/lease"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
+
+func TestDue(t *testing.T) {
+	entries := func(n int) []*margitv1.ObjectRef { return make([]*margitv1.ObjectRef, n) }
+	packs := func(n int) []*margitv1.Pack { return make([]*margitv1.Pack, n) }
+	for _, tc := range []struct {
+		m      *margitv1.Manifest
+		foldTo uint64
+		want   bool
+	}{
+		{&margitv1.Manifest{Seq: 300, Entries: entries(300)}, 0, false},
+		{&margitv1.Manifest{Seq: 300, Entries: entries(300)}, 255, false},
+		{&margitv1.Manifest{Seq: 300, Entries: entries(300)}, 256, true},
+		{&margitv1.Manifest{Seq: 300, Entries: entries(256)}, 300, true},
+		{&margitv1.Manifest{Seq: 300, Entries: entries(255)}, 300, false},
+		// Entries 45 to 300, of which 45 to 300 are foldable: 256.
+		{&margitv1.Manifest{Seq: 300, Entries: entries(256)}, 300, true},
+		// Entries 45 to 300, of which 45 to 299 are foldable: 255.
+		{&margitv1.Manifest{Seq: 300, Entries: entries(256)}, 299, false},
+		{&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt)}, 0, true},
+		{&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt - 1)}, 0, false},
+	} {
+		if got := due(tc.m, tc.foldTo); got != tc.want {
+			t.Errorf("due(seq %d, %d entries, %d packs, foldTo %d) = %v, want %v",
+				tc.m.GetSeq(), len(tc.m.GetEntries()), len(tc.m.GetPacks()), tc.foldTo, got, tc.want)
+		}
+	}
+}
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func TestObserve(t *testing.T) {
+	c := &clock{t: time.Now()}
+	m := New(Config{Store: fake.New(nil), Now: c.now})
+	for _, step := range []struct {
+		after time.Duration
+		seq   uint64
+		want  uint64
+	}{
+		{0, 5, 0},
+		{FoldAge - time.Nanosecond, 7, 0},
+		{time.Nanosecond, 9, 5},
+		{FoldAge - time.Nanosecond, 9, 7},
+		{time.Nanosecond, 10, 9},
+	} {
+		c.add(step.after)
+		if got := m.observe(repoID, step.seq); got != step.want {
+			t.Fatalf("observe(%d) after %v = %d, want %d", step.seq, step.after, got, step.want)
+		}
+	}
+	if n := len(m.seen[repoID]); n != 3 {
+		t.Fatalf("%d readings kept, want the newest old one and the two after", n)
+	}
+}
+
+// env is a repository acme/app in the fake store.
+type env struct {
+	t     *testing.T
+	s     *fake.Store
+	w     *wal.Writer
+	clock *clock
+	log   *lockedBuffer
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	e := &env{t: t, s: fake.New(nil), clock: &clock{t: time.Now()}, log: &lockedBuffer{}}
+	e.w = wal.NewWriter(e.s, signingtest.Signer(), time.Now)
+	if _, err := e.w.Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: repoID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *env) maintainer() *Maintainer {
+	m := New(Config{
+		Store:     e.s,
+		Compactor: compact.New(e.s, e.t.TempDir(), e.clock.now),
+		Log:       slog.New(slog.NewTextHandler(e.log, nil)),
+		Now:       e.clock.now,
+	})
+	return m
+}
+
+// push commits n ref updates without packs.
+func (e *env) push(n int) {
+	e.t.Helper()
+	for range n {
+		snap, err := manifest.Read(e.t.Context(), e.s, repoID)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		oid := fmt.Sprintf("%040x", snap.Manifest.GetSeq())
+		if _, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/b" + oid[32:]), NewOid: oid}}, nil); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+func (e *env) snap() manifest.Snapshot {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return snap
+}
+
+// TestSweepFoldsSeenEntries checks that a sweep folds only entries it saw in
+// a manifest at least FoldAge earlier, and only once FoldAt of them are
+// foldable.
+func TestSweepFoldsSeenEntries(t *testing.T) {
+	e := newEnv(t)
+	m := e.maintainer()
+	e.push(FoldAt)
+	seen := e.snap().Manifest.GetSeq()
+
+	m.sweep(t.Context())
+	if e.snap().Manifest.GetCheckpoint() != nil {
+		t.Fatal("the first sweep folded entries it had just seen")
+	}
+	e.clock.add(FoldAge - time.Nanosecond)
+	e.push(1)
+	m.sweep(t.Context())
+	if e.snap().Manifest.GetCheckpoint() != nil {
+		t.Fatal("a sweep folded entries seen less than FoldAge ago")
+	}
+
+	e.clock.add(time.Nanosecond)
+	e.push(1)
+	m.sweep(t.Context())
+	snap := e.snap()
+	if snap.Manifest.GetCheckpoint() == nil {
+		t.Fatal("no fold once the entries were seen FoldAge ago")
+	}
+	if n := uint64(len(snap.Manifest.GetEntries())); n != snap.Manifest.GetSeq()-seen {
+		t.Fatalf("%d entries left, want those above seq %d", n, seen)
+	}
+}
+
+// lockedBuffer is a log destination that the test reads while Run writes.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func holder(t *testing.T, s *fake.Store) []byte {
+	t.Helper()
+	o, err := s.Get(t.Context(), LeaseKey, "")
+	if err != nil {
+		return nil
+	}
+	defer o.Body.Close() //nolint:errcheck // Read only.
+	var b bytes.Buffer
+	if _, err := b.ReadFrom(o.Body); err != nil {
+		t.Fatal(err)
+	}
+	l, err := lease.Decode(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.GetHolder()
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestHoldStopsWhenLeaseLost checks that the sweeps stop when another pod
+// takes the lease over.
+func TestHoldStopsWhenLeaseLost(t *testing.T) {
+	e := newEnv(t)
+	m := e.maintainer()
+	m.cfg.Now = time.Now
+	m.lease = lease.New(e.s, LeaseKey, []byte("0123456789abcdef"), time.Now)
+	m.sweepEvery, m.renewEvery = time.Millisecond, time.Millisecond
+	if ok, err := m.lease.TryAcquire(t.Context()); !ok || err != nil {
+		t.Fatalf("TryAcquire = %v, %v", ok, err)
+	}
+	done := make(chan struct{})
+	go func() {
+		m.hold(t.Context())
+		close(done)
+	}()
+
+	// Another pod takes the lease over, racing the renewals.
+	b, err := proto.Marshal(&margitv1.Lease{SchemaVersion: lease.SchemaVersion, WriterToken: []byte("other"), Holder: []byte("fedcba9876543210")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the takeover", func() bool {
+		o, err := e.s.Get(t.Context(), LeaseKey, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = o.Body.Close()
+		_, err = e.s.Put(t.Context(), LeaseKey, bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(o.Version))
+		return err == nil
+	})
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("hold went on after the lease was lost")
+	}
+}
+
+// TestRunReleases checks that Run writes the lease free when it ends while
+// holding it.
+func TestRunReleases(t *testing.T) {
+	e := newEnv(t)
+	m := e.maintainer()
+	m.cfg.Now = time.Now
+	m.lease = lease.New(e.s, LeaseKey, []byte("0123456789abcdef"), time.Now)
+	m.sweepEvery, m.renewEvery, m.acquireEvery = time.Millisecond, time.Millisecond, time.Hour
+
+	runCtx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		m.Run(runCtx)
+		close(done)
+	}()
+	waitFor(t, "the lease", func() bool { return len(holder(t, e.s)) > 0 })
+	stop()
+	<-done
+	if got := holder(t, e.s); len(got) != 0 {
+		t.Fatalf("holder after Run = %q, want free", got)
+	}
+}

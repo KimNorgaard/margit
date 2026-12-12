@@ -25,7 +25,9 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
+	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -240,6 +242,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	authorizer := builtin.New()
 	nudge, stop := startBridge(ctx, st, c, log)
 	defer stop()
+	defer startMaintenance(ctx, st, run, log)()
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
 		Cache:     cache.New(cacheDir, st),
@@ -279,6 +282,28 @@ func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nud
 		close(done)
 	}()
 	return bridge.Nudge, func() {
+		cancel()
+		<-done
+	}
+}
+
+// startMaintenance compacts repositories while this pod holds the
+// maintenance lease. Compactions build packs under run. The returned stop
+// returns once the lease is written free.
+func startMaintenance(ctx context.Context, st store, run string, log *slog.Logger) (stop func()) {
+	m := maintenance.New(maintenance.Config{
+		Store:     st,
+		Compactor: compact.New(st, run, time.Now),
+		Log:       log,
+		Now:       time.Now,
+	})
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		m.Run(ctx)
+		close(done)
+	}()
+	return func() {
 		cancel()
 		<-done
 	}

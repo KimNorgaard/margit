@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -26,8 +27,10 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/lease"
+	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/requestid"
@@ -418,5 +421,67 @@ func checkAudit(t *testing.T, store *s3.Store, signer *signing.Signer, tokenID s
 	}
 	if want := map[string]int{"key": 2, "org": 1, "issued": 1, "revoked": 1}; !maps.Equal(counts, want) {
 		t.Errorf("events %v, want %v", counts, want)
+	}
+}
+
+// TestServeCompacts pushes until a repository lists compact.RepackAt packs,
+// waits for the maintenance sweep to repack them, and checks that a clone
+// matches what was pushed.
+func TestServeCompacts(t *testing.T) {
+	addr, bucket, store, _, _ := startServe(t)
+	signer, err := signing.LoadSigner(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tok strings.Builder
+	if err := run(t.Context(), tokenArgs(bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=1h"), &tok, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	url := "http://ci:" + strings.TrimSpace(tok.String()) + "@" + addr + "/acme/widgets.git"
+
+	work := t.TempDir()
+	if out, err := git(t, work, "init", "-q"); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	for i := range compact.RepackAt {
+		for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", fmt.Sprint(i)}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
+			if out, err := git(t, work, args...); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+	}
+
+	// The first sweep ran before the pushes, so the next comes SweepEvery
+	// after the start.
+	for deadline := time.Now().Add(maintenance.SweepEvery + 30*time.Second); ; time.Sleep(time.Second) {
+		snap, err := manifest.Read(t.Context(), store, repoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Manifest.GetPacks()) == 1 && snap.Manifest.GetCheckpoint() != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not compacted: %d packs", len(snap.Manifest.GetPacks()))
+		}
+	}
+
+	if out, err := git(t, work, "clone", "-q", url, "clone"); err != nil {
+		t.Fatalf("git clone: %v\n%s", err, out)
+	}
+	want, _ := git(t, work, "rev-parse", "HEAD")
+	got, err := git(t, filepath.Join(work, "clone"), "rev-parse", "HEAD")
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("clone at %s (%v), want %s", got, err, want)
+	}
+	if out, err := git(t, filepath.Join(work, "clone"), "fsck", "--full"); err != nil {
+		t.Fatalf("git fsck: %v\n%s", err, out)
 	}
 }

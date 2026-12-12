@@ -36,7 +36,7 @@ Each entry lives at `repos/<id>/wal/<seq>-<ulid>`, where `<seq>` is the decimal 
 Zero-padding makes lexical key order match numeric sequence order.
 Readers MUST NOT discover log entries by listing `repos/<id>/wal/`.
 Instead, `Manifest.entries` holds an `ObjectRef` for every committed entry, ordered from oldest to newest.
-Compaction (not specified yet) may later fold older entries out.
+Compaction later folds older entries out (Section 8).
 Storing descriptors rather than entry bodies keeps `repos/<id>/manifest` small as the log grows.
 
 Each WAL object contains a `SignedEntry` protobuf message whose `entry` field holds the encoded bytes of an `Entry` message.
@@ -180,7 +180,7 @@ Once the writer reads and decodes the manifest, it applies the rules below in or
    Another writer replaced the manifest first.
    The writer reports conflict.
 1. Any other manifest state.
-   The entry at `snapshot.seq + 1` may already have been folded by compaction (not specified yet), so the writer cannot tell who won that sequence number.
+   The entry at `snapshot.seq + 1` may already have been folded by compaction (Section 8), so the writer cannot tell who won that sequence number.
    The writer MUST report unknown outcome.
 
 ```mermaid
@@ -285,7 +285,7 @@ Every push adds a pack to `Manifest.packs` and an entry to `Manifest.entries`, a
 Left alone, both lists grow forever.
 Compaction shrinks them without deleting anything.
 It repacks the live packs into one and moves the oldest entry descriptors into a checkpoint ([Spec 4, Data formats](04-formats.md)), then commits through the same compare-and-swap as a push.
-When and where compaction runs is not specified yet.
+One pod at a time compacts every repository (Section 8.4).
 
 ### 8.1. Procedure
 
@@ -308,10 +308,17 @@ Unreachable objects stay until a purge, which is not specified yet.
 ### 8.2. Fold age
 
 Compaction MUST NOT fold any WAL entry younger than twice the 60-second commit bound (120 seconds).
-How compaction learns an object's age is not specified yet.
 A writer resolving an ambiguous compare-and-swap can spend up to 60 seconds retrying manifest reads.
 Doubling that bound leaves margin so a freshly committed entry stays listed in `Manifest.entries` while its writer is reading the manifest back.
 Without that margin, compaction could fold an entry while its writer is still in read-back, forcing the writer to report unknown outcome for a commit that actually succeeded.
+
+The compactor learns an entry's age by watching for it.
+It keeps, per repository, the `seq` of each manifest it read and the time it read it, on its own monotonic clock.
+It folds only entries up to the highest `seq` it read at least 120 seconds earlier.
+An entry listed in a manifest was committed before that read, so it is at least 120 seconds past its compare-and-swap.
+No pod clock is compared with another, or with the store's.
+A compactor with no readings old enough folds nothing.
+A pod that has just started therefore folds nothing for its first two minutes.
 
 ### 8.3. Resolving the compare-and-swap
 
@@ -336,6 +343,21 @@ No caller depends on the outcome, because the next compaction starts from the ma
 
 A push that loses its compare-and-swap to a compaction reports conflict (Section 6), although no ref moved.
 The client fetches and pushes again, as after any conflict.
+
+### 8.4. Scheduling
+
+Every pod runs the compaction loop, and a lease picks the one that works.
+The lease is `maintenance/lease`, a `Lease` with the rules of [Spec 4, Data formats](04-formats.md).
+The holder renews it while it works, so a long repack does not outlast it.
+When a renewal finds the lease lost, the holder cancels its work, including a compaction in progress.
+
+Every minute, the holder lists `names/` and reads each named repository's manifest with a plain `GET`.
+It compacts a repository whose manifest lists 16 packs or more, or 256 entries or more that are old enough to fold (Section 8.2).
+A push never starts a compaction itself.
+
+Correctness does not depend on the lease.
+A paused holder can still send one more compare-and-swap after another pod has taken over, and the rules of Section 8.3 make that safe.
+Two compactions of one repository at once waste work and lose nothing.
 
 Garbage collection is not specified yet.
 A future specification will define the retention window after which unreferenced packs, WAL entries, checkpoints, and unnamed repositories are deleted.
