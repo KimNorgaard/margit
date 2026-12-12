@@ -1,6 +1,6 @@
 # 0020. Authentication, authorization and admission seams
 
-- Status: accepted
+- Status: accepted, the scope syntax and the order of authorization and name lookup superseded by [0021](0021-visibility-and-builtin-authorizer.md)
 - Date: 2026-12-12
 - Feature: Admission and read-authz interfaces (phase 1), [#18](https://github.com/KimNorgaard/margit/issues/18)
 
