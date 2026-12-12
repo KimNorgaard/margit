@@ -1,6 +1,6 @@
 # 0024. Webhooks from the WAL
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Webhooks from WAL (phase 1), [#20](https://github.com/KimNorgaard/margit/issues/20)
 
