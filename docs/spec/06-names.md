@@ -158,6 +158,7 @@ A server MUST create a repository by executing the five steps below in order:
 1. Generate a fresh ULID for the repository ID and commit sequence number 1 under `repos/<id>/`.
    Upload a signed `CreateRepository` entry at `repos/<id>/wal/00000000000000000001-<ulid>` with a create-only PUT ([Spec 7, Signatures](07-signatures.md)), then write the initial `Manifest` at `repos/<id>/manifest` with a create-only PUT.
    The initial manifest carries `schema_version` 1, a fresh `writer_token`, sequence number 1, `default_branch`, no refs, no packs, and the `ObjectRef` (key, size, and SHA-384) of the sequence 1 signed entry.
+   It leaves `visibility` unset, so a new repository is private ([Spec 9, Authentication and authorization](09-auth.md)).
    This commit runs under the WAL commit bound of one minute overall and 10 seconds per request ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
    Because the repository ID is freshly generated, no other writer contends for `repos/<id>/manifest`, and a read-back that finds no manifest resends the create-only PUT up to 3 times.
    If step 4 fails for any reason, including an unknown outcome on the manifest write, the server MUST stop and report a failure rather than an unknown outcome for repository creation, because the name claim has not been sent.
@@ -245,7 +246,7 @@ The naming and organization capabilities below are not part of this specificatio
   They will serialize name changes through the repository manifest and add a redirect to `NameClaim` under a higher `schema_version`, so older pods refuse claims they do not understand.
 - Repository deletion and archiving are not specified yet.
 - Organization members and teams are not specified yet.
-  They will define how principals, teams, and roles are associated with an organization for authorization.
+  They will define how principals, teams, and roles are associated with an organization for authorization ([Spec 9, Authentication and authorization](09-auth.md)).
 
 ## References
 
@@ -258,4 +259,5 @@ The naming and organization capabilities below are not part of this specificatio
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).

@@ -40,7 +40,7 @@ Compaction (not specified yet) may later fold older entries out.
 Storing descriptors rather than entry bodies keeps `repos/<id>/manifest` small as the log grows.
 
 Each WAL object contains a `SignedEntry` protobuf message whose `entry` field holds the encoded bytes of an `Entry` message.
-`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, and a typed `oneof` `body` (`Push`, `CreateRepository`, or `SetDefaultBranch`).
+`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, or `SetVisibility`).
 New change types add new `oneof` cases, so an older consumer decodes an unknown case with no body and skips it ([Spec 4, Data formats](04-formats.md)).
 
 Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` signatures from the writing pod ([Spec 7, Signatures](07-signatures.md)), the log also serves as the repository's signed audit trail.
@@ -73,6 +73,8 @@ For a `Push` entry, the writer MUST check `updates` against `Manifest.refs`:
 If any of those checks fails, the writer MUST reject the commit as stale without writing any object to the bucket.
 At the HTTP layer, a push that changes no ref, such as deleting only refs that do not exist, writes nothing ([Spec 8, Git over HTTP](08-git-http.md)).
 For a `SetDefaultBranch` entry, the target branch MUST exist in `Manifest.refs`, unless it is already `Manifest.default_branch`, in which case nothing is written ([Spec 6, Names and repository creation](06-names.md)).
+For a `SetVisibility` entry, the writer MUST accept only private (1) or public (2), treat an unset stored value as private, and write nothing when the value does not change.
+An unknown stored value differs from both, so setting private over it writes an entry.
 
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
@@ -108,7 +110,7 @@ Uploading pack data before its index keeps an index from existing before its pac
 Uploading both pack objects before the signed entry means the objects named by `Push.pack` already exist in the bucket, with `size` and `sha384` computed from the uploaded bytes, before the entry is signed and written.
 Uploading the signed entry before the manifest compare-and-swap means every object named by the new manifest is already durable at the instant the manifest becomes visible.
 
-A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, or a default-branch change, skips steps 1 and 2 and uploads only the signed entry before the manifest compare-and-swap.
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, or a visibility change, skips steps 1 and 2 and uploads only the signed entry before the manifest compare-and-swap.
 If step 1, 2, or 3 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
 Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
 If the first compare-and-swap in step 4 fails locally before anything is sent, the writer MUST report failed before commit.

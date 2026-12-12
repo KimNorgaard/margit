@@ -26,14 +26,15 @@ margit never generates `.` or `..` as keys, which GCS rejects.
 ## 2. Key namespace
 
 Each prefix in the bucket serves one role and has a fixed write discipline.
-At startup, before serving, every pod creates a fresh `probe/<hex>` object to test conditional writes and then adds its public signing keys to `auth/signing-keys` only if they are missing.
+At startup, before opening its listener, every pod creates a fresh `probe/<hex>` object to test conditional writes, adds its public signing keys to `auth/signing-keys` only if they are missing, and then creates `auth/revocations` with a create-only write if it is missing.
 Organization creation writes `orgs/<org>/org`.
 Repository creation writes the first WAL entry under `repos/<id>/wal/`, the first `repos/<id>/manifest`, and then `names/<org>/<repo>`.
 A Git push uploads a pack pair under `repos/<id>/packs/` (pack data, then its index) only when it adds objects, uploads a WAL entry under `repos/<id>/wal/`, and then compare-and-swaps `repos/<id>/manifest`.
-Repository metadata updates (such as changing the default branch) upload only a WAL entry under `repos/<id>/wal/` and then compare-and-swap `repos/<id>/manifest`.
+Repository metadata updates (such as changing the default branch or visibility) upload only a WAL entry under `repos/<id>/wal/` and then compare-and-swap `repos/<id>/manifest`.
+Revoking an access token rewrites `auth/revocations` with `If-Match`, or creates it with a create-only write if it is missing.
 
 In the table below, "Create-only" means `If-None-Match: *` on S3 and `ifGenerationMatch=0` on GCS, and "`If-Match`" means `If-Match` on S3 and `ifGenerationMatch=<generation>` on GCS ([Spec 2, The object store contract](02-object-store.md)).
-All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, Data formats](04-formats.md).
+All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, Data formats](04-formats.md), except `Revocations`, which is defined in [Spec 9, Authentication and authorization](09-auth.md).
 
 | Key pattern | Contents | Write condition | Mutability | Specification |
 | --- | --- | --- | --- | --- |
@@ -44,12 +45,12 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
+| `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
 | `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
 | `repos/<id>/checkpoints/<ulid>` | Reserved (checkpoints) | Reserved | Reserved | Not specified yet |
 | `repos/<id>/leases/<name>` | Reserved (maintenance leases) | Reserved | Reserved | Not specified yet |
 | `audit/<ulid>` | Reserved (host audit events) | Reserved | Reserved | Not specified yet |
 | `events/cursors/<shard>` | Reserved (event bridge cursors) | Reserved | Reserved | Not specified yet |
-| `auth/revocations` | Reserved (token revocations) | Reserved | Reserved | Not specified yet |
 
 ### 2.1. Reserved keys
 
@@ -63,8 +64,6 @@ Implementations MUST NOT use the reserved keys in the table above for unrelated 
   It will hold signed, create-only host-level administrative audit events.
 - `events/cursors/<shard>` is not specified yet.
   It will hold contended cursor objects for event-bridge shards.
-- `auth/revocations` is not specified yet.
-  It will hold access-token revocation state.
 - Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
 
 ## 3. Identifiers
@@ -136,8 +135,8 @@ Two concurrent pushes never write to the same pack or entry key, and a pod's loc
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
-In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, and `auth/signing-keys`.
-Reserved keys for maintenance leases (`repos/<id>/leases/<name>`), event-bridge cursors (`events/cursors/<shard>`), and token revocations (`auth/revocations`) will follow the same rules when specified.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, and `auth/revocations`.
+Reserved keys for maintenance leases (`repos/<id>/leases/<name>`) and event-bridge cursors (`events/cursors/<shard>`) will follow the same rules when specified.
 
 Writers MUST obey four rules for every contended object:
 
@@ -145,14 +144,16 @@ Writers MUST obey four rules for every contended object:
 1. Update an existing object only with a compare-and-swap (`If-Match` on S3, `ifGenerationMatch=<generation>` on GCS) against the version returned when the object was read.
    A writer MUST NOT inspect an object's version in one request and issue an unconditional write in another, and MUST disable SDK retries on every PUT ([Spec 2, The object store contract](02-object-store.md)).
 1. Never delete a contended object.
-   Deleting a manifest, name claim, organization, or signing key set allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers, hands a claimed name to another repository, or destroys version history.
+   Deleting a manifest, name claim, organization, signing key set, or revocations object allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers, hands a claimed name to another repository, or destroys version history.
+   Deleting `auth/revocations` makes every revoked token valid again, because the next pod start recreates it empty.
    Future maintenance leases will be released by a conditional write that marks the lease free, avoiding any reliance on conditional delete.
-1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, and `KeySet` ([Spec 4, Data formats](04-formats.md)).
+1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
-In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest` and `auth/signing-keys` are updated with `If-Match`.
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, and `auth/revocations` are updated with `If-Match`.
 `orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
 `auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
+`auth/revocations` grows too, except that a subject's `before` time can move forward and every write drops token IDs and subject entries whose ULID time or `before` time is more than 367 days before the writer's clock ([Spec 9, Authentication and authorization](09-auth.md)).
 
 ### 4.3. The startup probe exception
 
@@ -190,7 +191,7 @@ To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
 1. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
 1. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
 
-Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, and `auth/signing-keys` when loading or refreshing public signing keys.
+Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, and `auth/revocations` when reading token revocations ([Spec 9, Authentication and authorization](09-auth.md)).
 
 Readers MUST NOT use `LIST` to discover packs, pack indexes, WAL entries, or checkpoints.
 Listing a repository prefix fails in two ways.
@@ -244,6 +245,7 @@ This document uses the terminology and invariants of [Spec 1, Overview and termi
 - [Spec 6, Names and repository creation](06-names.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0007](../adr/0007-cas-probe.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
 - [ADR 0013](../adr/0013-orgs-and-repositories.md).

@@ -30,10 +30,12 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 | `names/<org>/<repo>` | `margit.v1.NameClaim` | Create-only |
 | `orgs/<org>/org` | `margit.v1.Organization` | Create-only |
 | `auth/signing-keys` | `margit.v1.KeySet` | Create-only, then CAS |
+| `auth/revocations` | `margit.v1.Revocations` | Create-only, then CAS |
 
 Every Git object ID in these formats is a 40-character lowercase hexadecimal SHA-1 string, not all zeros.
 SHA-256 Git repositories are not specified yet.
-The normative `.proto` definitions for all `margit.v1` messages appear in Appendix A.
+Appendix A holds the normative `.proto` definitions for every message in this document except `Revocations`.
+`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## 2. Common fields
 
@@ -42,10 +44,11 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 
 ### 2.1. Schema version
 
-`Manifest`, `NameClaim`, `Organization`, and `KeySet` each carry `uint32 schema_version` as field `1`.
+`Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
+The non-bucket wire messages `AccessToken`, `LoginState`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
 In this specification, `schema_version` is `1`.
 
-A writer MUST set `schema_version` to `1` when encoding any of these four messages.
+A writer MUST set `schema_version` to `1` when encoding any of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
 When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
 
@@ -55,7 +58,7 @@ Write-once WAL entries do not carry `schema_version`, because they are typed thr
 
 ### 2.2. Writer token
 
-`Manifest`, `NameClaim`, `Organization`, and `KeySet` each carry `bytes writer_token` as field `2`.
+`Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `bytes writer_token` as field `2`.
 A writer MUST fill `writer_token` with 16 fresh random bytes on every write.
 
 Object-store versions are opaque strings, and on S3 and S3-compatible stores the version is the ETag ([Spec 2, The object store contract](02-object-store.md)).
@@ -105,6 +108,7 @@ Repository rename and transfer are not specified yet (the planned design records
 | 5 | `packs` | `repeated Pack` | Live Git packs that hold the repository's objects. |
 | 6 | `entries` | `repeated ObjectRef` | WAL entries above the latest checkpoint, ordered oldest first. |
 | 7 | `default_branch` | `bytes` | Full branch ref name under `refs/heads/`, such as `refs/heads/main`. |
+| 8 | `visibility` | `Visibility` | Repository visibility, unset for a new repository, which is private. |
 
 A reader MUST enforce these validation rules when decoding a `Manifest`:
 
@@ -117,6 +121,12 @@ A reader MUST enforce these validation rules when decoding a `Manifest`:
 
 `default_branch` does not have to appear in `refs`.
 A newly created repository has an empty `refs` list and a valid `default_branch`, and a push may delete the default branch, leaving `HEAD` pointing at an unborn branch ([Spec 6, Names and repository creation](06-names.md), [Spec 8, Git over HTTP](08-git-http.md)).
+
+Readers MUST NOT refuse a `Manifest` for any `visibility` value.
+Every value other than `VISIBILITY_PUBLIC` (`2`), including `VISIBILITY_UNSPECIFIED` (`0`) and unknown values, MUST be treated as private, so unrecognized values fail closed instead of exposing a repository.
+When changing visibility, writers MUST store only `VISIBILITY_PRIVATE` (`1`) or `VISIBILITY_PUBLIC` (`2`).
+Encoding a `Manifest` does not reject unknown `visibility` values, so a value written by a newer release survives a compare-and-swap rewrite by an older pod.
+Authorization rules for private and public repositories are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ### 3.1. Ref
 
@@ -155,6 +165,7 @@ flowchart LR
     push["Push"]
     create["CreateRepository"]
     defbr["SetDefaultBranch"]
+    vis["SetVisibility"]
 
     se --> raw
     se --> sigs
@@ -163,6 +174,7 @@ flowchart LR
     entry --> push
     entry --> create
     entry --> defbr
+    entry --> vis
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -179,16 +191,17 @@ After checking the `ObjectRef` size and SHA-384 digest, a reader MUST verify the
 | 1 | `entry` | `bytes` | Protobuf-encoded `Entry` message. |
 | 2 | `signatures` | `repeated Signature` | Signatures covering the prefix and exact `entry` bytes. |
 
-Each `Signature` names its algorithm, identifies the signing key by hash, and carries the raw signature bytes.
-Every entry carries two signatures today, one `ML-DSA-87` and one `ECDSA-P384-SHA384`, which together add about 5 KB per entry ([ADR 0012](../adr/0012-signing.md)).
+Each `Signature` names its algorithm, identifies the key by hash, and carries the raw signature or MAC bytes.
+Every WAL entry carries two signatures today, one `ML-DSA-87` and one `ECDSA-P384-SHA384`, which together add about 5 KB per entry ([ADR 0012](../adr/0012-signing.md)).
+`Signature` is also reused as `SignedToken.mac` with `"HMAC-SHA-384"` for access tokens and OIDC login state ([Spec 9, Authentication and authorization](09-auth.md)).
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
-| 1 | `algorithm` | `string` | Algorithm name, `"ML-DSA-87"` or `"ECDSA-P384-SHA384"`. |
-| 2 | `key_id` | `string` | Lowercase hexadecimal SHA-384 digest of the signing key's PKIX DER bytes. |
-| 3 | `value` | `bytes` | Raw signature bytes (FIPS 204 with empty context for `ML-DSA-87`, ASN.1 DER over SHA-384 for `ECDSA-P384-SHA384`). |
+| 1 | `algorithm` | `string` | Algorithm name, `"ML-DSA-87"` or `"ECDSA-P384-SHA384"` for WAL entries, or `"HMAC-SHA-384"` in `SignedToken.mac`. |
+| 2 | `key_id` | `string` | Lowercase hexadecimal SHA-384 digest of the signing key's PKIX DER bytes for WAL entries, or of the ASCII bytes `margit.v1.TokenKeyID` followed by `0x00` and the key bytes in `SignedToken.mac`. |
+| 3 | `value` | `bytes` | Raw signature or MAC bytes (FIPS 204 with empty context for `ML-DSA-87`, ASN.1 DER over SHA-384 for `ECDSA-P384-SHA384`, or HMAC-SHA-384 for `SignedToken.mac`). |
 
-Key trust, verification rules, and rotation are specified in [Spec 7, Signatures](07-signatures.md).
+Key trust, verification rules, and rotation for WAL signatures are specified in [Spec 7, Signatures](07-signatures.md), and access-token MACs are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ### 4.2. Entry
 
@@ -203,6 +216,7 @@ It carries three header fields (`seq`, `time`, and `repo_id`) and a `oneof body`
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
+| 19 | `set_visibility` | `SetVisibility` | `oneof body` case for a visibility change. |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -256,10 +270,20 @@ Both fields hold full ref names under `refs/heads/`.
 | 1 | `old` | `bytes` | Previous default branch ref name. |
 | 2 | `new` | `bytes` | New default branch ref name. |
 
-## 5. NameClaim, Organization, and KeySet
+### 4.6. SetVisibility
 
-Three structured objects live outside `repos/<id>/` and hold namespace bindings and public signing keys.
-All three are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
+`SetVisibility` records a change to `Manifest.visibility`.
+When the previous visibility was unset in the manifest, the writer records `old` as `VISIBILITY_PRIVATE`.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `old` | `Visibility` | Previous repository visibility, with an unset visibility recorded as `VISIBILITY_PRIVATE`. |
+| 2 | `new` | `Visibility` | New repository visibility. |
+
+## 5. NameClaim, Organization, KeySet, and Revocations
+
+Four structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, and token revocations.
+All four are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
 
 ### 5.1. NameClaim
 
@@ -310,6 +334,12 @@ A reader MUST refuse a `KeySet` whose `schema_version` is `0` or unknown.
 A reader MUST keep entries in `keys` that it cannot parse or whose algorithm it does not recognize, and a writer MUST preserve those entries when rewriting `KeySet` during a compare-and-swap.
 Only signature verification skips keys of unknown algorithms.
 
+### 5.4. Revocations
+
+`Revocations` lives at `auth/revocations` and records revoked access tokens, rewritten by compare-and-swap.
+Like the other contended objects in this section, it carries `uint32 schema_version` (`1`) as field `1` and a 16-byte random `bytes writer_token` as field `2`, and a reader MUST refuse a `Revocations` message whose `schema_version` is `0` or unknown.
+Its remaining fields, revocation semantics, and verification rules are specified in [Spec 9, Authentication and authorization](09-auth.md).
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -326,7 +356,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, or `KeySet` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, or `Revocations` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -345,8 +375,9 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Checkpoints (`repos/<id>/checkpoints/<ulid>`), leases, audit events, post-push events, event cursors, admission requests, key revocations, and SSH keys are not specified yet.
+Checkpoints (`repos/<id>/checkpoints/<ulid>`), leases, audit events, post-push events, event cursors, signing-key revocation, and SSH keys are not specified yet.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
+Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## References
 
@@ -362,6 +393,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [Spec 6, Names and repository creation](06-names.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0003, Versioning and compatibility](../adr/0003-versioning.md).
 - [ADR 0008, Protobuf formats](../adr/0008-protobuf-formats.md).
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
@@ -369,7 +401,9 @@ This document relies on the BCP 14 requirement keywords and references the compa
 
 ## Appendix A. Protobuf definitions
 
-The five `.proto` files below define the normative wire schema for package `margit.v1`.
+Package `margit.v1` consists of nine `.proto` files.
+The five `.proto` files below define the normative wire schema for the messages detailed in this document.
+The other four files (`token.proto`, `login.proto`, `revocations.proto`, and `admission.proto`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ### A.1. manifest.proto
 
@@ -396,6 +430,17 @@ message Manifest {
   repeated ObjectRef entries = 6;
   // Full ref name under refs/heads/. HEAD is always a symbolic ref to it.
   bytes default_branch = 7;
+  // Unset for a new repository, which is private.
+  Visibility visibility = 8;
+}
+
+// Visibility decides who may read a repository. Readers treat every value
+// other than VISIBILITY_PUBLIC as private, including values a later release
+// adds.
+enum Visibility {
+  VISIBILITY_UNSPECIFIED = 0;
+  VISIBILITY_PRIVATE = 1;
+  VISIBILITY_PUBLIC = 2;
 }
 
 message Ref {
@@ -453,6 +498,7 @@ message Entry {
     Push push = 16;
     CreateRepository create_repository = 17;
     SetDefaultBranch set_default_branch = 18;
+    SetVisibility set_visibility = 19;
   }
 }
 
@@ -481,6 +527,13 @@ message CreateRepository {
 message SetDefaultBranch {
   bytes old = 1;
   bytes new = 2;
+}
+
+// SetVisibility changes who may read the repository. An unset visibility is
+// recorded as VISIBILITY_PRIVATE.
+message SetVisibility {
+  Visibility old = 1;
+  Visibility new = 2;
 }
 ```
 

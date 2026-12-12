@@ -20,6 +20,7 @@ In margit, the write-ahead log is also the repository's audit trail.
 It records every push, repository creation, and administrative action such as a default-branch change ([Spec 4, Data formats](04-formats.md)).
 Those entries must remain verifiable long after the pod that wrote them has stopped, by any reader holding the bucket and the trusted public key IDs.
 Because third parties need to check entries without holding a key that can mint new ones, WAL entries use public-key signatures rather than a symmetric MAC.
+Access tokens use HMAC-SHA-384 instead, because margit issues and verifies them inside one trust domain and HTTP headers cannot carry multi-kilobyte post-quantum signatures ([Spec 9, Authentication and authorization](09-auth.md)).
 
 This document builds on the vocabulary and storage invariants in [Spec 1, Overview and terminology](01-overview.md) and the protobuf messages in [Spec 4, Data formats](04-formats.md).
 
@@ -37,6 +38,8 @@ WAL signatures do not use Ed25519 or P-256 alone.
 NSA's December 2026 advisory lists EdDSA and every elliptic curve other than P-384 and P-521 as dependencies to inventory and replace.
 The reason has not been published and experts disagree on whether those curves are weakened, so margit avoids relying on Ed25519 or P-256 wherever it chooses the algorithm.
 P-384 is the classical curve the advisory leaves out.
+OIDC ID tokens are signed by the identity provider.
+For those tokens, margit excludes `ES256` and `EdDSA` from its default accepted list unless an operator enables them ([Spec 9, Authentication and authorization](09-auth.md)).
 
 The two signatures are stored as two separate `Signature` messages in `SignedEntry.signatures` rather than one composite signature.
 The IETF composite ML-DSA format is not final, and storing each signature separately lets standard tools verify either half on its own ([ADR 0012](../adr/0012-signing.md)).
@@ -65,7 +68,8 @@ They sign a domain-prefixed byte sequence formed by concatenating three parts in
 1. The exact bytes of `SignedEntry.entry`.
 
 The domain prefix separates WAL entry signatures from other messages that future specifications may sign with the same keys, such as host-level audit events.
-Each signed message type uses its own prefix, so a valid signature for one type cannot verify as another.
+Each signed or MAC-authenticated message type uses its own prefix, so a valid signature or MAC for one type cannot verify as another.
+The MACs and key IDs in [Spec 9, Authentication and authorization](09-auth.md) follow the same convention, using `margit.v1.AccessToken`, `margit.v1.LoginState`, and the key ID prefix `margit.v1.TokenKeyID`, each followed by `0x00`.
 We place the prefix in the signed message rather than in the ML-DSA context string because ECDSA has no context-string parameter, so one rule covers both algorithms ([ADR 0012](../adr/0012-signing.md)).
 
 Protobuf serialization is not canonical.
@@ -248,8 +252,6 @@ Those older pods reject the new entries until their rollout completes.
   Removing a key ID from the configured trusted list today causes every existing WAL entry signed by that key to fail verification.
 - Signatures on attestations and host-level audit events (`audit/<ulid>`) are not specified yet.
   They will use the same hybrid algorithm pair with their own domain prefixes.
-- Access tokens are not specified yet.
-  They are planned to use HMAC-SHA-384 rather than public-key signatures because margit issues and verifies them inside one trust domain and HTTP headers cannot carry multi-kilobyte post-quantum signatures.
 
 ## References
 
@@ -263,4 +265,5 @@ This specification relies on the BCP 14 requirement keywords, the FIPS 204 stand
 - [Spec 3, Bucket layout](03-bucket-layout.md).
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).

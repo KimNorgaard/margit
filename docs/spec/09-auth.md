@@ -1,0 +1,729 @@
+# 9. Authentication and authorization
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+This document specifies how margit identifies callers, issues and verifies access tokens, revokes credentials, integrates with an OpenID Connect identity provider, authorizes Git over HTTP requests, and runs push admission.
+Every caller resolves to an anonymous or named principal whose scopes control read and write access to repositories.
+Access tokens are self-contained, HMAC-authenticated protobuf messages checked against one shared revocation object in the bucket, so stateless pods verify requests without a database.
+Every failure path fails closed, and HTTP responses never reveal whether an unauthorized repository exists.
+
+## 1. Introduction
+
+A margit deployment serves Git repositories over HTTP ([Spec 8, Git over HTTP](08-git-http.md)) while keeping all durable state in an object-store bucket ([Spec 1, Overview and terminology](01-overview.md)).
+Authentication answers who is making a request, and authorization decides whether that caller may read or write a repository.
+Because server pods hold no durable state and share nothing except the bucket, every pod verifies credentials locally from a shared symmetric key set and a cached revocation object in the bucket.
+
+Four trust boundaries separate the participants in this protocol.
+
+- The client is untrusted.
+  It sends Git HTTP requests and calls authentication endpoints, and its tokens, headers, and cookies can be forged, stale, or stolen.
+- A pod is a stateless server process that holds the token-key directory, the browser OIDC client secret when OIDC is enabled, and the group-to-scope map.
+  Any pod can verify any access token and complete any browser login callback without session affinity.
+- The bucket holds durable repository manifests (including repository visibility) and the `auth/revocations` object.
+  Write access to the bucket is equivalent to administrative control over revocations and visibility, as detailed in Section 11.
+- The identity provider (IdP) is an external OpenID Connect provider trusted to authenticate human users and sign ID tokens for configured client IDs and algorithms.
+  Pods contact the IdP over HTTPS with a 10-second timeout and follow no redirects.
+
+This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, visibility and scope-based authorization, push admission, and HTTP status behavior.
+Capabilities not yet built, including organization membership, ref policy rules, an OpenFGA authorizer, and a client transport for changing visibility, are listed in Section 12.
+
+## 2. Requirements language
+
+This specification series uses standard normative keywords to separate mandatory rules from explanatory prose.
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals, as shown here.
+
+## 3. Principals
+
+Every authenticated or unauthenticated request resolves to a principal.
+Separating principal resolution from authorization lets the authorizer and push admission inspect one uniform structure regardless of whether a credential came from an offline service-account token or an OIDC login.
+
+A principal has four fields, serialized inside push admission requests (Section 9) as the `Principal` protobuf message.
+
+```protobuf
+message Principal {
+  string subject = 1;
+  repeated string groups = 2;
+  repeated string scopes = 3;
+  string token_id = 4;
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `subject` | Caller identity string. An empty `subject` denotes the anonymous principal. |
+| `groups` | Group names associated with the caller. |
+| `scopes` | Permission scopes carried by the caller's token (Section 8.2). |
+| `token_id` | Canonical ULID of the access token that authenticated the caller, empty for anonymous. |
+
+A request that carries no credentials resolves to the anonymous principal.
+A request that carries credentials that fail verification MUST NOT be downgraded to anonymous and MUST be rejected with HTTP 401.
+Silent fallback to anonymous would let an expired or misconfigured token succeed on a public repository and hide broken automation from its operator.
+
+When an access token passes verification, the pod populates the principal's `subject`, `groups`, `scopes`, and `token_id` directly from the token's `subject`, `groups`, `scopes`, and `id` fields.
+Named subjects carry a namespace prefix so identities from distinct sources cannot collide.
+
+- Service accounts use `serviceaccount:<name>`, where `<name>` MUST match the organization-name rule `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`.
+  Service-account tokens carry no groups.
+- Humans authenticated through OIDC use `oidc:<sub>`, where `<sub>` is the ID token's `sub` claim copied verbatim.
+
+Groups grant no permissions in the built-in authorizer.
+They are carried on the principal and passed to admission for future authorization models.
+
+## 4. Access tokens
+
+An access token is a bearer credential signed with a symmetric MAC from the deployment's token-key directory.
+Using a self-contained protobuf message authenticated with HMAC-SHA-384 (RFC 2104) lets every pod verify requests in memory without a round trip per request to a central session store.
+
+### 4.1. Wire format and encoding
+
+A token consists of an `AccessToken` payload wrapped inside a `SignedToken` envelope.
+The `Signature` message is the same message defined in [Spec 4, Data formats](04-formats.md) and [Spec 7, Signatures](07-signatures.md), carrying `algorithm` (field 1), `key_id` (field 2), and `value` (field 3).
+
+```protobuf
+message AccessToken {
+  uint32 schema_version = 1;
+  string id = 2;
+  string subject = 3;
+  repeated string groups = 4;
+  repeated string scopes = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message SignedToken {
+  bytes token = 1;
+  Signature mac = 2;
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `AccessToken.schema_version` | MUST be `1`. |
+| `AccessToken.id` | Canonical 26-character ULID using uppercase Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), first character at most `7`, holding a 48-bit Unix millisecond timestamp followed by 80 random bits. Its millisecond timestamp is the token's issue time. |
+| `AccessToken.subject` | Non-empty principal subject. Issuers MUST refuse an empty subject. |
+| `AccessToken.groups` | Group names carried on the principal. |
+| `AccessToken.scopes` | Permission scopes granted to the principal. |
+| `AccessToken.expires_at` | Expiration time, set at issuance to the ULID millisecond issue time plus the token lifetime. |
+| `SignedToken.token` | Serialized `AccessToken` bytes. |
+| `SignedToken.mac.algorithm` | MUST be `"HMAC-SHA-384"`. |
+| `SignedToken.mac.key_id` | 96-character lowercase hexadecimal key ID of the issuing token key (Section 5). |
+| `SignedToken.mac.value` | 48-byte HMAC-SHA-384 tag. |
+
+The MAC is computed with the raw bytes of the issuing key over `"margit.v1.AccessToken" || 0x00 || SignedToken.token`.
+Prefixing the MAC input with a domain label and a zero byte prevents a signed payload from another protocol using the same key set, such as a browser login cookie (Section 7.4), from verifying as an access token.
+The verifier accepts only `HMAC-SHA-384`, and there is no unauthenticated header selecting an algorithm before the MAC is checked.
+
+The wire representation of a token is the literal prefix `mgt_` followed by the unpadded base64url encoding (RFC 4648 Section 5) of the serialized `SignedToken`.
+Decoders MUST enforce strict base64url decoding and refuse padding characters or non-zero trailing bits.
+The complete token string, including `mgt_`, MUST NOT exceed 4096 bytes.
+Issuers MUST refuse to produce a longer token, and verifiers MUST reject strings longer than 4096 bytes before decoding.
+
+Token lifetimes MUST be strictly greater than zero and at most 366 days (8784 hours).
+Service-account tokens are issued offline from a token-key directory and key ID without contacting the bucket, validating the service-account name, every scope string (Section 8.2), and the lifetime before printing the token and its token ID.
+Human access tokens are issued by a pod during OIDC authentication with a fixed lifetime of 8 hours (28800 seconds).
+
+### 4.2. HTTP credentials
+
+Git clients carry access tokens in the HTTP `Authorization` header on Smart HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)).
+Supporting both Bearer and Basic allows standard Git credential helpers, which send a user name and password under HTTP Basic, to authenticate without custom plugins.
+
+A pod parses `Authorization` as follows.
+
+1. If no `Authorization` header is present, the caller is anonymous.
+1. If more than one `Authorization` header is present, or if the header value exceeds 8192 bytes, the pod MUST reject the request with HTTP 401.
+1. If the header begins with the `Bearer` scheme (RFC 6750), compared case-insensitively, the pod splits the header at the first space character and takes everything after that space as the token string.
+   Extra spaces after the first become part of the token string and fail the `mgt_` prefix check.
+1. Otherwise, if the header uses HTTP Basic authentication (RFC 7617), with the `Basic` scheme compared case-insensitively and standard padded base64 of `user:password` (the colon is required), the pod takes the password as the token string and ignores the user name.
+1. Any other `Authorization` header value, including an empty header, MUST fail with HTTP 401.
+
+### 4.3. Verification order and clock skew
+
+A verifier MUST execute the checks below in order and MUST verify the MAC before decoding `AccessToken`.
+Checking the MAC first stops untrusted or malformed protobuf bytes from reaching the payload parser.
+
+1. Reject as invalid if the token string exceeds 4096 bytes, lacks the `mgt_` prefix, or contains CR or LF anywhere.
+1. Decode the bytes after `mgt_` using strict unpadded base64url, and reject as invalid on error.
+1. Decode `SignedToken`, and reject as invalid on error.
+1. Reject as invalid if `mac.algorithm` is not `"HMAC-SHA-384"`.
+1. Look up `mac.key_id` in the pod's loaded token keys, and reject as invalid if the key ID is not present.
+1. Recompute HMAC-SHA-384 over `"margit.v1.AccessToken" || 0x00 || SignedToken.token`, compare against `mac.value` in constant time, and reject as invalid on mismatch.
+1. Decode `SignedToken.token` as `AccessToken`, and reject as invalid on error.
+1. Reject as invalid if `schema_version` is not `1`.
+1. Reject as invalid if `id` is not a canonical ULID or `subject` is empty.
+1. Reject as invalid if the current time is greater than or equal to `expires_at`.
+   A missing `expires_at` decodes as the Unix epoch (1970-01-01T00:00:00Z) and is rejected as expired.
+1. Reject as invalid if the token's ULID issue time is strictly greater than the current time plus 1 minute.
+1. Reject as invalid if `expires_at` minus the token's ULID issue time exceeds 366 days (8784 hours).
+1. Check the token against the pod's revocation cache (Section 6).
+   If the token is revoked, reject it as invalid.
+   If the revocation list cannot be read or carries an unknown schema version, return an internal authentication error (HTTP 500) rather than HTTP 401.
+
+Allowing up to 1 minute of forward skew on the ULID issue time tolerates minor clock differences between an issuing host and a verifying pod without rejecting newly minted tokens.
+Expiration in step 10 has no skew leeway.
+
+Every invalid outcome in steps 1 through 13 produces HTTP 401 on Smart HTTP endpoints without telling the caller which step failed.
+The verifier does not validate scope syntax on the decoded `AccessToken`.
+Scope syntax is validated when tokens are issued and when the OIDC scope map is loaded, and any unparseable scope string grants nothing during authorization.
+
+## 5. Token keys
+
+Token keys are raw symmetric secrets shared across all pods in a deployment.
+Each pod loads its keys from a required token-key directory at startup, and that directory is the complete trust list for both access tokens and browser login cookies.
+
+Every entry in the token-key directory whose name does not start with `.` is read as one key.
+Symlinks are followed, and every resolved target MUST be a regular file.
+Each key MUST be between 32 and 128 bytes long inclusive.
+The 128-byte upper bound keeps every key within one SHA-384 block, so HMAC-SHA-384 uses the raw key directly and never replaces it with its hash.
+
+Each key's identifier is derived from its raw bytes as the lowercase hexadecimal SHA-384 digest of `"margit.v1.TokenKeyID" || 0x00 || key`, which is 96 hex characters long.
+Deriving the key ID from the key material prevents two distinct keys from colliding under one identifier.
+
+A pod MUST refuse to start if the token-key directory is unreadable, holds no keys, or contains any invalid key.
+Every key in the directory verifies tokens and login cookies.
+Issuance uses one explicitly named key ID.
+The offline token-issuing tool takes the target key ID from its configuration, and a pod with OIDC enabled MUST be configured with an issuing key ID that exists in its token-key directory to sign human access tokens and browser login cookies.
+
+Keys rotate without downtime by keeping verification keys separate from the active issuing key.
+Operators first add the new key file to the directory and roll out the pods so every pod verifies it, then switch issuance to the new key ID, and finally remove the old key file once all tokens issued under it have expired (at most 366 days for service-account tokens, or 8 hours for human tokens).
+This rotation order is operational procedure and is not enforced by pods.
+
+## 6. Revocations
+
+Self-contained tokens cannot be invalidated by deleting a server session because no session exists.
+Instead, margit stores revocations in a single contended bucket object at `auth/revocations` ([Spec 3, Bucket layout](03-bucket-layout.md)).
+
+### 6.1. Format and writes
+
+The `auth/revocations` object contains a serialized `Revocations` protobuf message.
+
+```protobuf
+message Revocations {
+  uint32 schema_version = 1;
+  bytes writer_token = 2;
+  repeated string token_ids = 3;
+  repeated SubjectRevocation subjects = 4;
+}
+
+message SubjectRevocation {
+  string subject = 1;
+  google.protobuf.Timestamp before = 2;
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `schema_version` | MUST be `1`. Readers MUST refuse any other value. |
+| `writer_token` | 16 random bytes regenerated on every write so repeated payloads yield a distinct object-store version ([Spec 1, Overview and terminology](01-overview.md)). |
+| `token_ids` | List of revoked token ULIDs. |
+| `subjects` | List of per-subject cutoffs revoking all tokens of `subject` issued strictly before `before`. |
+
+`auth/revocations` is a contended object ([Spec 3, Bucket layout](03-bucket-layout.md), Section 4.2).
+Writers MUST create it with a create-only write when missing, MUST update it with compare-and-swap against the version read, MUST preserve unknown protobuf fields across rewrites, and MUST NOT delete it.
+Before opening its network listener, every pod checks that `auth/revocations` exists and creates an empty `Revocations` object with a create-only write if it is missing.
+If the object already exists, startup performs no write.
+If `auth/revocations` exists but carries an unknown `schema_version`, or cannot be read or created within the startup deadline, the pod MUST refuse to start.
+
+To apply a revocation, a writer reads `auth/revocations`, applies an idempotent change, prunes expired entries, sets a fresh 16-byte `writer_token`, and writes with `If-Match` (or create-only if missing).
+If the change produces no modification on an existing object, the writer skips the PUT.
+If a read returns an unknown `schema_version`, the writer stops retrying immediately.
+On any other error, including precondition failure (412) or an unknown outcome, the writer re-reads the object and retries with backoff until its deadline ends.
+Re-reading after a 412 or unknown outcome discovers a write whose reply was lost, and because both revocation operations are idempotent, the subsequent check observes a no-op and succeeds.
+
+Two revocation modes exist, and an operator invokes one or the other per run.
+
+- Revoking by token ID requires a canonical ULID.
+  If the ULID's timestamp is more than 367 days old, the token has already passed the maximum lifetime plus clock margin and nothing is written.
+  Otherwise, the ID is appended to `token_ids` if not already present.
+- Revoking by subject requires a non-empty subject string and a `before` timestamp.
+  If `before` is more than 367 days ago, nothing is written.
+  If one or more entries exist for the subject, the writer compares against and updates the first of them, and `before` moves only forward.
+  When that entry's stored `before` is greater than or equal to the new `before`, no write occurs, and otherwise it is updated to the new timestamp.
+  When the subject has no entry, a new `SubjectRevocation` is appended.
+
+When an operator revokes a subject through the revocation tool, the tool sets `before` to the current time plus 1 minute, rounded up to the next whole second, and reports the RFC 3339 UTC timestamp after which tokens of that subject remain valid.
+Adding 1 minute covers tokens minted by an issuer whose clock runs up to 1 minute ahead of the revocation host, matching the forward clock skew permitted during verification, and rounding up to the next whole second avoids moving the cutoff earlier when formatted at whole-second precision.
+
+On every write, the writer prunes `token_ids` entries whose canonical ULID timestamp is more than 367 days old and `subjects` entries whose `before` timestamp is more than 367 days ago.
+Strings in `token_ids` that are not valid ULIDs are kept rather than dropped.
+The 367-day window equals the 366-day maximum token lifetime plus 1 day of margin for clock differences between writers.
+
+### 6.2. Pod cache and revalidation
+
+Reading `auth/revocations` from the bucket on every request would add object-store latency to every Git fetch and push.
+Each pod instead keeps one in-memory cache shared by Smart HTTP authentication and OIDC ID token verification.
+
+Anonymous requests never touch the revocation cache.
+The cache is consulted only after an access token passes its MAC and claim checks, or during OIDC ID token verification.
+On first use, the pod issues an unconditional GET of `auth/revocations`.
+Once the cached copy's age reaches 10 seconds or more, the next request that needs it revalidates with a conditional GET carrying `If-None-Match` set to the cached object version.
+A not-modified response retains the cached copy and resets its age.
+
+Concurrent requests are serialized during revalidation, so a pod issues at most one GET per 10 seconds while reads succeed.
+After a failed read, each subsequent request retries the GET.
+If the GET fails, if `auth/revocations` is missing, or if its `schema_version` is not `1`, the pod fails the request with HTTP 500 and does not reset the cache age, so the next request retries.
+A revocation written to the bucket therefore reaches every pod within 10 seconds plus one GET.
+
+A token matches the cached revocation list if its `id` is present in `token_ids`, or if its `subject` has an entry in `subjects` and its ULID issue time is strictly less than `before`.
+If `subjects` contains multiple entries for the same `subject`, the latest `before` applies.
+
+## 7. OIDC
+
+OpenID Connect Core 1.0 authentication lets human users obtain short-lived (8-hour) access tokens without sharing long-lived credentials.
+Two flows share one ID token verifier and one group-to-scope map, a token exchange endpoint for CLI clients and a browser authorization-code flow.
+
+### 7.1. Configuration and discovery
+
+OIDC is disabled unless an issuer URL is configured.
+When an issuer URL is absent, supplying any other OIDC setting, a public URL, or a token issuing key ID is a configuration error.
+
+When an issuer URL is configured, a pod requires all of the following settings.
+
+- Issuer URL using `https` with a non-empty host.
+- Public URL of the form `https://host[:port]` with no user info, query string (including a bare `?`), fragment, or path other than an optional single trailing `/`, which is stripped.
+- Browser client ID and a non-empty browser client secret (with trailing spaces, tabs, CR, and LF trimmed from the secret file).
+- CLI client ID, which MUST differ from the browser client ID so browser and CLI ID tokens cannot be swapped between endpoints.
+- Issuing key ID that matches a key loaded from the token-key directory.
+- Group-to-scope map file.
+
+Three settings have defaults.
+
+- Requested OIDC scopes default to `openid`, MUST contain `openid`, and MUST NOT contain empty or repeated entries.
+- The groups claim name defaults to `groups`, MUST be non-empty, is read as a top-level claim without splitting on `.`, and MUST NOT be any of `iss`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`, `auth_time`, `nonce`, `acr`, `amr`, or `azp`.
+- Accepted ID token signature algorithms MUST be a non-empty subset of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, and `EdDSA`.
+  The default set is `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES384`, and `ES512`.
+  HMAC algorithms and `none` are never accepted.
+
+The group-to-scope map is a JSON object mapping non-empty group names to arrays of scope strings, read once at startup so changes require a pod restart.
+Empty arrays and an empty object `{}` are valid.
+Startup MUST refuse duplicate keys, `null` values or array elements, non-string array elements, trailing data after the JSON object, and any scope string that fails the syntax in Section 8.2.
+
+At startup, the pod runs OIDC discovery against the configured issuer.
+The issuer, `authorization_endpoint`, `token_endpoint`, and `jwks_uri` MUST all use `https` with a non-empty host.
+The discovery document's `issuer` MUST equal the configured issuer exactly, or the pod refuses to start.
+If discovery fails or the issuer is unreachable, the pod MUST refuse to start.
+Every HTTP request from a pod to the IdP uses a 10-second timeout and follows no redirects.
+
+OIDC routes under `/-/auth/` are active only when OIDC is configured and ignore the `Authorization` header, so an invalid access token does not cause HTTP 401 on authentication endpoints.
+`GET /-/auth/config` returns HTTP 200 with `Content-Type: application/json`, `Cache-Control: no-store`, and a JSON object containing `client_id` (the CLI client ID), `issuer`, and `scopes` (the array of configured OIDC scopes) so CLI clients can discover OIDC parameters from the server.
+
+### 7.2. ID token verification
+
+Both OIDC flows verify ID tokens using the same sequence of checks.
+Each endpoint supplies its own expected client ID (`aud`), and only browser login supplies an expected `nonce`.
+
+1. Verify the JWS signature against the issuer's JWKS using one of the configured signature algorithms, verify that `iss` equals the configured issuer verbatim (except that, when the configured issuer is `https://accounts.google.com`, `iss` may also be `accounts.google.com`), verify that `aud` contains the expected client ID, and verify that `exp` has not passed.
+   If the JWKS fetch fails for any reason (network error, any non-200 status, a redirect, an unreadable body, or invalid JSON), classify the IdP as unavailable and return HTTP 500.
+1. Check the JOSE `typ` header.
+   It MUST be absent, or equal to `JWT` or `application/jwt` compared case-insensitively, and any other value MUST be rejected.
+1. Check token claims in order.
+    1. Reject if `sub`, `azp`, or `email` is present with a non-string value.
+    1. Reject if the current time is greater than or equal to `exp` (strict, no leeway).
+    1. Reject if `events`, `scope`, or `scp` is present, preventing logout tokens and OAuth access tokens from being accepted as ID tokens.
+    1. Reject if `azp` is present and does not equal the expected client ID.
+    1. Reject if `aud` has more than one entry and `azp` is absent.
+    1. Reject if `sub` is empty.
+    1. Reject if `iat` is absent or strictly less than the current time minus 10 minutes.
+    1. Reject if `iat` is strictly greater than the current time plus 1 minute.
+    1. If the endpoint supplied a nonce, reject if `nonce` does not equal it.
+    1. If `nbf` is present, reject it unless it is a JSON number or a JSON string containing a valid number, and reject if the current time is strictly less than `nbf` (strict, no leeway).
+1. Read the configured top-level groups claim.
+   If absent, the caller has no groups.
+   If present, it MUST be a JSON array (not `null`) of non-empty strings, and any `null` element, empty string, non-string element, or non-array value MUST be rejected.
+1. Look up `oidc:<sub>` in the pod's revocation cache.
+   If the cache fails, return HTTP 500.
+   If a revocation entry exists and `before` is strictly greater than `iat`, or `before` is strictly greater than the current time, reject the ID token as invalid.
+
+A request aborted by the client or server before verification completes returns HTTP 500.
+Every other failure in steps 1 through 5 classifies the ID token as invalid.
+
+Once verified, the pod maps the ID token to an 8-hour access token.
+
+- `subject` is `oidc:` concatenated with `sub` verbatim.
+- `groups` is the sorted, deduplicated list of ID token groups that appear as keys in the configured scope map.
+  A group mapped to an empty array `[]` still appears in `groups`.
+- `scopes` is the sorted, deduplicated union of the scope-map entries for those matched groups.
+- The `email` claim is recorded only in server logs alongside the subject and issued token ID and is never placed in the access token.
+
+### 7.3. Token exchange
+
+`POST /-/auth/token` implements OAuth 2.0 Token Exchange (RFC 8693).
+A CLI client obtains an ID token directly from the IdP, for example through a device flow between the CLI and the IdP, and exchanges it here for a margit access token.
+margit exposes no device-flow endpoint of its own.
+
+Every response from `POST /-/auth/token` MUST carry `Content-Type: application/json` and `Cache-Control: no-store`.
+Error responses return `{"error":"<code>"}` with no extra detail so callers cannot probe internal failure modes, while the pod logs refusals with their reason.
+
+The pod validates the request in the order below.
+
+1. If the query string is non-empty, return 400 with `invalid_request`.
+1. If the `Content-Type` media type is not `application/x-www-form-urlencoded` (media-type parameters are allowed), return 400 with `invalid_request`.
+1. If the request body exceeds 16384 bytes or fails to read, return 400 with `invalid_request`.
+1. If the body is not valid URL-encoded form data, return 400 with `invalid_request`.
+1. If any form parameter appears more than once, return 400 with `invalid_request`.
+1. If `grant_type` is missing or empty, return 400 with `invalid_request`.
+1. If `grant_type` is present and not `urn:ietf:params:oauth:grant-type:token-exchange`, return 400 with `unsupported_grant_type`.
+1. If any parameter other than `grant_type`, `subject_token`, and `subject_token_type` is present, return 400 with `invalid_request`.
+1. If `subject_token` is empty, or `subject_token_type` is not `urn:ietf:params:oauth:token-type:id_token`, return 400 with `invalid_request`.
+1. Verify `subject_token` as an ID token (Section 7.2) with the CLI client ID as audience and no nonce check.
+   If the ID token is invalid, return 400 with `invalid_grant`.
+   On any other error (IdP or JWKS unavailable, revocations unreadable, or aborted request), return 500 with `server_error`.
+1. Issue an 8-hour access token signed with the pod's issuing key.
+   If issuing fails (for example, because the encoded token exceeds 4096 bytes), return 400 with `invalid_grant`.
+
+On success, the pod returns HTTP 200 with keys in sorted order and a trailing newline.
+
+```json
+{
+  "access_token": "mgt_...",
+  "expires_in": 28800,
+  "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+  "token_type": "Bearer"
+}
+```
+
+### 7.4. Browser login and LoginState cookie
+
+Browser login runs OAuth 2.0 Authorization Code (RFC 6749) with PKCE (RFC 7636) and an OpenID Connect `nonce` across `GET /-/auth/login` and `GET /-/auth/callback`.
+Because pods are stateless, login state travels in a signed browser cookie so any pod sharing the token-key directory can handle the callback.
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant Pod
+    participant IdP
+    participant Bucket
+
+    Browser->>Pod: GET /-/auth/login
+    Pod->>Browser: 302 to IdP authorization_endpoint + Set-Cookie __Host-margit-login
+    Browser->>IdP: Authenticate user (PKCE S256 challenge, state, nonce)
+    IdP->>Browser: 302 to /-/auth/callback?code=...&state=...
+    Browser->>Pod: GET /-/auth/callback with __Host-margit-login cookie
+    Pod->>IdP: POST token_endpoint (authorization_code, code_verifier)
+    IdP->>Pod: Token response with id_token
+    Pod->>Bucket: Read or revalidate auth/revocations
+    Bucket->>Pod: Revocation state
+    Pod->>Browser: 200 HTML page showing token once + clear cookie
+```
+
+On `GET /-/auth/login`, the pod generates `state`, `nonce`, and `code_verifier`, each from 32 random bytes encoded as unpadded base64url (43 characters).
+It builds a `LoginState` protobuf message with `schema_version` set to `1` and `expires_at` set to the current time plus 10 minutes, seals it with the pod's issuing key, and sets `Cache-Control: no-store` together with the `__Host-margit-login` cookie.
+If sealing fails, the pod replies with a 500 HTML error page.
+Otherwise it replies with HTTP 302 to the IdP's `authorization_endpoint` with query parameters `response_type=code`, `client_id` (the browser client ID), `redirect_uri` (`<public-url>/-/auth/callback`), `scope` (configured OIDC scopes joined by spaces), `state`, `code_challenge` (unpadded base64url of SHA-256 of `code_verifier`), `code_challenge_method=S256`, and `nonce`.
+
+```protobuf
+message LoginState {
+  uint32 schema_version = 1;
+  string state = 2;
+  string nonce = 3;
+  string code_verifier = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+```
+
+The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
+Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
+
+The cookie uses the attributes below (RFC 6265).
+
+| Attribute | Value |
+| --- | --- |
+| Name | `__Host-margit-login` |
+| `Path` | `/` |
+| `Max-Age` | `600` |
+| `Secure` | Present |
+| `HttpOnly` | Present |
+| `SameSite` | `Lax` |
+| `Domain` | Omitted |
+
+When verifying the cookie, the pod runs these checks in order.
+
+1. Reject if the cookie value exceeds 1024 bytes or contains CR or LF.
+1. Decode with strict unpadded base64url.
+1. Decode `SignedToken`.
+1. Reject if `mac.algorithm` is not `"HMAC-SHA-384"`.
+1. Look up `mac.key_id` in the token-key directory (any loaded key verifies it, not only the issuing key).
+1. Verify HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token` in constant time.
+1. Decode `LoginState`.
+1. Reject if `schema_version` is not `1`.
+1. Reject if `state`, `nonce`, or `code_verifier` is empty.
+1. Reject if the current time is greater than or equal to `expires_at`.
+1. Reject if `expires_at` is strictly greater than the current time plus 10 minutes.
+
+On `GET /-/auth/callback`, the pod runs the following steps in order.
+
+1. If the `__Host-margit-login` cookie is absent, reply with a 400 HTML error page.
+1. If the cookie fails verification, log the failure and reply with a 400 HTML error page.
+1. Compare the query `state` against the cookie's `state` in constant time.
+   If they do not match, reply with a 400 HTML error page and leave the cookie in place so a stray or forged callback cannot erase an in-progress login.
+1. Once `state` matches, clear the cookie (`Set-Cookie` with the same name and attributes, empty value, and `Max-Age=0`) regardless of what happens in later steps.
+1. If the `error` query parameter is present or `code` is empty, reply with a 400 HTML error page without calling `token_endpoint`.
+1. Exchange `code` at `token_endpoint` with `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and client authentication using the browser client ID and client secret.
+   Any exchange failure replies with a 400 HTML error page, even when the IdP is unreachable.
+1. If the token response contains no `id_token` string, reply with a 400 HTML error page.
+1. Verify `id_token` (Section 7.2) with the browser client ID as audience and the cookie's `nonce`.
+   If the ID token is invalid, reply with a 400 HTML error page.
+   On any other error (JWKS unavailable, revocations unreadable, or aborted request), reply with a 500 HTML error page.
+1. Issue an 8-hour access token.
+   If issuing fails, reply with a 400 HTML error page.
+1. Reply with a 200 HTML page displaying the access token once.
+
+Every HTML page from `GET /-/auth/callback`, and the error page from `GET /-/auth/login`, MUST set all six headers below.
+The login redirect sets only `Cache-Control: no-store`.
+
+- `Content-Type: text/html; charset=utf-8`
+- `Cache-Control: no-store`
+- `Referrer-Policy: no-referrer`
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
+
+No HTML page displays text returned by the IdP.
+Every error page includes a link back to `/-/auth/login`.
+
+## 8. Authorization
+
+Authorization combines a repository's visibility with the scopes carried by the principal.
+Every repository starts private, every unrecognized visibility value fails closed to private, and unauthorized callers receive the same denial regardless of whether the target repository exists.
+
+### 8.1. Visibility
+
+Repository visibility is stored in `Manifest.visibility` (field 8 of `Manifest`, [Spec 4, Data formats](04-formats.md)) using the `Visibility` enum.
+
+| Enum value | Integer | Effective visibility |
+| --- | --- | --- |
+| `VISIBILITY_UNSPECIFIED` | `0` | Private |
+| `VISIBILITY_PRIVATE` | `1` | Private |
+| `VISIBILITY_PUBLIC` | `2` | Public |
+| Any other integer | Other | Private |
+
+A repository is public if and only if `Manifest.visibility` equals `VISIBILITY_PUBLIC` (`2`).
+Every other value, including `VISIBILITY_UNSPECIFIED` (`0`) and any unknown future value, MUST be treated as private so an older pod never exposes a repository whose visibility it does not recognize.
+A newly created repository leaves `visibility` unset (`0`) and is therefore private.
+
+Changing visibility accepts only `VISIBILITY_PRIVATE` or `VISIBILITY_PUBLIC` as the target, commits a `SetVisibility` WAL entry (field 19 of `Entry`) and a manifest compare-and-swap with no pack, treats an unset stored value as private for no-change detection and `SetVisibility.old`, and records any unknown stored value verbatim in `SetVisibility.old`.
+No client transport exposes visibility changes yet (Section 12).
+
+### 8.2. Scopes
+
+Each scope grants an action on one repository or all repositories within one organization, using the syntax `<org>/<repo>:<action>`.
+Parsing splits at the first `:` and then at the first `/`.
+
+- `<org>` MUST match `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`.
+- `<repo>` MUST be `*` or match `^[a-z0-9][a-z0-9._-]{0,99}$` without ending in `.git`.
+- `<action>` MUST be `read` or `write`.
+
+There is no organization wildcard (`*/*`) and no host-wide scope.
+Every grant is bounded to a single organization.
+
+When matching a scope against a target repository `{org, repo}` and action (`Read` or `Write`), all three conditions below MUST hold.
+
+1. The scope's `<org>` equals the target `org` verbatim.
+1. The scope's `<repo>` is `*` or equals the target `repo` verbatim.
+1. The scope's `<action>` is `write` (which grants both `Read` and `Write`), or the scope's `<action>` is `read` and the requested action is `Read`.
+
+An unparseable scope string grants nothing.
+Scopes attached to the anonymous principal are ignored.
+
+### 8.3. Built-in authorizer
+
+Authorization defines two actions, `Read` and `Write`.
+On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
+
+The built-in authorizer evaluates rules in the exact order below.
+
+1. If the action is neither `Read` nor `Write`, deny.
+1. If the target organization or repository name fails name validation, deny.
+1. If the action is `Read` and the repository is public, allow for any caller including anonymous.
+1. If the principal is anonymous, deny.
+1. If any scope on the principal matches the target repository and action, allow.
+1. Otherwise deny.
+
+The authorizer contract distinguishes a denial (`false`) from an error.
+An error means no decision, MUST be treated as a denial, and produces HTTP 500 at Smart HTTP.
+The built-in authorizer itself never returns an error.
+
+### 8.4. Git over HTTP check order
+
+A Smart HTTP response MUST NOT reveal whether an unauthorized repository exists.
+If a server answered 404 for missing names and 401 or 403 for private repositories, an unauthenticated or unauthorized caller could enumerate private repository names across organizations.
+
+To allow anonymous reads on public repositories without leaking existence, the pod looks up the repository's manifest before running the authorizer, treats a missing or unreadable repository as private during the authorization decision, and reports lookup failures only after authorization succeeds.
+
+```mermaid
+flowchart TD
+    route["Valid route and #lt;org#gt;/#lt;repo#gt;"]
+    auth["Authenticate request"]
+    lookup["Read name claim and manifest visibility"]
+    authz["Authorize action on #lt;org#gt;/#lt;repo#gt;"]
+    exists["Name exists and manifest readable"]
+    r404["404 Not Found"]
+    r401["401 Unauthorized (Basic realm)"]
+    r403["403 Forbidden"]
+    r500["500 Internal Server Error"]
+    ok["Serve Git response (no-cache)"]
+
+    route -->|"no"| r404
+    route -->|"yes"| auth
+    auth -->|"invalid or revoked"| r401
+    auth -->|"revocation error"| r500
+    auth -->|"ok or anonymous"| lookup
+    lookup -->|"missing or unreadable as private"| authz
+    authz -->|"error"| r500
+    authz -->|"deny, anonymous"| r401
+    authz -->|"deny, named"| r403
+    authz -->|"allow"| exists
+    exists -->|"missing"| r404
+    exists -->|"unreadable"| r500
+    exists -->|"ok"| ok
+```
+
+The concrete behavior on missing or corrupt repositories follows directly from this order.
+For an unknown repository name, an anonymous caller receives 401, a named principal without a matching scope receives 403, and a named principal holding `<org>/*:read` receives 404 on `git-upload-pack` (403 on `git-receive-pack`).
+For a repository whose manifest has an unknown schema version, an anonymous caller receives 401, while a named principal with a matching scope receives 500.
+
+## 9. Admission
+
+HTTP authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
+Running admission inside the pod while the `pre-receive` hook waits keeps credentials inside the pod and out of the hook process environment.
+
+Admission runs once per push, after Git has received the pack into quarantine and run `fsck` on it, and after the pod has parsed the ref-update lines delivered by `pre-receive` ([Spec 8, Git over HTTP](08-git-http.md)).
+It runs before ref-name validation, object-type checks, connectivity checks, no-op filtering, and any bucket upload or manifest compare-and-swap.
+If a ref-update line is malformed, the push is rejected before admission with `margit: push refused: malformed ref update "<line>"`.
+
+The pod passes an `AdmissionRequest` protobuf message to the admission policy.
+
+```protobuf
+message AdmissionRequest {
+  uint32 schema_version = 1;
+  string repo_id = 2;
+  string org = 3;
+  string repo = 4;
+  Principal principal = 5;
+  repeated RefUpdate updates = 6;
+  Visibility visibility = 7;
+}
+```
+
+| Field | Contents |
+| --- | --- |
+| `schema_version` | MUST be `1`. Readers MUST refuse any other value. |
+| `repo_id` | Immutable repository ULID. |
+| `org`, `repo` | URL organization and repository names after `.git` stripping. |
+| `principal` | Authenticated `Principal` unchanged, including `token_id`. |
+| `updates` | Every parsed `RefUpdate` (`ref`, `old_oid`, `new_oid`, [Spec 4, Data formats](04-formats.md)) in Git's order, including no-op deletes and unvalidated ref names. The all-zero Git OID becomes an empty string. |
+| `visibility` | Raw `Visibility` value from the manifest snapshot reconciled under the exclusive push lock. |
+
+Quarantined Git objects are not passed in `AdmissionRequest`.
+
+The current admission policy runs one check, authorizing `Write` on `{org, repo, public = (visibility == VISIBILITY_PUBLIC)}` with the same built-in authorizer used at Smart HTTP.
+Admission has three outcomes, and any error that is not an explicit denial MUST fail closed.
+
+- Allowed allows the push to proceed to ref-name validation, connectivity checks, and bucket commit.
+- Denied refuses the push, exits the `pre-receive` hook with status 1, and sends the denial text to the Git client as `remote:` lines.
+  When the write-access check denies a push, the client receives `margit: push: admission: denied: no write access to <org>/<repo>`.
+- No decision (any other error, including an authorizer error or unknown `schema_version`) refuses the push, exits the hook with status 1, and sends only `margit: the push failed` to the client.
+
+Because admission runs before any bucket upload, both denied and no-decision outcomes leave the bucket unchanged.
+
+## 10. HTTP status behavior
+
+Plain-text error responses on Smart HTTP endpoints carry `Content-Type: text/plain; charset=utf-8`, `X-Content-Type-Options: nosniff`, and the status text followed by a newline.
+The table below lists Smart HTTP outcomes in evaluation order.
+
+| Situation | Status | Headers and body |
+| --- | --- | --- |
+| Route or repository name invalid | 404 | Plain-text body `404 page not found` |
+| Credentials present and fail (any token check, revoked, multiple `Authorization` headers, header over 8192 bytes, unsupported scheme, or empty header) | 401 | `WWW-Authenticate: Basic realm="margit"`, plain-text body `Unauthorized` |
+| Internal authentication error (revocations unreadable or unknown schema version) | 500 | Plain-text body `Internal Server Error` |
+| Authorizer error | 500 | Plain-text body `Internal Server Error` |
+| Denied, anonymous caller | 401 | `WWW-Authenticate: Basic realm="margit"`, plain-text body `Unauthorized` |
+| Denied, named principal | 403 | Plain-text body `Forbidden` |
+| Allowed, repository name missing | 404 | Plain-text error body |
+| Allowed, name claim or manifest unreadable | 500 | Plain-text error body |
+| Allowed, invalid request headers or body | 415, 413, or 400 | [Spec 8, Git over HTTP](08-git-http.md) |
+| Allowed, repository ready | 200 | `Cache-Control: no-cache`, Smart HTTP response ([Spec 8, Git over HTTP](08-git-http.md)) |
+
+OIDC endpoints ignore `Authorization` and return JSON or HTML depending on the endpoint.
+
+| Situation | Status | Headers and body |
+| --- | --- | --- |
+| `GET /-/auth/config` | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, JSON config object |
+| `POST /-/auth/token` with query string, wrong media type, body over 16384 bytes, malformed form body, duplicate or unknown parameter, missing `grant_type`, empty `subject_token`, or wrong `subject_token_type` | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_request"}` |
+| `POST /-/auth/token` with a present `grant_type` other than token exchange | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"unsupported_grant_type"}` |
+| `POST /-/auth/token` with an invalid ID token or token-issuing failure | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_grant"}` |
+| `POST /-/auth/token` with IdP or JWKS unavailable, revocations error, or aborted request | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
+| `POST /-/auth/token` valid exchange | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, RFC 8693 JSON token response |
+| `GET /-/auth/login` normal redirect | 302 | `Cache-Control: no-store`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
+| `GET /-/auth/login` cookie sealing failure | 500 | HTML error page with callback security headers |
+| `GET /-/auth/callback` with missing or invalid cookie, mismatched `state`, IdP `error` or empty `code`, code-exchange failure, missing `id_token`, invalid ID token, or issuing failure | 400 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared once `state` matches) |
+| `GET /-/auth/callback` with JWKS unavailable, revocations error, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
+| `GET /-/auth/callback` valid login | 200 | HTML page displaying the token once with callback security headers (cookie cleared) |
+
+## 11. Security considerations
+
+Every access token is a bearer credential.
+Anyone who obtains a valid `mgt_` string exercises every scope in that token until `expires_at` (8 hours for human tokens, up to 366 days for service-account tokens) or until the token ID or subject is revoked.
+Because each pod caches `auth/revocations` for up to 10 seconds before revalidating, a stolen token can remain accepted for up to 10 seconds plus one bucket GET after a revocation commits.
+Service-account tokens are issued offline and not recorded in the bucket, so an operator who did not record a token's ULID must revoke the entire `serviceaccount:<name>` subject.
+
+Write access to the bucket bypasses revocation and visibility controls.
+Neither `auth/revocations` nor `repos/<id>/manifest` carries a cryptographic signature.
+An actor that can write to the bucket can overwrite `auth/revocations` to remove revoked token IDs or move a subject's `before` timestamp backward, re-enabling unexpired revoked tokens.
+The same actor can rewrite `Manifest.visibility` to `VISIBILITY_PUBLIC`, exposing a private repository to anonymous reads.
+Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
+
+Read access to any file in the token-key directory lets an attacker forge valid `AccessToken` and `LoginState` payloads for any subject and any scope.
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.LoginState"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+
+Clock skew affects both token acceptance and revocation cutoffs.
+Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
+An issuing host whose clock runs more than 1 minute ahead of a pod will mint tokens that the pod rejects until its clock catches up, and could mint tokens whose ULID timestamps land past a subject revocation's `now + 1 minute` cutoff.
+Revocation pruning waits 367 days (the 366-day maximum token lifetime plus 1 day) so a writer with up to 1 day of forward clock skew does not drop a revocation while affected tokens remain unexpired.
+
+The `__Host-margit-login` cookie is authenticated with HMAC-SHA-384 and not encrypted, so `state`, `nonce`, and `code_verifier` are readable to anything with access to the cookie bytes.
+Binding the cookie with `__Host-`, `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax`, no `Domain`, and a 10-minute lifetime restricts exposure to the exact HTTPS origin and prevents script access.
+Because pods store no per-login state, clearing the cookie on a matching `state` is best-effort at the browser rather than a server-side replay table.
+Leaving the cookie intact when `state` does not match prevents an attacker from aborting a user's active login via a forged callback, and the callback's `no-store`, `no-referrer`, `DENY`, `nosniff`, and `default-src 'none'` headers together with omitting IdP text limit leakage of the displayed token.
+
+## 12. Not specified yet
+
+This document specifies token authentication, revocations, OIDC login and token exchange, visibility and scope authorization, and write-access push admission as they are built today.
+The items below are left for later specifications.
+
+- OAuth 2.0 device flow is not specified yet.
+  CLI clients run device flow directly with the IdP and submit the resulting ID token to `POST /-/auth/token`, and margit provides no device-flow endpoint.
+- Service-account token issuance and revocation through a Storage API are not specified yet.
+  Both operations currently run through operator tools outside the HTTP server.
+- Setting repository visibility over a client transport is not specified yet.
+  The WAL entry and manifest update semantics are defined internally, while no client operation invokes them yet.
+- Organization members and teams are not specified yet.
+  They will define how principals belong to organizations and inherit repository permissions.
+- An OpenFGA authorizer is not specified yet.
+  Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
+- Ref policy and additional admission steps are not specified yet.
+  Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
+- WAL signing-key revocation is not specified yet.
+  `auth/revocations` revokes access tokens and subjects only, while signing-key revocation remains open in [Spec 7, Signatures](07-signatures.md).
+
+## References
+
+This document relies on the specifications and companion documents below.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- H. Krawczyk, M. Bellare, and R. Canetti, "HMAC: Keyed-Hashing for Message Authentication", RFC 2104, February 1997.
+- S. Josefsson, "The Base16, Base32, and Base64 Data Encodings", RFC 4648, October 2006.
+- A. Barth, "HTTP State Management Mechanism", RFC 6265, April 2011.
+- D. Hardt, "The OAuth 2.0 Authorization Framework", RFC 6749, October 2012.
+- M. Jones and D. Hardt, "The OAuth 2.0 Authorization Framework: Bearer Token Usage", RFC 6750, October 2012.
+- N. Sakimura, J. Bradley, and N. Agarwal, "Proof Key for Code Exchange by OAuth Public Clients", RFC 7636, September 2015.
+- J. Reschke, "The 'Basic' HTTP Authentication Scheme", RFC 7617, September 2015.
+- M. Jones, A. Nadalin, B. Campbell, J. Bradley, and C. Mortimore, "OAuth 2.0 Token Exchange", RFC 8693, January 2020.
+- N. Sakimura, J. Bradley, M. Jones, B. de Medeiros, and C. Mortimore, "OpenID Connect Core 1.0".
+- [Spec 1, Overview and terminology](01-overview.md).
+- [Spec 3, Bucket layout](03-bucket-layout.md).
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 7, Signatures](07-signatures.md).
+- [Spec 8, Git over HTTP](08-git-http.md).
