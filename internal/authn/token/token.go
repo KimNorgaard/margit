@@ -177,8 +177,14 @@ func (k Key) valid() bool {
 }
 
 func (k Key) mac(body []byte) []byte {
+	return k.macWith(macPrefix, body)
+}
+
+// macWith MACs body after a domain prefix, so a message of one kind never
+// verifies as another.
+func (k Key) macWith(prefix string, body []byte) []byte {
 	h := hmac.New(sha512.New384, k.secret)
-	h.Write([]byte(macPrefix))
+	h.Write([]byte(prefix))
 	h.Write(body)
 	return h.Sum(nil)
 }

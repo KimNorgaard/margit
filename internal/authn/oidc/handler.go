@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // TokenLifetime is how long a human's margit token lives.
@@ -34,12 +36,23 @@ type Issuer func(c Claims) (tok, id string, err error)
 
 // HandlerConfig configures the OIDC endpoints.
 type HandlerConfig struct {
-	Provider    *Provider
-	Issuer      string
-	CLIClientID string
-	Scopes      []string
-	Issue       Issuer
-	Log         *slog.Logger
+	Provider *Provider
+	Issuer   string
+	// WebClientID and ClientSecret are the confidential client of the
+	// browser flow, and CLIClientID the public client of the device flow.
+	WebClientID  string
+	ClientSecret string
+	CLIClientID  string
+	// Scopes are requested from the IdP.
+	Scopes []string
+	// PublicURL is margit's external https URL with no trailing slash.
+	PublicURL string
+	Issue     Issuer
+	// SealLogin and OpenLogin MAC the browser login state and check it.
+	SealLogin func(*margitv1.LoginState) (string, error)
+	OpenLogin func(string) (*margitv1.LoginState, error)
+	Now       func() time.Time
+	Log       *slog.Logger
 }
 
 type handler struct{ HandlerConfig }
@@ -51,6 +64,8 @@ func NewHandler(cfg HandlerConfig) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /-/auth/config", h.config)
 	mux.HandleFunc("POST /-/auth/token", h.exchange)
+	mux.HandleFunc("GET /-/auth/login", h.login)
+	mux.HandleFunc("GET /-/auth/callback", h.callback)
 	return mux
 }
 

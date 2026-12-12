@@ -1,0 +1,125 @@
+package token
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+func login(expires time.Time) *margitv1.LoginState {
+	return &margitv1.LoginState{SchemaVersion: LoginSchemaVersion, State: "s", Nonce: "n", CodeVerifier: "v", ExpiresAt: timestamppb.New(expires)}
+}
+
+func TestLogin(t *testing.T) {
+	old, next := key(t, 1), key(t, 2)
+	s, err := SealLogin(old, login(now.Add(LoginLifetime)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A login started on one key ends after a rotation to the next.
+	ls, err := OpenLogin(Keys{old.ID: old, next.ID: next}, s, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.GetState() != "s" || ls.GetNonce() != "n" || ls.GetCodeVerifier() != "v" {
+		t.Errorf("login %v", ls)
+	}
+}
+
+func TestOpenLoginRefused(t *testing.T) {
+	k := key(t, 1)
+	keys := Keys{k.ID: k}
+	seal := func(ls *margitv1.LoginState) string {
+		s, err := SealLogin(k, ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	with := func(f func(*margitv1.LoginState)) string {
+		ls := login(now.Add(LoginLifetime))
+		f(ls)
+		return seal(ls)
+	}
+	good := seal(login(now.Add(LoginLifetime)))
+	raw, _ := encoding.DecodeString(good)
+	var signed margitv1.SignedToken
+	if err := proto.Unmarshal(raw, &signed); err != nil {
+		t.Fatal(err)
+	}
+	signed.GetMac().GetValue()[0] ^= 1
+	flipped, _ := proto.Marshal(&signed)
+	tok, _, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := SealLogin(key(t, 2), login(now.Add(LoginLifetime)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, s := range map[string]string{
+		"flipped MAC":    encoding.EncodeToString(flipped),
+		"unknown key":    other,
+		"access token":   strings.TrimPrefix(tok, Prefix),
+		"expired":        seal(login(now)),
+		"expires late":   seal(login(now.Add(LoginLifetime + time.Second))),
+		"schema version": with(func(ls *margitv1.LoginState) { ls.SchemaVersion = 2 }),
+		"empty state":    with(func(ls *margitv1.LoginState) { ls.State = "" }),
+		"empty nonce":    with(func(ls *margitv1.LoginState) { ls.Nonce = "" }),
+		"empty verifier": with(func(ls *margitv1.LoginState) { ls.CodeVerifier = "" }),
+		"over 1 KiB":     with(func(ls *margitv1.LoginState) { ls.State = strings.Repeat("s", maxLogin) }),
+		"line break":     good[:10] + "\n" + good[10:],
+		"not base64":     "!!!",
+		"not a protobuf": encoding.EncodeToString([]byte{0xff}),
+		"empty":          "",
+	} {
+		if _, err := OpenLogin(keys, s, now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+
+	// A MAC under another algorithm name, and one by a Key with no secret.
+	body, _ := proto.Marshal(login(now.Add(LoginLifetime)))
+	craft := func(k Key, alg string) string {
+		b, _ := proto.Marshal(&margitv1.SignedToken{Token: body, Mac: &margitv1.Signature{Algorithm: alg, KeyId: k.ID, Value: k.macWith(loginPrefix, body)}})
+		return encoding.EncodeToString(b)
+	}
+	if _, err := OpenLogin(keys, craft(k, "HMAC-SHA-256"), now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("algorithm: %v", err)
+	}
+	zero := Key{ID: k.ID}
+	if _, err := OpenLogin(Keys{zero.ID: zero}, craft(zero, Algorithm), now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("zero key: %v", err)
+	}
+
+	if _, err := SealLogin(Key{}, login(now)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("zero key: %v", err)
+	}
+}
+
+func FuzzOpenLogin(f *testing.F) {
+	k, err := NewKey(make([]byte, 48))
+	if err != nil {
+		f.Fatal(err)
+	}
+	s, err := SealLogin(k, login(now.Add(time.Minute)))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(s)
+	f.Add("")
+	f.Fuzz(func(t *testing.T, s string) {
+		ls, err := OpenLogin(Keys{k.ID: k}, s, now)
+		if err == nil && (ls.GetState() == "" || ls.GetNonce() == "" || ls.GetCodeVerifier() == "") {
+			t.Fatalf("opened %v", ls)
+		}
+	})
+}
