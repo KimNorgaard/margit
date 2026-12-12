@@ -29,6 +29,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - Keep each change small enough for a human to review in one sitting.
 - Don't mix refactoring with behavior changes.
 - A change to a storage invariant or a policy rule updates `docs/architecture.md` in the same change.
+- A change to a format, bucket key, protocol or guarantee that `docs/spec/` describes updates the spec in the same change, with the `spec` skill (`.agents/skills/spec/SKILL.md`).
 - Never weaken a storage invariant or a fail-closed rule to make a test pass.
 - Commit with `git commit -s`, and only when the human you work for asks.
   The sign-off is their certification of the DCO, not yours.
