@@ -150,7 +150,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 
 ## 6. The series
 
-This specification is divided into ten documents, ordered from the object-store primitive up to the Git HTTP protocol, the authentication and authorization that guard it, and the webhooks that follow a push.
+This specification is divided into eleven documents, ordered from the object-store primitive up to the Git HTTP protocol, the authentication and authorization that guard it, the webhooks that follow a push, and the audit log.
 Each document builds on the vocabulary and invariants defined here and specifies one layer of the storage protocol.
 
 | Document | Scope |
@@ -165,6 +165,7 @@ Each document builds on the vocabulary and invariants defined here and specifies
 | [Spec 8, Git over HTTP](08-git-http.md) | Smart HTTP endpoints, stateless `git upload-pack` and `git receive-pack`, local cache reconciliation, and push hooks. |
 | [Spec 9, Authentication and authorization](09-auth.md) | Access tokens, token revocations, OIDC login, principal resolution, repository read and write checks, and admission. |
 | [Spec 10, Webhooks](10-webhooks.md) | Push events for Tekton and Flux receivers, event IDs, payload, signature headers, at-least-once delivery, cursors, and retries. |
+| [Spec 11, Audit log](11-audit-log.md) | Actors in WAL entries, signed host-level audit events under `audit/<ulid>`, and what the log can and cannot prove. |
 
 ## 7. Not specified yet
 
@@ -177,8 +178,6 @@ The capabilities below are planned parts of margit that do not yet have specific
   It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
 - Ref policy rules are not specified yet.
   They will define host baseline rules, ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
-- The audit log is not specified yet.
-  It will define signed host-level administrative events stored outside individual repository WALs.
 - SSH transport is not specified yet.
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same push path and hooks as HTTP.
 - Git LFS is not specified yet.
@@ -198,3 +197,4 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 10, Webhooks](10-webhooks.md).
+- [Spec 11, Audit log](11-audit-log.md).

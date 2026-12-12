@@ -232,6 +232,7 @@ The upgrade path is per-request ref views that share one object directory.
   Compaction repacks the live packs and writes a checkpoint.
   It deletes nothing.
 - GC deletes an object only when it is older than the retention window and no current state references it.
+  It never deletes under `audit/`.
   That covers packs, WAL entries, checkpoints and orphans from lost CAS races.
 - Inside the retention window, a repository can be restored to any WAL sequence, and every entry stays readable.
 
@@ -263,7 +264,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 
 - Every uploaded object gets a fresh ULID in its key, and keys are never overwritten or reused.
   The manifest records each object's hash and size, and readers verify both.
-- Readers verify both signatures of a WAL entry before they decode it.
+- Readers verify both signatures of a WAL entry or an audit event before they decode it.
   The entry's repository ID and sequence number must match its key, because the manifest that names the key isn't signed ([ADR 0012](adr/0012-signing.md)).
 - A timeout or 5xx on a conditional write means the outcome is unknown.
   The writer reads the manifest back and looks for its own entry's key.
@@ -272,7 +273,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Compaction doesn't fold entries younger than twice that by their store `LastModified`, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.
-  LIST is used only to enumerate repositories and names, and by GC.
+  LIST is used only to enumerate repositories and names, to read the audit log under `audit/`, and by GC.
+  An audit event depends on no object but its signing keys, so listing `audit/` can't expose a partial write.
 - Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
 - Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims) is a conditional write.
@@ -506,7 +508,10 @@ Most of the work is trust-root management: which keys are valid for which identi
   They are signed and committed with the change, so the record can't diverge from it.
 - Every HTTP request gets a ULID as its request ID.
   The server returns it in `X-Request-Id`, adds it to the request's log lines, and ignores a client's value.
-- Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation) are signed events under `audit/<ulid>`, written create-only.
+- Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation) are signed events under `audit/<ulid>`, written create-only ([Spec 11](spec/11-audit-log.md)).
+  An event's ID is inside the signed bytes and must equal the ULID in its key.
+- A bucket attacker can delete an audit event undetected.
+  A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
 
 ## APIs
 

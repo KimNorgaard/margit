@@ -436,7 +436,8 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Checkpoints (`repos/<id>/checkpoints/<ulid>`), audit events, post-push events, signing-key revocation, and SSH keys are not specified yet.
+Checkpoints (`repos/<id>/checkpoints/<ulid>`), post-push events, signing-key revocation, and SSH keys are not specified yet.
+Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
@@ -711,5 +712,76 @@ message Cursor {
   // Webhook name to the highest WAL sequence number delivered to it, or to its
   // start value before its first delivery.
   map<string, uint64> delivered = 3;
+}
+```
+
+### A.8. audit.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedAuditEvent is the content of one audit/<ulid> object.
+message SignedAuditEvent {
+  // An encoded AuditEvent. Signatures cover these exact bytes.
+  bytes event = 1;
+  repeated Signature signatures = 2;
+}
+
+// AuditEvent records one host-level action. A reader that doesn't know the
+// body type skips it.
+message AuditEvent {
+  // The ULID in the object key.
+  string id = 1;
+  // Pod clock.
+  google.protobuf.Timestamp time = 2;
+  // The subject of the principal that acted, "operator" for a margit-store
+  // command, or "pod:<hostname>" for an action a pod takes on its own.
+  string actor = 3;
+  // The ID of the token the actor authenticated with, or empty.
+  string actor_token_id = 4;
+  // The ULID of the HTTP request, or empty.
+  string request_id = 5;
+  oneof body {
+    TokenIssued token_issued = 16;
+    TokenRevoked token_revoked = 17;
+    SigningKeyAdded signing_key_added = 18;
+    OrganizationCreated organization_created = 19;
+  }
+}
+
+// TokenIssued records a new access token. It never holds the token itself.
+message TokenIssued {
+  string token_id = 1;
+  string subject = 2;
+  repeated string scopes = 3;
+  google.protobuf.Timestamp expires = 4;
+}
+
+// TokenRevoked records a revocation of one token, or of every token of a
+// subject issued before a time.
+message TokenRevoked {
+  // Set for a single token.
+  string token_id = 1;
+  // Set, with before, for a subject.
+  string subject = 2;
+  google.protobuf.Timestamp before = 3;
+}
+
+// SigningKeyAdded records a public key added to auth/signing-keys.
+message SigningKeyAdded {
+  string key_id = 1;
+  string algorithm = 2;
+}
+
+message OrganizationCreated {
+  string org_id = 1;
+  string name = 2;
 }
 ```

@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedAuditEvent is the content of one audit/<ulid> object.
+message SignedAuditEvent {
+  // An encoded AuditEvent. Signatures cover these exact bytes.
+  bytes event = 1;
+  repeated Signature signatures = 2;
+}
+
+// AuditEvent records one host-level action. A reader that doesn't know the
+// body type skips it.
+message AuditEvent {
+  // The ULID in the object key.
+  string id = 1;
+  // Pod clock.
+  google.protobuf.Timestamp time = 2;
+  // The subject of the principal that acted, "operator" for a margit-store
+  // command, or "pod:<hostname>" for an action a pod takes on its own.
+  string actor = 3;
+  // The ID of the token the actor authenticated with, or empty.
+  string actor_token_id = 4;
+  // The ULID of the HTTP request, or empty.
+  string request_id = 5;
+  oneof body {
+    TokenIssued token_issued = 16;
+    TokenRevoked token_revoked = 17;
+    SigningKeyAdded signing_key_added = 18;
+    OrganizationCreated organization_created = 19;
+  }
+}
+
+// TokenIssued records a new access token. It never holds the token itself.
+message TokenIssued {
+  string token_id = 1;
+  string subject = 2;
+  repeated string scopes = 3;
+  google.protobuf.Timestamp expires = 4;
+}
+
+// TokenRevoked records a revocation of one token, or of every token of a
+// subject issued before a time.
+message TokenRevoked {
+  // Set for a single token.
+  string token_id = 1;
+  // Set, with before, for a subject.
+  string subject = 2;
+  google.protobuf.Timestamp before = 3;
+}
+
+// SigningKeyAdded records a public key added to auth/signing-keys.
+message SigningKeyAdded {
+  string key_id = 1;
+  string algorithm = 2;
+}
+
+message OrganizationCreated {
+  string org_id = 1;
+  string name = 2;
+}

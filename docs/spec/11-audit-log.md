@@ -1,0 +1,205 @@
+# 11. Audit log
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+This document specifies how margit records who did what.
+Changes to a repository are recorded in that repository's write-ahead log, and each entry names its actor.
+Actions that belong to no repository, such as issuing a token, are recorded as signed audit events under `audit/<ulid>`.
+Both kinds of record are signed with the keys that sign WAL entries, so bucket write access alone cannot forge or alter one.
+Bucket write access can delete one, and this document says what that means.
+
+## 1. Introduction
+
+An audit log answers three questions after the fact: who acted, what they did, and when.
+margit has two kinds of action, and they are recorded in two places.
+
+A repository change already produces a signed WAL entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+The entry is committed in the same manifest compare-and-swap as the change, so it cannot exist without the change or the change without it.
+Adding the actor to the entry makes the WAL the repository's audit log, with no second record to keep in step.
+
+A host-level action, such as issuing an access token or creating an organization, changes no repository.
+It has no WAL to go into, and we do not want one shared log for the whole host.
+A shared log would need one contended object that every host action on every pod writes, and every such action would wait on it.
+So each host action writes its own immutable object, `audit/<ulid>`, and nothing else ever names it.
+
+The design follows [ADR 0026](../adr/0026-audit-log.md).
+
+## 2. Actors
+
+Every record names its actor with the same three fields, in WAL entries ([Spec 4, Data formats](04-formats.md)) and in audit events alike.
+
+| Field | Meaning |
+| --- | --- |
+| `actor` | Who acted. |
+| `actor_token_id` | The ID of the access token the actor authenticated with, or empty when no token was used. |
+| `request_id` | The ULID of the HTTP request that caused the action, or empty when no request did. |
+
+`actor` takes one of three forms.
+
+| Form | Used for |
+| --- | --- |
+| A principal's subject, such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>` ([Spec 9, Authentication and authorization](09-auth.md)) | An action an authenticated principal requested. |
+| `operator` | An action taken by an operator command, which the object store credentials authorize rather than a principal. |
+| `pod:<hostname>` | An action a pod takes on its own, such as publishing its signing keys at startup. |
+
+`actor_token_id` lets an operator who revokes a leaked token find everything that token did.
+A pod generates `request_id` for each HTTP request, returns it in the `X-Request-Id` response header, and logs it, so a record can be matched with the log lines of its request.
+A pod MUST generate the request ID itself and MUST NOT take it from the client, because a client could otherwise make two requests look like one.
+
+A record MUST NOT hold an access token, a secret, or any other credential.
+Tokens appear only by their ID.
+
+## 3. Audit events
+
+### 3.1. SignedAuditEvent
+
+Each `audit/<ulid>` object holds one `SignedAuditEvent`.
+Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatures beside them, because protobuf encoding is not canonical and a verifier must never re-encode what it checks ([Spec 4, Data formats](04-formats.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `event` | `bytes` | Protobuf-encoded `AuditEvent` message. |
+| 2 | `signatures` | `repeated Signature` | Signatures covering the prefix and exact `event` bytes. |
+
+### 3.2. AuditEvent
+
+`AuditEvent` carries five header fields and a `oneof body` whose cases begin at field `16`, as in `Entry`.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `id` | `string` | The ULID in the event's key. |
+| 2 | `time` | `google.protobuf.Timestamp` | Timestamp from the writing pod's clock. |
+| 3 | `actor` | `string` | Who acted (section 2). |
+| 4 | `actor_token_id` | `string` | Token the actor authenticated with, or empty. |
+| 5 | `request_id` | `string` | ULID of the HTTP request, or empty. |
+| 16 | `token_issued` | `TokenIssued` | `oneof body` case for a new access token. |
+| 17 | `token_revoked` | `TokenRevoked` | `oneof body` case for a token revocation. |
+| 18 | `signing_key_added` | `SigningKeyAdded` | `oneof body` case for a key added to `auth/signing-keys`. |
+| 19 | `organization_created` | `OrganizationCreated` | `oneof body` case for a new organization. |
+
+`id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
+Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
+
+`time` is informational.
+Pods do not share a clock, and the order of two events from different pods is not defined.
+
+### 3.3. Bodies
+
+`TokenIssued` records a new access token.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `token_id` | `string` | The token's ID. |
+| 2 | `subject` | `string` | The token's subject. |
+| 3 | `scopes` | `repeated string` | The token's scopes. |
+| 4 | `expires` | `google.protobuf.Timestamp` | The token's expiry time. |
+
+`TokenRevoked` records one revocation.
+It sets `token_id` for a single token, or `subject` and `before` for every token of a subject issued before that time ([Spec 9, Authentication and authorization](09-auth.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `token_id` | `string` | The revoked token's ID. |
+| 2 | `subject` | `string` | The subject whose tokens are revoked. |
+| 3 | `before` | `google.protobuf.Timestamp` | Tokens of `subject` issued before this time are revoked. |
+
+`SigningKeyAdded` records a public key added to `auth/signing-keys` ([Spec 7, Signatures](07-signatures.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `key_id` | `string` | The key's ID. |
+| 2 | `algorithm` | `string` | The key's algorithm, `"ML-DSA-87"` or `"ECDSA-P384-SHA384"`. |
+
+`OrganizationCreated` records a new organization ([Spec 6, Names and repository creation](06-names.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `org_id` | `string` | The organization's ULID, `Organization.id`. |
+| 2 | `name` | `string` | The organization's name. |
+
+New kinds of host action add body cases.
+A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the event rather than fail.
+
+## 4. Signatures
+
+An event is signed with the pod's hybrid key pair, the one that signs WAL entries ([Spec 7, Signatures](07-signatures.md)).
+The signed message is the 20 ASCII bytes `margit.v1.AuditEvent`, one zero byte (`0x00`), and the exact bytes of `SignedAuditEvent.event`.
+The prefix differs from the one WAL entries use, so a signature over an event never verifies as a signature over an entry, and the reverse.
+
+Both signatures MUST verify against trusted key IDs, exactly as for a WAL entry.
+
+## 5. Writing an event
+
+A writer builds the event, signs it, and stores it, in this order:
+
+1. Choose a fresh ULID from the pod's clock, and set `id` to it and `time` to the same instant.
+1. Encode `AuditEvent` once, sign the prefixed bytes, and encode `SignedAuditEvent`.
+   If the result is over 64 KiB, the writer MUST fail, because readers refuse it (section 6).
+1. Write the result to `audit/<id>` with a create-only write.
+
+The ULID is fresh, so no other writer uses the key.
+That settles an unknown outcome simply.
+If the write times out, fails with a 5xx, or returns 412, the writer reads the key back.
+If it holds the writer's exact bytes, the event is written.
+If the key is absent, the writer sends the write again, up to three times.
+If the key holds other bytes, the write fails.
+A writer MUST NOT report an event as written until a write or a read-back has shown it in the bucket.
+
+A writer MUST NOT overwrite or delete an event.
+
+## 6. Reading an event
+
+A reader of `audit/<ulid>` MUST check, in this order:
+
+1. The object is at most 64 KiB.
+   An event holds a few short strings, so a larger object is not an event, and the limit keeps a reader from loading whatever a bucket attacker stores.
+1. Both signatures verify over the prefixed `SignedAuditEvent.event` bytes.
+1. The decoded `AuditEvent.id` equals the ULID in the key.
+
+If any check fails, the reader MUST treat the object as corrupt and MUST NOT report the event.
+
+## 7. Listing and retention
+
+Nothing names an audit event, so the only way to find the events is to list `audit/`.
+That is an exception to the rule that readers do not list the bucket ([Spec 3, Bucket layout](03-bucket-layout.md)), and it is safe.
+The rule exists because a listed pack or WAL entry can be visible before what it depends on, or can belong to a commit that never happened.
+An event depends only on its signing keys, which a pod publishes before it signs anything, and an event that is in the bucket is complete.
+
+Audit events are never deleted, by garbage collection or anything else.
+No retention period is specified yet.
+
+## 8. What an audit log cannot prove
+
+A signed event cannot be forged or changed without detection.
+It can be deleted, by anyone with delete access to the bucket, and margit cannot detect that.
+
+We considered chaining events, each naming the hash of the one before.
+A chain needs one head object that every host action updates, so every action on every pod waits on one compare-and-swap.
+It also catches only a deletion in the middle.
+An attacker who can write the head can restore an older head, which is validly signed, and drop the newest events with nothing to show for it.
+Closing that gap needs a copy of the head outside the bucket, which is a deployment's choice, not a format.
+
+A deployment that needs deletions to be detectable or impossible SHOULD store `audit/` in a bucket with object versioning or S3 Object Lock in compliance mode, and SHOULD keep the object store's access logs.
+
+## 9. Not specified yet
+
+- Which host actions write events, and how each orders the event against the action, is not specified yet.
+- The API that lists and reads audit events is not specified yet.
+- Retention of audit events is not specified yet.
+
+## References
+
+This specification relies on the BCP 14 requirement keywords and the companion specifications in this series.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 3, Bucket layout](03-bucket-layout.md).
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 6, Names and repository creation](06-names.md).
+- [Spec 7, Signatures](07-signatures.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
+- [ADR 0026, Audit log](../adr/0026-audit-log.md).

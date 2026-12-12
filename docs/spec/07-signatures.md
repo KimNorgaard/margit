@@ -67,7 +67,7 @@ They sign a domain-prefixed byte sequence formed by concatenating three parts in
 1. One zero byte (`0x00`).
 1. The exact bytes of `SignedEntry.entry`.
 
-The domain prefix separates WAL entry signatures from other messages that future specifications may sign with the same keys, such as host-level audit events.
+The domain prefix separates WAL entry signatures from other messages signed with the same keys, such as host-level audit events, which use `margit.v1.AuditEvent` ([Spec 11, Audit log](11-audit-log.md)).
 Each signed or MAC-authenticated message type uses its own prefix, so a valid signature or MAC for one type cannot verify as another.
 The MACs and key IDs in [Spec 9, Authentication and authorization](09-auth.md) follow the same convention, using `margit.v1.AccessToken`, `margit.v1.LoginState`, and the key ID prefix `margit.v1.TokenKeyID`, each followed by `0x00`.
 We place the prefix in the signed message rather than in the ML-DSA context string because ECDSA has no context-string parameter, so one rule covers both algorithms ([ADR 0012](../adr/0012-signing.md)).
@@ -250,8 +250,9 @@ Those older pods reject the new entries until their rollout completes.
 
 - Key revocation for a compromised signing key that invalidates signatures made after compromise while keeping older WAL entries valid is not specified yet.
   Removing a key ID from the configured trusted list today causes every existing WAL entry signed by that key to fail verification.
-- Signatures on attestations and host-level audit events (`audit/<ulid>`) are not specified yet.
-  They will use the same hybrid algorithm pair with their own domain prefixes.
+- Signatures on attestations are not specified yet.
+  They will use the same hybrid algorithm pair with their own domain prefix.
+  Host-level audit events use the prefix `margit.v1.AuditEvent` ([Spec 11, Audit log](11-audit-log.md)).
 
 ## References
 
@@ -266,4 +267,5 @@ This specification relies on the BCP 14 requirement keywords, the FIPS 204 stand
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 11, Audit log](11-audit-log.md).
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
