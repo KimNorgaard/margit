@@ -8,12 +8,12 @@
 This document introduces the storage model, shared vocabulary, and invariants of margit, a Git server that keeps all durable state in an object store.
 Server pods hold no durable state and serve any repository from a local cache built from the bucket.
 Every repository change becomes visible through a single conditional write to one manifest object, while packs and write-ahead log entries are written once.
-The rules stated here are the assumptions that the remaining seven specifications in this series depend on.
+The rules stated here are the assumptions that the remaining eight specifications in this series depend on.
 
 ## 1. Introduction
 
 margit is a Git server whose durable state lives entirely in one object-store bucket, on S3, GCS, or an S3-compatible store that implements conditional writes.
-The bucket holds Git packfiles and their indexes, repository manifests, signed write-ahead log entries, organization records, repository name claims, and public signing keys.
+The bucket holds Git packfiles and their indexes, repository manifests, signed write-ahead log entries, organization records, repository name claims, public signing keys, and token revocations.
 No database server holds Git state, and no shared filesystem sits between server pods.
 
 A pod keeps bare Git repositories on local disk as a cache.
@@ -33,7 +33,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## 3. Terminology
 
-The terms below carry a fixed meaning across all eight documents in this series.
+The terms below carry a fixed meaning across all nine documents in this series.
 One term deserves care in a Git specification.
 Unless qualified as a Git commit, "commit" in this series means the manifest compare-and-swap that makes a repository change visible.
 
@@ -51,10 +51,10 @@ Unless qualified as a Git commit, "commit" in this series means the manifest com
 | repository ID (ULID) | An immutable ULID that identifies a repository in bucket keys and local cache paths across renames and transfers. |
 | name claim | The `NameClaim` protobuf object at `names/<org>/<repo>` that maps a repository name to a repository ID. |
 | organization | A top-level namespace recorded at `orgs/<org>/org` that owns repositories and carries an immutable ULID of its own. |
-| manifest | The `Manifest` protobuf object at `repos/<id>/manifest` that holds a repository's current sequence number, refs, default branch, live pack references, and WAL entry references. |
+| manifest | The `Manifest` protobuf object at `repos/<id>/manifest` that holds a repository's current sequence number, refs, default branch, visibility, live pack references, and WAL entry references. |
 | snapshot | A decoded manifest paired with the object-store version returned when it was read. |
 | sequence number | A monotonically increasing integer in a repository's manifest that advances by one on each WAL commit. |
-| entry (WAL entry) | A typed `Entry` protobuf message that records one repository state change, such as a push, repository creation, or default-branch change. |
+| entry (WAL entry) | A typed `Entry` protobuf message that records one repository state change, such as a push, repository creation, default-branch change, or visibility change. |
 | signed entry | The `SignedEntry` protobuf object at `repos/<id>/wal/<seq>-<ulid>` that wraps the encoded bytes of an entry together with its signatures. |
 | writer token | A 16-byte random value generated fresh on every write to a contended protobuf object so repeated content produces a distinct object-store version. |
 | pack | A pair of create-only objects sharing one ULID, `repos/<id>/packs/<ulid>.pack` for Git packfile data and `repos/<id>/packs/<ulid>.idx` for its index. |
@@ -94,7 +94,7 @@ Only after those uploads succeed does the writer issue a compare-and-swap on `re
 If the compare-and-swap succeeds, the entire change becomes visible at once.
 If it fails because another writer moved the manifest first, the new uploads remain unreferenced and invisible to readers.
 If the reply is lost to a timeout or a dropped connection, the writer cannot tell whether its compare-and-swap landed until it reads the manifest back and looks for its own entry key, as specified in [Spec 5, The write-ahead log and commit protocol](05-wal.md).
-Because S3 ETags repeat when content repeats, `Manifest`, `NameClaim`, `Organization`, and `KeySet` each carry a fresh 16-byte random `writer_token` on every write.
+Because S3 ETags repeat when content repeats, `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry a fresh 16-byte random `writer_token` on every write.
 
 A reader reverses the path.
 It reads `repos/<id>/manifest`, downloads any referenced pack it lacks locally, checks the pack's byte size and SHA-384 digest, and rewrites `packed-refs` and `HEAD` in its local bare repository before running Git.
@@ -110,11 +110,12 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
    The startup probe object at `probe/<hex>` is the one non-contended object that is ever overwritten, and each pod start chooses a new random 128-bit key for it ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Every mutation of a contended object MUST be a conditional write.
-   Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, and `auth/signing-keys` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
+   Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, and `auth/revocations` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
    Checking a version in one request and issuing an unconditional write in another lets a concurrent writer's update disappear without notice, and automatic PUT retries hide whether an ambiguous write landed ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Contended objects MUST NOT be deleted.
-   Deleting a manifest, name claim, organization, or signing key set allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers or breaks version history.
+   Deleting a manifest, name claim, organization, signing key set, or revocations object allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers or breaks version history.
+   Deleting `auth/revocations` makes every revoked token valid again.
 
 1. A failed commit MUST NOT delete any object it uploaded.
    When a manifest compare-and-swap returns precondition failed or unknown outcome, the writer leaves its pack, pack index, and signed entry in the bucket.
@@ -141,7 +142,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
    This check prevents an altered manifest from substituting a valid signed entry taken from another repository or another sequence number ([Spec 7, Signatures](07-signatures.md)).
 
 1. Contended protobuf formats MUST carry a schema version, readers MUST refuse unknown schema versions, and new features MUST add types without modifying existing ones.
-    `Manifest`, `NameClaim`, `Organization`, and `KeySet` carry `schema_version` (currently 1), and writers MUST preserve unknown protobuf fields when rewriting a message so an older pod does not drop fields added by a newer release.
+    `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` carry `schema_version` (currently 1), and writers MUST preserve unknown protobuf fields when rewriting a message so an older pod does not drop fields added by a newer release.
     Refusing an unknown schema version fails closed on incompatible layouts, while typed WAL `Entry` bodies allow consumers to skip entry types they do not recognize ([Spec 4, Data formats](04-formats.md)).
 
 1. A pod MUST run the conditional-write startup probe and MUST refuse to start if the probe fails.
@@ -149,7 +150,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 
 ## 6. The series
 
-This specification is divided into eight documents, ordered from the object-store primitive up to the Git HTTP protocol.
+This specification is divided into nine documents, ordered from the object-store primitive up to the Git HTTP protocol and the authentication and authorization that guard it.
 Each document builds on the vocabulary and invariants defined here and specifies one layer of the storage protocol.
 
 | Document | Scope |
@@ -162,6 +163,7 @@ Each document builds on the vocabulary and invariants defined here and specifies
 | [Spec 6, Names and repository creation](06-names.md) | Organizations, repository creation, create-only name claims with read-back, and default-branch updates. |
 | [Spec 7, Signatures](07-signatures.md) | Hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` entry signatures, key IDs, `auth/signing-keys`, verification, and rotation. |
 | [Spec 8, Git over HTTP](08-git-http.md) | Smart HTTP endpoints, stateless `git upload-pack` and `git receive-pack`, local cache reconciliation, and push hooks. |
+| [Spec 9, Authentication and authorization](09-auth.md) | Access tokens, token revocations, OIDC login, principal resolution, repository read and write checks, and admission. |
 
 ## 7. Not specified yet
 
@@ -176,8 +178,8 @@ The capabilities below are planned parts of margit that do not yet have specific
   They will define conditional-write coordination for per-repository maintenance and event-bridge shards.
 - Events and webhooks are not specified yet.
   They will define signed, at-least-once post-push event delivery and bucket cursor objects.
-- Authentication and authorization are not specified yet.
-  They will define access tokens, principal resolution, repository read and write checks, and ref policy rules.
+- Ref policy rules are not specified yet.
+  They will define host baseline rules, ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
 - The audit log is not specified yet.
   It will define signed host-level administrative events stored outside individual repository WALs.
 - SSH transport is not specified yet.
@@ -197,3 +199,4 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [Spec 6, Names and repository creation](06-names.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 9, Authentication and authorization](09-auth.md).

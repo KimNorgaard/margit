@@ -33,17 +33,17 @@ Making every write conditional catches accidental key reuse on write-once object
 
 | Operation | S3 HTTP mapping | Primary uses in margit |
 | --- | --- | --- |
-| GET | `GET /<key>` | Reading manifests, name claims, organizations, signing keys, WAL entries, packs, and indexes |
-| Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys`, and future manifest sweeps (not specified yet) |
+| GET | `GET /<key>` | Reading manifests, name claims, organizations, signing keys, revocations, WAL entries, packs, and indexes |
+| Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys`, revalidating `auth/revocations`, and future manifest sweeps (not specified yet) |
 | PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing packs, indexes, WAL entries, name claims, organizations, and initial manifests |
-| PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest` and updating `auth/signing-keys` |
+| PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest` and updating `auth/signing-keys` and `auth/revocations` |
 | LIST | `GET /?list-type=2` (`ListObjectsV2`) | Reserved for enumerating repositories through `names/` and scanning prefixes during GC (both not specified yet) |
 | DELETE | `DELETE /<key>` | Removing unreferenced objects and old probe objects during GC |
 
 ### 2.1. GET
 
 GET reads the object stored at a key and returns its bytes, its exact byte size, and its store-assigned version.
-margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, signed WAL entries, packs, and pack indexes.
+margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, signed WAL entries, packs, and pack indexes.
 
 A store MUST return the exact bytes of the latest committed PUT together with that revision's version.
 If no object exists at the key, the store MUST return not found.
@@ -51,7 +51,8 @@ If no object exists at the key, the store MUST return not found.
 ### 2.2. Conditional GET
 
 Conditional GET reads an object only when its current version differs from a version supplied by the caller, sent on S3 in the `If-None-Match` header.
-Today, pods use conditional GET only to re-read `auth/signing-keys` when an entry names a trusted key ID the reader has not loaded ([Spec 7, Signatures](07-signatures.md)).
+Today, pods use conditional GET to re-read `auth/signing-keys` when an entry names a trusted key ID the reader has not loaded ([Spec 7, Signatures](07-signatures.md)).
+They also use it to revalidate their cached `auth/revocations` when that copy is at least 10 seconds old ([Spec 9, Authentication and authorization](09-auth.md)).
 The event-bridge sweep (not specified yet) will use it on `repos/<id>/manifest`.
 
 If the object's current version matches the supplied version, the store MUST return not modified (HTTP 304) with no body.
@@ -61,7 +62,7 @@ If no object exists at the key, the store MUST return not found.
 ### 2.3. PUT create-only
 
 PUT create-only writes an object only when no object exists at the target key, sent on S3 with `If-None-Match: *`.
-margit uses create-only writes for every write-once object (packs, pack indexes, and signed WAL entries), for `names/<org>/<repo>` and `orgs/<org>/org`, for the first revision of `repos/<id>/manifest` and `auth/signing-keys`, and during the startup probe.
+margit uses create-only writes for every write-once object (packs, pack indexes, and signed WAL entries), for `names/<org>/<repo>` and `orgs/<org>/org`, for the first revision of `repos/<id>/manifest`, `auth/signing-keys`, and `auth/revocations`, and during the startup probe.
 Write-once objects already carry fresh ULIDs in their keys, and we still upload them create-only because the precondition costs no extra round trip and turns accidental key reuse into an immediate failure.
 
 If no object exists at the key, the store MUST store the body and return the new version.
@@ -70,7 +71,7 @@ If an object already exists at the key, the store MUST leave the existing object
 ### 2.4. PUT compare-and-swap
 
 PUT compare-and-swap replaces an object only when its current version equals the version supplied by the writer, sent on S3 in the `If-Match` header.
-margit uses compare-and-swap to commit every state transition on `repos/<id>/manifest` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), to register public keys in `auth/signing-keys` ([Spec 7, Signatures](07-signatures.md)), and during the startup probe.
+margit uses compare-and-swap to commit every state transition on `repos/<id>/manifest` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), to register public keys in `auth/signing-keys` ([Spec 7, Signatures](07-signatures.md)), to update `auth/revocations` ([Spec 9, Authentication and authorization](09-auth.md)), and during the startup probe.
 
 If an object exists at the key and its version matches the supplied version, the store MUST replace the object atomically and return the new version.
 If the version does not match, or if no object exists at the key, the store MUST leave the bucket unchanged and reject the write with precondition failed.
@@ -138,7 +139,7 @@ A client MUST NOT parse a version, strip quotation marks from an S3 ETag, or inv
 Some S3-compatible stores compare entity tags strictly, including surrounding quotes, so altering a returned ETag causes every compare-and-swap to fail.
 On S3, ETags are derived from object content and repeat when the same bytes are written again.
 This contract does not require a store to generate unique versions for repeated content.
-Instead, margit writes a fresh 16-byte random `writer_token` into every `Manifest`, `NameClaim`, `Organization`, and `KeySet` ([Spec 4, Data formats](04-formats.md)), so even a logical transition from state A to state B and back to state A produces distinct bytes and distinct versions.
+Instead, margit writes a fresh 16-byte random `writer_token` into every `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` ([Spec 4, Data formats](04-formats.md)), so even a logical transition from state A to state B and back to state A produces distinct bytes and distinct versions.
 
 ### 3.5. Conditional GET on a stale version
 
@@ -146,6 +147,7 @@ When a client sends GET with `If-None-Match` carrying a version older than the o
 It MUST NOT return not modified or an error.
 
 Pods rely on this behavior to re-read `auth/signing-keys` when an entry arrives signed by a trusted key ID the reader has not loaded ([Spec 7, Signatures](07-signatures.md)).
+They also rely on it to revalidate `auth/revocations` ([Spec 9, Authentication and authorization](09-auth.md)).
 The event-bridge sweep (not specified yet) will also use conditional GET on `repos/<id>/manifest` to detect updates.
 
 ## 4. Outcomes of a write
@@ -410,6 +412,7 @@ As stated in Section 7.2, this mapping has been verified against `fake-gcs-serve
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 6, Names and repository creation](06-names.md).
 - [Spec 7, Signatures](07-signatures.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0004, Object store seam](../adr/0004-object-store.md).
 - [ADR 0006, Backend matrix on storage pull requests](../adr/0006-backend-matrix.md).
 - [ADR 0007, Store CAS probe at startup](../adr/0007-cas-probe.md).

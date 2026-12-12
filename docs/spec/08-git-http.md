@@ -31,7 +31,9 @@ Clients address every repository at `/<org>/<repo>`.
 A trailing `.git` suffix on `<repo>` is accepted and stripped before name validation and lookup.
 Smart HTTP splits both fetch and push into two stateless requests, a `GET` that advertises refs and a `POST` that exchanges pack data.
 
-The server exposes four endpoints and MUST return HTTP 404 for any other path, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
+The server exposes four Git endpoints and MUST return HTTP 404 for any other path outside `/-/auth/`, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
+When OIDC login is configured, four additional endpoints under `/-/auth/` are routed by path prefix before Git routing ([Spec 9, Authentication and authorization](09-auth.md)).
+Without OIDC login configured, requests under `/-/auth/` reach the Git router and receive HTTP 404.
 The dumb HTTP protocol is not supported.
 
 | Method and path | Git command | Request `Content-Type` | Response `Content-Type` | Body limit |
@@ -42,7 +44,7 @@ The dumb HTTP protocol is not supported.
 | `POST /<org>/<repo>/git-receive-pack` | `git receive-pack --stateless-rpc` | `application/x-git-receive-pack-request` | `application/x-git-receive-pack-result` | 2 GiB uncompressed |
 
 Every response after the repository name resolves MUST carry `Cache-Control: no-cache`, because a cached ref advertisement or negotiation response would serve stale state to clients.
-Error responses from routing, authorization, and the name lookup do not carry `Cache-Control: no-cache`.
+Error responses from routing, authentication, authorization, and the name lookup do not carry `Cache-Control: no-cache`.
 Request bodies follow distinct rules for fetch and push:
 
 - A `POST /<org>/<repo>/git-upload-pack` request MUST carry `Content-Type: application/x-git-upload-pack-request` and MAY carry `Content-Encoding: gzip`, because Git compresses large negotiation requests.
@@ -57,23 +59,29 @@ Request bodies follow distinct rules for fetch and push:
 ## 3. Authorization
 
 The server evaluates requests in a strict order so an unauthorized client cannot learn whether a repository exists.
-If the server looked up `names/<org>/<repo>` first, returning HTTP 404 for unknown names and an authorization failure for existing ones would let an unauthenticated caller enumerate private repositories.
+If the server returned HTTP 404 for unknown names before authorizing the caller, an unauthorized client could tell missing repositories apart from private ones.
 
 Every request MUST pass these checks in order:
 
 1. Match the route and validate the `<org>` and `<repo>` syntax after stripping an optional trailing `.git`.
    Unmatched routes and invalid names receive HTTP 404.
-1. Run authorization before reading the bucket.
+1. Authenticate the request ([Spec 9, Authentication and authorization](09-auth.md)), which may read `auth/revocations` from the bucket when a token is presented.
+   Credentials that fail verification MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, regardless of the repository.
+   A non-credential authentication error, such as an unreadable revocations object, MUST receive HTTP 500.
+1. Read `names/<org>/<repo>` to resolve the repository ID ([Spec 6, Names and repository creation](06-names.md)), then read `repos/<id>/manifest` to learn the repository's visibility.
+   Any failure at this step, including a missing name claim or an unreadable manifest, MUST be treated as private during authorization and MUST NOT be returned until step 5.
+1. Authorize the principal ([Spec 9, Authentication and authorization](09-auth.md)).
    Both `git-upload-pack` routes MUST ask for read access, and both `git-receive-pack` routes MUST ask for write access.
-   An unauthenticated request MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, and any other denial MUST receive HTTP 403.
-   A denied request fails at this step even if the repository does not exist or the request body is invalid or oversized.
-1. Read `names/<org>/<repo>` to resolve the repository ID ([Spec 6, Names and repository creation](06-names.md)).
-   If no name claim exists, the server MUST return HTTP 404.
+   An authorizer error MUST receive HTTP 500.
+   A denied anonymous principal MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, and a denied named principal MUST receive HTTP 403.
+   A denied request fails at this step even if the repository does not exist, the name claim or manifest could not be read, or the request body is invalid or oversized.
+1. Only if authorization allows the request, check the lookup result from step 3.
+   If no name claim exists, the server MUST return HTTP 404, and any other lookup failure MUST return HTTP 500.
    A push MUST NOT create a repository, so a typo in a remote URL never creates state in the bucket.
+1. Validate the request headers and body (Section 2) and invoke Git.
 
-Authentication and authorization are not specified yet in this series.
-A separate specification will define credentials, principal resolution, and repository access policy.
-Today the server is wired to deny every request, so a deployed server answers HTTP 401 to every Git request until authentication and authorization are specified.
+Credentials, principal resolution, token scopes, revocations, and access policy are specified in [Spec 9, Authentication and authorization](09-auth.md).
+Anonymous clients can clone and fetch public repositories, and clients presenting access tokens with matching scopes can read and write.
 
 ## 4. The local cache
 
@@ -161,7 +169,8 @@ sequenceDiagram
 
     C->>P: GET /org/repo/info/refs?service=git-upload-pack
     P->>S: GET names/org/repo
-    P->>S: GET repos/id/manifest
+    P->>S: GET repos/id/manifest (visibility)
+    P->>S: GET repos/id/manifest (cache read)
     opt Missing packs in local cache
         P->>S: GET missing .pack and .idx objects
     end
@@ -171,7 +180,8 @@ sequenceDiagram
 
     C->>P: POST /org/repo/git-upload-pack (wants, haves)
     P->>S: GET names/org/repo
-    P->>S: GET repos/id/manifest
+    P->>S: GET repos/id/manifest (visibility)
+    P->>S: GET repos/id/manifest (cache read)
     P->>G: upload-pack --stateless-rpc (stdin: request body)
     G-->>P: pack stream
     P-->>C: 200 application/x-git-upload-pack-result
@@ -213,7 +223,7 @@ sequenceDiagram
     G->>G: write pack to quarantine, fsck
     G->>H: pre-receive (stdin: ref lines, GIT_QUARANTINE_PATH)
     H->>P: local socket callback (push ID, quarantine, ref lines)
-    P->>P: check ref names, commits, connectivity, find pack
+    P->>P: check admission, ref names, commits, connectivity, find pack
     P->>S: PUT .pack, PUT .idx, PUT SignedEntry (create-only)
     P->>S: CAS repos/id/manifest (If-Match)
     alt CAS succeeds
@@ -273,7 +283,10 @@ The pod MUST run these steps in order:
 
 1. Parse each `<old> <new> <ref>` line and refuse any malformed line.
    Each OID MUST be exactly 40 lowercase hex characters (SHA-256 repositories are not specified yet), with the 40-zero OID turned into an empty old OID for creates and an empty new OID for deletes.
-   Check ref names on every line (including lines where both OIDs are zero).
+1. Run push admission on the parsed updates ([Spec 9, Authentication and authorization](09-auth.md)).
+   Admission runs before ref-name checks so a refused client learns nothing about existing refs, and before dropping no-op deletes so a push containing only no-op deletes is still checked.
+   A denied push exits 1 with the admission denial message, and an admission error without a decision exits 1 with `margit: the push failed` (Section 7).
+1. Check ref names on every line (including lines where both OIDs are zero).
    Every name MUST start with `refs/`, MUST contain a `/` after `refs/` (rejecting names such as `refs/foo`), and MUST pass Git's ref-format rules (`git check-ref-format` without `--branch`).
    A path component MUST NOT exceed 250 bytes and a full name MUST NOT exceed 1000 bytes, so Git's loose-ref lock file fits within macOS's 1024-byte `PATH_MAX`.
    A ref name MUST NOT appear on more than one line.
@@ -284,7 +297,7 @@ The pod MUST run these steps in order:
 1. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.
    Every reachable object MUST be present, which refuses pushes from shallow clones that lack parent commits and prevents `refs/replace/` entries from masking missing parents or non-commit objects.
 1. Drop any line whose old and new OIDs are both all zeros when the ref does not exist in the snapshot (a delete of a ref that does not exist).
-   If the ref exists in the snapshot, the line stays and is refused as stale in step 6.
+   If the ref exists in the snapshot, the line stays and is refused as stale in step 8.
    If no updates remain, the push changes nothing, so the pod MUST write nothing to the bucket and reply with exit 0.
 1. Find the single pack in the quarantine directory when `GIT_QUARANTINE_PATH` is set.
    Any entry at the top level of the quarantine directory other than `pack/` MUST refuse the push.
@@ -328,6 +341,8 @@ A losing writer never retries a push on top of a newer manifest, because the cli
 | --- | --- | --- | --- |
 | Committed (CAS won, or read-back found this writer's entry key) | `0` | none | Manifest advanced, refs and pack visible |
 | No-op push (only deletes of non-existent refs) | `0` | none | Unchanged, nothing written |
+| Admission denied | `1` | `margit: push: admission: denied: no write access to <org>/<repo>` | Unchanged, nothing written |
+| Admission error without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
 | Refused by pre-commit checks | `1` | `margit: push refused: <reason>` | Unchanged, nothing written |
 | Invalid hook callback (unknown push ID, second callback for the same push, or bad quarantine path) | `1` | `margit: push refused` | Unchanged, nothing written |
 | Hook cannot reach the pod, or ref update lines exceed 8 MiB | `1` | `margit: push refused, pre-receive couldn't reach the server` | Unchanged, nothing written |
@@ -355,8 +370,8 @@ Because fetches hold the shared lock for the duration of `git upload-pack`, a lo
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- Authentication, authorization, and ref policy are not specified yet.
-  They will define credential verification, principal resolution, repository read and write checks, and admission rules such as protected branches and restrictions on deleting the default branch.
+- Ref policy is not specified yet.
+  It will define admission rules such as protected branches and restrictions on deleting the default branch (authentication, authorization, and push admission are specified in [Spec 9, Authentication and authorization](09-auth.md)).
 - SSH transport is not specified yet.
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same local cache and `pre-receive` commit path as HTTP.
 - Push certificates are not specified yet.
@@ -377,6 +392,7 @@ This document relies on the BCP 14 requirement keywords, companion specification
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 6, Names and repository creation](06-names.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0016, Local cache and reconcile](../adr/0016-local-cache.md).
 - [ADR 0017, Clone and fetch over Smart HTTP](../adr/0017-clone-and-fetch.md).
 - [ADR 0019, Push over Smart HTTP](../adr/0019-push.md).
