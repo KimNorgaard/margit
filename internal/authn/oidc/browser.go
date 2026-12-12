@@ -1,0 +1,148 @@
+package oidc
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"html/template"
+	"net/http"
+	"time"
+
+	gooidc "github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// loginCookie has the __Host- prefix, so a sibling subdomain can't set it.
+const loginCookie = "__Host-margit-login"
+
+const (
+	// loginLifetime matches token.LoginLifetime, which OpenLogin enforces.
+	loginLifetime = 10 * time.Minute
+	loginSchema   = 1
+)
+
+var page = template.Must(template.New("page").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>margit login</title></head><body>
+{{if .Token}}<p>Your margit token, valid for 8 hours. It is shown once.</p>
+<pre>{{.Token}}</pre>
+<p>Use it as the password for git over HTTPS.</p>
+{{else}}<p>The login failed. Start again at <a href="/-/auth/login">/-/auth/login</a>.</p>
+{{end}}</body></html>
+`))
+
+func (h *handler) oauth2() *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:     h.WebClientID,
+		ClientSecret: h.ClientSecret,
+		Endpoint:     h.Provider.Endpoint(),
+		RedirectURL:  h.PublicURL + "/-/auth/callback",
+		Scopes:       h.Scopes,
+	}
+}
+
+// login starts the authorization code flow with PKCE. The state, nonce and
+// verifier live in a MACed cookie, so any pod can serve the callback.
+func (h *handler) login(w http.ResponseWriter, r *http.Request) {
+	ls := &margitv1.LoginState{
+		SchemaVersion: loginSchema,
+		State:         oauth2.GenerateVerifier(),
+		Nonce:         oauth2.GenerateVerifier(),
+		CodeVerifier:  oauth2.GenerateVerifier(),
+		ExpiresAt:     timestamppb.New(h.Now().Add(loginLifetime)),
+	}
+	v, err := h.SealLogin(ls)
+	if err != nil {
+		h.Log.ErrorContext(r.Context(), "seal login state", "error", err)
+		h.page(w, http.StatusInternalServerError, "")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	setLoginCookie(w, v, int(loginLifetime.Seconds()))
+	u := h.oauth2().AuthCodeURL(ls.GetState(), oauth2.S256ChallengeOption(ls.GetCodeVerifier()), gooidc.Nonce(ls.GetNonce()))
+	http.Redirect(w, r, u, http.StatusFound)
+}
+
+func setLoginCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: loginCookie, Value: value, Path: "/", MaxAge: maxAge,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// callback ends the browser flow and shows the token once.
+func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(loginCookie)
+	if err != nil {
+		h.page(w, http.StatusBadRequest, "")
+		return
+	}
+	ls, err := h.OpenLogin(c.Value)
+	if err != nil {
+		h.Log.InfoContext(r.Context(), "browser login refused", "reason", err)
+		h.page(w, http.StatusBadRequest, "")
+		return
+	}
+
+	// A mismatch leaves the cookie, so a stray request can't cancel a login.
+	q := r.URL.Query()
+	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(ls.GetState())) != 1 {
+		h.page(w, http.StatusBadRequest, "")
+		return
+	}
+	setLoginCookie(w, "", -1)
+	if q.Get("error") != "" || q.Get("code") == "" {
+		h.page(w, http.StatusBadRequest, "")
+		return
+	}
+
+	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, h.Provider.cfg.HTTPClient)
+	t, err := h.oauth2().Exchange(ctx, q.Get("code"), oauth2.VerifierOption(ls.GetCodeVerifier()))
+	if err != nil {
+		h.refusePage(w, r, http.StatusBadRequest, err)
+		return
+	}
+	raw, ok := t.Extra("id_token").(string)
+	if !ok {
+		h.refusePage(w, r, http.StatusBadRequest, errors.New("oidc: no id_token in the token response"))
+		return
+	}
+	id, err := h.Provider.Verify(r.Context(), raw, h.WebClientID, ls.GetNonce())
+	if err != nil {
+		status := http.StatusBadRequest
+		if !errors.Is(err, ErrInvalid) {
+			status = http.StatusInternalServerError
+		}
+		h.refusePage(w, r, status, err)
+		return
+	}
+	tok, tokenID, err := h.Issue(id.Claims)
+	if err != nil {
+		h.refusePage(w, r, http.StatusBadRequest, err)
+		return
+	}
+	h.Log.InfoContext(r.Context(), "issued token", "subject", id.Claims.Subject, "email", id.Email, "token_id", tokenID)
+	h.page(w, http.StatusOK, tok)
+}
+
+// refusePage logs why a login failed and shows the error page. Only a
+// revocations or JWKS error gives 500.
+func (h *handler) refusePage(w http.ResponseWriter, r *http.Request, status int, err error) {
+	h.Log.InfoContext(r.Context(), "browser login refused", "reason", err)
+	h.page(w, status, "")
+}
+
+// page writes a callback reply. No page shows text from the IdP.
+func (h *handler) page(w http.ResponseWriter, status int, tok string) {
+	hd := w.Header()
+	hd.Set("Content-Type", "text/html; charset=utf-8")
+	hd.Set("Cache-Control", "no-store")
+	hd.Set("Referrer-Policy", "no-referrer")
+	hd.Set("X-Content-Type-Options", "nosniff")
+	hd.Set("X-Frame-Options", "DENY")
+	hd.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	w.WriteHeader(status)
+	_ = page.Execute(w, struct{ Token string }{tok})
+}

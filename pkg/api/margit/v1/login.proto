@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// LoginState is the browser login state, which lives in a MACed cookie
+// between /-/auth/login and /-/auth/callback. See
+// docs/adr/0023-oidc-login.md.
+message LoginState {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 32 random bytes each, unpadded base64url.
+  string state = 2;
+  string nonce = 3;
+  string code_verifier = 4;
+  // 10 minutes after the login started.
+  google.protobuf.Timestamp expires_at = 5;
+}
