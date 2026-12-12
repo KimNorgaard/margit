@@ -1,0 +1,411 @@
+package oidc
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+)
+
+var now = time.Now().Truncate(time.Second)
+
+func clock() time.Time { return now }
+
+type key struct {
+	id, alg string
+	priv    any
+}
+
+var (
+	rsaKey  = mustKey(rsa.GenerateKey(rand.Reader, 2048))
+	p384Key = mustKey(ecdsa.GenerateKey(elliptic.P384(), rand.Reader))
+	p256Key = mustKey(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
+	keys    = []key{{"rsa", "RS256", rsaKey}, {"p384", "ES384", p384Key}, {"p256", "ES256", p256Key}}
+)
+
+func mustKey[K any](k K, err error) K {
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+func public(k any) any {
+	switch k := k.(type) {
+	case *rsa.PrivateKey:
+		return k.Public()
+	case *ecdsa.PrivateKey:
+		return k.Public()
+	}
+	panic("key type")
+}
+
+// issuer is an https OIDC issuer whose discovery document a test can change.
+type issuer struct {
+	*httptest.Server
+	doc     map[string]string
+	failing atomic.Bool
+	// keys replaces the JWKS endpoint, when a test sets it.
+	keys http.HandlerFunc
+}
+
+func newIssuer(t *testing.T) *issuer {
+	t.Helper()
+	is := &issuer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(is.doc)
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
+		if is.failing.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		if is.keys != nil {
+			is.keys(w, r)
+			return
+		}
+		set := jose.JSONWebKeySet{}
+		for _, k := range keys {
+			set.Keys = append(set.Keys, jose.JSONWebKey{Key: public(k.priv), KeyID: k.id, Algorithm: k.alg, Use: "sig"})
+		}
+		_ = json.NewEncoder(w).Encode(set)
+	})
+	is.Server = httptest.NewTLSServer(mux)
+	t.Cleanup(is.Close)
+	is.doc = map[string]string{
+		"issuer":                 is.URL,
+		"authorization_endpoint": is.URL + "/auth",
+		"token_endpoint":         is.URL + "/token",
+		"jwks_uri":               is.URL + "/keys",
+	}
+	return is
+}
+
+func (is *issuer) config(t *testing.T) Config {
+	t.Helper()
+	s := fake.New(clock)
+	if err := token.EnsureRevocations(t.Context(), s, now); err != nil {
+		t.Fatal(err)
+	}
+	return Config{
+		Issuer:        is.URL,
+		Algorithms:    DefaultAlgorithms,
+		GroupsClaim:   "groups",
+		ScopeMap:      ScopeMap{"dev": {"acme/app:read"}, "ops": {"acme/*:write", "acme/app:read"}},
+		RevokedBefore: token.NewRevocationCache(s, clock).SubjectBefore,
+		Now:           clock,
+		HTTPClient:    clientFor(is.Client().Transport),
+	}
+}
+
+func (is *issuer) provider(t *testing.T, cfg Config) *Provider {
+	t.Helper()
+	p, err := Discover(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// claimsFor returns valid ID token claims for client cli.
+func (is *issuer) claimsFor() map[string]any {
+	return map[string]any{
+		"iss": is.URL, "aud": "cli", "sub": "alice", "email": "alice@example.com",
+		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		"groups": []any{"ops", "dev", "unmapped", "dev"},
+	}
+}
+
+func sign(t *testing.T, k key, typ string, c map[string]any) string {
+	t.Helper()
+	opts := (&jose.SignerOptions{}).WithHeader("kid", k.id)
+	if typ != "" {
+		opts = opts.WithType(jose.ContentType(typ))
+	}
+	s, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.SignatureAlgorithm(k.alg), Key: k.priv}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jws, err := s.Sign(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := jws.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestVerify(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	id, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Claims{Subject: "oidc:alice", Groups: []string{"dev", "ops"}, Scopes: []string{"acme/*:write", "acme/app:read"}}
+	if id.Claims.Subject != want.Subject || !slices.Equal(id.Claims.Groups, want.Groups) || !slices.Equal(id.Claims.Scopes, want.Scopes) {
+		t.Errorf("claims %+v, want %+v", id.Claims, want)
+	}
+	if id.Email != "alice@example.com" {
+		t.Errorf("email %q", id.Email)
+	}
+}
+
+func TestVerifyAccepted(t *testing.T) {
+	is := newIssuer(t)
+	cfg := is.config(t)
+	p := is.provider(t, cfg)
+	with := func(f func(map[string]any)) map[string]any {
+		c := is.claimsFor()
+		f(c)
+		return c
+	}
+	for name, tc := range map[string]struct {
+		raw   string
+		nonce string
+	}{
+		"lowercase typ":          {sign(t, keys[0], "jwt", is.claimsFor()), ""},
+		"media type typ":         {sign(t, keys[0], "application/jwt", is.claimsFor()), ""},
+		"P-384":                  {sign(t, keys[1], "", is.claimsFor()), ""},
+		"azp with two audiences": {sign(t, keys[0], "", with(func(c map[string]any) { c["aud"] = []string{"cli", "other"}; c["azp"] = "cli" })), ""},
+		"nonce":                  {sign(t, keys[0], "", with(func(c map[string]any) { c["nonce"] = "n1" })), "n1"},
+		"iat within the skew":    {sign(t, keys[0], "", with(func(c map[string]any) { c["iat"] = now.Add(token.MaxSkew).Unix() })), ""},
+		"iat 10 minutes ago":     {sign(t, keys[0], "", with(func(c map[string]any) { c["iat"] = now.Add(-maxAge).Unix() })), ""},
+		"nbf now":                {sign(t, keys[0], "", with(func(c map[string]any) { c["nbf"] = now.Unix() })), ""},
+		"no groups":              {sign(t, keys[0], "", with(func(c map[string]any) { delete(c, "groups") })), ""},
+	} {
+		if _, err := p.Verify(t.Context(), tc.raw, "cli", tc.nonce); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// ES256 verifies once an operator lists it.
+	cfg.Algorithms = append(slices.Clone(DefaultAlgorithms), "ES256")
+	if _, err := is.provider(t, cfg).Verify(t.Context(), sign(t, keys[2], "", is.claimsFor()), "cli", ""); err != nil {
+		t.Errorf("ES256 when listed: %v", err)
+	}
+}
+
+func TestVerifyRefused(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	with := func(f func(map[string]any)) map[string]any {
+		c := is.claimsFor()
+		f(c)
+		return c
+	}
+	set := func(k string, v any) map[string]any { return with(func(c map[string]any) { c[k] = v }) }
+	del := func(k string) map[string]any { return with(func(c map[string]any) { delete(c, k) }) }
+	head := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	body, _ := json.Marshal(is.claimsFor())
+	unsigned := head + "." + base64.RawURLEncoding.EncodeToString(body) + "."
+	hs, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.HS256, Key: []byte("0123456789abcdef0123456789abcdef")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hsJWS, err := hs.Sign(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hsToken, _ := hsJWS.CompactSerialize()
+
+	for name, tc := range map[string]struct {
+		raw   string
+		nonce string
+	}{
+		"wrong issuer":     {sign(t, keys[0], "", set("iss", "https://other.example")), ""},
+		"browser audience": {sign(t, keys[0], "", set("aud", "web")), ""},
+		"expired":          {sign(t, keys[0], "", set("exp", now.Add(-time.Minute).Unix())), ""},
+		"expires now":      {sign(t, keys[0], "", set("exp", now.Unix())), ""},
+		"no subject":       {sign(t, keys[0], "", set("sub", "")), ""},
+		"no iat":           {sign(t, keys[0], "", del("iat")), ""},
+		"old iat":          {sign(t, keys[0], "", set("iat", now.Add(-maxAge-time.Second).Unix())), ""},
+		"future iat":       {sign(t, keys[0], "", set("iat", now.Add(token.MaxSkew+time.Second).Unix())), ""},
+		"future nbf":       {sign(t, keys[0], "", set("nbf", now.Add(time.Second).Unix())), ""},
+		"access token typ": {sign(t, keys[0], "at+jwt", is.claimsFor()), ""},
+		"logout token typ": {sign(t, keys[0], "logout+jwt", is.claimsFor()), ""},
+		"events":           {sign(t, keys[0], "", set("events", map[string]any{})), ""},
+		"scope":            {sign(t, keys[0], "", set("scope", "openid")), ""},
+		"scp":              {sign(t, keys[0], "", set("scp", []string{"x"})), ""},
+		"foreign azp":      {sign(t, keys[0], "", set("azp", "web")), ""},
+		"two audiences":    {sign(t, keys[0], "", set("aud", []string{"cli", "other"})), ""},
+		"null groups":      {sign(t, keys[0], "", set("groups", nil)), ""},
+		"null group":       {sign(t, keys[0], "", set("groups", []any{"ops", nil})), ""},
+		"empty group":      {sign(t, keys[0], "", set("groups", []any{""})), ""},
+		"number group":     {sign(t, keys[0], "", set("groups", []any{1})), ""},
+		"string groups":    {sign(t, keys[0], "", set("groups", "ops")), ""},
+		"ES256 by default": {sign(t, keys[2], "", is.claimsFor()), ""},
+		"unknown key":      {sign(t, key{"other", "RS256", mustKey(rsa.GenerateKey(rand.Reader, 2048))}, "", is.claimsFor()), ""},
+		"alg none":         {unsigned, ""},
+		"HS256":            {hsToken, ""},
+		"wrong nonce":      {sign(t, keys[0], "", set("nonce", "n1")), "n2"},
+		"missing nonce":    {sign(t, keys[0], "", is.claimsFor()), "n2"},
+	} {
+		if _, err := p.Verify(t.Context(), tc.raw, "cli", tc.nonce); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+func TestVerifyRevoked(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	issued := is.claimsFor()
+	issued["iat"] = now.Add(-time.Minute).Unix()
+	ahead := is.claimsFor()
+	ahead["iat"] = now.Add(40 * time.Second).Unix()
+
+	for name, tc := range map[string]struct {
+		before time.Time
+		claims map[string]any
+		err    error
+	}{
+		"revoked after iat":            {now.Add(-time.Second), issued, ErrInvalid},
+		"revoked before iat but ahead": {now.Add(30 * time.Second), ahead, ErrInvalid},
+		"revoked before iat":           {now.Add(-time.Hour), issued, nil},
+	} {
+		s := fake.New(clock)
+		if err := token.RevokeSubject(t.Context(), s, "oidc:alice", tc.before, now); err != nil {
+			t.Fatal(err)
+		}
+		p.cfg.RevokedBefore = token.NewRevocationCache(s, clock).SubjectBefore
+		_, err := p.Verify(t.Context(), sign(t, keys[0], "", tc.claims), "cli", "")
+		if (tc.err == nil) != (err == nil) || !errors.Is(err, tc.err) {
+			t.Errorf("%s: %v, want %v", name, err, tc.err)
+		}
+	}
+
+	// An unreadable revocations object isn't a refused login.
+	p.cfg.RevokedBefore = token.NewRevocationCache(fake.New(clock), clock).SubjectBefore
+	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", ""); err == nil || errors.Is(err, ErrInvalid) {
+		t.Errorf("missing revocations: %v, want a non-ErrInvalid error", err)
+	}
+}
+
+func TestVerifyUnavailable(t *testing.T) {
+	for name, h := range map[string]http.HandlerFunc{
+		"503":      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },
+		"429":      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) },
+		"redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) },
+		"bad JSON": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{")) },
+	} {
+		is := newIssuer(t)
+		p := is.provider(t, is.config(t))
+		is.keys = h
+		_, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", "")
+		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrInvalid) {
+			t.Errorf("JWKS %s: %v, want ErrUnavailable", name, err)
+		}
+	}
+}
+
+func TestDiscoverRefused(t *testing.T) {
+	is := newIssuer(t)
+	orig := maps.Clone(is.doc)
+	for name, f := range map[string]func(*Config){
+		"http issuer":         func(c *Config) { c.Issuer = "http" + c.Issuer[len("https"):] },
+		"http jwks_uri":       func(*Config) { is.doc["jwks_uri"] = "http://example.com/keys" },
+		"http token endpoint": func(*Config) { is.doc["token_endpoint"] = "http://example.com/token" },
+		"http auth endpoint":  func(*Config) { is.doc["authorization_endpoint"] = "http://example.com/auth" },
+		"no algorithms":       func(c *Config) { c.Algorithms = nil },
+		"HS256":               func(c *Config) { c.Algorithms = []string{"HS256"} },
+		"lowercase":           func(c *Config) { c.Algorithms = []string{"rs256"} },
+	} {
+		is.doc = maps.Clone(orig)
+		cfg := is.config(t)
+		f(&cfg)
+		if _, err := Discover(t.Context(), cfg); err == nil {
+			t.Errorf("%s: discovered", name)
+		}
+	}
+}
+
+func TestNoRedirects(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle("/from", http.RedirectHandler("/to", http.StatusTemporaryRedirect))
+	mux.HandleFunc("/to", func(http.ResponseWriter, *http.Request) {})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/from", nil)
+	resp, err := NewHTTPClient().Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Error("followed a redirect")
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	is := newIssuer(t)
+	e := is.provider(t, is.config(t)).Endpoint()
+	if e.AuthURL != is.URL+"/auth" || e.TokenURL != is.URL+"/token" {
+		t.Errorf("endpoint %+v", e)
+	}
+}
+
+// A canceled request isn't a refused login.
+func TestVerifyCanceled(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := p.Verify(ctx, sign(t, keys[0], "", is.claimsFor()), "cli", ""); err == nil || errors.Is(err, ErrInvalid) {
+		t.Errorf("canceled: %v, want a non-ErrInvalid error", err)
+	}
+}
+
+func TestUnavailableMark(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(srv.Close)
+	get := func() error {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		resp, err := clientFor(srv.Client().Transport).Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	if err := get(); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("502: %v, want ErrUnavailable", err)
+	}
+	srv.Close()
+	if err := get(); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("closed server: %v, want ErrUnavailable", err)
+	}
+}
+
+// An nbf earlier in the same second as now passes.
+func TestVerifyFractionalNBF(t *testing.T) {
+	is := newIssuer(t)
+	cfg := is.config(t)
+	cfg.Now = func() time.Time { return now.Add(500 * time.Millisecond) }
+	c := is.claimsFor()
+	c["nbf"] = float64(now.Unix()) + 0.25
+	if _, err := is.provider(t, cfg).Verify(t.Context(), sign(t, keys[0], "", c), "cli", ""); err != nil {
+		t.Error(err)
+	}
+}

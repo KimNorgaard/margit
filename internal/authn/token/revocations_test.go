@@ -328,3 +328,20 @@ func TestRevocationCacheDuplicateSubject(t *testing.T) {
 		t.Errorf("%v, %v, want revoked", revoked, err)
 	}
 }
+
+func TestSubjectBefore(t *testing.T) {
+	s := fake.New(clock)
+	if err := RevokeSubject(t.Context(), s, "alice", now, now); err != nil {
+		t.Fatal(err)
+	}
+	c := NewRevocationCache(s, clock)
+	if before, ok, err := c.SubjectBefore(t.Context(), "alice"); !ok || err != nil || !before.Equal(now) {
+		t.Errorf("alice: %v, %v, %v", before, ok, err)
+	}
+	if _, ok, err := c.SubjectBefore(t.Context(), "bob"); ok || err != nil {
+		t.Errorf("bob: %v, %v", ok, err)
+	}
+	if _, _, err := NewRevocationCache(fake.New(clock), clock).SubjectBefore(t.Context(), "alice"); err == nil {
+		t.Error("a missing object answered")
+	}
+}
