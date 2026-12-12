@@ -328,6 +328,35 @@ Keep them.
 - Tokens are never read from the query string ([#28390](https://github.com/go-gitea/gitea/pull/28390)).
 - External URLs come from `-public-url`, never from `X-Forwarded-*` headers ([GHSA-v8f2-2ghq-9whv](https://github.com/advisories/GHSA-v8f2-2ghq-9whv)).
 
+## Adding lessons
+
+Collect lessons for one subsystem just before its ADR is written.
+A lesson can then change the design cheaply, before an accepted ADR or shipped code has to change.
+The table lists the subsystems whose lessons are still to be collected.
+
+| Subsystem | Sources |
+|---|---|
+| Compaction, retention and GC (#21) | GitLab Gitaly and Praefect, JGit's DFS storage backend |
+| Repository rename and transfer (#33) | Gitea |
+| Ref policy, signatures, CODEOWNERS, status checks (phase 3) | Gitea |
+| SSH transport (#45), Git LFS (#48) | Gitea, Gogs and Forgejo security advisories |
+
+Forgejo's tracker mostly repeats Gitea's, so use only its advisories.
+
+1. Fetch the source's merged bug-fix and security PRs with their changed file paths, and its security advisories.
+   Merged fixes are confirmed bugs, and open issues are not.
+1. Keep the PRs that change code paths of the subsystem.
+1. Triage with a small model.
+   Keep an item only if its mechanism could happen in margit, and describe that mechanism in one sentence.
+1. Group the kept items into classes by mechanism.
+   Classify against a fixed list instead of comparing items with each other, so the cost grows linearly.
+1. Check each class against the ADRs, specs and code with a larger model, with a verdict of covered, partly, not covered or n/a, and file:line evidence.
+1. Have a human review the classes that aren't covered.
+   Add a section to this file with the rules they imply, and file issues for gaps in shipped code.
+1. Remove the subsystem's row from the table above in the same pull request.
+
+The scripts for these steps are not kept in the repository.
+
 ## Scope this rules out
 
 tobi/walgit and objgit spend much of their complexity on repositories larger than the machine (remote reader, history pack, packfile URIs, a custom pack format).

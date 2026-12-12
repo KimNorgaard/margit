@@ -12,8 +12,10 @@ They should understand it in one read, without looking anything up.
 
 1. Check that the feature is listed in `docs/features.md`.
    If it isn't, stop and ask.
-1. Read `docs/principles.md`, `docs/architecture.md` and the existing ADRs.
-   If the decision touches the WAL, conditional writes, GC, leases or events, read `docs/prior-art.md` too.
+1. Read `docs/principles.md`, `docs/architecture.md`, `docs/prior-art.md` and the existing ADRs.
+1. Check the subsystem the ADR covers against [Adding lessons](../../../docs/prior-art.md#adding-lessons) in `docs/prior-art.md`.
+   If the subsystem has a row in its table, or the file has no lessons for it, stop and ask the human whether to collect lessons first.
+   New lessons go in their own pull request, before the ADR's.
 1. Copy `docs/adr/0000-template.md` to `docs/adr/NNNN-short-title.md`, using the next free number.
 1. Set the status to `proposed` and the date to today.
 1. Fill in the sections.
