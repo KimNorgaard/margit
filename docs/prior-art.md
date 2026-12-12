@@ -79,9 +79,8 @@ The bridge took its bounds from one manifest and then read the log through a new
 
 margit rules:
 
-- Compaction deletes nothing.
-  GC deletes only objects older than the retention window, so a consumer can read every entry inside it through the checkpoint chain.
-- A consumer that lags beyond the retention window resyncs by diffing ref snapshots and emits synthetic events.
+- Compaction deletes nothing, and GC never deletes a committed entry or a checkpoint on the chain ([ADR 0029](adr/0029-compaction-and-gc.md)).
+  A consumer however far behind reads every entry through the checkpoint chain.
 - Every margit operation reads through one manifest snapshot.
 
 ### Check connectivity on every push

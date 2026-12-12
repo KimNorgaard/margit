@@ -247,10 +247,8 @@ The upgrade path is per-request ref views that share one object directory.
   A cursor value rises only after the receiver accepted every event up to it, and cursor writes only raise values, so the cursor is safe without the lease.
 - A failing receiver is retried with backoff up to 5 minutes, forever, and delays only its own events.
 - A webhook first seen on a repository starts at the newest entry at least one hour old, written to the cursor before any delivery.
-- A consumer that falls behind reads older entries through the checkpoint chain.
-  A consumer that falls behind by more than the retention window resyncs.
-  It diffs the current refs against the refs stored in its cursor and emits synthetic events.
-  Intermediate pushes and non-ref entries in that gap are lost, and the loss is counted in a metric.
+- A webhook whose next entry has been folded out of the manifest reads it through the checkpoint chain ([ADR 0029](adr/0029-compaction-and-gc.md)).
+  History is kept, so no webhook falls behind the oldest entry and none needs a resync.
 - Webhooks are signed and delivered at least once, and every event has an ID consumers can dedupe on.
 
 The sweep costs one request per repository per interval.

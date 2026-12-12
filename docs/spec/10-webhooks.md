@@ -130,14 +130,23 @@ The cursor is the only delivery state in the bucket, and it is safe without the 
 A pod MUST raise a webhook's value only after the receiver answered 2xx to every event of every entry up to the new value.
 An entry with no ref updates, such as the entry that creates a repository, has no events and counts as delivered.
 A pod reads the entries above the cursor through the manifest it read in the same pass ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), and it MUST verify each entry's signatures before it sends anything from it ([Spec 7, Signatures](07-signatures.md)).
-An entry that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.4).
+Compaction folds older entries out of the manifest into checkpoints ([Spec 4, Data formats](04-formats.md)), so the entry after a webhook's value may not be in the manifest.
+When the value is below the manifest's `seq` and `entries` is empty or starts above the value plus one, the pod follows the manifest's `checkpoint` and each `previous` until it has read the checkpoint that holds the entry after the value.
+It reads no checkpoint otherwise, so a webhook that keeps up costs no extra reads.
+Every committed entry stays on the chain, once.
+So the manifest's entries MUST end at `seq` without a gap or a repeat, each checkpoint's entries MUST end just below the oldest entry the pod already holds, and the entries MUST reach back to the one after the value.
+Anything else is damage, and the pod MUST treat it as a failed delivery and MUST NOT skip past it.
+The pod also checks the lease before each checkpoint it reads, as it does before each event (Section 5.2).
+An entry or checkpoint that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.4).
 It is never skipped.
 
 A webhook name that the cursor does not hold gets a start value the first time a pod delivers for that repository.
-The start is the newest entry in the manifest whose signed time is at least one hour old, or `0` when there is none.
+The start is the newest committed entry whose signed time is at least one hour old, or `0` when there is none.
+The pod searches the manifest's entries first and reads down the checkpoint chain only while every entry it has read is younger than an hour.
+A chain that ends before entry 1 is damage, and the pod finds no start, because a start of `0` would deliver everything once the chain is repaired.
 The pod MUST write the start to the cursor before it sends any event, so a webhook whose first delivery fails keeps its place.
 A start MUST NOT replace a value the cursor already holds, because a start skips entries without delivering them, and another pod may have recorded an earlier value first.
-A pod that cannot find a start, because an entry does not verify, delivers only to the webhooks that already have a value.
+A pod that cannot find a start, because an entry or checkpoint does not verify, delivers only to the webhooks that already have a value.
 Without that write, a pod that starts more than an hour later would choose a newer start and skip the events that failed.
 
 The hour bounds two cases.
@@ -186,11 +195,6 @@ It never gives up.
 A fault in the pod's own code while it builds or sends a webhook's events counts as a failed delivery for that webhook only, because delivery runs in the process that serves Git and must not take it down.
 An accepted entry resets the delay.
 The delay is kept in the pod's memory, so a new holder retries at once.
-
-## 6. Not specified yet
-
-- Webhooks whose cursor value falls below the oldest entry the manifest still lists are not specified yet.
-  Nothing removes entries from the manifest today.
 
 ## References
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"path"
 	"runtime/debug"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -286,7 +288,7 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 			}
 		}
 	}
-	entries, err := sortedEntries(t.id, snap.Manifest)
+	entries, err := sortedEntries(t.id, snap.Manifest.GetEntries(), snap.Manifest.GetSeq())
 	if err != nil {
 		log.ErrorContext(ctx, "manifest entries", "error", err)
 		return true
@@ -299,12 +301,17 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 			Private:       !manifest.Public(snap.Manifest.GetVisibility()),
 			PublicURL:     b.cfg.PublicURL,
 		},
+		seq:     snap.Manifest.GetSeq(),
 		entries: entries,
+		older:   snap.Manifest.GetCheckpoint(),
 		read:    map[uint64]*margitv1.Entry{},
 		keep:    keep,
 	}
 
-	c, hooks := p.startNew(ctx, c, t.hooks)
+	c, hooks, ok := p.startNew(ctx, c, t.hooks)
+	if !ok {
+		return false
+	}
 
 	now := b.cfg.Now()
 	for _, w := range hooks {
@@ -347,8 +354,9 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 // hold, before any delivery, so a failed first delivery is retried and never
 // skipped. It returns the cursor and the webhooks that have a value. If no
 // start can be found, only the webhooks that had one go on. A cursor of an
-// unknown schema version lets none go on.
-func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook) (*margitv1.Cursor, []Webhook) {
+// unknown schema version lets none go on. ok is false when keep was, or the
+// pod is shutting down.
+func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook) (_ *margitv1.Cursor, _ []Webhook, ok bool) {
 	missing := map[string]uint64{}
 	for _, w := range hooks {
 		if _, ok := c.GetDelivered()[w.Name]; !ok {
@@ -356,9 +364,12 @@ func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook
 		}
 	}
 	if len(missing) == 0 {
-		return c, hooks
+		return c, hooks, true
 	}
 	s, err := p.startSeq(ctx)
+	if errors.Is(err, errStopped) || ctx.Err() != nil {
+		return c, nil, false
+	}
 	if err == nil {
 		for name := range missing {
 			missing[name] = s
@@ -367,11 +378,11 @@ func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook
 		next, err := start(wctx, p.b.cfg.Store, p.repo.ID, missing)
 		cancel()
 		if err == nil {
-			return next, hooks
+			return next, hooks, true
 		}
 		p.b.cfg.Log.ErrorContext(ctx, "start new webhooks", "repo", p.repo.Org+"/"+p.repo.Name, "error", err)
 		if errors.Is(err, ErrCursorSchemaVersion) {
-			return c, nil
+			return c, nil, true
 		}
 	} else {
 		p.b.cfg.Log.ErrorContext(ctx, "start new webhooks", "repo", p.repo.Org+"/"+p.repo.Name, "error", err)
@@ -379,17 +390,52 @@ func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook
 	return c, slices.DeleteFunc(slices.Clone(hooks), func(w Webhook) bool {
 		_, ok := missing[w.Name]
 		return ok
-	})
+	}), true
 }
 
 // pass is one delivery pass over one repository's manifest snapshot. It reads
 // each entry once, however many webhooks need it.
 type pass struct {
-	b       *Bridge
-	repo    Repo
+	b    *Bridge
+	repo Repo
+	seq  uint64
+
+	// entries starts as the manifest's entries. Older ones are added from the
+	// checkpoint chain, starting at older, only when a webhook needs them.
 	entries []seqRef
-	read    map[uint64]*margitv1.Entry
-	keep    func() bool
+	older   *margitv1.ObjectRef
+
+	read map[uint64]*margitv1.Entry
+	keep func() bool
+}
+
+// extend adds entries from the checkpoint chain until entries starts at or
+// below seq, or the chain ends. The chain hangs off the pass's one manifest
+// snapshot, so every entry it adds belongs to that snapshot. Each checkpoint
+// must end just below the entries after it, so entries stays contiguous up to
+// the manifest's seq.
+func (p *pass) extend(ctx context.Context, seq uint64) error {
+	for p.older != nil && (len(p.entries) == 0 || p.entries[0].seq > seq) {
+		// A long chain must not outlast the lease.
+		if !p.keep() {
+			return errStopped
+		}
+		c, err := checkpoint.Read(ctx, p.b.cfg.Store, p.repo.ID, p.older)
+		if err != nil {
+			return err
+		}
+		end := p.seq
+		if len(p.entries) > 0 {
+			end = p.entries[0].seq - 1
+		}
+		older, err := sortedEntries(p.repo.ID, c.GetEntries(), end)
+		if err != nil {
+			return fmt.Errorf("checkpoint %s: %w", p.older.GetKey(), err)
+		}
+		p.entries = append(older, p.entries...)
+		p.older = c.GetPrevious()
+	}
+	return nil
 }
 
 func (p *pass) entry(ctx context.Context, sr seqRef) (*margitv1.Entry, error) {
@@ -423,6 +469,17 @@ func (p *pass) safeSend(ctx context.Context, w Webhook, from uint64) (last uint6
 // number it delivered in full.
 func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error) {
 	last := from
+	if from < p.seq && (len(p.entries) == 0 || p.entries[0].seq > from+1) {
+		if err := p.extend(ctx, from+1); err != nil {
+			return last, err
+		}
+
+		// Every committed entry stays on the chain (ADR 0029), so one the
+		// chain lacks is damage, and skipping it would lose events.
+		if len(p.entries) == 0 || p.entries[0].seq > from+1 {
+			return last, fmt.Errorf("eventbridge: entry %d is missing", from+1)
+		}
+	}
 	for _, sr := range p.entries {
 		if sr.seq <= from {
 			continue
@@ -449,19 +506,54 @@ func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error)
 }
 
 // startSeq returns the newest entry at least startAge old by its signed time,
-// or 0.
+// or 0. It reads further down the checkpoint chain only while every entry it
+// has is younger.
 func (p *pass) startSeq(ctx context.Context) (uint64, error) {
 	now := p.b.cfg.Now()
-	for _, sr := range slices.Backward(p.entries) {
-		e, err := p.entry(ctx, sr)
+	for i := len(p.entries) - 1; ; i-- {
+		if i < 0 {
+			if p.older == nil {
+				// The chain reaches entry 1, so a shorter one is damage, and a
+				// start of 0 would replay what it lost once it is repaired.
+				if p.seq > 0 && (len(p.entries) == 0 || p.entries[0].seq != 1) {
+					return 0, errors.New("eventbridge: the chain doesn't reach entry 1")
+				}
+				return 0, nil
+			}
+			// With no entries yet, any checkpoint that has some will do.
+			n := len(p.entries)
+			below := uint64(math.MaxUint64)
+			if n > 0 {
+				below = p.entries[0].seq - 1
+			}
+			if err := p.extend(ctx, below); err != nil {
+				return 0, err
+			}
+			// The loop's i-- moves i to the newest entry extend added.
+			i = len(p.entries) - n
+			continue
+		}
+		e, err := p.entry(ctx, p.entries[i])
 		if err != nil {
 			return 0, err
 		}
 		if now.Sub(e.GetTime().AsTime()) >= startAge {
-			return sr.seq, nil
+			return p.entries[i].seq, nil
 		}
 	}
-	return 0, nil
+}
+
+// contiguous checks that entries run up to end, one per sequence number, and
+// hold no sequence number 0.
+func contiguous(entries []seqRef, end uint64) error {
+	want := end
+	for _, sr := range slices.Backward(entries) {
+		if want == 0 || sr.seq != want {
+			return fmt.Errorf("eventbridge: entry %d where %d belongs", sr.seq, want)
+		}
+		want--
+	}
+	return nil
 }
 
 type seqRef struct {
@@ -469,13 +561,13 @@ type seqRef struct {
 	ref *margitv1.ObjectRef
 }
 
-// sortedEntries returns the manifest's entry descriptors in sequence order,
-// taking each sequence number from its key, repos/<id>/wal/<seq>-<ulid>.
-// wal.Read checks it against the signed entry.
-func sortedEntries(repoID string, m *margitv1.Manifest) ([]seqRef, error) {
+// sortedEntries returns entry descriptors in sequence order, taking each
+// sequence number from its key, repos/<id>/wal/<seq>-<ulid>. wal.Read checks
+// it against the signed entry. The entries must run up to end without a gap.
+func sortedEntries(repoID string, refs []*margitv1.ObjectRef, end uint64) ([]seqRef, error) {
 	prefix := "repos/" + repoID + "/wal/"
-	out := make([]seqRef, 0, len(m.GetEntries()))
-	for _, ref := range m.GetEntries() {
+	out := make([]seqRef, 0, len(refs))
+	for _, ref := range refs {
 		digits, _, ok := strings.Cut(strings.TrimPrefix(ref.GetKey(), prefix), "-")
 		seq, err := strconv.ParseUint(digits, 10, 64)
 		if !ok || !strings.HasPrefix(ref.GetKey(), prefix) || err != nil {
@@ -484,5 +576,5 @@ func sortedEntries(repoID string, m *margitv1.Manifest) ([]seqRef, error) {
 		out = append(out, seqRef{seq, ref})
 	}
 	slices.SortFunc(out, func(a, b seqRef) int { return cmp.Compare(a.seq, b.seq) })
-	return out, nil
+	return out, contiguous(out, end)
 }

@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -413,16 +414,16 @@ func TestRun(t *testing.T) {
 }
 
 func TestSortedEntries(t *testing.T) {
-	m := &margitv1.Manifest{Entries: []*margitv1.ObjectRef{
-		{Key: "repos/" + repoID + "/wal/00000000000000000010-x"},
+	refs := []*margitv1.ObjectRef{
+		{Key: "repos/" + repoID + "/wal/00000000000000000003-x"},
 		{Key: "repos/" + repoID + "/wal/00000000000000000002-y"},
-	}}
-	got, err := sortedEntries(repoID, m)
-	if err != nil || len(got) != 2 || got[0].seq != 2 || got[1].seq != 10 {
+	}
+	got, err := sortedEntries(repoID, refs, 3)
+	if err != nil || len(got) != 2 || got[0].seq != 2 || got[1].seq != 3 {
 		t.Fatalf("sortedEntries = %v, %v", got, err)
 	}
 	for _, key := range []string{"repos/other/wal/00000000000000000001-x", "repos/" + repoID + "/wal/x-y", "repos/" + repoID + "/wal/1"} {
-		if _, err := sortedEntries(repoID, &margitv1.Manifest{Entries: []*margitv1.ObjectRef{{Key: key}}}); err == nil {
+		if _, err := sortedEntries(repoID, []*margitv1.ObjectRef{{Key: key}}, 1); err == nil {
 			t.Errorf("sortedEntries accepted %q", key)
 		}
 	}
@@ -637,8 +638,8 @@ func TestStartNewUnknownSchema(t *testing.T) {
 	}
 	p := &pass{b: b, repo: Repo{ID: e.repoID}, read: map[uint64]*margitv1.Entry{}, keep: func() bool { return true }}
 	c := &margitv1.Cursor{SchemaVersion: CursorSchemaVersion, Delivered: map[string]uint64{"old": 1}}
-	if _, hooks := p.startNew(t.Context(), c, []Webhook{{Name: "old"}, {Name: "added"}}); len(hooks) != 0 {
-		t.Fatalf("hooks = %v, want none", hooks)
+	if _, hooks, ok := p.startNew(t.Context(), c, []Webhook{{Name: "old"}, {Name: "added"}}); len(hooks) != 0 || !ok {
+		t.Fatalf("hooks = %v, %v, want none and going on", hooks, ok)
 	}
 }
 
@@ -780,5 +781,392 @@ func TestSkipsOtherEntries(t *testing.T) {
 	e.sweep(b)
 	if got := r.got(); len(got) != 1 || got[0].id != EventID(e.repoID, seq, []byte("refs/heads/main")) {
 		t.Fatalf("events = %+v, want only the push", got)
+	}
+}
+
+// fold moves the oldest n entries of the manifest into a new checkpoint, as
+// compaction does.
+func (e *env) fold(n int) {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	next := proto.CloneOf(snap.Manifest)
+	next.Checkpoint = e.putCheckpoint(next.GetEntries()[:n], next.GetCheckpoint())
+	next.Entries = next.GetEntries()[n:]
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.s.Put(e.t.Context(), manifest.Key(e.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) putCheckpoint(entries []*margitv1.ObjectRef, previous *margitv1.ObjectRef) *margitv1.ObjectRef {
+	e.t.Helper()
+	cb, err := checkpoint.Encode(&margitv1.Checkpoint{
+		SchemaVersion: checkpoint.SchemaVersion,
+		RepoId:        e.repoID,
+		Entries:       entries,
+		Previous:      previous,
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	key := checkpoint.Key(e.repoID, ulid.New(time.Now()))
+	if _, err := e.s.Put(e.t.Context(), key, bytes.NewReader(cb), int64(len(cb)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+	h := sha512.Sum384(cb)
+	return &margitv1.ObjectRef{Key: key, Size: uint64(len(cb)), Sha384: h[:]}
+}
+
+// TestDeliverThroughCheckpoints checks that entries folded into the
+// checkpoint chain are still delivered, in order, when the manifest lists
+// none of them.
+func TestDeliverThroughCheckpoints(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.sweep(b)
+	e.push(create("refs/heads/a", oidA))
+	e.push(create("refs/heads/b", oidA))
+	e.fold(2)
+	last := e.push(create("refs/heads/c", oidA))
+	e.fold(2)
+
+	e.sweep(b)
+	got := r.got()
+	if len(got) != 3 || got[0].push.Ref != "refs/heads/a" || got[1].push.Ref != "refs/heads/b" || got[2].push.Ref != "refs/heads/c" {
+		t.Fatalf("events = %+v, want a, b and c", got)
+	}
+	if d := e.delivered(); d["flux"] != last {
+		t.Fatalf("cursor = %v, want flux at %d", d, last)
+	}
+}
+
+// TestMissingEntriesNotSkipped checks that a chain that doesn't reach the
+// cursor delivers nothing, because skipping the gap would lose events.
+func TestMissingEntriesNotSkipped(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.sweep(b)
+	e.push(create("refs/heads/a", oidA))
+	e.push(create("refs/heads/b", oidA))
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The first sweep delivered seq 1. The manifest lists only seq 3, and no
+	// checkpoint holds seq 2.
+	next := proto.CloneOf(snap.Manifest)
+	next.Entries = next.GetEntries()[2:]
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	e.sweep(b)
+	if n := r.callCount(); n != 0 {
+		t.Fatalf("%d events sent past a gap, want none", n)
+	}
+	if d := e.delivered(); d["flux"] != 1 {
+		t.Fatalf("cursor = %v, want flux at 1", d)
+	}
+}
+
+// TestUnreadableCheckpoint checks that a checkpoint that fails its size and
+// hash check stops delivery to the webhook that needs it.
+func TestUnreadableCheckpoint(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.sweep(b)
+	e.push(create("refs/heads/a", oidA))
+	e.fold(2)
+	e.push(create("refs/heads/b", oidA))
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := snap.Manifest.GetCheckpoint().GetKey()
+	o, err := e.s.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = o.Body.Close()
+	if _, err := e.s.Put(t.Context(), key, bytes.NewReader([]byte("junk")), 4, objectstore.IfMatch(o.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	e.sweep(b)
+	if n := r.callCount(); n != 0 {
+		t.Fatalf("%d events sent without the checkpoint, want none", n)
+	}
+	if d := e.delivered(); d["flux"] != 1 {
+		t.Fatalf("cursor = %v, want flux at 1", d)
+	}
+}
+
+// TestStartThroughCheckpoints checks that a new webhook's start search
+// reads down the chain when every entry the manifest lists is young.
+func TestStartThroughCheckpoints(t *testing.T) {
+	e := newEnv(t)
+	e.clock.add(-2 * startAge)
+	e.push(create("refs/heads/old", oidA))
+	e.fold(2)
+	e.clock.add(2*startAge - time.Minute)
+	e.push(create("refs/heads/new", oidB))
+	e.fold(1)
+	e.push(create("refs/heads/newer", oidB))
+	e.clock.add(time.Minute)
+
+	r := newReceiver(t, "s")
+	e.sweep(e.bridge(r.webhook("flux", "acme/app")))
+	if got := r.got(); len(got) != 2 || got[0].push.Ref != "refs/heads/new" || got[1].push.Ref != "refs/heads/newer" {
+		t.Fatalf("events = %+v, want only the pushes younger than an hour", got)
+	}
+}
+
+// TestStartUnreadableCheckpoint checks that a new webhook gets no start, and
+// no events, when its start search needs a checkpoint it can't read.
+func TestStartUnreadableCheckpoint(t *testing.T) {
+	e := newEnv(t)
+	e.fold(1)
+	e.push(create("refs/heads/a", oidA))
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := snap.Manifest.GetCheckpoint().GetKey()
+	o, err := e.s.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = o.Body.Close()
+	if _, err := e.s.Put(t.Context(), key, bytes.NewReader([]byte("junk")), 4, objectstore.IfMatch(o.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newReceiver(t, "s")
+	e.sweep(e.bridge(r.webhook("flux", "acme/app")))
+	if n := r.callCount(); n != 0 {
+		t.Fatalf("%d events sent, want none", n)
+	}
+	if _, _, err := readCursor(t.Context(), e.s, e.repoID); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("cursor read = %v, want no cursor", err)
+	}
+}
+
+// TestCheckpointReadOnlyWhenNeeded checks that a webhook whose next entry is
+// in the manifest gets it without the checkpoint chain.
+func TestCheckpointReadOnlyWhenNeeded(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.push(create("refs/heads/a", oidA))
+	e.sweep(b)
+	e.fold(2)
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := snap.Manifest.GetCheckpoint().GetKey()
+	o, err := e.s.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = o.Body.Close()
+	if _, err := e.s.Put(t.Context(), key, bytes.NewReader([]byte("junk")), 4, objectstore.IfMatch(o.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	e.sweep(b)
+	if _, ok := b.retries[retryKey{e.repoID, "flux"}]; ok {
+		t.Fatal("a sweep with nothing to deliver read the checkpoint")
+	}
+	last := e.push(create("refs/heads/b", oidA))
+	e.sweep(b)
+	if got := r.got(); len(got) != 2 || got[1].push.Ref != "refs/heads/b" {
+		t.Fatalf("events = %+v, want a then b", got)
+	}
+	if d := e.delivered(); d["flux"] != last {
+		t.Fatalf("cursor = %v, want flux at %d", d, last)
+	}
+}
+
+// TestManifestGap checks that a manifest missing an entry below its seq
+// delivers nothing past the gap.
+func TestManifestGap(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.sweep(b)
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := proto.CloneOf(snap.Manifest)
+	next.Seq++
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+	e.push(create("refs/heads/a", oidA))
+
+	e.sweep(b)
+	if n := r.callCount(); n != 0 {
+		t.Fatalf("%d events sent past a gap, want none", n)
+	}
+}
+
+// TestOverlappingCheckpoint checks that a checkpoint that repeats an entry
+// the manifest lists delivers nothing.
+func TestOverlappingCheckpoint(t *testing.T) {
+	e := newEnv(t)
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("flux", "acme/app"))
+	e.sweep(b)
+	e.push(create("refs/heads/a", oidA))
+	e.push(create("refs/heads/b", oidA))
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := proto.CloneOf(snap.Manifest)
+	next.Checkpoint = e.putCheckpoint(next.GetEntries(), nil)
+	next.Entries = next.GetEntries()[2:]
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	e.sweep(b)
+	if n := r.callCount(); n != 0 {
+		t.Fatalf("%d events sent from an overlapping checkpoint, want none", n)
+	}
+}
+
+// TestStartNewStopsWhenLeaseLost checks that losing the lease during the
+// start search stops every webhook of the pass, not only the new ones.
+func TestStartNewStopsWhenLeaseLost(t *testing.T) {
+	e := newEnv(t)
+	e.fold(1)
+	e.push(create("refs/heads/a", oidA))
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := sortedEntries(e.repoID, snap.Manifest.GetEntries(), snap.Manifest.GetSeq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pass{
+		b: e.bridge(), repo: Repo{ID: e.repoID}, seq: snap.Manifest.GetSeq(),
+		entries: entries, older: snap.Manifest.GetCheckpoint(),
+		read: map[uint64]*margitv1.Entry{}, keep: func() bool { return false },
+	}
+	c := &margitv1.Cursor{Delivered: map[string]uint64{"old": 1}}
+	if _, hooks, ok := p.startNew(t.Context(), c, []Webhook{{Name: "old"}, {Name: "new"}}); len(hooks) != 0 || ok {
+		t.Fatalf("after a lost lease: hooks = %v, %v, want none and stop", hooks, ok)
+	}
+}
+
+// TestStartShortChain checks that a new webhook gets no start when the
+// entries it can reach don't go back to entry 1.
+func TestStartShortChain(t *testing.T) {
+	for _, cut := range []int{1, 2} {
+		t.Run(fmt.Sprint(cut), func(t *testing.T) {
+			e := newEnv(t)
+			e.push(create("refs/heads/a", oidA))
+			snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := proto.CloneOf(snap.Manifest)
+			next.Entries = next.GetEntries()[cut:]
+			mb, err := manifest.Encode(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.s.Put(t.Context(), manifest.Key(e.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+				t.Fatal(err)
+			}
+
+			r := newReceiver(t, "s")
+			e.sweep(e.bridge(r.webhook("flux", "acme/app")))
+			if _, _, err := readCursor(t.Context(), e.s, e.repoID); !errors.Is(err, objectstore.ErrNotFound) {
+				t.Fatalf("cursor read = %v, want no cursor", err)
+			}
+		})
+	}
+}
+
+// TestExtendStopsWhenLeaseLost checks that the chain walk stops once the
+// lease is gone.
+func TestExtendStopsWhenLeaseLost(t *testing.T) {
+	e := newEnv(t)
+	e.fold(1)
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pass{b: e.bridge(), repo: Repo{ID: e.repoID}, older: snap.Manifest.GetCheckpoint(), keep: func() bool { return false }}
+	if err := p.extend(t.Context(), 1); !errors.Is(err, errStopped) {
+		t.Fatalf("extend = %v, want errStopped", err)
+	}
+}
+
+func TestContiguous(t *testing.T) {
+	refs := func(seqs ...uint64) []seqRef {
+		out := make([]seqRef, 0, len(seqs))
+		for _, n := range seqs {
+			out = append(out, seqRef{seq: n})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		entries []seqRef
+		end     uint64
+		ok      bool
+	}{
+		{nil, 3, true},
+		{refs(2, 3), 3, true},
+		{refs(1, 2, 3), 3, true},
+		{refs(2, 3), 4, false},
+		{refs(1, 3), 3, false},
+		{refs(2, 2, 3), 3, false},
+		{refs(0, 1, 2), 2, false},
+		{refs(1, 2, 3), 2, false},
+	} {
+		if err := contiguous(tc.entries, tc.end); (err == nil) != tc.ok {
+			t.Errorf("contiguous(%v, %d) = %v, want ok %v", tc.entries, tc.end, err, tc.ok)
+		}
+	}
+}
+
+// TestDeliverStopsWhenStartSearchStops checks that a pass whose start search
+// loses the lease tells the sweep to stop.
+func TestDeliverStopsWhenStartSearchStops(t *testing.T) {
+	e := newEnv(t)
+	e.fold(1)
+	e.push(create("refs/heads/a", oidA))
+	r := newReceiver(t, "s")
+	b := e.bridge()
+	if b.deliver(t.Context(), target{id: e.repoID, org: "acme", repo: "app", hooks: []Webhook{r.webhook("flux", "acme/app")}}, func() bool { return false }) {
+		t.Fatal("deliver went on after the start search lost the lease")
 	}
 }
