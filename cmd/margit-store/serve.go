@@ -287,26 +287,23 @@ func prepareStore(ctx context.Context, st store, signer *signing.Signer, aw *aud
 }
 
 // publishKeys adds the signer's public keys to the key set and records each
-// key it adds. The events come after the keys, because they are signed with
-// them. A crash in between loses an event, and the next start finds the key
-// present ([ADR 0026]).
+// key its write adds. The events come after the keys, because they are signed
+// with them. A crash in between, or a write whose reply is lost, loses the
+// events, and the next start finds the keys present ([ADR 0026]).
 //
 // [ADR 0026]: docs/adr/0026-audit-log.md
 func publishKeys(ctx context.Context, st store, signer *signing.Signer, aw *audit.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
-	missing, err := signing.Missing(ctx, st, signer.PublicKeys())
+	added, err := signing.Publish(ctx, st, signer.PublicKeys())
 	if err != nil {
-		return fmt.Errorf("publish signing keys: %w", err)
-	}
-	if err := signing.Publish(ctx, st, signer.PublicKeys()); err != nil {
 		return fmt.Errorf("publish signing keys: %w", err)
 	}
 	host, err := os.Hostname()
 	if err != nil {
 		return fmt.Errorf("hostname: %w", err)
 	}
-	for _, k := range missing {
+	for _, k := range added {
 		err := aw.Write(ctx, &margitv1.AuditEvent{
 			Actor: "pod:" + host,
 			Body: &margitv1.AuditEvent_SigningKeyAdded{SigningKeyAdded: &margitv1.SigningKeyAdded{

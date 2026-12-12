@@ -49,49 +49,34 @@ type getPutter interface {
 }
 
 // Publish adds keys (PKIX DER) to the key set, creating it if it doesn't
-// exist. After a 412 or an unknown outcome it reads the set again, which finds
-// a write whose reply was lost. It retries until ctx ends.
-func Publish(ctx context.Context, s getPutter, keys [][]byte) error {
+// exist, and returns the keys its own write added. After a 412 or an unknown
+// outcome it reads the set again, which finds a write whose reply was lost.
+// It retries until ctx ends.
+//
+// A write whose reply was lost added its keys, but the retry finds them
+// present and doesn't return them.
+func Publish(ctx context.Context, s getPutter, keys [][]byte) (added [][]byte, err error) {
 	backoff := 50 * time.Millisecond
 	for {
-		err := publishOnce(ctx, s, keys)
+		added, err := publishOnce(ctx, s, keys)
 		if err == nil {
-			return nil
+			return added, nil
 		}
 		if errors.Is(err, ErrSchemaVersion) || errors.Is(err, objectstore.ErrInvalidKey) {
-			return err
+			return nil, err
 		}
 		t := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return fmt.Errorf("signing: publish keys: %w: %w", ctx.Err(), err)
+			return nil, fmt.Errorf("signing: publish keys: %w: %w", ctx.Err(), err)
 		case <-t.C:
 		}
 		backoff = min(2*backoff, maxBackoff)
 	}
 }
 
-// Missing returns the keys (PKIX DER) that the key set lacks, or all of them
-// when there is no key set.
-func Missing(ctx context.Context, g objectstore.Getter, keys [][]byte) ([][]byte, error) {
-	ks, _, err := readKeySet(ctx, g, "")
-	switch {
-	case errors.Is(err, objectstore.ErrNotFound):
-		return keys, nil
-	case err != nil:
-		return nil, err
-	}
-	var missing [][]byte
-	for _, k := range keys {
-		if !slices.ContainsFunc(ks.GetKeys(), func(have []byte) bool { return bytes.Equal(have, k) }) {
-			missing = append(missing, k)
-		}
-	}
-	return missing, nil
-}
-
-func publishOnce(ctx context.Context, s getPutter, keys [][]byte) error {
+func publishOnce(ctx context.Context, s getPutter, keys [][]byte) ([][]byte, error) {
 	ks, version, err := readKeySet(ctx, s, "")
 	cond := objectstore.IfMatch(version)
 	switch {
@@ -99,22 +84,22 @@ func publishOnce(ctx context.Context, s getPutter, keys [][]byte) error {
 		ks = &margitv1.KeySet{SchemaVersion: SchemaVersion}
 		cond = objectstore.CreateOnly()
 	case err != nil:
-		return err
+		return nil, err
 	}
 
 	next, ok := proto.Clone(ks).(*margitv1.KeySet)
 	if !ok {
-		return errors.New("signing: clone key set")
+		return nil, errors.New("signing: clone key set")
 	}
-	added := false
+	var added [][]byte
 	for _, k := range keys {
 		if !slices.ContainsFunc(next.GetKeys(), func(have []byte) bool { return bytes.Equal(have, k) }) {
 			next.Keys = append(next.Keys, k)
-			added = true
+			added = append(added, k)
 		}
 	}
-	if !added {
-		return nil
+	if len(added) == 0 {
+		return nil, nil
 	}
 	token := make([]byte, 16)
 	_, _ = rand.Read(token)
@@ -123,12 +108,12 @@ func publishOnce(ctx context.Context, s getPutter, keys [][]byte) error {
 	// The clone keeps unknown fields and keys this code can't parse.
 	b, err := proto.Marshal(next)
 	if err != nil {
-		return fmt.Errorf("signing: encode key set: %w", err)
+		return nil, fmt.Errorf("signing: encode key set: %w", err)
 	}
 	if _, err := s.Put(ctx, KeySetKey, bytes.NewReader(b), int64(len(b)), cond); err != nil {
-		return fmt.Errorf("signing: write key set: %w", err)
+		return nil, fmt.Errorf("signing: write key set: %w", err)
 	}
-	return nil
+	return added, nil
 }
 
 // readKeySet reads and decodes the key set. With ifNoneMatch set to the

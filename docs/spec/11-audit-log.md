@@ -168,8 +168,9 @@ Key publication is the exception, because its event is signed with the key it re
 `TokenIssued.expires` equals the token's `expires_at`, which counts from the time in the token ID ([Spec 9, Authentication and authorization](09-auth.md)).
 A subject revocation records the `before` it writes, and a token ID revocation leaves `before` unset.
 
-A pod records only the keys that `auth/signing-keys` did not hold before it published.
+A pod records only the keys that its own write to `auth/signing-keys` added, so two pods that start together with the same new keys record them once.
 If the pod stops between publishing a key and writing its event, the event is lost, and no later start records it, because the key is then present.
+The same happens when the reply to the pod's write is lost, because the read-back finds the key present and cannot tell which pod's write added it.
 A failed event write stops the pod from serving.
 
 The operator tools sign with the pods' signing keys.
