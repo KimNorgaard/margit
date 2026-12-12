@@ -1,0 +1,145 @@
+package token
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+)
+
+func authenticator(t *testing.T) (*Authenticator, *fake.Store, Key) {
+	t.Helper()
+	k := key(t, 1)
+	s := fake.New(clock)
+	if err := EnsureRevocations(t.Context(), s, now); err != nil {
+		t.Fatal(err)
+	}
+	return &Authenticator{Keys: Keys{k.ID: k}, Revocations: NewRevocationCache(s, clock), Now: clock}, s, k
+}
+
+func request(t *testing.T, auth ...string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/acme/app.git/info/refs", nil)
+	for _, a := range auth {
+		r.Header.Add("Authorization", a)
+	}
+	return r
+}
+
+func TestAuthenticate(t *testing.T) {
+	a, _, k := authenticator(t)
+	tok, id, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basic := request(t)
+	basic.SetBasicAuth("ignored", tok)
+	for name, r := range map[string]*http.Request{
+		"bearer":           request(t, "Bearer "+tok),
+		"lowercase bearer": request(t, "bearer "+tok),
+		"basic":            basic,
+	} {
+		p, err := a.Authenticate(r)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if p.Subject != alice.Subject || p.TokenID != id || !slices.Equal(p.Groups, alice.Groups) || !slices.Equal(p.Scopes, alice.Scopes) {
+			t.Errorf("%s: principal %+v", name, p)
+		}
+	}
+	if p, err := a.Authenticate(request(t)); err != nil || !p.Anonymous() {
+		t.Errorf("no header: %+v, %v, want anonymous", p, err)
+	}
+}
+
+func TestAuthenticateRefused(t *testing.T) {
+	a, _, k := authenticator(t)
+	tok, _, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := key(t, 2)
+	forged, _, err := Issue(other, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Basic ignores the user name, so only the cap refuses a long one.
+	long := request(t)
+	long.SetBasicAuth(strings.Repeat("u", 7<<10), tok)
+	for name, r := range map[string]*http.Request{
+		"long user name": long,
+		"two headers":    request(t, "Bearer "+tok, "Bearer "+tok),
+		"empty":          request(t, ""),
+		"over 8 KiB":     request(t, "Bearer "+tok+strings.Repeat(" ", maxHeader)),
+		"other scheme":   request(t, "Token "+tok),
+		"no token":       request(t, "Bearer"),
+		"basic garbage":  request(t, "Basic !!!"),
+		"unknown key":    request(t, "Bearer "+forged),
+		"GitHub token":   request(t, "Bearer ghp_0123456789"),
+	} {
+		if _, err := a.Authenticate(r); !errors.Is(err, authn.ErrUnauthenticated) {
+			t.Errorf("%s: %v, want ErrUnauthenticated", name, err)
+		}
+	}
+}
+
+func TestAuthenticateRevoked(t *testing.T) {
+	a, s, k := authenticator(t)
+	tok, id, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeID(t.Context(), s, id, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate(request(t, "Bearer "+tok)); !errors.Is(err, authn.ErrUnauthenticated) {
+		t.Errorf("revoked: %v, want ErrUnauthenticated", err)
+	}
+}
+
+// A request fails, without ErrUnauthenticated, when the revocations can't be
+// read, so the client gets a 500 and retries.
+func TestAuthenticateRevocationsUnreadable(t *testing.T) {
+	k := key(t, 1)
+	a := &Authenticator{Keys: Keys{k.ID: k}, Revocations: NewRevocationCache(fake.New(clock), clock), Now: clock}
+	tok, _, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate(request(t, "Bearer "+tok)); err == nil || errors.Is(err, authn.ErrUnauthenticated) {
+		t.Errorf("got %v, want a non-authentication error", err)
+	}
+}
+
+func FuzzAuthenticate(f *testing.F) {
+	k, err := NewKey(make([]byte, 48))
+	if err != nil {
+		f.Fatal(err)
+	}
+	s := fake.New(clock)
+	if err := EnsureRevocations(f.Context(), s, now); err != nil {
+		f.Fatal(err)
+	}
+	a := &Authenticator{Keys: Keys{k.ID: k}, Revocations: NewRevocationCache(s, clock), Now: clock}
+	tok, _, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add("Bearer " + tok)
+	f.Add("Basic Og==")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, h string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", h)
+		p, err := a.Authenticate(r)
+		if err == nil && p.Subject != alice.Subject {
+			t.Fatalf("authenticated %+v from %q", p, h)
+		}
+	})
+}

@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Revocations is the object at auth/revocations, which always exists and only
+// grows, apart from pruning entries whose tokens have all expired. See
+// docs/adr/0022-access-tokens.md.
+message Revocations {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // Revoked token IDs, ULIDs.
+  repeated string token_ids = 3;
+  repeated SubjectRevocation subjects = 4;
+}
+
+// SubjectRevocation revokes every token of subject issued before before.
+message SubjectRevocation {
+  string subject = 1;
+  google.protobuf.Timestamp before = 2;
+}
