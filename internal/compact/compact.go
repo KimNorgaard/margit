@@ -1,0 +1,458 @@
+// Package compact repacks a repository's packs and folds old WAL entries into
+// a checkpoint. See docs/adr/0029-compaction-and-gc.md.
+package compact
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// RepackAt is the number of live packs at which Compact repacks them into one.
+const RepackAt = 16
+
+const (
+	// requestTimeout bounds each checkpoint upload and manifest request, as
+	// in ADR 0010.
+	requestTimeout = 10 * time.Second
+
+	// merges is how often Compact rebuilds on a newer manifest and sends the
+	// CAS again.
+	merges = 3
+
+	maxBackoff = 2 * time.Second
+)
+
+var (
+	// ErrConflict means a write that compaction can't merge with changed the
+	// manifest first. Compaction didn't commit and never will.
+	ErrConflict = errors.New("compact: manifest changed by another write")
+
+	// ErrUnknownOutcome means a CAS was sent and Compact couldn't find out
+	// whether it landed.
+	ErrUnknownOutcome = errors.New("compact: outcome unknown")
+
+	// ErrMissingObjects means the new pack lacks an object of the old packs.
+	// Compact stops before any upload.
+	ErrMissingObjects = errors.New("compact: new pack lacks objects")
+)
+
+type store interface {
+	objectstore.Getter
+	objectstore.Putter
+}
+
+// Compactor compacts repositories.
+type Compactor struct {
+	s      store
+	runDir string
+	now    func() time.Time
+}
+
+// New returns a Compactor that builds packs in temporary repositories under
+// runDir. now times the commit point against wal.MaxCommitDelay and sets
+// ULIDs.
+func New(s store, runDir string, now func() time.Time) *Compactor {
+	return &Compactor{s: s, runDir: runDir, now: now}
+}
+
+// plan is one compaction, built against one manifest.
+type plan struct {
+	repoID string
+	start  time.Time
+
+	// pack replaces replaced, when the compaction repacked.
+	pack     *margitv1.Pack
+	replaced []*margitv1.Pack
+
+	folded   []*margitv1.ObjectRef
+	previous *margitv1.ObjectRef
+	ref      *margitv1.ObjectRef
+}
+
+// Compact repacks the manifest's packs when it lists RepackAt or more, and
+// folds the entries with seq up to foldTo into a new checkpoint. It returns
+// the snapshot that holds the compaction, or the current one when there was
+// nothing to do. The caller must pass a foldTo whose entries are old enough
+// for every writer's read-back (ADR 0010).
+func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (manifest.Snapshot, error) {
+	snap, err := manifest.Read(ctx, c.s, repoID)
+	if err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("compact: %w", err)
+	}
+	folded, err := leading(repoID, snap.Manifest.GetEntries(), foldTo)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	repack := len(snap.Manifest.GetPacks()) >= RepackAt
+	if len(folded) == 0 && !repack {
+		return snap, nil
+	}
+
+	p := &plan{repoID: repoID, start: c.now()}
+	if repack {
+		// The cache reads the manifest again, and the plan is built on the
+		// snapshot the new pack holds.
+		if p.pack, snap, err = c.repack(ctx, repoID); err != nil {
+			return manifest.Snapshot{}, err
+		}
+		if folded, err = leading(repoID, snap.Manifest.GetEntries(), foldTo); err != nil {
+			return manifest.Snapshot{}, err
+		}
+		if p.pack != nil {
+			p.replaced = snap.Manifest.GetPacks()
+		} else if len(folded) == 0 {
+			return snap, nil
+		}
+	}
+	p.folded, p.previous = folded, snap.Manifest.GetCheckpoint()
+	if err := c.putCheckpoint(ctx, p); err != nil {
+		return manifest.Snapshot{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
+	defer cancel()
+	return c.commit(ctx, p, snap)
+}
+
+// leading returns the entries at the head of entries with seq up to foldTo.
+func leading(repoID string, entries []*margitv1.ObjectRef, foldTo uint64) ([]*margitv1.ObjectRef, error) {
+	prefix := "repos/" + repoID + "/wal/"
+	n := 0
+	for _, e := range entries {
+		digits, _, ok := strings.Cut(strings.TrimPrefix(e.GetKey(), prefix), "-")
+		seq, err := strconv.ParseUint(digits, 10, 64)
+		if !ok || !strings.HasPrefix(e.GetKey(), prefix) || err != nil {
+			return nil, fmt.Errorf("compact: entry key %q has no sequence number", e.GetKey())
+		}
+		if seq > foldTo {
+			break
+		}
+		n++
+	}
+	return entries[:n], nil
+}
+
+// repack writes one pack with every object of the current manifest's packs
+// and uploads it. It returns the pack and the manifest it holds, or no pack
+// when that manifest lists fewer than RepackAt packs, such as after another
+// compaction.
+func (c *Compactor) repack(ctx context.Context, repoID string) (*margitv1.Pack, manifest.Snapshot, error) {
+	dir := filepath.Join(c.runDir, "compact-"+ulid.New(c.now()))
+	defer os.RemoveAll(dir) //nolint:errcheck // A leftover is removed with the run directory.
+
+	var data, index string
+	var snap manifest.Snapshot
+	err := cache.New(dir, c.s).Read(ctx, repoID, func(gitDir string, got manifest.Snapshot) error {
+		snap = got
+		if len(got.Manifest.GetPacks()) < RepackAt {
+			return nil
+		}
+		var err error
+		data, index, err = pack(ctx, gitDir, dir)
+		return err
+	})
+	if err != nil {
+		return nil, manifest.Snapshot{}, fmt.Errorf("compact: repack %s: %w", repoID, err)
+	}
+	if data == "" {
+		return nil, snap, nil
+	}
+
+	id := ulid.New(c.now())
+	prefix := "repos/" + repoID + "/packs/" + id
+	d, err := upload(ctx, c.s, prefix+".pack", data)
+	if err != nil {
+		return nil, manifest.Snapshot{}, err
+	}
+	i, err := upload(ctx, c.s, prefix+".idx", index)
+	if err != nil {
+		return nil, manifest.Snapshot{}, err
+	}
+	return &margitv1.Pack{Data: d, Index: i}, snap, nil
+}
+
+// pack runs pack-objects in gitDir, writing under out, and checks that the
+// new index holds every object of the old ones. It returns the paths of the
+// new pack and index.
+func pack(ctx context.Context, gitDir, out string) (data, index string, err error) {
+	old, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*.idx"))
+	if err != nil {
+		return "", "", err
+	}
+	want := map[string]bool{}
+	for _, idx := range old {
+		if err := objectIDs(ctx, idx, want); err != nil {
+			return "", "", err
+		}
+	}
+
+	base := filepath.Join(out, "new")
+	cmd := gitexec.Command(ctx, []string{"GIT_DIR=" + gitDir}, "pack-objects", "--revs", "--all", "--keep-unreachable", "--unpacked", "--quiet", base)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := gitexec.Run(cmd); err != nil {
+		return "", "", err
+	}
+	hash := strings.TrimSpace(stdout.String())
+	data, index = base+"-"+hash+".pack", base+"-"+hash+".idx"
+
+	got := map[string]bool{}
+	if err := objectIDs(ctx, index, got); err != nil {
+		return "", "", err
+	}
+	for oid := range want {
+		if !got[oid] {
+			return "", "", fmt.Errorf("%w: %s", ErrMissingObjects, oid)
+		}
+	}
+	return data, index, nil
+}
+
+// objectIDs adds the object IDs of a pack index to ids.
+func objectIDs(ctx context.Context, idx string, ids map[string]bool) error {
+	f, err := os.Open(idx)
+	if err != nil {
+		return err
+	}
+	defer f.Close() //nolint:errcheck // Read only.
+	cmd := gitexec.Command(ctx, nil, "show-index")
+	cmd.Stdin = f
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := gitexec.Run(cmd); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(&stdout)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			return fmt.Errorf("compact: show-index line %q", sc.Text())
+		}
+		ids[fields[1]] = true
+	}
+	return sc.Err()
+}
+
+// upload writes the file at path create-only under key. Packs can be large, so
+// it runs under the caller's context.
+func upload(ctx context.Context, s objectstore.Putter, key, path string) (*margitv1.ObjectRef, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // Read only.
+	h := sha512.New384()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return nil, fmt.Errorf("compact: hash %s: %w", key, err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	if _, err := s.Put(ctx, key, f, n, objectstore.CreateOnly()); err != nil {
+		return nil, fmt.Errorf("compact: upload %s: %w", key, err)
+	}
+	return &margitv1.ObjectRef{Key: key, Size: uint64(n), Sha384: h.Sum(nil)}, nil //nolint:gosec // io.Copy never returns a negative count.
+}
+
+func (c *Compactor) putCheckpoint(ctx context.Context, p *plan) error {
+	b, err := checkpoint.Encode(&margitv1.Checkpoint{
+		SchemaVersion: checkpoint.SchemaVersion,
+		RepoId:        p.repoID,
+		Entries:       p.folded,
+		Replaced:      p.replaced,
+		Previous:      p.previous,
+	})
+	if err != nil {
+		return err
+	}
+	key := checkpoint.Key(p.repoID, ulid.New(c.now()))
+	rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	if _, err := c.s.Put(rctx, key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		return fmt.Errorf("compact: upload %s: %w", key, err)
+	}
+	sum := sha512.Sum384(b)
+	p.ref = &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+	return nil
+}
+
+// commit sends the manifest CAS on top of base. When another write won first,
+// it rebuilds on the newer manifest if the plan still applies, up to merges
+// times.
+func (c *Compactor) commit(ctx context.Context, p *plan, base manifest.Snapshot) (manifest.Snapshot, error) {
+	sent := false
+	for attempt := 0; ; attempt++ {
+		next, err := p.apply(base.Manifest)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+		mb, err := manifest.Encode(next)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+
+		// The commit point is the CAS, and GC may have judged the uploads
+		// old orphans after MaxCommitDelay.
+		if c.now().Sub(p.start) >= wal.MaxCommitDelay {
+			if sent {
+				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, wal.ErrCommitDelay)
+			}
+			return manifest.Snapshot{}, fmt.Errorf("compact: %s: %w", p.repoID, wal.ErrCommitDelay)
+		}
+		if err := ctx.Err(); err != nil {
+			if sent {
+				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+			}
+			return manifest.Snapshot{}, fmt.Errorf("compact: %s: %w", p.repoID, err)
+		}
+		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		v, err := c.s.Put(rctx, manifest.Key(p.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(base.Version))
+		cancel()
+		if err == nil {
+			return manifest.Snapshot{Manifest: next, Version: v}, nil
+		}
+		if !errors.Is(err, objectstore.ErrPreconditionFailed) && !errors.Is(err, objectstore.ErrUnknownOutcome) {
+			if sent {
+				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+			}
+			return manifest.Snapshot{}, fmt.Errorf("compact: commit %s: %w", p.repoID, err)
+		}
+		sent = true
+
+		back, err := c.readBack(ctx, p.repoID)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+		landed, err := p.landed(ctx, c.s, back.Manifest)
+		if err != nil {
+			return manifest.Snapshot{}, err
+		}
+		switch {
+		case landed:
+			return back, nil
+		case attempt == merges:
+			// The last CAS was sent on back's version if it is unchanged,
+			// and may still land.
+			if back.Version == base.Version {
+				return manifest.Snapshot{}, fmt.Errorf("%w: manifest unchanged after %d resends", ErrUnknownOutcome, merges)
+			}
+			return manifest.Snapshot{}, fmt.Errorf("%w: %s after %d merges", ErrConflict, p.repoID, merges)
+		}
+
+		// A CAS on an older version can never land, because writer tokens
+		// make versions unique.
+		if back.Version != base.Version {
+			sent = false
+		}
+		base = back
+	}
+}
+
+// applies reports whether the plan can still be applied to m: m's checkpoint
+// is still the plan's previous, the replaced packs are live, and the folded
+// entries lead m's entries.
+func (p *plan) applies(m *margitv1.Manifest) bool {
+	if m.GetCheckpoint().GetKey() != p.previous.GetKey() || len(m.GetEntries()) < len(p.folded) {
+		return false
+	}
+	for i, e := range p.folded {
+		if m.GetEntries()[i].GetKey() != e.GetKey() {
+			return false
+		}
+	}
+	for _, r := range p.replaced {
+		if !slices.ContainsFunc(m.GetPacks(), func(l *margitv1.Pack) bool { return l.GetData().GetKey() == r.GetData().GetKey() }) {
+			return false
+		}
+	}
+	return true
+}
+
+// apply returns m with the plan applied, at m's seq with a new writer token.
+// The clone keeps m's unknown fields.
+func (p *plan) apply(m *margitv1.Manifest) (*margitv1.Manifest, error) {
+	if !p.applies(m) {
+		return nil, fmt.Errorf("%w: %s", ErrConflict, p.repoID)
+	}
+	next := proto.CloneOf(m)
+	token := make([]byte, 16)
+	// crypto/rand.Read never returns an error.
+	_, _ = rand.Read(token)
+	next.WriterToken = token
+	next.Entries = next.GetEntries()[len(p.folded):]
+	next.Checkpoint = p.ref
+	if p.pack != nil {
+		next.Packs = slices.DeleteFunc(next.GetPacks(), func(l *margitv1.Pack) bool {
+			return slices.ContainsFunc(p.replaced, func(r *margitv1.Pack) bool { return r.GetData().GetKey() == l.GetData().GetKey() })
+		})
+		next.Packs = append(next.Packs, p.pack)
+	}
+	return next, nil
+}
+
+// landed reports whether m holds the plan's checkpoint, as its latest or on
+// the chain back to the plan's previous.
+func (p *plan) landed(ctx context.Context, g objectstore.Getter, m *margitv1.Manifest) (bool, error) {
+	ref := m.GetCheckpoint()
+	for ref != nil && ref.GetKey() != p.previous.GetKey() {
+		if ref.GetKey() == p.ref.GetKey() {
+			return true, nil
+		}
+		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		c, err := checkpoint.Read(rctx, g, p.repoID, ref)
+		cancel()
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+		}
+		ref = c.GetPrevious()
+	}
+	return false, nil
+}
+
+// readBack reads the manifest after a CAS, retrying failed reads with backoff
+// until ctx ends. Every error it returns wraps ErrUnknownOutcome.
+func (c *Compactor) readBack(ctx context.Context, repoID string) (manifest.Snapshot, error) {
+	backoff := 50 * time.Millisecond
+	for {
+		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		snap, err := manifest.Read(rctx, c.s, repoID)
+		cancel()
+		if err == nil {
+			return snap, nil
+		}
+		if errors.Is(err, manifest.ErrSchemaVersion) {
+			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+		case <-t.C:
+		}
+		backoff = min(2*backoff, maxBackoff)
+	}
+}
