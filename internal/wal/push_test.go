@@ -590,3 +590,119 @@ func TestPushPackAtEnd(t *testing.T) {
 		t.Fatalf("stored %q with descriptor %v", b, ref)
 	}
 }
+
+// stepClock returns a clock that moves step forward on every call after the
+// first.
+func stepClock(step time.Duration) func() time.Time {
+	t := clock()
+	return func() time.Time {
+		now := t
+		t = t.Add(step)
+		return now
+	}
+}
+
+// TestCommitDelay checks that each writer sends no CAS once MaxCommitDelay
+// has passed since its first upload, and still commits just before.
+func TestCommitDelay(t *testing.T) {
+	for name, write := range map[string]func(*wal.Writer, manifest.Snapshot) (manifest.Snapshot, error){
+		"push": func(w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+		},
+		"default branch": func(w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
+		},
+		"visibility": func(w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, margitv1.Visibility_VISIBILITY_PUBLIC)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				step   time.Duration
+				commit bool
+			}{
+				{wal.MaxCommitDelay - time.Nanosecond, true},
+				{wal.MaxCommitDelay, false},
+			} {
+				s := fake.New(nil)
+				snap := setup(t, s)
+				m := proto.CloneOf(snap.Manifest)
+				m.Refs = append([]*margitv1.Ref{{Name: []byte("refs/heads/dev"), Oid: oidA}}, m.GetRefs()...)
+				put(t, s, m, objectstore.IfMatch(snap.Version))
+				snap, err := manifest.Read(t.Context(), s, repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := write(wal.NewWriter(s, signingtest.Signer(), stepClock(tc.step)), snap)
+				if tc.commit {
+					if err != nil {
+						t.Fatalf("step %v: %v", tc.step, err)
+					}
+					continue
+				}
+				if !errors.Is(err, wal.ErrCommitDelay) || errors.Is(err, wal.ErrUnknownOutcome) {
+					t.Fatalf("step %v: got %v, %v, want ErrCommitDelay alone", tc.step, got, err)
+				}
+				back, err := manifest.Read(t.Context(), s, repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if back.Version != snap.Version {
+					t.Fatalf("step %v: the manifest changed", tc.step)
+				}
+			}
+		})
+	}
+}
+
+// TestCommitDelayOnResend checks that a resend after MaxCommitDelay is not
+// sent, and the outcome of the CAS already sent stays unknown.
+func TestCommitDelayOnResend(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	_, err := wal.NewWriter(s, signingtest.Signer(), stepClock(wal.MaxCommitDelay/2)).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
+	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, wal.ErrCommitDelay) {
+		t.Fatalf("got %v, want ErrUnknownOutcome and ErrCommitDelay", err)
+	}
+	if got := mainAt(t, s); got != oidA {
+		t.Fatalf("main at %s, want no resend", got)
+	}
+}
+
+// slowPacks is a store whose clock moves on during each pack upload.
+type slowPacks struct {
+	*fake.Store
+	now *time.Time
+	d   time.Duration
+}
+
+func (s slowPacks) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if strings.Contains(key, "/packs/") {
+		*s.now = s.now.Add(s.d)
+	}
+	return s.Store.Put(ctx, key, body, size, cond)
+}
+
+// TestCommitDelayCountsPackUpload checks that the bound counts from the pack
+// upload, which comes before the entry.
+func TestCommitDelayCountsPackUpload(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	now := clock()
+	slow := slowPacks{Store: s, now: &now, d: wal.MaxCommitDelay / 2}
+	w := wal.NewWriter(slow, signingtest.Signer(), func() time.Time { return now })
+	_, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")})
+	if !errors.Is(err, wal.ErrCommitDelay) {
+		t.Fatalf("got %v, want ErrCommitDelay", err)
+	}
+	if got := mainAt(t, s); got != oidA {
+		t.Fatalf("main at %s, want no commit", got)
+	}
+}
+
+func TestWriterNow(t *testing.T) {
+	if got := wal.NewWriter(fake.New(nil), signingtest.Signer(), clock).Now(); !got.Equal(clock()) {
+		t.Fatalf("Now = %v, want the writer's clock at %v", got, clock())
+	}
+}

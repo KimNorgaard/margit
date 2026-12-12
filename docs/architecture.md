@@ -268,7 +268,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The writer reads the manifest back and looks for its own entry's key.
   The key holds a fresh ULID, so it is the entry's writer token.
   The entry upload, the CAS and the read-back finish within `wal.CommitTimeout`.
-  Compaction doesn't fold entries younger than twice that by their store `LastModified`, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
+  No writer sends a commit point, a manifest CAS or a name claim, more than `wal.MaxCommitDelay` (1 day) after its first upload, so an orphan GC judged old never becomes live ([ADR 0029](adr/0029-compaction-and-gc.md)).
+  Compaction doesn't fold entries younger than twice `wal.CommitTimeout` by their store `LastModified`, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.
   LIST is used only to enumerate repositories and names, to read the audit log under `audit/`, and by GC.

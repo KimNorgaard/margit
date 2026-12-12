@@ -169,6 +169,8 @@ A server MUST create a repository by executing the five steps below in order:
    If step 4 fails for any reason, including an unknown outcome on the manifest write, the server MUST stop and report a failure rather than an unknown outcome for repository creation, because the name claim has not been sent.
 1. Write `NameClaim` at `names/<org>/<repo>` with `repo_id` set to the new ULID, using the create-only with read-back procedure in Section 4.
    This write is the commit point of repository creation.
+   The server MUST NOT send it once one day has passed on its monotonic clock since step 4 began, and reports a failure instead.
+   An unnamed `repos/<id>/` is an orphan to garbage collection once it is old enough, so a claim sent later could name a repository GC is deleting ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
    Only an unresolved failure after this PUT is sent produces an unknown outcome for the caller, who can then look up `names/<org>/<repo>` to learn whether creation landed.
 
 ```mermaid
