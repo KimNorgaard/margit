@@ -1,0 +1,317 @@
+package push_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
+	"github.com/KimNorgaard/margit/internal/usecases/push"
+	"github.com/KimNorgaard/margit/internal/wal"
+)
+
+const zero = "0000000000000000000000000000000000000000"
+
+func git(t *testing.T, dir, stdin string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// env is a repository in a fake store with a cache, and a working repository
+// whose objects the tests push.
+type env struct {
+	t   *testing.T
+	s   *fake.Store
+	w   *wal.Writer
+	c   *cache.Cache
+	id  string
+	src string
+	n   int
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	s := fake.New(nil)
+	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := createrepo.Create(t.Context(), s, w, "acme", "widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := t.TempDir()
+	git(t, src, "", "init", "-q", "-b", "main")
+	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s), id: id, src: src}
+}
+
+func (e *env) commit() string {
+	e.t.Helper()
+	e.n++
+	name := fmt.Sprintf("f%d", e.n)
+	if err := os.WriteFile(filepath.Join(e.src, name), []byte(name), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	git(e.t, e.src, "", "add", name)
+	git(e.t, e.src, "", "commit", "-q", "-m", name)
+	return git(e.t, e.src, "", "rev-parse", "HEAD")
+}
+
+// noQuarantine stands for a push that only deletes, where git sets no
+// quarantine. An empty revs list makes an empty quarantine.
+var noQuarantine []string
+
+// push runs Commit for lines under the cache's exclusive lock, with a
+// quarantine that holds a pack of revs, as git leaves it.
+func (e *env) push(lines string, revs []string) error {
+	e.t.Helper()
+	return e.c.Write(e.t.Context(), e.id, func(gitDir string, snap manifest.Snapshot) error {
+		var q string
+		if revs != nil {
+			q = filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+			if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(q) }()
+			if len(revs) > 0 {
+				git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+			}
+		}
+		return push.Commit(e.t.Context(), e.w, e.id, snap, gitDir, q, []byte(lines))
+	})
+}
+
+func (e *env) manifest() manifest.Snapshot {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, e.id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return snap
+}
+
+func (e *env) refs() map[string]string {
+	e.t.Helper()
+	refs := map[string]string{}
+	for _, r := range e.manifest().Manifest.GetRefs() {
+		refs[string(r.GetName())] = r.GetOid()
+	}
+	return refs
+}
+
+func line(old, next, ref string) string {
+	return old + " " + next + " " + ref + "\n"
+}
+
+func TestPushes(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	if err := e.push(line(zero, c1, "refs/heads/main"), []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+	c2 := e.commit()
+	if err := e.push(line(c1, c2, "refs/heads/main"), []string{c2, "^" + c1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new ref at an existing commit brings no pack.
+	packs := len(e.manifest().Manifest.GetPacks())
+	if err := e.push(line(zero, c1, "refs/heads/old"), []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(e.manifest().Manifest.GetPacks()); got != packs {
+		t.Fatalf("a push without objects added a pack: %d packs, want %d", got, packs)
+	}
+
+	// A tag object may go anywhere but a branch.
+	git(t, e.src, "", "tag", "-a", "v1", "-m", "v1")
+	tag := git(t, e.src, "", "rev-parse", "v1")
+	if err := e.push(line(zero, tag, "refs/tags/v1"), []string{tag, "^" + c2}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rewind main and delete old and the tag, which git sends without a
+	// quarantine.
+	if err := e.push(line(c2, c1, "refs/heads/main")+line(c1, zero, "refs/heads/old")+line(tag, zero, "refs/tags/v1"), noQuarantine); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.refs(); len(got) != 1 || got["refs/heads/main"] != c1 {
+		t.Fatalf("refs = %v, want only main at %s", got, c1)
+	}
+
+	// The cache now serves the pushed objects.
+	err := e.c.Read(t.Context(), e.id, func(gitDir string, _ manifest.Snapshot) error {
+		git(t, "", "", "--git-dir="+gitDir, "fsck", "--full", "--strict")
+		if got := git(t, "", "", "--git-dir="+gitDir, "rev-parse", c2+"^{commit}"); got != c2 {
+			return fmt.Errorf("cache has %s, want %s", got, c2)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteMissingRef(t *testing.T) {
+	e := newEnv(t)
+	before := e.manifest().Version
+	if err := e.push(line(zero, zero, "refs/heads/nothing"), noQuarantine); err != nil {
+		t.Fatal(err)
+	}
+	if e.manifest().Version != before {
+		t.Fatal("deleting a missing ref wrote a manifest")
+	}
+}
+
+// A delete of a missing ref that another push created first is stale, because
+// git would delete the ref from the cache.
+func TestDeleteCreatedRef(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	if err := e.push(line(zero, c1, "refs/heads/main")+line(zero, c1, "refs/heads/a/b"), []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, lines := range []string{
+		line(zero, zero, "refs/heads/main"),
+		line(zero, zero, "refs/heads/a/b") + line(zero, c1, "refs/heads/a"),
+	} {
+		before := e.manifest().Version
+		if err := e.push(lines, []string{}); !errors.Is(err, wal.ErrStale) && !errors.Is(err, push.ErrRefused) {
+			t.Errorf("%q: Commit = %v, want a refusal", lines, err)
+		}
+		if e.manifest().Version != before {
+			t.Errorf("%q: changed the manifest", lines)
+		}
+	}
+}
+
+func TestStale(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	if err := e.push(line(c1, c1, "refs/heads/main"), []string{c1}); !errors.Is(err, wal.ErrStale) {
+		t.Fatalf("push with a wrong old OID = %v, want ErrStale", err)
+	}
+}
+
+func TestRefused(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	if err := e.push(line(zero, c1, "refs/heads/main")+line(zero, c1, "refs/heads/a/b"), []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+	git(t, e.src, "", "tag", "-a", "v1", "-m", "v1")
+	tag := git(t, e.src, "", "rev-parse", "v1")
+	blob := git(t, e.src, "", "rev-parse", "HEAD:f1")
+
+	// A commit whose parent the repository never got, as a shallow clone
+	// pushes it.
+	git(t, e.src, "", "checkout", "-q", "-b", "side")
+	hidden := e.commit()
+	shallow := e.commit()
+	git(t, e.src, "", "checkout", "-q", "main")
+	c2 := e.commit()
+
+	long := "refs/heads/" + strings.Repeat("x", 251)
+	longName := "refs/heads/" + strings.Repeat("abcdefghi/", 99) + "x"
+	for _, tc := range []struct {
+		name   string
+		lines  string
+		revs   []string
+		reason string
+	}{
+		{"one level", line(zero, c1, "refs/foo"), []string{}, "invalid ref name"},
+		{"invalid name", line(zero, c1, "refs/heads/a..b"), []string{}, "invalid ref name"},
+		{"invalid name of a missing ref", line(zero, zero, "refs/heads/a..b"), noQuarantine, "invalid ref name"},
+		{"carriage return", line(c1, c1, "refs/heads/main\r"), []string{}, "invalid ref name"},
+		{"long component", line(zero, c1, long), []string{}, "too long"},
+		{"long name", line(zero, c1, longName), []string{}, "too long"},
+		{"twice", line(c1, c2, "refs/heads/main") + line(c2, c1, "refs/heads/main"), []string{c2, "^" + c1}, "updated twice"},
+		{"create before delete", line(zero, c1, "refs/heads/a") + line(c1, zero, "refs/heads/a/b"), []string{}, "conflicts with"},
+		{"under a ref", line(zero, c1, "refs/heads/main/x"), []string{}, "conflicts with"},
+		{"tag on a branch", line(zero, tag, "refs/heads/rel"), []string{tag, "^" + c1}, "isn't a commit"},
+		{"blob on a branch", line(zero, blob, "refs/heads/blob"), []string{}, "isn't a commit"},
+		{"shallow", line(zero, shallow, "refs/heads/side"), []string{shallow, "^" + hidden}, "incomplete"},
+		{"malformed OID", line("xyz", c1, "refs/heads/main"), noQuarantine, "malformed"},
+	} {
+		before := e.manifest().Version
+		err := e.push(tc.lines, tc.revs)
+		if !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: Commit = %v, want a refusal with %q", tc.name, err, tc.reason)
+		}
+		if e.manifest().Version != before {
+			t.Errorf("%s: a refused push changed the manifest", tc.name)
+		}
+	}
+
+	// git sends this swap with the delete first, and it succeeds.
+	if err := e.push(line(c1, zero, "refs/heads/a/b")+line(zero, c1, "refs/heads/a"), []string{}); err != nil {
+		t.Fatalf("delete then create: %v", err)
+	}
+}
+
+// A refs/replace/ ref must not make a blob look like a commit.
+func TestReplaceRefsIgnored(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	blob := git(t, e.src, "", "rev-parse", "HEAD:f1")
+	if err := e.push(line(zero, c1, "refs/heads/main")+line(zero, c1, "refs/replace/"+blob), []string{c1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.push(line(zero, blob, "refs/heads/blob"), []string{}); !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "isn't a commit") {
+		t.Fatalf("blob on a branch behind a replace ref = %v, want a refusal for the type", err)
+	}
+}
+
+func TestQuarantine(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	c2 := e.commit()
+	for _, tc := range []struct {
+		name  string
+		plant func(q string) error
+	}{
+		{"loose object", func(q string) error { return os.Mkdir(filepath.Join(q, "ab"), 0o700) }},
+		{"other pack file", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "pack-junk.tmp"), nil, 0o600) }},
+		{"two packs", func(q string) error {
+			git(t, e.src, c2+"\n^"+c1+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+			return nil
+		}},
+		{"other file", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "junk"), nil, 0o600) }},
+	} {
+		err := e.c.Write(t.Context(), e.id, func(gitDir string, snap manifest.Snapshot) error {
+			q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+			if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(q) }()
+			git(t, e.src, c1+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+			if err := tc.plant(q); err != nil {
+				return err
+			}
+			return push.Commit(t.Context(), e.w, e.id, snap, gitDir, q, []byte(line(zero, c1, "refs/heads/main")))
+		})
+		if !errors.Is(err, push.ErrRefused) {
+			t.Errorf("%s: Commit = %v, want ErrRefused", tc.name, err)
+		}
+	}
+}

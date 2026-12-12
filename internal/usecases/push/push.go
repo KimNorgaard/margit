@@ -1,0 +1,289 @@
+// Package push commits a push from git's pre-receive hook.
+// See docs/adr/0019-push.md.
+package push
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// ErrRefused means git would refuse the push after pre-receive, or the
+// quarantine holds something other than one pack. The message is safe to
+// show the client.
+var ErrRefused = errors.New("push refused")
+
+const (
+	zeroOID          = "0000000000000000000000000000000000000000"
+	maxRefName       = 1000
+	maxRefComponent  = 250
+	quarantinePacks  = "pack"
+	headsPrefix      = "refs/heads/"
+	refsPrefix       = "refs/"
+	catFileFormat    = "--batch-check=%(objectname) %(objecttype)"
+	commitObjectType = "commit"
+)
+
+// Commit checks the ref update lines git gave pre-receive and commits them,
+// with the pack in quarantine, on top of snap. gitDir is the cache repository
+// that snap describes, and quarantine is empty for a push without objects.
+func Commit(ctx context.Context, w *wal.Writer, repoID string, snap manifest.Snapshot, gitDir, quarantine string, lines []byte) error { //nolint:revive // argument-limit: the hook hands over exactly these
+	updates, err := parse(lines)
+	if err != nil {
+		return err
+	}
+	if err := checkNames(snap.Manifest, updates); err != nil {
+		return err
+	}
+	env := objectEnv(gitDir, quarantine)
+	if err := checkTypes(ctx, gitDir, env, updates); err != nil {
+		return err
+	}
+	if err := checkConnected(ctx, gitDir, env, updates); err != nil {
+		return err
+	}
+
+	// A delete of a ref that doesn't exist changes nothing, and git only
+	// warns about it. If another push created the ref meanwhile, wal refuses
+	// the line as stale, because git would delete the ref from the cache.
+	exists := refSet(snap.Manifest)
+	var changes []*margitv1.RefUpdate
+	for _, u := range updates {
+		if u.GetOldOid() != "" || u.GetNewOid() != "" || exists[string(u.GetRef())] {
+			changes = append(changes, u)
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+
+	pack, closePack, err := findPack(quarantine)
+	if err != nil {
+		return err
+	}
+	defer closePack()
+	_, err = w.Push(ctx, repoID, snap, changes, pack)
+	return err
+}
+
+func refused(format string, a ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrRefused}, a...)...)
+}
+
+// parse reads lines of "<old> <new> <ref>". The all-zero OID becomes empty.
+// Lines end only at \n, so a \r stays in the name and fails the name check.
+func parse(lines []byte) ([]*margitv1.RefUpdate, error) {
+	var updates []*margitv1.RefUpdate
+	for l := range bytes.Lines(lines) {
+		l = bytes.TrimSuffix(l, []byte("\n"))
+		parts := bytes.SplitN(l, []byte(" "), 3)
+		if len(parts) != 3 || !isOID(parts[0]) || !isOID(parts[1]) {
+			return nil, refused("malformed ref update %q", l)
+		}
+		updates = append(updates, &margitv1.RefUpdate{
+			Ref: bytes.Clone(parts[2]), OldOid: oid(parts[0]), NewOid: oid(parts[1]),
+		})
+	}
+	return updates, nil
+}
+
+func isOID(b []byte) bool {
+	return len(b) == len(zeroOID) && len(bytes.Trim(b, "0123456789abcdef")) == 0
+}
+
+func oid(b []byte) string {
+	if string(b) == zeroOID {
+		return ""
+	}
+	return string(b)
+}
+
+// checkNames refuses names receive-pack refuses after pre-receive. It walks
+// the lines in order, because receive-pack updates refs one at a time, so a
+// create next to an existing ref fails unless an earlier line deleted it.
+func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate) error {
+	refs := refSet(m)
+	seen := make(map[string]bool, len(updates))
+	for _, u := range updates {
+		name := string(u.GetRef())
+		switch {
+		case refname.Check(u.GetRef()) != nil || !strings.Contains(strings.TrimPrefix(name, refsPrefix), "/"):
+			return refused("invalid ref name %q", name)
+		case len(name) > maxRefName || longComponent(name):
+			return refused("ref name %q is too long", name)
+		case seen[name]:
+			return refused("%q is updated twice", name)
+		}
+		seen[name] = true
+		if u.GetNewOid() == "" {
+			delete(refs, name)
+			continue
+		}
+		if other, ok := conflict(refs, name); ok {
+			return refused("%q conflicts with %q", name, other)
+		}
+		refs[name] = true
+	}
+	return nil
+}
+
+func refSet(m *margitv1.Manifest) map[string]bool {
+	refs := make(map[string]bool, len(m.GetRefs()))
+	for _, r := range m.GetRefs() {
+		refs[string(r.GetName())] = true
+	}
+	return refs
+}
+
+func longComponent(name string) bool {
+	for c := range strings.SplitSeq(name, "/") {
+		if len(c) > maxRefComponent {
+			return true
+		}
+	}
+	return false
+}
+
+// conflict returns a ref that is a directory of name, or under name.
+// ponytail: scans every ref per created ref, a sorted index if pushes create
+// many refs in repositories with many refs.
+func conflict(refs map[string]bool, name string) (string, bool) {
+	for i := strings.IndexByte(name, '/'); i >= 0; i = next(name, i) {
+		if refs[name[:i]] {
+			return name[:i], true
+		}
+	}
+	for r := range refs {
+		if strings.HasPrefix(r, name+"/") {
+			return r, true
+		}
+	}
+	return "", false
+}
+
+func next(s string, i int) int {
+	j := strings.IndexByte(s[i+1:], '/')
+	if j < 0 {
+		return -1
+	}
+	return i + 1 + j
+}
+
+// objectEnv makes git read the quarantine and the cache's objects.
+func objectEnv(gitDir, quarantine string) []string {
+	if quarantine == "" {
+		return nil
+	}
+	return []string{"GIT_OBJECT_DIRECTORY=" + quarantine, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(gitDir, "objects")}
+}
+
+// checkTypes refuses a branch that would point at anything but a commit.
+func checkTypes(ctx context.Context, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
+	var in bytes.Buffer
+	for _, u := range updates {
+		if u.GetNewOid() != "" && strings.HasPrefix(string(u.GetRef()), headsPrefix) {
+			in.WriteString(u.GetNewOid() + "\n")
+		}
+	}
+	if in.Len() == 0 {
+		return nil
+	}
+	cmd := gitexec.Command(ctx, env, "--git-dir="+gitDir, "cat-file", catFileFormat)
+	var out bytes.Buffer
+	cmd.Stdin, cmd.Stdout = &in, &out
+	if err := gitexec.Run(cmd); err != nil {
+		return err
+	}
+	for line := range strings.Lines(out.String()) {
+		if id, typ, _ := strings.Cut(strings.TrimSpace(line), " "); typ != commitObjectType {
+			return refused("%s isn't a commit, so no branch can point at it", id)
+		}
+	}
+	return nil
+}
+
+// checkConnected refuses objects that need objects the repository doesn't
+// have, such as a push from a shallow clone.
+func checkConnected(ctx context.Context, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
+	var in bytes.Buffer
+	for _, u := range updates {
+		if u.GetNewOid() != "" {
+			in.WriteString(u.GetNewOid() + "\n")
+		}
+	}
+	if in.Len() == 0 {
+		return nil
+	}
+	cmd := gitexec.Command(ctx, env, "--git-dir="+gitDir, "rev-list", "--objects", "--stdin", "--not", "--all", "--quiet")
+	cmd.Stdin = &in
+	if err := gitexec.Run(cmd); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return refused("the pushed objects are incomplete, which a push from a shallow clone causes")
+	}
+	return nil
+}
+
+// findPack opens the one pack in quarantine, if any. receive.unpackLimit=1
+// makes git keep every pushed object in it.
+func findPack(quarantine string) (*wal.Pack, func(), error) {
+	noop := func() {}
+	if quarantine == "" {
+		return nil, noop, nil
+	}
+	top, err := os.ReadDir(quarantine)
+	if err != nil {
+		return nil, noop, err
+	}
+	for _, e := range top {
+		if e.Name() != quarantinePacks {
+			return nil, noop, refused("unexpected %q in quarantine", e.Name())
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(quarantine, quarantinePacks))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, noop, nil
+	} else if err != nil {
+		return nil, noop, err
+	}
+	var packs []string
+	for _, e := range entries {
+		name := e.Name()
+		switch ext := filepath.Ext(name); ext {
+		case ".pack":
+			packs = append(packs, strings.TrimSuffix(name, ext))
+		case ".idx", ".keep", ".rev":
+		default:
+			return nil, noop, refused("unexpected %q in quarantine", name)
+		}
+	}
+	switch len(packs) {
+	case 0:
+		return nil, noop, nil
+	case 1:
+	default:
+		return nil, noop, refused("quarantine holds %d packs", len(packs))
+	}
+	base := filepath.Join(quarantine, quarantinePacks, packs[0])
+	data, err := os.Open(base + ".pack")
+	if err != nil {
+		return nil, noop, err
+	}
+	index, err := os.Open(base + ".idx")
+	if err != nil {
+		_ = data.Close()
+		return nil, noop, err
+	}
+	return &wal.Pack{Data: data, Index: index}, func() { _ = data.Close(); _ = index.Close() }, nil
+}
