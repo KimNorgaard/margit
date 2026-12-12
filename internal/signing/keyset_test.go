@@ -213,3 +213,24 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func TestMissing(t *testing.T) {
+	s := fake.New(nil)
+	got, err := signing.Missing(t.Context(), s, [][]byte{keyA, keyB})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("no key set: %q, %v, want both keys", got, err)
+	}
+	if err := signing.Publish(t.Context(), s, [][]byte{keyA}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = signing.Missing(t.Context(), s, [][]byte{keyA, keyB})
+	if err != nil || len(got) != 1 || !bytes.Equal(got[0], keyB) {
+		t.Fatalf("Missing = %q, %v, want key B", got, err)
+	}
+
+	boom := errors.New("boom")
+	s.Add(fake.Rule{Op: fake.OpGet, Fault: fake.Fail(boom)})
+	if _, err := signing.Missing(t.Context(), s, [][]byte{keyA}); !errors.Is(err, boom) {
+		t.Errorf("failing store: %v, want %v", err, boom)
+	}
+}

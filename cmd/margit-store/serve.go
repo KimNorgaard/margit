@@ -20,6 +20,7 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
+	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
@@ -33,6 +34,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 const (
@@ -191,13 +193,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	revs := token.NewRevocationCache(st, time.Now)
+	aw := audit.NewWriter(st, signer, time.Now)
 	var auth http.Handler
 	if c.oidc.issuer != "" {
-		if auth, err = setup.handler(ctx, revs, oidc.NewHTTPClient(), log); err != nil {
+		if auth, err = setup.handler(ctx, revs, aw, oidc.NewHTTPClient(), log); err != nil {
 			return err
 		}
 	}
-	if err := prepareStore(ctx, st, signer); err != nil {
+	if err := prepareStore(ctx, st, signer, aw); err != nil {
 		return err
 	}
 
@@ -267,21 +270,52 @@ func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nud
 
 // prepareStore probes the bucket, publishes the signing keys and creates the
 // token revocations.
-func prepareStore(ctx context.Context, st store, signer *signing.Signer) error {
+func prepareStore(ctx context.Context, st store, signer *signing.Signer, aw *audit.Writer) error {
 	if err := objectstore.Probe(ctx, st); err != nil {
 		return err
 	}
-	pctx, cancel := context.WithTimeout(ctx, publishTimeout)
-	err := signing.Publish(pctx, st, signer.PublicKeys())
-	cancel()
-	if err != nil {
-		return fmt.Errorf("publish signing keys: %w", err)
+	if err := publishKeys(ctx, st, signer, aw); err != nil {
+		return err
 	}
-	pctx, cancel = context.WithTimeout(ctx, publishTimeout)
-	err = token.EnsureRevocations(pctx, st, time.Now())
+	pctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	err := token.EnsureRevocations(pctx, st, time.Now())
 	cancel()
 	if err != nil {
 		return fmt.Errorf("create token revocations: %w", err)
+	}
+	return nil
+}
+
+// publishKeys adds the signer's public keys to the key set and records each
+// key it adds. The events come after the keys, because they are signed with
+// them. A crash in between loses an event, and the next start finds the key
+// present ([ADR 0026]).
+//
+// [ADR 0026]: docs/adr/0026-audit-log.md
+func publishKeys(ctx context.Context, st store, signer *signing.Signer, aw *audit.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	missing, err := signing.Missing(ctx, st, signer.PublicKeys())
+	if err != nil {
+		return fmt.Errorf("publish signing keys: %w", err)
+	}
+	if err := signing.Publish(ctx, st, signer.PublicKeys()); err != nil {
+		return fmt.Errorf("publish signing keys: %w", err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("hostname: %w", err)
+	}
+	for _, k := range missing {
+		err := aw.Write(ctx, &margitv1.AuditEvent{
+			Actor: "pod:" + host,
+			Body: &margitv1.AuditEvent_SigningKeyAdded{SigningKeyAdded: &margitv1.SigningKeyAdded{
+				KeyId: signing.KeyID(k), Algorithm: signing.Algorithm(k),
+			}},
+		})
+		if err != nil {
+			return fmt.Errorf("record signing key: %w", err)
+		}
 	}
 	return nil
 }

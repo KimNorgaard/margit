@@ -72,6 +72,25 @@ func Publish(ctx context.Context, s getPutter, keys [][]byte) error {
 	}
 }
 
+// Missing returns the keys (PKIX DER) that the key set lacks, or all of them
+// when there is no key set.
+func Missing(ctx context.Context, g objectstore.Getter, keys [][]byte) ([][]byte, error) {
+	ks, _, err := readKeySet(ctx, g, "")
+	switch {
+	case errors.Is(err, objectstore.ErrNotFound):
+		return keys, nil
+	case err != nil:
+		return nil, err
+	}
+	var missing [][]byte
+	for _, k := range keys {
+		if !slices.ContainsFunc(ks.GetKeys(), func(have []byte) bool { return bytes.Equal(have, k) }) {
+			missing = append(missing, k)
+		}
+	}
+	return missing, nil
+}
+
 func publishOnce(ctx context.Context, s getPutter, keys [][]byte) error {
 	ks, version, err := readKeySet(ctx, s, "")
 	cond := objectstore.IfMatch(version)

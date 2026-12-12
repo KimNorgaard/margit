@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +32,9 @@ const (
 )
 
 // Issuer signs a margit token for c, valid for TokenLifetime, and returns
-// it and its ID.
-type Issuer func(c Claims) (tok, id string, err error)
+// it and its ID. An error that wraps ErrInvalid refuses the login, and any
+// other error fails it with a server error.
+type Issuer func(ctx context.Context, c Claims) (tok, id string, err error)
 
 // HandlerConfig configures the OIDC endpoints.
 type HandlerConfig struct {
@@ -109,9 +111,13 @@ func (h *handler) exchange(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, r, http.StatusInternalServerError, "server_error", err)
 		return
 	}
-	tok, tokenID, err := h.Issue(id.Claims)
-	if err != nil {
+	tok, tokenID, err := h.Issue(r.Context(), id.Claims)
+	switch {
+	case errors.Is(err, ErrInvalid):
 		h.refuse(w, r, http.StatusBadRequest, invalidGrant, err)
+		return
+	case err != nil:
+		h.refuse(w, r, http.StatusInternalServerError, "server_error", err)
 		return
 	}
 	h.Log.InfoContext(r.Context(), "issued token", "subject", id.Claims.Subject, "email", id.Email, "token_id", tokenID)

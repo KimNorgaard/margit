@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -37,7 +38,7 @@ func writer(s store) *wal.Writer {
 func withOrg(t *testing.T) *fake.Store {
 	t.Helper()
 	s := fake.New(nil)
-	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
+	if err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	return s

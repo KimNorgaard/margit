@@ -2,7 +2,9 @@ package oidc
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,6 +24,8 @@ type exchangeEnv struct {
 	handler http.Handler
 	revs    *token.RevocationCache
 	log     *bytes.Buffer
+	// issueErr, when set, is what Issue returns.
+	issueErr error
 }
 
 func newExchange(t *testing.T, scopeMap ScopeMap) *exchangeEnv {
@@ -41,18 +45,25 @@ func newExchange(t *testing.T, scopeMap ScopeMap) *exchangeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var log bytes.Buffer
-	h := NewHandler(HandlerConfig{
+	e := &exchangeEnv{is: is, keys: token.Keys{k.ID: k}, revs: revs, log: &bytes.Buffer{}}
+	e.handler = NewHandler(HandlerConfig{
 		Provider:    is.provider(t, cfg),
 		Issuer:      is.URL,
 		CLIClientID: "cli",
 		Scopes:      []string{"openid", "groups"},
-		Issue: func(c Claims) (string, string, error) {
-			return token.Issue(k, token.Claims{Subject: c.Subject, Groups: c.Groups, Scopes: c.Scopes}, now, TokenLifetime)
+		Issue: func(_ context.Context, c Claims) (string, string, error) {
+			if e.issueErr != nil {
+				return "", "", e.issueErr
+			}
+			tok, id, err := token.Issue(k, token.Claims{Subject: c.Subject, Groups: c.Groups, Scopes: c.Scopes}, now, TokenLifetime)
+			if err != nil {
+				return "", "", fmt.Errorf("%w: %w", ErrInvalid, err)
+			}
+			return tok, id, nil
 		},
-		Log: slog.New(slog.NewTextHandler(&log, nil)),
+		Log: slog.New(slog.NewTextHandler(e.log, nil)),
 	})
-	return &exchangeEnv{is: is, keys: token.Keys{k.ID: k}, handler: h, revs: revs, log: &log}
+	return e
 }
 
 func (e *exchangeEnv) post(t *testing.T, target, contentType, body string) *httptest.ResponseRecorder {
@@ -193,5 +204,23 @@ func TestExchangeServerError(t *testing.T) {
 	w := e.post(t, "/-/auth/token", urlencoded, exchangeForm(sign(t, keys[0], "", e.is.claimsFor())))
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "server_error") {
 		t.Errorf("JWKS down: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestExchangeIssueFails(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err    error
+		status int
+		code   string
+	}{
+		"invalid": {fmt.Errorf("%w: scopes", ErrInvalid), http.StatusBadRequest, invalidGrant},
+		"audit":   {errors.New("audit: write failed"), http.StatusInternalServerError, "server_error"},
+	} {
+		e := newExchange(t, nil)
+		e.issueErr = tt.err
+		w := e.post(t, "/-/auth/token", urlencoded, exchangeForm(sign(t, keys[0], "", e.is.claimsFor())))
+		if w.Code != tt.status || !strings.Contains(w.Body.String(), tt.code) || strings.Contains(w.Body.String(), token.Prefix) {
+			t.Errorf("%s: %d %s, want %d %s", name, w.Code, w.Body, tt.status, tt.code)
+		}
 	}
 }

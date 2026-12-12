@@ -239,6 +239,7 @@ Rotation takes two rollouts so every pod trusts the new key IDs before any pod s
    Leave the mounted private keys unchanged during this rollout.
 1. Replace the private keys in the mounted Secret with the new keys, and roll out every pod.
    At startup, each pod checks that its new key IDs are in its trusted list and publishes the new public keys to `auth/signing-keys` before signing any entry.
+   A pod that adds a key then records it in a `SigningKeyAdded` audit event ([Spec 11, Audit log](11-audit-log.md)).
    Running peers that have not cached the updated key set refresh `auth/signing-keys` via conditional GET the first time they verify an entry signed with the new keys.
 1. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
    Because no pod holds the old private keys anymore, the old keys remain verify-only while their public keys stay in `auth/signing-keys`.

@@ -8,15 +8,19 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/faultproxy"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 // env returns the variable, or def when it isn't set. The defaults match
@@ -63,7 +67,7 @@ func newBucket(t *testing.T) (*faultproxy.Proxy, *s3.Store) {
 // winner.
 func TestCreateConcurrentS3(t *testing.T) {
 	p, s := newBucket(t)
-	if err := createorg.Create(t.Context(), s, "acme"); err != nil {
+	if err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []faultproxy.Fault{

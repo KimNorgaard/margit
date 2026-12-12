@@ -137,7 +137,7 @@ A writer builds the event, signs it, and stores it, in this order:
 
 1. Choose a fresh ULID from the pod's clock, and set `id` to it and `time` to the same instant.
 1. Encode `AuditEvent` once, sign the prefixed bytes, and encode `SignedAuditEvent`.
-   If the result is over 64 KiB, the writer MUST fail, because readers refuse it (section 6).
+   If the result is over 64 KiB, the writer MUST fail, because readers refuse it (section 7).
 1. Write the result to `audit/<id>` with a create-only write.
 
 The ULID is fresh, so no other writer uses the key.
@@ -150,7 +150,32 @@ A writer MUST NOT report an event as written until a write or a read-back has sh
 
 A writer MUST NOT overwrite or delete an event.
 
-## 6. Reading an event
+## 6. Recorded host actions
+
+Each host action writes one event per change, with the body named below.
+An event is written before its action, and a failed write stops the action.
+So the log can hold an event for an action that a later failure stopped, but never an action without its event.
+Key publication is the exception, because its event is signed with the key it records.
+
+| Action | Body | Actor | Order |
+| --- | --- | --- | --- |
+| Issuing a service-account token with the operator tool | `TokenIssued` | `operator` | Before the token is printed. |
+| Issuing a human token during an OIDC login | `TokenIssued` | The login's subject, with `request_id` | Before the token is sent. A failed write fails the login with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md)). |
+| Revoking a token ID or a subject with the operator tool | `TokenRevoked` | `operator` | Before `auth/revocations` changes. |
+| Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
+| A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
+
+`TokenIssued.expires` equals the token's `expires_at`, which counts from the time in the token ID ([Spec 9, Authentication and authorization](09-auth.md)).
+A subject revocation records the `before` it writes, and a token ID revocation leaves `before` unset.
+
+A pod records only the keys that `auth/signing-keys` did not hold before it published.
+If the pod stops between publishing a key and writing its event, the event is lost, and no later start records it, because the key is then present.
+A failed event write stops the pod from serving.
+
+The operator tools sign with the pods' signing keys.
+An operator runs them in a storage pod, which holds those keys, and does not copy the keys elsewhere ([ADR 0026](../adr/0026-audit-log.md)).
+
+## 7. Reading an event
 
 A reader of `audit/<ulid>` MUST check, in this order:
 
@@ -161,7 +186,7 @@ A reader of `audit/<ulid>` MUST check, in this order:
 
 If any check fails, the reader MUST treat the object as corrupt and MUST NOT report the event.
 
-## 7. Listing and retention
+## 8. Listing and retention
 
 Nothing names an audit event, so the only way to find the events is to list `audit/`.
 That is an exception to the rule that readers do not list the bucket ([Spec 3, Bucket layout](03-bucket-layout.md)), and it is safe.
@@ -171,7 +196,7 @@ An event depends only on its signing keys, which a pod publishes before it signs
 Audit events are never deleted, by garbage collection or anything else.
 No retention period is specified yet.
 
-## 8. What an audit log cannot prove
+## 9. What an audit log cannot prove
 
 A signed event cannot be forged or changed without detection.
 It can be deleted, by anyone with delete access to the bucket, and margit cannot detect that.
@@ -184,9 +209,8 @@ Closing that gap needs a copy of the head outside the bucket, which is a deploym
 
 A deployment that needs deletions to be detectable or impossible SHOULD store `audit/` in a bucket with object versioning or S3 Object Lock in compliance mode, and SHOULD keep the object store's access logs.
 
-## 9. Not specified yet
+## 10. Not specified yet
 
-- Which host actions write events, and how each orders the event against the action, is not specified yet.
 - The API that lists and reads audit events is not specified yet.
 - Retention of audit events is not specified yet.
 

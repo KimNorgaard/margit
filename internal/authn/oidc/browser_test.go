@@ -2,9 +2,11 @@ package oidc
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -31,6 +33,8 @@ type browserEnv struct {
 	// challenge is the PKCE challenge of the last login.
 	challenge string
 	posts     atomic.Int32
+	// issueErr, when set, is what Issue returns.
+	issueErr error
 }
 
 func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
@@ -57,8 +61,15 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 		CLIClientID:  "cli",
 		Scopes:       []string{"openid", "groups"},
 		PublicURL:    publicURL,
-		Issue: func(c Claims) (string, string, error) {
-			return token.Issue(k, token.Claims{Subject: c.Subject, Groups: c.Groups, Scopes: c.Scopes}, now, TokenLifetime)
+		Issue: func(_ context.Context, c Claims) (string, string, error) {
+			if e.issueErr != nil {
+				return "", "", e.issueErr
+			}
+			tok, id, err := token.Issue(k, token.Claims{Subject: c.Subject, Groups: c.Groups, Scopes: c.Scopes}, now, TokenLifetime)
+			if err != nil {
+				return "", "", fmt.Errorf("%w: %w", ErrInvalid, err)
+			}
+			return tok, id, nil
 		},
 		SealLogin: func(ls *margitv1.LoginState) (string, error) { return token.SealLogin(k, ls) },
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(e.keys, s, *e.at.Load()) },
@@ -287,5 +298,23 @@ func TestBrowserTooLarge(t *testing.T) {
 	w := e.callback(t, c, "code=c1&state="+q.Get("state"))
 	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), token.Prefix) {
 		t.Errorf("%d\n%s", w.Code, w.Body)
+	}
+}
+
+func TestBrowserIssueFails(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err    error
+		status int
+	}{
+		"invalid": {fmt.Errorf("%w: scopes", ErrInvalid), http.StatusBadRequest},
+		"audit":   {errors.New("audit: write failed"), http.StatusInternalServerError},
+	} {
+		e := newBrowser(t, nil)
+		e.issueErr = tt.err
+		c, q := e.login(t)
+		w := e.callback(t, c, "code=c1&state="+url.QueryEscape(q.Get("state")))
+		if w.Code != tt.status || strings.Contains(w.Body.String(), token.Prefix) {
+			t.Errorf("%s: %d, want %d and no token\n%s", name, w.Code, tt.status, w.Body)
+		}
 	}
 }

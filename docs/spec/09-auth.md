@@ -127,7 +127,10 @@ The complete token string, including `mgt_`, MUST NOT exceed 4096 bytes.
 Issuers MUST refuse to produce a longer token, and verifiers MUST reject strings longer than 4096 bytes before decoding.
 
 Token lifetimes MUST be strictly greater than zero and at most 366 days (8784 hours).
-Service-account tokens are issued offline from a token-key directory and key ID without contacting the bucket, validating the service-account name, every scope string (Section 8.2), and the lifetime before printing the token and its token ID.
+Service-account tokens are issued by an operator tool from a token-key directory and key ID.
+The tool validates the service-account name, every scope string (Section 8.2), and the lifetime.
+It then writes a `TokenIssued` audit event to the bucket, signed with the pods' signing keys, and prints the token and its token ID only after that write succeeds ([Spec 11, Audit log](11-audit-log.md)).
+The tool therefore needs the bucket and the signing private keys, and an operator runs it in a storage pod, which holds both.
 Human access tokens are issued by a pod during OIDC authentication with a fixed lifetime of 8 hours (28800 seconds).
 
 ### 4.2. HTTP credentials
@@ -240,6 +243,8 @@ On any other error, including precondition failure (412) or an unknown outcome, 
 Re-reading after a 412 or unknown outcome discovers a write whose reply was lost, and because both revocation operations are idempotent, the subsequent check observes a no-op and succeeds.
 
 Two revocation modes exist, and an operator invokes one or the other per run.
+The revocation tool writes a `TokenRevoked` audit event before it changes `auth/revocations`, and revokes nothing if that write fails ([Spec 11, Audit log](11-audit-log.md)).
+Like the issuing tool, it needs the signing private keys.
 
 - Revoking by token ID requires a canonical ULID.
   If the ULID's timestamp is more than 367 days old, the token has already passed the maximum lifetime plus clock margin and nothing is written.
@@ -392,6 +397,8 @@ The pod validates the request in the order below.
    On any other error (IdP or JWKS unavailable, revocations unreadable, or aborted request), return 500 with `server_error`.
 1. Issue an 8-hour access token signed with the pod's issuing key.
    If issuing fails (for example, because the encoded token exceeds 4096 bytes), return 400 with `invalid_grant`.
+1. Write a `TokenIssued` audit event ([Spec 11, Audit log](11-audit-log.md)).
+   If the write fails, return 500 with `server_error`, and the token is never sent.
 
 On success, the pod returns HTTP 200 with keys in sorted order and a trailing newline.
 
@@ -489,6 +496,8 @@ On `GET /-/auth/callback`, the pod runs the following steps in order.
    On any other error (JWKS unavailable, revocations unreadable, or aborted request), reply with a 500 HTML error page.
 1. Issue an 8-hour access token.
    If issuing fails, reply with a 400 HTML error page.
+1. Write a `TokenIssued` audit event ([Spec 11, Audit log](11-audit-log.md)).
+   If the write fails, reply with a 500 HTML error page, and the token is never shown.
 1. Reply with a 200 HTML page displaying the access token once.
 
 Every HTML page from `GET /-/auth/callback`, and the error page from `GET /-/auth/login`, MUST set all six headers below.
@@ -675,12 +684,12 @@ OIDC endpoints ignore `Authorization` and return JSON or HTML depending on the e
 | `POST /-/auth/token` with query string, wrong media type, body over 16384 bytes, malformed form body, duplicate or unknown parameter, missing `grant_type`, empty `subject_token`, or wrong `subject_token_type` | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_request"}` |
 | `POST /-/auth/token` with a present `grant_type` other than token exchange | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"unsupported_grant_type"}` |
 | `POST /-/auth/token` with an invalid ID token or token-issuing failure | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_grant"}` |
-| `POST /-/auth/token` with IdP or JWKS unavailable, revocations error, or aborted request | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
+| `POST /-/auth/token` with IdP or JWKS unavailable, revocations error, audit write failure, or aborted request | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
 | `POST /-/auth/token` valid exchange | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, RFC 8693 JSON token response |
 | `GET /-/auth/login` normal redirect | 302 | `Cache-Control: no-store`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
 | `GET /-/auth/login` cookie sealing failure | 500 | HTML error page with callback security headers |
 | `GET /-/auth/callback` with missing or invalid cookie, mismatched `state`, IdP `error` or empty `code`, code-exchange failure, missing `id_token`, invalid ID token, or issuing failure | 400 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared once `state` matches) |
-| `GET /-/auth/callback` with JWKS unavailable, revocations error, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
+| `GET /-/auth/callback` with JWKS unavailable, revocations error, audit write failure, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
 | `GET /-/auth/callback` valid login | 200 | HTML page displaying the token once with callback security headers (cookie cleared) |
 
 ## 11. Security considerations
@@ -688,7 +697,8 @@ OIDC endpoints ignore `Authorization` and return JSON or HTML depending on the e
 Every access token is a bearer credential.
 Anyone who obtains a valid `mgt_` string exercises every scope in that token until `expires_at` (8 hours for human tokens, up to 366 days for service-account tokens) or until the token ID or subject is revoked.
 Because each pod caches `auth/revocations` for up to 10 seconds before revalidating, a stolen token can remain accepted for up to 10 seconds plus one bucket GET after a revocation commits.
-Service-account tokens are issued offline and not recorded in the bucket, so an operator who did not record a token's ULID must revoke the entire `serviceaccount:<name>` subject.
+Every issued token's ID is in a `TokenIssued` audit event, so an operator can find the ID of a token to revoke without having recorded it.
+Anyone who holds the token keys can still mint a token without the issuing tool, and no audit event records that.
 
 Write access to the bucket bypasses revocation and visibility controls.
 Neither `auth/revocations` nor `repos/<id>/manifest` carries a cryptographic signature.

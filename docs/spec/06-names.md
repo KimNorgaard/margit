@@ -66,10 +66,15 @@ Writers that decode, modify, and re-encode an `Organization` in future revisions
 To create an organization, a server MUST execute the steps below:
 
 1. Validate `<org>` against the organization name rules in Section 2.
+1. Issue a GET for `orgs/<org>/org`.
+   If it exists, report that the organization exists.
 1. Generate a fresh ULID for `id` and a fresh 16-byte random `writer_token`, and encode `Organization` with `schema_version` set to `1`.
+1. Write an `OrganizationCreated` audit event naming `id` and `<org>` ([Spec 11, Audit log](11-audit-log.md)).
+   If the write fails, stop.
 1. Write the encoded message to `orgs/<org>/org` using the create-only with read-back procedure in Section 4, matching on `id`.
 
-Organization creation issues no preliminary GET before the create-only PUT, because no prerequisite objects are uploaded beforehand and a conflict costs only one rejected write.
+The GET is not a guard, because a second writer can create the organization between it and the PUT, and the PUT still decides.
+It keeps a request for a name that already exists from leaving an audit event behind.
 The create-only PUT to `orgs/<org>/org` is the commit point of organization creation.
 Any failure before that PUT is sent means no organization was created.
 
