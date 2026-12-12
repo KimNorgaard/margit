@@ -46,11 +46,12 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
+| `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
+| `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
 | `repos/<id>/checkpoints/<ulid>` | Reserved (checkpoints) | Reserved | Reserved | Not specified yet |
 | `repos/<id>/leases/<name>` | Reserved (maintenance leases) | Reserved | Reserved | Not specified yet |
 | `audit/<ulid>` | Reserved (host audit events) | Reserved | Reserved | Not specified yet |
-| `events/cursors/<shard>` | Reserved (event bridge cursors) | Reserved | Reserved | Not specified yet |
 
 ### 2.1. Reserved keys
 
@@ -62,8 +63,6 @@ Implementations MUST NOT use the reserved keys in the table above for unrelated 
   It will hold contended per-repository maintenance leases updated by conditional writes.
 - `audit/<ulid>` is not specified yet.
   It will hold signed, create-only host-level administrative audit events.
-- `events/cursors/<shard>` is not specified yet.
-  It will hold contended cursor objects for event-bridge shards.
 - Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
 
 ## 3. Identifiers
@@ -135,8 +134,8 @@ Two concurrent pushes never write to the same pack or entry key, and a pod's loc
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
-In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, and `auth/revocations`.
-Reserved keys for maintenance leases (`repos/<id>/leases/<name>`) and event-bridge cursors (`events/cursors/<shard>`) will follow the same rules when specified.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, `events/lease`, and `events/cursors/<repo-id>`.
+Reserved keys for per-repository maintenance leases (`repos/<id>/leases/<name>`) will follow the same rules when specified.
 
 Writers MUST obey four rules for every contended object:
 
@@ -146,11 +145,11 @@ Writers MUST obey four rules for every contended object:
 1. Never delete a contended object.
    Deleting a manifest, name claim, organization, signing key set, or revocations object allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers, hands a claimed name to another repository, or destroys version history.
    Deleting `auth/revocations` makes every revoked token valid again, because the next pod start recreates it empty.
-   Future maintenance leases will be released by a conditional write that marks the lease free, avoiding any reliance on conditional delete.
-1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` ([Spec 4, Data formats](04-formats.md)).
+   A lease is released by a conditional write that marks it free, so no store needs a conditional delete.
+1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
-In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, and `auth/revocations` are updated with `If-Match`.
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/revocations`, `events/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
 `orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
 `auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
 `auth/revocations` grows too, except that a subject's `before` time can move forward and every write drops token IDs and subject entries whose ULID time or `before` time is more than 367 days before the writer's clock ([Spec 9, Authentication and authorization](09-auth.md)).

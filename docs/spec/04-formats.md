@@ -280,10 +280,10 @@ When the previous visibility was unset in the manifest, the writer records `old`
 | 1 | `old` | `Visibility` | Previous repository visibility, with an unset visibility recorded as `VISIBILITY_PRIVATE`. |
 | 2 | `new` | `Visibility` | New repository visibility. |
 
-## 5. NameClaim, Organization, KeySet, Revocations, and Lease
+## 5. NameClaim, Organization, KeySet, Revocations, Lease, and Cursor
 
-Five structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, token revocations, and leases.
-All five are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
+Six structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, token revocations, leases, and webhook progress.
+All six are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
 
 ### 5.1. NameClaim
 
@@ -372,6 +372,24 @@ A read-back that names another holder, or a free lease, means the lease is lost.
 A read-back that still shows the holder's own earlier token means the renew did not land, and the holder MAY renew again before its deadline.
 A lease whose `schema_version` is `0` or unknown MUST NOT be taken over.
 
+### 5.6. Cursor
+
+`Cursor` lives at `events/cursors/<repo-id>` and records, for each webhook, how far through one repository's write-ahead log delivery has got ([Spec 10, Webhooks](10-webhooks.md)).
+One object per repository keeps a write small, because a delivery rewrites only the cursor of the repository it belongs to.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `delivered` | `map<string, uint64>` | Webhook name to the highest sequence number delivered to it, or to its start value before its first delivery. |
+
+Values only rise.
+A writer reads the cursor, raises the values it has progress for, keeps every other value, and writes with `If-Match`, or with `If-None-Match: *` when the cursor is missing.
+Two pods that deliver for one repository at once both keep their progress, because each write starts from what the other wrote.
+A writer that gets `412 Precondition Failed` or an unknown outcome MUST read the cursor again and repeat the raise, which also finds a write whose reply was lost.
+A key that is present with the value `0` means delivery starts at the first entry, which differs from a missing key.
+A reader MUST refuse a `Cursor` whose `schema_version` is `0` or unknown, and delivery for that repository stops.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -388,7 +406,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, or `Lease` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, or `Cursor` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -407,7 +425,7 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Checkpoints (`repos/<id>/checkpoints/<ulid>`), audit events, post-push events, event cursors, signing-key revocation, and SSH keys are not specified yet.
+Checkpoints (`repos/<id>/checkpoints/<ulid>`), audit events, post-push events, signing-key revocation, and SSH keys are not specified yet.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
@@ -652,5 +670,28 @@ message Lease {
   // 16 random bytes that name the holding process, empty when the lease is
   // free.
   bytes holder = 3;
+}
+```
+
+### A.7. cursor.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Cursor records which events of one repository each webhook has received, at
+// events/cursors/<repo-id>. It is rewritten only by conditional writes that
+// raise values, and never deleted. See docs/adr/0024-webhooks.md.
+message Cursor {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // Webhook name to the highest WAL sequence number delivered to it, or to its
+  // start value before its first delivery.
+  map<string, uint64> delivered = 3;
 }
 ```
