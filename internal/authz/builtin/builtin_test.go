@@ -1,0 +1,64 @@
+package builtin_test
+
+import (
+	"testing"
+
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
+)
+
+func TestCheck(t *testing.T) {
+	private := authz.Resource{Org: "acme", Repo: "app"}
+	public := authz.Resource{Org: "acme", Repo: "app", Public: true}
+	anonymous := authn.Principal{}
+	alice := func(scopes ...string) authn.Principal {
+		return authn.Principal{Subject: "alice", Scopes: scopes}
+	}
+	for _, tc := range []struct {
+		name string
+		p    authn.Principal
+		act  authz.Action
+		res  authz.Resource
+		want bool
+	}{
+		{"anonymous reads public", anonymous, authz.Read, public, true},
+		{"anonymous writes public", anonymous, authz.Write, public, false},
+		{"anonymous reads private", anonymous, authz.Read, private, false},
+		{"anonymous scopes grant nothing", authn.Principal{Scopes: []string{"acme/app:write"}}, authz.Write, private, false},
+		{"no scopes reads public", alice(), authz.Read, public, true},
+		{"no scopes reads private", alice(), authz.Read, private, false},
+		{"read scope reads", alice("acme/app:read"), authz.Read, private, true},
+		{"read scope writes", alice("acme/app:read"), authz.Write, private, false},
+		{"write scope reads", alice("acme/app:write"), authz.Read, private, true},
+		{"write scope writes", alice("acme/app:write"), authz.Write, private, true},
+		{"write scope writes public", alice("acme/app:write"), authz.Write, public, true},
+		{"wildcard reads", alice("acme/*:read"), authz.Read, private, true},
+		{"wildcard writes", alice("acme/*:write"), authz.Write, private, true},
+		{"second scope grants", alice("other/x:read", "acme/app:write"), authz.Write, private, true},
+		{"other repository", alice("acme/web:write"), authz.Read, private, false},
+		{"other organization", alice("other/app:write"), authz.Read, private, false},
+		{"other organization's wildcard", alice("other/*:write"), authz.Read, private, false},
+		{"organization wildcard", alice("*/*:write"), authz.Read, private, false},
+		{"wildcard inside a name", alice("acme/a*:write"), authz.Read, private, false},
+		{"prefix of a name", alice("acme/ap:write"), authz.Read, private, false},
+		{"unknown scope action", alice("acme/app:admin"), authz.Read, private, false},
+		{"extra colon", alice("acme/app:write:x"), authz.Write, private, false},
+		{"no action", alice("acme/app"), authz.Read, private, false},
+		{"no repository", alice("acme:write"), authz.Read, private, false},
+		{"nested path", alice("acme/app/x:write"), authz.Read, private, false},
+		{"uppercase", alice("ACME/app:write"), authz.Read, private, false},
+		{"empty scope", alice(""), authz.Read, private, false},
+		{"zero action", alice("acme/app:write"), 0, public, false},
+		{"unknown action", alice("acme/app:write"), authz.Write + 1, private, false},
+		{"empty repository", alice("acme/*:write"), authz.Read, authz.Resource{Org: "acme"}, false},
+		{"empty repository, public", anonymous, authz.Read, authz.Resource{Org: "acme", Public: true}, false},
+		{"invalid repository", alice("acme/*:write"), authz.Read, authz.Resource{Org: "acme", Repo: "a.git"}, false},
+		{"empty organization", alice("/*:write"), authz.Read, authz.Resource{Repo: "app"}, false},
+	} {
+		ok, err := builtin.New().Check(t.Context(), tc.p, tc.act, tc.res)
+		if ok != tc.want || err != nil {
+			t.Errorf("%s: got %v, %v, want %v", tc.name, ok, err, tc.want)
+		}
+	}
+}

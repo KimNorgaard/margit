@@ -21,6 +21,8 @@ const (
 // Resource is a repository.
 type Resource struct {
 	Org, Repo string
+	// Public is true when anyone may read the repository.
+	Public bool
 }
 
 // Authorizer is the authorization seam.
