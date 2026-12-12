@@ -1,0 +1,266 @@
+# 7. Signatures
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+Every write-ahead log entry in margit is signed by the pod that writes it with both `ML-DSA-87` and `ECDSA-P384-SHA384`.
+Public signing keys live in the bucket at `auth/signing-keys` so any reader can verify repository history years later, while private keys stay outside the bucket and trust comes only from operator configuration.
+This specification defines the signature algorithms, the signed message format, key identification, key-set publication, verification rules, and key rotation.
+
+## 1. Introduction
+
+Every write-ahead log entry is signed by the pod that writes it before the entry is uploaded to the bucket.
+The repository manifest at `repos/<id>/manifest` is unsigned, because it is rewritten on every commit and only points to immutable objects.
+The size and SHA-384 checks on each `ObjectRef` in the manifest catch corrupted transfers or storage faults.
+They do not stop an attacker who alters a manifest or replaces a log object in the bucket.
+
+In margit, the write-ahead log is also the repository's audit trail.
+It records every push, repository creation, and administrative action such as a default-branch change ([Spec 4, Data formats](04-formats.md)).
+Those entries must remain verifiable long after the pod that wrote them has stopped, by any reader holding the bucket and the trusted public key IDs.
+Because third parties need to check entries without holding a key that can mint new ones, WAL entries use public-key signatures rather than a symmetric MAC.
+
+This document builds on the vocabulary and storage invariants in [Spec 1, Overview and terminology](01-overview.md) and the protobuf messages in [Spec 4, Data formats](04-formats.md).
+
+## 2. Algorithms
+
+A single signature algorithm is a single point of failure for data that needs to stay verifiable for years.
+Every `SignedEntry` carries two signatures, one made with `ML-DSA-87` and one made with `ECDSA-P384-SHA384`, and both MUST verify.
+
+`ML-DSA-87` is the post-quantum signature algorithm defined in FIPS 204 and selected by CNSA 2.0.
+ECDSA over NIST P-384 with SHA-384 is a classical algorithm with decades of deployment behind it.
+Requiring both means a signed entry survives a break in either algorithm family.
+It also survives an implementation bug in the much younger ML-DSA code.
+
+WAL signatures do not use Ed25519 or P-256 alone.
+NSA's December 2026 advisory lists EdDSA and every elliptic curve other than P-384 and P-521 as dependencies to inventory and replace.
+The reason has not been published and experts disagree on whether those curves are weakened, so margit avoids relying on Ed25519 or P-256 wherever it chooses the algorithm.
+P-384 is the classical curve the advisory leaves out.
+
+The two signatures are stored as two separate `Signature` messages in `SignedEntry.signatures` rather than one composite signature.
+The IETF composite ML-DSA format is not final, and storing each signature separately lets standard tools verify either half on its own ([ADR 0012](../adr/0012-signing.md)).
+Together the two signatures add about 5 KB per WAL entry, which stays out of `repos/<id>/manifest` because the manifest stores only `ObjectRef` descriptors ([Spec 4, Data formats](04-formats.md)).
+
+| `algorithm` | Private key | Public key | `value` encoding |
+| --- | --- | --- | --- |
+| `ML-DSA-87` | 32-byte seed (FIPS 204) | DER `SubjectPublicKeyInfo` (PKIX) | FIPS 204 signature, empty context string, randomized |
+| `ECDSA-P384-SHA384` | P-384 scalar | DER `SubjectPublicKeyInfo` (PKIX) | ASN.1 DER signature over the SHA-384 digest of the signed message |
+
+The required algorithm pair is fixed for this specification.
+Because every `Signature` records its `algorithm` string and `key_id`, adding another algorithm in a later release requires no change to the protobuf format.
+
+- A signer MUST produce one `Signature` with `algorithm` set to `ML-DSA-87`, using FIPS 204 with an empty context string and randomized signing.
+- A signer MUST produce one `Signature` with `algorithm` set to `ECDSA-P384-SHA384`, encoding the signature as ASN.1 DER over the SHA-384 digest of the signed message.
+- A signer MUST include both `Signature` messages in `SignedEntry.signatures`.
+
+## 3. The signed message
+
+A `SignedEntry` protobuf message wraps the encoded `Entry` bytes in `SignedEntry.entry` and attaches `SignedEntry.signatures` beside them ([Spec 4, Data formats](04-formats.md)).
+The two signing algorithms do not sign `SignedEntry.entry` directly.
+They sign a domain-prefixed byte sequence formed by concatenating three parts in order:
+
+1. The 15 ASCII bytes `margit.v1.Entry`.
+2. One zero byte (`0x00`).
+3. The exact bytes of `SignedEntry.entry`.
+
+The domain prefix separates WAL entry signatures from other messages that future specifications may sign with the same keys, such as host-level audit events.
+Each signed message type uses its own prefix, so a valid signature for one type cannot verify as another.
+We place the prefix in the signed message rather than in the ML-DSA context string because ECDSA has no context-string parameter, so one rule covers both algorithms ([ADR 0012](../adr/0012-signing.md)).
+
+Protobuf serialization is not canonical.
+Field order, omitted defaults, and preserved unknown fields can encode to different byte sequences when a message is decoded and serialized again.
+For that reason, signatures cover the raw bytes stored in `SignedEntry.entry`.
+
+- A signer MUST encode `Entry` once, store those exact bytes in `SignedEntry.entry`, and sign the domain-prefixed bytes.
+- A verifier MUST compute the signed message from the domain prefix, the zero byte, and the raw bytes of `SignedEntry.entry` before decoding `Entry`.
+- A verifier MUST NOT decode `Entry` and re-encode it to reconstruct the signed message.
+
+A valid signature proves that a trusted pod wrote those `Entry` bytes, yet on its own it does not prove where in the bucket those bytes belong.
+Because `repos/<id>/manifest` is unsigned, someone who can modify a manifest could point repository A at a valid `SignedEntry` copied from repository B, or point sequence 10 at the entry from sequence 4.
+Every `Entry` therefore carries `repo_id` and `seq` inside the signed bytes.
+
+- After the signatures verify and `SignedEntry.entry` is decoded, the reader MUST check that `Entry.repo_id` matches the repository ID being read.
+- The reader MUST check that the entry's object key starts with `repos/<repo_id>/wal/<seq>-`, where `<seq>` is `Entry.seq` formatted as a 20-digit zero-padded decimal integer ([Spec 3, Bucket layout](03-bucket-layout.md)).
+- If either check fails, the reader MUST reject the entry as corrupt.
+
+## 4. Keys and key IDs
+
+Every public key is represented as a DER-encoded `SubjectPublicKeyInfo` (PKIX) structure.
+PKIX identifies the key's algorithm by OID inside the encoding, so margit needs no custom wrapper format and standard cryptographic tools can inspect keys directly.
+
+A key ID is the lowercase hexadecimal SHA-384 digest of the public key's DER `SubjectPublicKeyInfo` bytes.
+Key IDs are always computed from the public key bytes and never assigned by an operator.
+An assigned label can be pointed at a different key by mistake or by tampering, whereas a digest binds the identifier to one exact public key.
+Because any reader can recompute the ID from the DER bytes, `KeySet` does not store key IDs next to keys.
+
+Private keys come from files mounted into the pod, such as a Kubernetes Secret, encoded as two PKCS#8 PEM files (`ml-dsa-87.pem` and `ecdsa-p384.pem`).
+The `ML-DSA-87` private key MUST be PKCS#8 in seed-only form.
+Private keys MUST NOT be stored in the bucket.
+If private keys lived in the bucket, any credential with read access to the bucket or its backups could forge WAL entries.
+
+- A pod MUST refuse to start if either private key file is missing, unreadable, or holds a key for a different algorithm or parameter set.
+
+All pods in a deployment share one key pair per algorithm.
+Giving each pod its own key pair registered at startup would make `auth/signing-keys` grow on every pod restart, require pruning old pod keys, and let a pod register its own trust without operator review ([ADR 0012](../adr/0012-signing.md)).
+
+## 5. The key set
+
+Public signing keys are stored in the bucket at `auth/signing-keys` ([Spec 3, Bucket layout](03-bucket-layout.md)).
+Putting the public keys in the bucket lets any pod or third-party verifier check historical WAL entries with read access to the bucket alone.
+The object holds a `margit.v1.KeySet` protobuf message ([Spec 4, Data formats](04-formats.md)).
+
+| Field | Number | Type | Description |
+| --- | --- | --- | --- |
+| `schema_version` | 1 | `uint32` | Format version, set to `1` in this specification. |
+| `writer_token` | 2 | `bytes` | 16 random bytes generated fresh on every write. |
+| `keys` | 3 | `repeated bytes` | Public keys encoded as DER `SubjectPublicKeyInfo`. |
+
+`auth/signing-keys` is a contended object, so every write to it MUST be a conditional write ([Spec 2, The object store contract](02-object-store.md)).
+A fresh `writer_token` on every write prevents an object store that computes ETags from content hashes from repeating a version string.
+
+At startup, before signing any WAL entry or serving requests, a pod MUST publish its public keys to `auth/signing-keys`.
+If publication fails, the pod MUST refuse to start.
+Publication runs in a loop until it succeeds or its 30-second startup deadline expires:
+
+1. Read `auth/signing-keys` with GET.
+2. If the object exists, decode `KeySet`.
+   If `schema_version` is `0` or greater than `1`, fail immediately without writing.
+   If every public key loaded by the pod is already present in `keys`, publication succeeds and the loop ends.
+3. Build the replacement `KeySet` with `schema_version` set to `1` and a new 16-byte random `writer_token`.
+   If `auth/signing-keys` did not exist, populate `keys` with the pod's public keys and issue a create-only PUT.
+   If `auth/signing-keys` existed, clone the decoded `KeySet`, append the missing public keys, and issue a compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS) against the version returned in step 1.
+4. If the conditional write succeeds, publication is complete.
+
+Any failure during the loop (a failed read, a decode error, or a failed write, including precondition failed or unknown outcome) restarts from step 1 with backoff until the 30-second deadline expires.
+Only an unknown `schema_version` or an invalid key stops publication at once.
+
+Restarting from step 1 resolves both races and dropped replies because adding a key to a set is idempotent.
+If another pod won the race, step 1 reads its update and step 3 appends to it.
+If this pod's own write landed before the connection dropped, step 1 reads the key set back, finds the pod's keys already present, and finishes without writing again.
+
+The key set only grows.
+Older pods and newer pods can share a bucket during an upgrade, so writers MUST leave data they do not recognize intact.
+
+- Writers MUST NOT remove any entry from `KeySet.keys`, and `auth/signing-keys` MUST NOT be deleted ([Spec 1, Overview and terminology](01-overview.md)).
+- When rewriting `KeySet`, a writer MUST preserve unknown protobuf fields and every entry in `KeySet.keys`, including keys whose DER bytes it cannot parse or whose algorithm it does not recognize.
+- Readers MUST refuse a `KeySet` whose `schema_version` is `0` or greater than `1`, and a pod that reads an unknown `schema_version` at startup MUST refuse to start.
+- Decoding `KeySet` MUST keep keys of unknown or unparseable algorithms without failing, leaving the verifier to ignore them.
+
+## 6. Trust
+
+Presence in `auth/signing-keys` makes a public key available to readers.
+It does not make that key trusted.
+
+Trust comes strictly from configuration, supplied to every pod and verifier as an explicit list of trusted key IDs.
+Because `auth/signing-keys` lives in the bucket, anyone with bucket write access can append a new public key to it.
+If verifiers trusted every key found in `auth/signing-keys`, bucket write access would let an attacker add a key pair, forge signed WAL entries, and point a repository manifest at them.
+Keeping the trusted list in operator configuration outside the bucket blocks that attack.
+
+- A verifier MUST NOT verify a signature with any key whose computed key ID is absent from its configured trusted list.
+- A pod MUST validate its configured trusted list at startup and MUST refuse to start if any configured key ID is not 96 lowercase hexadecimal characters.
+- A pod MUST check at startup that both of its own signing key IDs appear in its configured trusted list, and MUST refuse to start if either is missing.
+
+Checking the format at startup catches typos, wrong lengths, and uppercase hex that would never match a computed key ID.
+Checking the pod's own key IDs at startup stops a misconfigured pod from signing WAL entries that it and its peers would then reject.
+Pods do not implicitly trust their loaded private keys without configuration, because after a rotation the retired keys are no longer mounted on any pod.
+Listing every accepted key ID, active and retired alike, in one configured set keeps verification behavior explicit across rotations ([ADR 0012](../adr/0012-signing.md)).
+
+## 7. Verification
+
+Reading a WAL entry checks storage integrity first, cryptographic authenticity second, and key binding third.
+Before invoking the verifier, the reader downloads the `SignedEntry` object named by `repos/<id>/manifest`, checks its byte size and SHA-384 digest against the `ObjectRef` ([Spec 4, Data formats](04-formats.md)), and decodes the `SignedEntry` envelope.
+The reader then builds the signed message (`margit.v1.Entry`, `0x00`, `SignedEntry.entry`) and passes the message and `SignedEntry.signatures` to the verifier.
+
+The verifier applies these rules to `SignedEntry.signatures`:
+
+1. Skip any `Signature` whose `algorithm` is neither `ML-DSA-87` nor `ECDSA-P384-SHA384`.
+   Skipping unrecognized algorithms allows a future release to add a new algorithm beside the current pair without breaking older readers.
+2. Skip any `Signature` whose `key_id` is not in the configured trusted list.
+3. For every remaining `Signature`, the verifier MUST confirm all three conditions below, and MUST fail verification if any one of them does not hold:
+   - A public key whose computed key ID equals `Signature.key_id` exists in `auth/signing-keys`.
+   - That public key's algorithm matches `Signature.algorithm`.
+   - `Signature.value` verifies over the signed message under that public key.
+4. The verified signatures MUST cover both `ML-DSA-87` and `ECDSA-P384-SHA384` with at least one valid signature each.
+   If either algorithm is missing, verification MUST fail.
+
+Rule 3 requires every remaining signature to pass.
+If an entry carries one valid trusted `ML-DSA-87` signature and one invalid trusted `ML-DSA-87` signature, verification fails rather than ignoring the broken one.
+
+Verifiers cache the decoded `KeySet` and its object-store version to avoid fetching `auth/signing-keys` on every WAL read.
+During a key rotation, another pod can publish a newly trusted key to `auth/signing-keys` after a verifier has already populated its cache.
+If rule 3 encounters a trusted `key_id` that is not in the cached `KeySet`, the verifier MUST refresh `auth/signing-keys` before failing verification.
+If the verifier holds a cached version, it issues a conditional GET with `If-None-Match` set to that version ([Spec 2, The object store contract](02-object-store.md)).
+If the cache is empty, it issues an unconditional GET.
+If the store returns a new body and version, the verifier decodes `KeySet` (failing on an unknown `schema_version`), updates its cache, and checks `key_id` again.
+If the store returns not modified (HTTP 304) or not found, or if the refreshed set still lacks `key_id`, verification MUST fail.
+Because untrusted key IDs are skipped in rule 2, a forged entry naming an unknown untrusted key ID never triggers a bucket request.
+
+```mermaid
+sequenceDiagram
+    participant R as Reader
+    participant V as Verifier
+    participant S as Object Store
+
+    R->>S: GET WAL entry
+    S-->>R: SignedEntry bytes
+    R->>R: Check size and SHA-384
+    R->>V: Verify(signed message, signatures)
+    V->>V: Skip unknown algorithms and untrusted key IDs
+    alt Trusted key ID missing from cache
+        V->>S: GET auth/signing-keys (If-None-Match cached version)
+        alt New version returned
+            S-->>V: 200 KeySet, new version
+            V->>V: Decode KeySet and update cache
+        else Not modified or not found
+            S-->>V: 304 Not Modified or Not Found
+        end
+    end
+    V->>V: Verify remaining signatures and check both algorithms
+    V-->>R: Verified or failed
+    R->>R: Decode Entry and check repo_id and seq
+```
+
+Only after the verifier returns success may the reader decode `SignedEntry.entry` into an `Entry` and perform the `repo_id` and `seq` key-binding checks specified in Section 3.
+A reader MUST NOT act on any field of `Entry` before all checks in this section pass.
+
+## 8. Rotation
+
+Rotating signing keys replaces the active private keys without downtime and without invalidating older WAL entries.
+Rotation takes two rollouts so every pod trusts the new key IDs before any pod starts signing with them.
+
+1. Generate a new `ML-DSA-87` private key (32-byte FIPS 204 seed) and a new `ECDSA-P384-SHA384` private key.
+   Compute the key ID (lowercase hex SHA-384 of the DER `SubjectPublicKeyInfo`) for each new public key.
+2. Add both new key IDs to the configured trusted list alongside the current key IDs, and roll out every pod and any external verifier.
+   Leave the mounted private keys unchanged during this rollout.
+3. Replace the private keys in the mounted Secret with the new keys, and roll out every pod.
+   At startup, each pod checks that its new key IDs are in its trusted list and publishes the new public keys to `auth/signing-keys` before signing any entry.
+   Running peers that have not cached the updated key set refresh `auth/signing-keys` via conditional GET the first time they verify an entry signed with the new keys.
+4. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
+   Because no pod holds the old private keys anymore, the old keys remain verify-only while their public keys stay in `auth/signing-keys`.
+
+Combining steps 2 and 3 into one rollout creates a window where a newly restarted pod signs entries with the new keys while older pods do not yet trust the new key IDs.
+Those older pods reject the new entries until their rollout completes.
+
+## 9. Not specified yet
+
+- Key revocation for a compromised signing key that invalidates signatures made after compromise while keeping older WAL entries valid is not specified yet.
+  Removing a key ID from the configured trusted list today causes every existing WAL entry signed by that key to fail verification.
+- Signatures on attestations and host-level audit events (`audit/<ulid>`) are not specified yet.
+  They will use the same hybrid algorithm pair with their own domain prefixes.
+- Access tokens are not specified yet.
+  They are planned to use HMAC-SHA-384 rather than public-key signatures because margit issues and verifies them inside one trust domain and HTTP headers cannot carry multi-kilobyte post-quantum signatures.
+
+## References
+
+This specification relies on the BCP 14 requirement keywords, the FIPS 204 standard, the companion specifications in this series, and the signing architecture decision record.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- National Institute of Standards and Technology, "Module-Lattice-Based Digital Signature Standard", FIPS 204.
+- [Spec 1, Overview and terminology](01-overview.md).
+- [Spec 2, The object store contract](02-object-store.md).
+- [Spec 3, Bucket layout](03-bucket-layout.md).
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).

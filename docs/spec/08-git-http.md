@@ -1,0 +1,380 @@
+# 8. Git over HTTP
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+This document specifies how margit serves clone, fetch, and push over Git's Smart HTTP protocol.
+A pod delegates pack negotiation and object validation to the upstream `git` binary running against a disposable local bare repository reconciled from the bucket's manifest, and runs its own connectivity check before committing a push.
+Every push commits inside the `pre-receive` hook through the write-ahead log protocol of [Spec 5, The write-ahead log and commit protocol](05-wal.md) while pushed objects remain in quarantine.
+Stock Git clients work without client-side extensions, custom protocols, or sticky pod routing.
+
+## 1. Introduction
+
+margit speaks Git's Smart HTTP protocol and delegates all pack work to upstream `git upload-pack` and `git receive-pack` invoked with `--stateless-rpc`.
+The server owns HTTP framing, authorization, repository name resolution, local cache reconciliation, pre-commit object and connectivity checks, and the bucket commit protocol.
+Git owns pack negotiation, delta compression, protocol v2, `index-pack`, and object validation.
+
+We run the `git` binary instead of reimplementing pack handling because pack handling is where earlier object-store Git servers broke.
+Custom `receive-pack` implementations skipped connectivity checks on pushes carrying no objects, letting clients point refs at missing commits.
+Custom pack parsers exhausted more than 21 GiB of memory on large repositories, failed to read back 50-link delta chains that Git writes by default, and required forked negotiation code for shallow fetches.
+Delegating pack work to Git avoids that class of bugs at the cost of one child process per HTTP request and a `git` dependency on each pod.
+
+Pods need Git 2.18 or later so protocol v2 is available, though the server does not check the version.
+Clients need nothing beyond a stock Git binary capable of Smart HTTP.
+This specification builds on the storage model and invariants in [Spec 1, Overview and terminology](01-overview.md) and connects HTTP push requests to the commit protocol in [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+
+## 2. Endpoints
+
+Clients address every repository at `/<org>/<repo>`.
+A trailing `.git` suffix on `<repo>` is accepted and stripped before name validation and lookup.
+Smart HTTP splits both fetch and push into two stateless requests, a `GET` that advertises refs and a `POST` that exchanges pack data.
+
+The server exposes four endpoints and MUST return HTTP 404 for any other path, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
+The dumb HTTP protocol is not supported.
+
+| Method and path | Git command | Request `Content-Type` | Response `Content-Type` | Body limit |
+| --- | --- | --- | --- | --- |
+| `GET /<org>/<repo>/info/refs?service=git-upload-pack` | `git upload-pack --stateless-rpc --advertise-refs` | none | `application/x-git-upload-pack-advertisement` | none |
+| `POST /<org>/<repo>/git-upload-pack` | `git upload-pack --stateless-rpc` | `application/x-git-upload-pack-request` | `application/x-git-upload-pack-result` | 10 MiB raw and decompressed |
+| `GET /<org>/<repo>/info/refs?service=git-receive-pack` | `git receive-pack --stateless-rpc --advertise-refs` | none | `application/x-git-receive-pack-advertisement` | none |
+| `POST /<org>/<repo>/git-receive-pack` | `git receive-pack --stateless-rpc` | `application/x-git-receive-pack-request` | `application/x-git-receive-pack-result` | 2 GiB uncompressed |
+
+Every response after the repository name resolves MUST carry `Cache-Control: no-cache`, because a cached ref advertisement or negotiation response would serve stale state to clients.
+Error responses from routing, authorization, and the name lookup do not carry `Cache-Control: no-cache`.
+Request bodies follow distinct rules for fetch and push:
+
+- A `POST /<org>/<repo>/git-upload-pack` request MUST carry `Content-Type: application/x-git-upload-pack-request` and MAY carry `Content-Encoding: gzip`, because Git compresses large negotiation requests.
+  Any other content type or encoding MUST receive HTTP 415, and an invalid gzip stream MUST receive HTTP 400.
+  The body MUST NOT exceed 10 MiB as transmitted or 10 MiB after decompression, and exceeding either limit MUST receive HTTP 413.
+  A fetch body carries only wants and haves, so capping both sizes stops a compressed payload from expanding without bound while also bounding empty gzip blocks that decompress to nothing.
+- A `POST /<org>/<repo>/git-receive-pack` request MUST carry `Content-Type: application/x-git-receive-pack-request` and MUST NOT carry a `Content-Encoding` header, because stock Git does not compress push bodies.
+  Any other content type or any `Content-Encoding` header MUST receive HTTP 415.
+  A push body larger than 2 GiB MUST receive HTTP 413.
+  Before sending a large push, Git first posts a 4-byte probe body (`0000`), which passes through this same endpoint and validation path.
+
+## 3. Authorization
+
+The server evaluates requests in a strict order so an unauthorized client cannot learn whether a repository exists.
+If the server looked up `names/<org>/<repo>` first, returning HTTP 404 for unknown names and an authorization failure for existing ones would let an unauthenticated caller enumerate private repositories.
+
+Every request MUST pass these checks in order:
+
+1. Match the route and validate the `<org>` and `<repo>` syntax after stripping an optional trailing `.git`.
+   Unmatched routes and invalid names receive HTTP 404.
+2. Run authorization before reading the bucket.
+   Both `git-upload-pack` routes MUST ask for read access, and both `git-receive-pack` routes MUST ask for write access.
+   An unauthenticated request MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, and any other denial MUST receive HTTP 403.
+   A denied request fails at this step even if the repository does not exist or the request body is invalid or oversized.
+3. Read `names/<org>/<repo>` to resolve the repository ID ([Spec 6, Names and repository creation](06-names.md)).
+   If no name claim exists, the server MUST return HTTP 404.
+   A push MUST NOT create a repository, so a typo in a remote URL never creates state in the bucket.
+
+Authentication and authorization are not specified yet in this series.
+A separate specification will define credentials, principal resolution, and repository access policy.
+Today the server is wired to deny every request, so a deployed server answers HTTP 401 to every Git request until authentication and authorization are specified.
+
+## 4. The local cache
+
+Each pod keeps a bare Git repository on local disk for each repository ID it has served, stored at `<id>.git` inside its cache directory.
+That directory is derived state built from `repos/<id>/manifest` and the pack objects it names, never by listing the bucket (Invariant 5 of [Spec 1, Overview and terminology](01-overview.md)).
+Because all durable state lives in the bucket, a pod can lose its local disk at any time without losing any committed push.
+When a pod starts, it MUST start with an empty cache by deleting any leftover `<ulid>.git` directories from its cache directory before serving requests, because a crash can leave partial packs, lock files, or temporary files on disk.
+
+Before touching its lock table or the filesystem, a pod MUST reject any repository ID that is not a valid ULID ([Spec 3, Bucket layout](03-bucket-layout.md)), because the ID becomes a directory name on local disk.
+
+### 4.1. Repository layout
+
+The server writes every file of the bare repository itself instead of invoking `git init` or `git update-ref`, so host Git configuration cannot alter the directory.
+Git's own automatic housekeeping is disabled in `config` so Git never repacks or prunes packfiles out from under the manifest.
+
+| Path | Content |
+| --- | --- |
+| `config` | `core.repositoryformatversion=0`, `core.bare=true`, `gc.auto=0`, `maintenance.auto=false` |
+| `HEAD` | `ref: <default_branch>` taken from the manifest's `default_branch` field |
+| `packed-refs` | Sorted `packed-refs` header, then `<oid> <name>` for each manifest ref in manifest order |
+| `refs/` | Empty directory, because loose refs override `packed-refs` |
+| `objects/pack/pack-<ulid>.pack`, `objects/pack/pack-<ulid>.idx` | One pair per live pack in the manifest, named after the ULID in its bucket key |
+
+Naming each local pack after the ULID in its bucket key lets the pod map local files to manifest entries without reading pack index trailers.
+Nothing outside this layout remains on disk after reconciliation finishes ([ADR 0016](../adr/0016-local-cache.md)).
+
+### 4.2. Reconciliation
+
+Before a Git process runs against a repository whose cached snapshot does not match the current manifest, the pod reconciles the local bare repository while holding an exclusive lock on that repository ID.
+Reconciliation always reads `repos/<id>/manifest` itself under the exclusive lock, so a request that read an older manifest before locking can never move the cache backward.
+
+Under the exclusive lock, reconciliation executes these steps in order:
+
+1. Read `repos/<id>/manifest`.
+   If the cache already holds a snapshot with the same object-store version, stop without modifying disk.
+2. Forget the cached snapshot before changing any file.
+   If a later step fails mid-reconcile, the cache stays unmarked so the next request reconciles rather than reading a half-built directory.
+3. Validate every pack key in the manifest.
+   Each data key MUST match `repos/<id>/packs/<ulid>.pack` with a valid ULID, and its index key MUST match `repos/<id>/packs/<ulid>.idx` with the same ULID.
+   The pod MUST refuse the manifest if any key fails this check, so a manifest cannot direct local writes outside `objects/pack/`.
+4. Download every pack missing from disk.
+   A pack counts as present only when both `.pack` and `.idx` exist.
+   Each file MUST stream to a temporary file in `objects/pack/`, MUST be verified against the byte size and SHA-384 digest in the manifest's `ObjectRef` ([Spec 4, Data formats](04-formats.md), Invariant 8 of [Spec 1, Overview and terminology](01-overview.md)), and MUST be renamed into place only after both checks pass.
+   The `.pack` file MUST be renamed into place before `.idx`, because Git ignores a pack that lacks an index.
+5. Delete every file and directory outside the layout.
+   This removes packs the manifest no longer names, loose refs written by `git receive-pack`, lock files such as `packed-refs.lock`, and quarantine directories left behind by a killed `git receive-pack`.
+6. Write `config`, `packed-refs`, and `HEAD` to temporary files and rename each into place.
+7. Record the snapshot that the cache now matches.
+
+### 4.3. Locking and process isolation
+
+Each pod keeps one reader-writer lock per repository ID so refs, `HEAD`, and pack files remain stable for the lifetime of every Git process.
+Fetches (`git upload-pack`) and `git-receive-pack` ref advertisements hold the lock shared.
+Reconciliation and pushes (`POST /<org>/<repo>/git-receive-pack`) hold the lock exclusive.
+
+For a read, the pod first reads `repos/<id>/manifest` without the lock to obtain a target snapshot, then acquires the lock shared.
+If the cache holds a snapshot with the target's version or a higher `seq`, the pod runs Git directly.
+Otherwise it releases the shared lock, acquires the exclusive lock, reconciles, adopts the reconciled snapshot as the new target, releases the exclusive lock, and checks again under the shared lock.
+A different version at the same `seq` still triggers reconciliation, because future compaction (not specified yet) can rewrite the live pack set without advancing `seq`.
+
+For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-pack` until it exits, forgets the cached snapshot, and releases the lock.
+Forgetting the snapshot after every push forces the next request to reconcile away the loose refs and migrated objects that `git receive-pack` wrote into the cache.
+
+Every Git child process MUST run in its own process group and with an environment built from scratch containing only `PATH`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`, and, when validated, `GIT_PROTOCOL` (plus the hook socket path and push ID passed to `git receive-pack`, and the quarantine object directory and repository alternate passed to the pre-commit object checks).
+Building the environment from scratch keeps object-store credentials away from Git and hooks, and disabling system and global configuration prevents host settings from changing Git's behavior.
+When an HTTP client disconnects, the pod MUST kill the entire Git process group before releasing the repository lock, because `git upload-pack` spawns `git pack-objects` and killing only the parent would leave a child reading the repository after the lock is released ([ADR 0017](../adr/0017-clone-and-fetch.md)).
+
+## 5. Fetch
+
+A clone or fetch uses two stateless HTTP requests, an advertisement `GET` followed by one or more negotiation `POST` requests that stream pack bytes back to the client.
+Because pods hold no session state, the two requests MAY hit different pods or straddle a concurrent push.
+Under protocol v0, `git upload-pack` refuses a `want` that no current ref reaches, so if a ref is rewound or deleted between the advertisement and the `POST`, the client fails and can retry.
+Under protocol v2, `git upload-pack` serves any object that exists in the repository, including commits no ref reaches.
+Objects from deleted or force-pushed refs stay fetchable by OID while their pack is live in the manifest.
+Restricting reads to reachable objects is not specified yet.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant P as Pod
+    participant S as Store
+    participant G as git upload-pack
+
+    C->>P: GET /org/repo/info/refs?service=git-upload-pack
+    P->>S: GET names/org/repo
+    P->>S: GET repos/id/manifest
+    opt Missing packs in local cache
+        P->>S: GET missing .pack and .idx objects
+    end
+    P->>G: upload-pack --stateless-rpc --advertise-refs
+    G-->>P: advertisement (exit 0)
+    P-->>C: 200 application/x-git-upload-pack-advertisement
+
+    C->>P: POST /org/repo/git-upload-pack (wants, haves)
+    P->>S: GET names/org/repo
+    P->>S: GET repos/id/manifest
+    P->>G: upload-pack --stateless-rpc (stdin: request body)
+    G-->>P: pack stream
+    P-->>C: 200 application/x-git-upload-pack-result
+```
+
+The pod forwards the `Git-Protocol` request header to `git upload-pack` and `git receive-pack` as `GIT_PROTOCOL` only if the value matches `^[A-Za-z0-9=:._-]{1,256}$`.
+Under protocol v2, `git upload-pack --advertise-refs` begins its stdout with the pkt-line `version 2`, and the server MUST NOT prepend a `# service=git-upload-pack` header line.
+When stdout does not begin with `version 2` (protocol v0), the server MUST prepend the pkt-line `# service=git-upload-pack\n` followed by a flush packet (`0000`).
+The server inspects `git upload-pack`'s output rather than the request header to decide the framing, because a `Git-Protocol` header that fails validation leaves Git on protocol v0.
+
+For the advertisement `GET`, the pod MUST buffer all output from `git upload-pack` and write the HTTP response only after Git exits with status 0.
+Under protocol v0, a `# service=git-upload-pack` header followed by nothing is a valid advertisement for an empty repository.
+Writing the header before Git exits would make a failing `git upload-pack` look like an empty repository, which would cause `git fetch --prune` to delete every remote-tracking ref on the client.
+If `git upload-pack` fails, the pod MUST return HTTP 500 with no advertisement.
+
+For the negotiation `POST`, the pod MUST read and, when `Content-Encoding: gzip` is present, decompress the entire request body into memory within the 10 MiB limits before acquiring the repository lock.
+Reading the body first keeps a slow client from holding the shared lock and allows the pod to return HTTP 400 or 413 before starting Git.
+Once `git upload-pack` runs, the pod streams stdout directly to the HTTP response.
+If `git upload-pack` fails after response bytes have already been written, the pod cannot change the status code and MUST abort the HTTP connection so the client observes an interrupted stream rather than a clean response.
+
+## 6. Push
+
+A push begins with `GET /<org>/<repo>/info/refs?service=git-receive-pack`, which runs `git receive-pack --stateless-rpc --advertise-refs` under the shared lock, buffers stdout until Git exits 0, and prepends the `# service=git-receive-pack` pkt-line and flush packet (`git receive-pack` speaks protocol v0 and v1).
+As with `git upload-pack`, a validated `Git-Protocol` request header is passed to `git receive-pack` as `GIT_PROTOCOL`.
+The mutation itself happens in `POST /<org>/<repo>/git-receive-pack`.
+Git unpacks incoming objects into a temporary quarantine directory and invokes the `pre-receive` hook before moving any object or modifying any ref, which gives the pod a single point to validate the push and commit it to the bucket through [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant P as Pod
+    participant G as git receive-pack
+    participant H as pre-receive
+    participant S as Store
+
+    C->>P: POST /org/repo/git-receive-pack (ref updates, pack)
+    P->>P: spool body to disk, take exclusive lock, reconcile
+    P->>G: receive-pack --stateless-rpc (stdin: spool file)
+    G->>G: write pack to quarantine, fsck
+    G->>H: pre-receive (stdin: ref lines, GIT_QUARANTINE_PATH)
+    H->>P: local socket callback (push ID, quarantine, ref lines)
+    P->>P: check ref names, commits, connectivity, find pack
+    P->>S: PUT .pack, PUT .idx, PUT SignedEntry (create-only)
+    P->>S: CAS repos/id/manifest (If-Match)
+    alt CAS succeeds
+        P-->>H: exit 0
+        H-->>G: exit 0
+        G->>G: migrate objects, update local refs
+        G-->>P: ok status report
+        P-->>C: 200 application/x-git-receive-pack-result
+    else Refused, conflict, or error
+        P-->>H: exit 1 + message
+        H-->>G: stderr message, exit 1
+        G->>G: discard quarantine
+        G-->>P: rejection status report
+        P-->>C: 200 application/x-git-receive-pack-result
+    end
+    P->>P: forget cached snapshot, release exclusive lock
+```
+
+### 6.1. Spooling and receive-pack configuration
+
+Before taking the exclusive repository lock on `POST /<org>/<repo>/git-receive-pack`, the pod MUST spool the entire request body to local disk, rejecting bodies over 2 GiB with HTTP 413.
+Push bodies can reach gigabytes, so buffering them in memory is not viable, and streaming directly into `git receive-pack` under the exclusive lock would let a slow client block every fetch for that repository on the pod.
+After spooling finishes, the pod acquires the exclusive lock, reconciles the cache to the current manifest, registers the push under a fresh random 128-bit push ID, and starts `git receive-pack --stateless-rpc` with the spool file as stdin and the hook socket path and push ID in its environment.
+
+The pod MUST start `git receive-pack` with the following configuration:
+
+- `core.hooksPath` set to an absolute path with all symlinks resolved, pointing at the directory holding the `pre-receive` hook.
+  Git resolves a relative `core.hooksPath` from the repository directory and treats a missing hook as passing, which would accept pushes that never reach the WAL.
+  Resolving symlinks also matches the resolved `GIT_QUARANTINE_PATH` value that Git passes to the hook.
+- `receive.unpackLimit=1`, so every push carrying objects arrives as a single packfile and index in quarantine instead of loose objects.
+  Git's default unpacks pushes below 100 objects into loose files, which the WAL commit protocol does not upload.
+- `receive.fsckObjects=true`, so Git rejects malformed objects before `pre-receive` runs.
+- `receive.denyDeleteCurrent=ignore`, so Git does not reject a delete of the default branch after `pre-receive` has already made it durable.
+  Deleting the default branch is allowed today and leaves `HEAD` naming an unborn branch, until ref policy specifies otherwise.
+  Every other `receive.deny*` setting MUST remain off, and system and global Git configuration remain disabled.
+
+### 6.2. The pre-receive callback and pre-commit checks
+
+The `pre-receive` hook holds no object-store credentials and no signing keys.
+It dials a local Unix socket owned by the pod and sends the push ID, `GIT_QUARANTINE_PATH`, and the ref update lines from stdin.
+If the hook cannot reach the pod or the ref update lines exceed 8 MiB, it writes `margit: push refused, pre-receive couldn't reach the server` to stderr and exits 1.
+The quarantine path and ref update lines MUST be sent as raw bytes (for example, base64-encoded in JSON), because Git allows ref names that are not valid UTF-8 ([Spec 4, Data formats](04-formats.md)).
+A push ID is valid for exactly one callback, so the pod MUST reject any callback with an unknown push ID or a second callback for the same push.
+When `GIT_QUARANTINE_PATH` is set, the pod cleans the path lexically and MUST reject any path that is not a `tmp_objdir-incoming-*` directory directly inside the repository's `objects/` directory (symlinks are resolved once for the whole cache directory at startup, so paths compare equal).
+Any of those callback validation failures replies with exit 1 and `margit: push refused`.
+For a push that only deletes refs, Git leaves `GIT_QUARANTINE_PATH` unset.
+
+The commit runs under the HTTP request's context.
+If the client disconnects while the commit is running, the pod MUST wait for the commit to return before closing the push registration and releasing the exclusive lock, so the quarantine directory stays intact while an upload reads it ([ADR 0019](../adr/0019-push.md)).
+
+Once the manifest compare-and-swap lands, the push is durable and visible to every pod.
+After `pre-receive` exits 0, `git receive-pack` still has to migrate quarantined objects and write loose refs to the local cache.
+If Git rejected a ref update after `pre-receive`, the client would see a failed push even though the bucket had already committed it.
+Therefore the pod MUST refuse, before running the commit protocol, everything that Git would refuse after `pre-receive`.
+
+The pod MUST run these steps in order:
+
+1. Parse each `<old> <new> <ref>` line and refuse any malformed line.
+   Each OID MUST be exactly 40 lowercase hex characters (SHA-256 repositories are not specified yet), with the 40-zero OID turned into an empty old OID for creates and an empty new OID for deletes.
+   Check ref names on every line (including lines where both OIDs are zero).
+   Every name MUST start with `refs/`, MUST contain a `/` after `refs/` (rejecting names such as `refs/foo`), and MUST pass Git's ref-format rules (`git check-ref-format` without `--branch`).
+   A path component MUST NOT exceed 250 bytes and a full name MUST NOT exceed 1000 bytes, so Git's loose-ref lock file fits within macOS's 1024-byte `PATH_MAX`.
+   A ref name MUST NOT appear on more than one line.
+   An update MUST NOT create a directory/file conflict against the current ref set (such as `refs/heads/a` alongside `refs/heads/a/b`), checked in the order lines arrive because Git updates refs one by one in that order.
+   A directory/file swap succeeds when the delete arrives before the create and is refused otherwise.
+2. Check that every created or updated branch (`refs/heads/...`) points at a commit object, using `git cat-file --batch-check` with the quarantine directory as the object directory and the repository's `objects/` directory as the alternate.
+   This refuses annotated tags, trees, and blobs pushed to branches.
+3. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.
+   Every reachable object MUST be present, which refuses pushes from shallow clones that lack parent commits and prevents `refs/replace/` entries from masking missing parents or non-commit objects.
+4. Drop any line whose old and new OIDs are both all zeros when the ref does not exist in the snapshot (a delete of a ref that does not exist).
+   If the ref exists in the snapshot, the line stays and is refused as stale in step 6.
+   If no updates remain, the push changes nothing, so the pod MUST write nothing to the bucket and reply with exit 0.
+5. Find the single pack in the quarantine directory when `GIT_QUARANTINE_PATH` is set.
+   Any entry at the top level of the quarantine directory other than `pack/` MUST refuse the push.
+   Inside `pack/`, any `*.pack` file counts as the pack, and there MUST be at most one, paired with its matching `.idx` file.
+   Any `.keep` and `.rev` files are ignored, and any other file or a second pack MUST refuse the push.
+   A `.pack` file without its `.idx` file fails the push and is reported as `margit: the push failed`.
+   A push carrying no objects (such as a delete or a ref pointed at an existing commit) has no pack.
+6. Run the commit protocol of [Spec 5, The write-ahead log and commit protocol](05-wal.md) against the snapshot obtained during reconciliation.
+   Before uploading any object, the commit protocol checks every ref's old OID against the snapshot and refuses a stale push without writing to the bucket.
+   Otherwise, when the push has a pack, it uploads `.pack` and `.idx` create-only, then uploads the signed WAL entry create-only and issues the manifest compare-and-swap.
+
+The pod MUST reply with exit 0 only after the manifest compare-and-swap succeeds, or after a read-back following an ambiguous result confirms that the manifest lists this writer's own entry key (Invariant 7 of [Spec 1, Overview and terminology](01-overview.md)).
+On exit 0, `git receive-pack` moves the quarantined objects into the cache, updates local refs, and streams its status report to the client with `Content-Type: application/x-git-receive-pack-result`.
+If `git receive-pack` fails after response bytes have started, the pod MUST abort the HTTP connection.
+If `git receive-pack` fails after `pre-receive` has exited 0, the push is already durable in the bucket and the next fetch shows it.
+Because all ref updates in a push form one WAL entry and one manifest compare-and-swap, a multi-ref push commits or fails as a whole whether or not the client passed `--atomic`.
+
+### 6.3. Why one hook, not two
+
+An earlier design used by prior object-store Git servers uploaded the pack in `pre-receive` and ran the manifest compare-and-swap in Git's `reference-transaction` hook.
+That two-hook split fails in three ways:
+
+- Git moves quarantined objects into the local repository right after `pre-receive` exits 0, before any `reference-transaction` runs.
+  A push whose manifest CAS then loses leaves its objects inside the pod's cache even though they never entered the bucket, and a later push on that pod can pass Git's connectivity check against objects missing from the bucket.
+- Without `--atomic`, Git opens one reference transaction per ref, so `reference-transaction` runs once per ref and turns one push into multiple manifest CAS writes.
+- Without `receive.unpackLimit=1`, pushes with fewer than 100 objects arrive as loose objects rather than one packfile.
+
+Running the entire commit inside `pre-receive` prevents all three bugs.
+Objects stay isolated in quarantine until the manifest CAS lands, every ref update commits atomically in one WAL entry, and a rejected push leaves the local cache untouched.
+
+## 7. Outcomes a client sees
+
+When the pod rejects a push, the `pre-receive` hook writes the returned message to stderr and exits 1.
+Git forwards stderr to the client as `remote:` lines and discards the quarantine directory without changing local refs.
+
+Unknown outcome is reported only after a manifest compare-and-swap was actually sent and read-back could not determine whether it landed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+Every error before the compare-and-swap means the push definitely did not commit.
+A losing writer never retries a push on top of a newer manifest, because the client must inspect the new remote state and push again.
+
+| Commit outcome | Hook exit | Message sent to client | Bucket state |
+| --- | --- | --- | --- |
+| Committed (CAS won, or read-back found this writer's entry key) | `0` | none | Manifest advanced, refs and pack visible |
+| No-op push (only deletes of non-existent refs) | `0` | none | Unchanged, nothing written |
+| Refused by pre-commit checks | `1` | `margit: push refused: <reason>` | Unchanged, nothing written |
+| Invalid hook callback (unknown push ID, second callback for the same push, or bad quarantine path) | `1` | `margit: push refused` | Unchanged, nothing written |
+| Hook cannot reach the pod, or ref update lines exceed 8 MiB | `1` | `margit: push refused, pre-receive couldn't reach the server` | Unchanged, nothing written |
+| Stale old OID or CAS conflict | `1` | `margit: the repository changed, so fetch and push again` | Unchanged by this writer (any uploaded pack or entry stays unreferenced) |
+| Unknown outcome after CAS | `1` | `margit: the push may have succeeded, so fetch to check` | Uncertain until the client fetches |
+| Other failure | `1` | `margit: the push failed` | Unchanged if failure preceded CAS (underlying error logged on the pod, not sent to the client) |
+
+## 8. Concurrency
+
+Concurrent pushes behave differently depending on whether they land on separate pods or on the same pod, and both paths preserve a linear manifest history.
+
+When two pods push to the same repository at the same time, each reconciles its own cache to the current manifest, validates its push independently, uploads its pack and signed entry under fresh ULID keys, and races at the `If-Match` compare-and-swap on `repos/<id>/manifest`.
+The object store allows at most one compare-and-swap to succeed.
+The winning pod advances the manifest to `seq + 1`, exits 0 from `pre-receive`, and reports success to its client.
+The losing pod receives precondition failed, reads the manifest back ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), finds the winner's entry at `seq + 1`, and fails its hook with `margit: the repository changed, so fetch and push again`.
+The loser deletes nothing from the bucket (Invariant 4 of [Spec 1, Overview and terminology](01-overview.md)), and its unreferenced pack and entry stay invisible to readers until future garbage collection (not specified yet) removes them.
+
+On a single pod, the per-repository reader-writer lock serializes pushes and reconciles while letting fetches run in parallel under the shared lock.
+Two pushes arriving at the same pod spool their request bodies concurrently before touching the lock.
+The first acquires the exclusive lock, reconciles, runs `git receive-pack` through commit, forgets its cached snapshot, and releases the lock.
+The second then acquires the exclusive lock, reconciles to the manifest the first push committed, and checks its old OIDs against that newer snapshot.
+Because fetches hold the shared lock for the duration of `git upload-pack`, a long-running clone delays pushes to the same repository on that pod until the clone finishes.
+
+## 9. Not specified yet
+
+The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
+
+- Authentication, authorization, and ref policy are not specified yet.
+  They will define credential verification, principal resolution, repository read and write checks, and admission rules such as protected branches and restrictions on deleting the default branch.
+- SSH transport is not specified yet.
+  It will define serving `git upload-pack` and `git receive-pack` over SSH through the same local cache and `pre-receive` commit path as HTTP.
+- Push certificates are not specified yet.
+  They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
+- Post-receive events are not specified yet.
+  They will define notifying the event bridge and scheduling compaction after a durable push without ever failing the push.
+- Git LFS is not specified yet.
+  It will define large-object storage and transfer outside Git packfiles.
+
+## References
+
+This document relies on the BCP 14 requirement keywords, companion specifications in this series, and architecture decision records documenting the local cache and Smart HTTP design.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 1, Overview and terminology](01-overview.md).
+- [Spec 3, Bucket layout](03-bucket-layout.md).
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 6, Names and repository creation](06-names.md).
+- [ADR 0016, Local cache and reconcile](../adr/0016-local-cache.md).
+- [ADR 0017, Clone and fetch over Smart HTTP](../adr/0017-clone-and-fetch.md).
+- [ADR 0019, Push over Smart HTTP](../adr/0019-push.md).

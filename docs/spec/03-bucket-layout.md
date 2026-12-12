@@ -1,0 +1,249 @@
+# 3. Bucket layout
+
+- Status: draft
+- Updated: 2026-12-12
+
+## Abstract
+
+This document specifies every object key that margit writes to its bucket, the write precondition each key requires, and whether an object can change after creation.
+All durable state for a deployment lives in one bucket under a small set of top-level prefixes.
+Every repository upload receives a fresh key and is never overwritten, while every contended object changes only through conditional writes and is never deleted.
+Readers locate repository objects by following references from a name claim to a manifest, never by listing keys under a repository prefix.
+
+## 1. Introduction
+
+A margit deployment keeps all of its durable state in a single object-store bucket.
+Using one bucket per deployment avoids cloud bucket quotas and keeps client authentication separate from object-store credentials.
+Server pods hold no durable state of their own, so every key in this layout defines the shared contract between all pods running against the bucket.
+
+Object stores provide a flat key namespace with no directory primitive.
+Forward slashes in margit keys are ordinary bytes that group related objects under fixed top-level prefixes.
+The prefix structure separates mutable pointers from write-once uploads, keeps per-repository data under an immutable identifier, and keeps repository names under their own prefix so future `LIST` operations can enumerate repositories without scanning packfiles or log entries.
+
+Every key in the bucket MUST be a non-empty valid UTF-8 string of at most 1024 bytes, as required by [Spec 2, The object store contract](02-object-store.md).
+margit never generates `.` or `..` as keys, which GCS rejects.
+
+## 2. Key namespace
+
+Each prefix in the bucket serves one role and has a fixed write discipline.
+At startup, before serving, every pod creates a fresh `probe/<hex>` object to test conditional writes and then adds its public signing keys to `auth/signing-keys` only if they are missing.
+Organization creation writes `orgs/<org>/org`.
+Repository creation writes the first WAL entry under `repos/<id>/wal/`, the first `repos/<id>/manifest`, and then `names/<org>/<repo>`.
+A Git push uploads a pack pair under `repos/<id>/packs/` (pack data, then its index) only when it adds objects, uploads a WAL entry under `repos/<id>/wal/`, and then compare-and-swaps `repos/<id>/manifest`.
+Repository metadata updates (such as changing the default branch) upload only a WAL entry under `repos/<id>/wal/` and then compare-and-swap `repos/<id>/manifest`.
+
+In the table below, "Create-only" means `If-None-Match: *` on S3 and `ifGenerationMatch=0` on GCS, and "`If-Match`" means `If-Match` on S3 and `ifGenerationMatch=<generation>` on GCS ([Spec 2, The object store contract](02-object-store.md)).
+All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, Data formats](04-formats.md).
+
+| Key pattern | Contents | Write condition | Mutability | Specification |
+| --- | --- | --- | --- | --- |
+| `orgs/<org>/org` | `Organization` protobuf | Create-only | Contended (immutable today, never deleted) | [Spec 6, Names and repository creation](06-names.md) |
+| `names/<org>/<repo>` | `NameClaim` protobuf | Create-only | Contended (immutable today, never deleted) | [Spec 6, Names and repository creation](06-names.md) |
+| `repos/<id>/manifest` | `Manifest` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `repos/<id>/wal/<seq>-<ulid>` | `SignedEntry` protobuf | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
+| `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
+| `repos/<id>/checkpoints/<ulid>` | Reserved (checkpoints) | Reserved | Reserved | Not specified yet |
+| `repos/<id>/leases/<name>` | Reserved (maintenance leases) | Reserved | Reserved | Not specified yet |
+| `audit/<ulid>` | Reserved (host audit events) | Reserved | Reserved | Not specified yet |
+| `events/cursors/<shard>` | Reserved (event bridge cursors) | Reserved | Reserved | Not specified yet |
+| `auth/revocations` | Reserved (token revocations) | Reserved | Reserved | Not specified yet |
+
+### 2.1. Reserved keys
+
+Implementations MUST NOT use the reserved keys in the table above for unrelated data.
+
+- `repos/<id>/checkpoints/<ulid>` is not specified yet.
+  It will hold ref snapshots and references to folded WAL entries written by compaction.
+- `repos/<id>/leases/<name>` is not specified yet.
+  It will hold contended per-repository maintenance leases updated by conditional writes.
+- `audit/<ulid>` is not specified yet.
+  It will hold signed, create-only host-level administrative audit events.
+- `events/cursors/<shard>` is not specified yet.
+  It will hold contended cursor objects for event-bridge shards.
+- `auth/revocations` is not specified yet.
+  It will hold access-token revocation state.
+- Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
+
+## 3. Identifiers
+
+Object keys are built from four kinds of identifiers, ULIDs, zero-padded sequence numbers, human-chosen names, and random startup probe identifiers.
+Every identifier that enters a key has a strict syntax because keys double as storage paths and some identifiers also become local cache filenames.
+
+### 3.1. ULIDs
+
+Repository IDs (`<id>`), organization IDs (`Organization.id`), and upload IDs (`<ulid>` in WAL entries and pack pairs) are ULIDs.
+A ULID encodes 48 bits of millisecond timestamp followed by 80 bits of cryptographic randomness in Crockford base32.
+Nothing in margit relies on ULIDs generated within the same millisecond sorting in creation order.
+
+We use ULIDs for three reasons.
+First, 80 bits of randomness per millisecond let stateless pods mint unique identifiers without coordinating with each other or with a central allocator.
+Second, the leading millisecond timestamp orders keys by creation time, which helps operators inspect a prefix.
+Third, Crockford base32 contains only ASCII digits and letters, so a valid ULID never carries path separators, dots, whitespace, or invalid UTF-8 and is safe inside both object keys and local filesystem paths.
+
+A pack's data object (`repos/<id>/packs/<ulid>.pack`) and its index object (`repos/<id>/packs/<ulid>.idx`) MUST share one ULID.
+Each signed WAL entry (`repos/<id>/wal/<seq>-<ulid>`) MUST carry a fresh ULID, which also lets a writer recognize its own commit during manifest read-back after an ambiguous compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+Readers MUST validate every decoded repository ID and organization ID as a well-formed ULID and MUST refuse any object whose ID is not a valid ULID ([ADR 0013](../adr/0013-orgs-and-repositories.md)).
+An unvalidated ID read from a name claim or manifest could otherwise escape its intended prefix in the bucket or its cache directory on local disk.
+
+### 3.2. Sequence numbers
+
+Every WAL entry key has the form `repos/<id>/wal/<seq>-<ulid>`.
+Writers MUST format `<seq>` as an unsigned decimal integer zero-padded to 20 digits, starting at `00000000000000000001` for the `CreateRepository` entry written at repository creation.
+
+Fixed-width padding makes lexical order match numeric order.
+Without padding, a prefix listing would place sequence 10 before sequence 2, which breaks chronological order during inspection and garbage collection ([ADR 0010](../adr/0010-wal-write-path.md)).
+The sequence number in the key is not trusted on its own, because `repos/<id>/manifest` is unsigned.
+A reader of a `SignedEntry` MUST verify that the decoded `Entry`'s `repo_id` and `seq` match the key the manifest supplied ([Spec 7, Signatures](07-signatures.md)).
+
+### 3.3. Organization and repository names
+
+Repositories live in a flat two-level namespace addressed as `<org>/<repo>`, with no nested groups or personal user namespaces.
+Those names appear verbatim in `orgs/<org>/org` and `names/<org>/<repo>`.
+
+Names are lowercase ASCII only, so the bucket key is the name itself and two names cannot differ only by case.
+An organization name is 1 to 39 bytes matching `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`.
+A repository name is 1 to 100 bytes matching `^[a-z0-9][a-z0-9._-]{0,99}$` and MUST NOT end in `.git`, because Git clients may append `.git` when addressing a repository.
+Requiring every name to start with a lowercase letter or digit prevents `.` and `..` from ever appearing as names, and forbidding `/` keeps every organization and repository name within a single key segment.
+Full name validation rules and creation procedures are specified in [Spec 6, Names and repository creation](06-names.md).
+
+### 3.4. Startup probe identifiers
+
+At startup, a pod writes its conditional-write probe to `probe/<hex>`, where `<hex>` is 32 lowercase hexadecimal characters encoding 128 random bits.
+Each pod start MUST generate a fresh `<hex>` value so concurrent pod starts never write to the same probe key ([Spec 2, The object store contract](02-object-store.md)).
+
+## 4. Immutable and contended objects
+
+Every object in a margit bucket is either immutable or contended, with the startup probe as the single exception.
+Separating write-once payloads from small conditional pointers is what lets margit build atomic multi-object commits on top of single-object conditional writes ([Spec 1, Overview and terminology](01-overview.md)).
+
+### 4.1. Immutable objects
+
+Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), and signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`) are immutable.
+A writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
+
+Reusing a key breaks integrity in two ways.
+First, an overwritten key lets a reader or a local cache read bytes that do not match the byte size and SHA-384 digest promised by the manifest's `ObjectRef`, or observe two different payloads under one key.
+Second, a prior object-store Git server assigned one fixed key per log sequence number.
+After a committed segment was deleted, a stale writer could reuse its key to upload an uncommitted entry, and a later replay applied it as if it had committed.
+Content-addressed keys do not avoid this hazard either, because retrying a failed push of the same pack would reuse an unreferenced object's key that garbage collection might delete after the retry commits.
+
+Using a fresh ULID per upload removes both failures.
+Two concurrent pushes never write to the same pack or entry key, and a pod's local cache can store a pack under its ULID without re-checking whether the object's bytes changed in the bucket.
+
+### 4.2. Contended objects
+
+Contended objects are keys that multiple pods may attempt to create or update at the same time.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, and `auth/signing-keys`.
+Reserved keys for maintenance leases (`repos/<id>/leases/<name>`), event-bridge cursors (`events/cursors/<shard>`), and token revocations (`auth/revocations`) will follow the same rules when specified.
+
+Writers MUST obey four rules for every contended object:
+
+1. Create the object with a create-only write (`If-None-Match: *` on S3, `ifGenerationMatch=0` on GCS).
+2. Update an existing object only with a compare-and-swap (`If-Match` on S3, `ifGenerationMatch=<generation>` on GCS) against the version returned when the object was read.
+   A writer MUST NOT inspect an object's version in one request and issue an unconditional write in another, and MUST disable SDK retries on every PUT ([Spec 2, The object store contract](02-object-store.md)).
+3. Never delete a contended object.
+   Deleting a manifest, name claim, organization, or signing key set allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers, hands a claimed name to another repository, or destroys version history.
+   Future maintenance leases will be released by a conditional write that marks the lease free, avoiding any reliance on conditional delete.
+4. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, and `KeySet` ([Spec 4, Data formats](04-formats.md)).
+   On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
+
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest` and `auth/signing-keys` are updated with `If-Match`.
+`orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
+`auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
+
+### 4.3. The startup probe exception
+
+The probe object at `probe/<hex>` is the one key in the bucket that is neither contended nor immutable.
+During startup, a pod creates `probe/<hex>` with a create-only write and then overwrites it once with `If-Match` to verify that the object store enforces both preconditions ([Spec 2, The object store contract](02-object-store.md), [ADR 0007](../adr/0007-cas-probe.md)).
+No other pod writes to that key because `<hex>` contains 128 fresh random bits per pod start.
+The probe MUST NOT delete `probe/<hex>` after it finishes.
+
+## 5. Discovery
+
+A reader finds every byte of a repository by following a chain of direct `GET` requests from the repository's name to its manifest and then to the exact keys the manifest lists.
+No repository read ever scans the bucket.
+
+```mermaid
+flowchart LR
+    addr["#lt;org#gt;/#lt;repo#gt;"]
+    claim["names/#lt;org#gt;/#lt;repo#gt; (NameClaim)"]
+    manifest["repos/#lt;id#gt;/manifest (Manifest)"]
+    pack["repos/#lt;id#gt;/packs/#lt;ulid#gt;.pack and .idx"]
+    wal["repos/#lt;id#gt;/wal/#lt;seq#gt;-#lt;ulid#gt; (SignedEntry)"]
+    orphan["Unreferenced uploads (ignored)"]
+
+    addr -->|"GET"| claim
+    claim -->|"GET via repo_id"| manifest
+    manifest -->|"GET via ObjectRef"| pack
+    manifest -->|"GET via ObjectRef"| wal
+    manifest -.->|"not referenced"| orphan
+```
+
+To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
+
+1. Issue a `GET` for `names/<org>/<repo>`, decode the `NameClaim`, and verify that its `repo_id` is a valid ULID.
+   If the object is absent, the repository does not exist.
+2. Issue a `GET` for `repos/<id>/manifest` and decode the `Manifest`.
+3. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
+4. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
+
+Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, and `auth/signing-keys` when loading or refreshing public signing keys.
+
+Readers MUST NOT use `LIST` to discover packs, pack indexes, WAL entries, or checkpoints.
+Listing a repository prefix fails in two ways.
+First, some S3-compatible object stores offer eventually consistent `LIST` results, so a reader that lists `repos/<id>/packs/` after a push can miss a newly committed pack or see pack data before its index.
+Second, `repos/<id>/packs/` and `repos/<id>/wal/` hold unreferenced objects uploaded by in-flight pushes and failed commits.
+Listing those prefixes exposes partial or uncommitted writes instead of the atomic point-in-time state recorded in `repos/<id>/manifest`.
+
+No current reader lists the bucket.
+`LIST` is permitted only for two purposes:
+
+- Enumerating repositories (not specified yet) by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
+  A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
+- Garbage collection (not specified yet), which will list prefixes to locate unreferenced objects older than the retention window.
+
+## 6. Unreferenced objects
+
+Because margit never deletes objects inline when a write fails or a pod crashes, a healthy bucket normally contains objects that no live `NameClaim` or `Manifest` points to.
+Leaving those objects behind is a deliberate safety trade.
+Deleting an uploaded pack or WAL entry after a failed or timed-out compare-and-swap risks destroying bytes that a winning manifest now references, because a lost reply or a 412 does not prove the write failed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+
+Four kinds of unreferenced objects can exist in the bucket:
+
+- Uploads from an incomplete or losing commit.
+  A push or metadata update that fails after uploading `repos/<id>/packs/<ulid>.pack`, `repos/<id>/packs/<ulid>.idx`, or `repos/<id>/wal/<seq>-<ulid>`, or that loses the `repos/<id>/manifest` compare-and-swap, leaves those objects in place without removing them.
+- Unnamed repositories from a crashed creation.
+  Repository creation writes the first WAL entry and the first manifest under `repos/<id>/` before claiming `names/<org>/<repo>` ([Spec 6, Names and repository creation](06-names.md)).
+  If creation fails or crashes before the `NameClaim` lands, the `repos/<id>/` prefix stays in the bucket with no name pointing to it, and the requested name remains free.
+- Old startup probe objects.
+  Every pod start creates a new `probe/<hex>` key and leaves it behind after the startup probe completes ([Spec 2, The object store contract](02-object-store.md)).
+- Superseded packs and WAL entries once compaction exists.
+  Compaction (not specified yet) will write new repacked packs and checkpoints without deleting the older objects it replaces.
+
+These unreferenced objects are harmless to correctness.
+Readers resolve repositories exclusively through `names/` and resolve packs and WAL entries exclusively through `repos/<id>/manifest`, so an unreferenced upload or unnamed repository is never served, replayed, or enumerated.
+Every upload uses a fresh ULID and every probe uses a fresh 128-bit random suffix, so unreferenced objects never collide with future writes.
+Their only cost is storage space until removal.
+
+Garbage collection is not specified yet.
+It will define the retention window and the procedure for removing unreferenced packs, WAL entries, checkpoints, unnamed `repos/<id>/` prefixes, and old `probe/<hex>` objects once they are older than that window.
+
+## References
+
+This document uses the terminology and invariants of [Spec 1, Overview and terminology](01-overview.md) and references the companion specifications and architecture decision records below.
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 1, Overview and terminology](01-overview.md).
+- [Spec 2, The object store contract](02-object-store.md).
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 6, Names and repository creation](06-names.md).
+- [Spec 7, Signatures](07-signatures.md).
+- [Spec 8, Git over HTTP](08-git-http.md).
+- [ADR 0007](../adr/0007-cas-probe.md).
+- [ADR 0010](../adr/0010-wal-write-path.md).
+- [ADR 0013](../adr/0013-orgs-and-repositories.md).
