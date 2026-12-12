@@ -336,6 +336,8 @@ func TestDiscoverRefused(t *testing.T) {
 		"no algorithms":       func(c *Config) { c.Algorithms = nil },
 		"HS256":               func(c *Config) { c.Algorithms = []string{"HS256"} },
 		"lowercase":           func(c *Config) { c.Algorithms = []string{"rs256"} },
+		"no RevokedBefore":    func(c *Config) { c.RevokedBefore = nil },
+		"no Now":              func(c *Config) { c.Now = nil },
 	} {
 		is.doc = maps.Clone(orig)
 		cfg := is.config(t)
