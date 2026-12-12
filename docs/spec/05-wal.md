@@ -275,8 +275,8 @@ The manifest remains consistent and the history remains linearizable at the mome
 
 ## 8. Interaction with compaction
 
-Checkpoints and compaction are not specified yet.
-A future specification will define how maintenance repacks live packs and folds older entries from `Manifest.entries` into `repos/<id>/checkpoints/<ulid>`.
+Compaction is not specified yet.
+A future specification will define how maintenance repacks live packs and folds older entries from `Manifest.entries` into checkpoints ([Spec 4, Data formats](04-formats.md)).
 
 One constraint on compaction is fixed by this commit protocol.
 Compaction MUST NOT fold any WAL entry younger than twice the 60-second commit bound (120 seconds).

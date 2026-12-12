@@ -111,7 +111,7 @@ repos/<id>/manifest             current state, rewritten by CAS
 repos/<id>/wal/<seq>-<ulid>     one signed WAL entry per object
 repos/<id>/packs/<ulid>.pack    pack data
 repos/<id>/packs/<ulid>.idx     pack index
-repos/<id>/checkpoints/<ulid>   ref snapshot plus the entries it folds
+repos/<id>/checkpoints/<ulid>   folded entries and replaced packs
 repos/<id>/leases/<name>        maintenance leases
 audit/<ulid>                    host-level audit events
 auth/signing-keys               public signing keys
@@ -133,8 +133,8 @@ probe/<id>                      startup CAS probe, one per pod start
 - Every WAL entry is signed by the pod.
   The WAL doubles as the repository's audit log.
   See [signing keys](#signing-keys).
-- A checkpoint holds a ref snapshot and the descriptors of the entries it folds, and points at the previous checkpoint.
-  Walking the checkpoint chain reaches every entry inside the retention window.
+- A checkpoint holds the descriptors of the entries it folds and of the packs its compaction replaced, and points at the previous checkpoint ([ADR 0029](adr/0029-compaction-and-gc.md)).
+  The manifest names the latest checkpoint, and walking the chain reaches every committed entry.
 
 ### Write path
 
@@ -288,7 +288,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
+  The manifest, checkpoints, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.

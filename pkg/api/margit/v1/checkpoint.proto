@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/manifest.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Checkpoint is the immutable object at repos/<id>/checkpoints/<ulid>, written
+// by compaction. Walking previous from the manifest reaches every committed
+// WAL entry. See docs/adr/0029-compaction-and-gc.md.
+message Checkpoint {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The repository's ULID. A reader refuses a checkpoint of another repository.
+  string repo_id = 2;
+  // WAL entries this compaction folded out of the manifest, oldest first.
+  repeated ObjectRef entries = 3;
+  // Packs this compaction took out of the live set. GC counts their age from
+  // this checkpoint.
+  repeated Pack replaced = 4;
+  // The previous checkpoint, unset for the first.
+  ObjectRef previous = 5;
+}

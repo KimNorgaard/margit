@@ -44,21 +44,19 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/wal/<seq>-<ulid>` | `SignedEntry` protobuf | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `repos/<id>/checkpoints/<ulid>` | `Checkpoint` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `audit/<ulid>` | `SignedAuditEvent` protobuf | Create-only | Immutable (never deleted) | [Spec 11, Audit log](11-audit-log.md) |
 | `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
-| `repos/<id>/checkpoints/<ulid>` | Reserved (checkpoints) | Reserved | Reserved | Not specified yet |
 | `repos/<id>/leases/<name>` | Reserved (maintenance leases) | Reserved | Reserved | Not specified yet |
 
 ### 2.1. Reserved keys
 
 Implementations MUST NOT use the reserved keys in the table above for unrelated data.
 
-- `repos/<id>/checkpoints/<ulid>` is not specified yet.
-  It will hold ref snapshots and references to folded WAL entries written by compaction.
 - `repos/<id>/leases/<name>` is not specified yet.
   It will hold contended per-repository maintenance leases updated by conditional writes.
 - Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
@@ -117,7 +115,7 @@ Separating write-once payloads from small conditional pointers is what lets marg
 
 ### 4.1. Immutable objects
 
-Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), and audit events (`audit/<ulid>`) are immutable.
+Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), and audit events (`audit/<ulid>`) are immutable.
 A writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
 
 Reusing a key breaks integrity in two ways.
