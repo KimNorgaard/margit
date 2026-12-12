@@ -158,7 +158,7 @@ Both objects share one ULID in their keys, `repos/<id>/packs/<ulid>.pack` and `r
 A manifest that listed every WAL entry since the repository was created would grow with every push, and every commit rewrites it.
 So compaction moves the descriptors of older entries out of `Manifest.entries` into a `Checkpoint`, a write-once object at `repos/<id>/checkpoints/<ulid>`.
 Each checkpoint names the one before it, and the manifest names the latest, so a reader that starts at the manifest and follows `previous` reaches every committed entry.
-Compaction and garbage collection are not specified yet.
+Compaction is specified in [Spec 5, The write-ahead log and commit protocol](05-wal.md), and garbage collection is not specified yet.
 
 A checkpoint also records the packs that the same compaction took out of the live set.
 Those packs are no longer needed for reads, but a pod that read the previous manifest may still be downloading them.

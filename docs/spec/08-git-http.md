@@ -142,7 +142,7 @@ Reconciliation and pushes (`POST /<org>/<repo>/git-receive-pack`) hold the lock 
 For a read, the pod first reads `repos/<id>/manifest` without the lock to obtain a target snapshot, then acquires the lock shared.
 If the cache holds a snapshot with the target's version or a higher `seq`, the pod runs Git directly.
 Otherwise it releases the shared lock, acquires the exclusive lock, reconciles, adopts the reconciled snapshot as the new target, releases the exclusive lock, and checks again under the shared lock.
-A different version at the same `seq` still triggers reconciliation, because future compaction (not specified yet) can rewrite the live pack set without advancing `seq`.
+A different version at the same `seq` still triggers reconciliation, because compaction rewrites the live pack set without advancing `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
 For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-pack` until it exits, forgets the cached snapshot, and releases the lock.
 Forgetting the snapshot after every push forces the next request to reconcile away the loose refs and migrated objects that `git receive-pack` wrote into the cache.

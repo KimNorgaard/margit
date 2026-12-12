@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -69,7 +70,8 @@ func (c *crashStore) Get(ctx context.Context, key string, v objectstore.Version)
 }
 
 // verify checks that the manifest names only objects that exist and match
-// their descriptors, that its entries have consecutive seqs ending at the
+// their descriptors, that its entries, with those on the checkpoint chain,
+// have consecutive seqs ending at the
 // manifest's, that their pushes to main chain and end where main points, and
 // that the packs are exactly those the entries add. It returns where
 // refs/heads/main points.
@@ -80,11 +82,20 @@ func verify(t *testing.T, s objectstore.Getter) string {
 		t.Fatalf("manifest: %v", err)
 	}
 	m := snap.Manifest
+	entries := m.GetEntries()
+	for ref := m.GetCheckpoint(); ref != nil; {
+		c, err := checkpoint.Read(t.Context(), s, repo, ref)
+		if err != nil {
+			t.Fatalf("checkpoint: %v", err)
+		}
+		entries = append(slices.Clone(c.GetEntries()), entries...)
+		ref = c.GetPrevious()
+	}
 	v := signingtest.Verifier(t, fake.New(time.Now))
-	seq := m.GetSeq() - uint64(len(m.GetEntries()))
+	seq := m.GetSeq() - uint64(len(entries))
 	main := ""
 	var packs []string
-	for _, ref := range m.GetEntries() {
+	for _, ref := range entries {
 		_, e, err := wal.Read(t.Context(), s, v, repo, ref)
 		if err != nil {
 			t.Fatalf("entry: %v", err)
@@ -198,7 +209,7 @@ func TestCrashConcurrent(t *testing.T) {
 					s = fake.New(nil)
 					setup(t, s)
 					crashed = &crashStore{Store: s, n: putsPerPush + i + 1, applied: applied}
-					counts = runWriters(t, s, 4, 5, func(c int, s writerStore) writerStore {
+					counts = runWriters(t, s, 4, 5, false, func(c int, s writerStore) writerStore {
 						if c == 0 {
 							return crashed
 						}

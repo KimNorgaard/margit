@@ -1,0 +1,565 @@
+package compact_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
+
+// git runs git in dir with the host's configuration switched off.
+func git(t *testing.T, dir string, stdin io.Reader, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = stdin
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, stderr.String())
+	}
+	return strings.TrimSpace(out.String())
+}
+
+// hooked is the fake store with hooks that run before each Put and Get.
+type hooked struct {
+	*fake.Store
+	before    func(key string)
+	beforeGet func(key string)
+}
+
+func (h *hooked) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	if h.beforeGet != nil {
+		h.beforeGet(key)
+	}
+	return h.Store.Get(ctx, key, v)
+}
+
+func (h *hooked) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if h.before != nil {
+		h.before(key)
+	}
+	return h.Store.Put(ctx, key, body, size, cond)
+}
+
+// env is a repository in the fake store and a git working repository that
+// produces its commits and packs.
+type env struct {
+	t    *testing.T
+	s    *fake.Store
+	h    *hooked
+	w    *wal.Writer
+	src  string
+	head string
+	n    int
+	now  time.Time
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	s := fake.New(nil)
+	e := &env{t: t, s: s, h: &hooked{Store: s}, src: t.TempDir(), now: time.Now()}
+	e.w = wal.NewWriter(s, signingtest.Signer(), time.Now)
+	if _, err := e.w.Create(t.Context(), wal.Actor{}, repoID, "org", "repo", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, e.src, nil, "init", "-q", "-b", "main")
+	return e
+}
+
+func (e *env) compactor() *compact.Compactor {
+	return compact.New(e.h, e.t.TempDir(), func() time.Time { return e.now })
+}
+
+func (e *env) snap() manifest.Snapshot {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return snap
+}
+
+// pack returns a pack and index of the objects read from stdin by
+// pack-objects with args.
+func (e *env) pack(stdin string, args ...string) *wal.Pack {
+	e.t.Helper()
+	base := filepath.Join(e.t.TempDir(), "p")
+	hash := git(e.t, e.src, strings.NewReader(stdin), append([]string{"pack-objects", "-q"}, append(args, base)...)...)
+	data, err := os.ReadFile(base + "-" + hash + ".pack")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	index, err := os.ReadFile(base + "-" + hash + ".idx")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return &wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}
+}
+
+// push commits a new file and pushes main to it with a pack of the new
+// objects.
+func (e *env) push() {
+	e.t.Helper()
+	e.n++
+	name := fmt.Sprintf("f%d", e.n)
+	if err := os.WriteFile(filepath.Join(e.src, name), []byte(name), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	git(e.t, e.src, nil, "add", name)
+	git(e.t, e.src, nil, "commit", "-q", "-m", name)
+	next := git(e.t, e.src, nil, "rev-parse", "HEAD")
+	revs := next + "\n"
+	if e.head != "" {
+		revs += "^" + e.head + "\n"
+	}
+	e.write([]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: e.head, NewOid: next}}, e.pack(revs, "--revs"))
+	e.head = next
+}
+
+func (e *env) write(updates []*margitv1.RefUpdate, p *wal.Pack) {
+	e.t.Helper()
+	if _, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, e.snap(), updates, p); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// dangling pushes a pack with a blob that no ref reaches, and a tag ref so
+// the push has an update. It returns the blob's ID.
+func (e *env) dangling() string {
+	e.t.Helper()
+	blob := git(e.t, e.src, strings.NewReader("dangling"), "hash-object", "-w", "--stdin")
+	e.write([]*margitv1.RefUpdate{{Ref: []byte("refs/tags/d" + blob[:8]), NewOid: e.head}}, e.pack(blob+"\n"))
+	return blob
+}
+
+// clone reconciles a fresh cache from the manifest, checks it with git fsck
+// and returns its git directory.
+func (e *env) clone() string {
+	e.t.Helper()
+	var dir string
+	err := cache.New(e.t.TempDir(), e.s).Read(e.t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		dir = gitDir
+		return nil
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	git(e.t, dir, nil, "fsck", "--full", "--strict")
+	return dir
+}
+
+func seqs(t *testing.T, refs []*margitv1.ObjectRef) []string {
+	t.Helper()
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, strings.SplitN(strings.TrimPrefix(r.GetKey(), "repos/"+repoID+"/wal/"), "-", 2)[0][17:])
+	}
+	return out
+}
+
+func TestRepack(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt - 1 {
+		e.push()
+	}
+	blob := e.dangling()
+	before := e.snap()
+
+	got, err := e.compactor().Compact(t.Context(), repoID, 0)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if n := len(got.Manifest.GetPacks()); n != 1 {
+		t.Fatalf("%d packs after repack, want 1", n)
+	}
+	if got.Manifest.GetSeq() != before.Manifest.GetSeq() || len(got.Manifest.GetRefs()) != len(before.Manifest.GetRefs()) {
+		t.Fatalf("repack changed seq or refs: %v", got.Manifest)
+	}
+	c, err := checkpoint.Read(t.Context(), e.s, repoID, got.Manifest.GetCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.GetReplaced()) != compact.RepackAt || len(c.GetEntries()) != 0 || c.GetPrevious() != nil {
+		t.Fatalf("checkpoint = %v, want the %d old packs and nothing else", c, compact.RepackAt)
+	}
+
+	dir := e.clone()
+	git(t, dir, nil, "cat-file", "-e", blob)
+	if got := git(t, dir, nil, "rev-parse", "refs/heads/main"); got != e.head {
+		t.Fatalf("main at %s, want %s", got, e.head)
+	}
+}
+
+func TestFold(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	e.push()
+
+	before := e.snap()
+	got, err := e.compactor().Compact(t.Context(), repoID, 2)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if bytes.Equal(got.Manifest.GetWriterToken(), before.Manifest.GetWriterToken()) {
+		t.Fatal("the writer token didn't change")
+	}
+	if s := seqs(t, got.Manifest.GetEntries()); len(s) != 1 || s[0] != "003" {
+		t.Fatalf("entries after folding to 2 = %v, want 003", s)
+	}
+	if n := len(got.Manifest.GetPacks()); n != 2 {
+		t.Fatalf("%d packs, want 2 without a repack", n)
+	}
+	firstRef := got.Manifest.GetCheckpoint()
+	first, err := checkpoint.Read(t.Context(), e.s, repoID, firstRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := seqs(t, first.GetEntries()); len(s) != 2 || s[0] != "001" || s[1] != "002" || first.GetPrevious() != nil || len(first.GetReplaced()) != 0 {
+		t.Fatalf("first checkpoint = %v", first)
+	}
+
+	got, err = e.compactor().Compact(t.Context(), repoID, 3)
+	if err != nil {
+		t.Fatalf("second Compact: %v", err)
+	}
+	if len(got.Manifest.GetEntries()) != 0 {
+		t.Fatalf("entries = %v, want none", got.Manifest.GetEntries())
+	}
+	second, err := checkpoint.Read(t.Context(), e.s, repoID, got.Manifest.GetCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := seqs(t, second.GetEntries()); len(s) != 1 || s[0] != "003" || second.GetPrevious().GetKey() != firstRef.GetKey() {
+		t.Fatalf("second checkpoint = %v, want 003 and the first as previous", second)
+	}
+	e.clone()
+}
+
+func TestNothingToDo(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	before := e.snap()
+	got, err := e.compactor().Compact(t.Context(), repoID, 0)
+	if err != nil || got.Version != before.Version {
+		t.Fatalf("Compact = %v, %v, want the manifest unchanged", got.Version, err)
+	}
+	for o, err := range e.s.List(t.Context(), "repos/"+repoID+"/checkpoints/", "") {
+		t.Fatalf("checkpoint %s written with nothing to do (%v)", o.Key, err)
+	}
+}
+
+// TestCrash stops compaction at each upload and checks that the manifest is
+// still the old one and a clone of it is whole.
+func TestCrash(t *testing.T) {
+	errCrash := errors.New("crash")
+	for name, key := range map[string]string{
+		"pack":       "repos/*/packs/*.pack",
+		"index":      "repos/*/packs/*.idx",
+		"checkpoint": "repos/*/checkpoints/*",
+		"manifest":   "repos/*/manifest",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			for range compact.RepackAt {
+				e.push()
+			}
+			before := e.snap()
+			// Pushes uploaded packs before the rule, so only compaction's
+			// uploads match it.
+			e.s.Add(fake.Rule{Op: fake.OpPut, Key: key, Fault: fake.Fail(errCrash)})
+			_, err := e.compactor().Compact(t.Context(), repoID, before.Manifest.GetSeq())
+			if !errors.Is(err, errCrash) || errors.Is(err, compact.ErrUnknownOutcome) {
+				t.Fatalf("Compact = %v, want the crash and a definite failure", err)
+			}
+			if e.snap().Version != before.Version {
+				t.Fatal("the manifest changed")
+			}
+			e.clone()
+		})
+	}
+}
+
+// TestLostReply checks that a CAS whose reply is lost is found by the
+// read-back, and one that didn't land is sent again.
+func TestLostReply(t *testing.T) {
+	for name, fault := range map[string]fake.Fault{
+		"landed":     fake.DropResponse(),
+		"not landed": fake.Fail(objectstore.ErrUnknownOutcome),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.push()
+			e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fault})
+			got, err := e.compactor().Compact(t.Context(), repoID, 2)
+			if err != nil {
+				t.Fatalf("Compact: %v", err)
+			}
+			now := e.snap()
+			if now.Version != got.Version || now.Manifest.GetCheckpoint().GetKey() == "" || len(now.Manifest.GetEntries()) != 0 {
+				t.Fatalf("manifest = %v, want the compaction", now.Manifest)
+			}
+		})
+	}
+}
+
+func TestUnknownOutcome(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Skip: 1, Fault: fake.Fail(errors.New("down"))})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := e.compactor().Compact(ctx, repoID, 2); !errors.Is(err, compact.ErrUnknownOutcome) {
+		t.Fatalf("Compact = %v, want ErrUnknownOutcome", err)
+	}
+}
+
+// TestUnknownSchemaOnReadBack checks that a read-back that finds a manifest
+// of a newer release gives up with an unknown outcome.
+func TestUnknownSchemaOnReadBack(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	e.h.before = func(key string) {
+		if key != manifest.Key(repoID) {
+			return
+		}
+		e.h.before = nil
+		snap := e.snap()
+		b, err := manifest.Encode(snap.Manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Field 1, schema version 99, appended last wins on decode.
+		b = append(b, 0x08, 99)
+		if _, err := e.s.Put(t.Context(), manifest.Key(repoID), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrUnknownOutcome) {
+		t.Fatalf("Compact = %v, want ErrUnknownOutcome", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("Compact took %v, want no read-back retries", d)
+	}
+}
+
+// TestPushWinsFirst checks that a push that commits between the checkpoint
+// upload and the CAS is merged: the push and the compaction both land.
+func TestPushWinsFirst(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	e.h.before = func(key string) {
+		if strings.Contains(key, "/checkpoints/") {
+			e.h.before = nil
+			e.push()
+		}
+	}
+	got, err := e.compactor().Compact(t.Context(), repoID, 3)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	m := got.Manifest
+	if s := seqs(t, m.GetEntries()); len(s) == 0 || s[0] != "004" || s[len(s)-1] != fmt.Sprintf("%03d", compact.RepackAt+2) {
+		t.Fatalf("entries = %v, want 004 to the push", s)
+	}
+	if n := len(m.GetPacks()); n != 2 {
+		t.Fatalf("%d packs, want the new one and the push's", n)
+	}
+	if got := git(t, e.clone(), nil, "rev-parse", "refs/heads/main"); got != e.head {
+		t.Fatalf("main at %s, want the push at %s", got, e.head)
+	}
+}
+
+// TestCompactionWinsFirst checks that a compaction that loses to another
+// compaction returns ErrConflict and changes nothing.
+func TestCompactionWinsFirst(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	var won manifest.Snapshot
+	e.h.before = func(key string) {
+		if strings.Contains(key, "/checkpoints/") {
+			e.h.before = nil
+			var err error
+			if won, err = e.compactor().Compact(t.Context(), repoID, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrConflict) {
+		t.Fatalf("Compact = %v, want ErrConflict", err)
+	}
+	if e.snap().Version != won.Version {
+		t.Fatal("the losing compaction changed the manifest")
+	}
+}
+
+// TestCommitDelay checks that compaction sends no CAS once MaxCommitDelay has
+// passed since its first upload.
+func TestCommitDelay(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	before := e.snap()
+	e.h.before = func(key string) {
+		if strings.HasSuffix(key, ".pack") {
+			e.now = e.now.Add(wal.MaxCommitDelay)
+		}
+	}
+	_, err := e.compactor().Compact(t.Context(), repoID, 2)
+	if !errors.Is(err, wal.ErrCommitDelay) || errors.Is(err, compact.ErrUnknownOutcome) {
+		t.Fatalf("Compact = %v, want ErrCommitDelay alone", err)
+	}
+	if e.snap().Version != before.Version {
+		t.Fatal("the manifest changed")
+	}
+}
+
+// TestFoldWinsFirst checks that a repack that loses to a fold returns
+// ErrConflict. Merging it would replace the fold's checkpoint and drop the
+// folded entries from the chain.
+func TestFoldWinsFirst(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	e.h.before = func(key string) {
+		if !strings.Contains(key, "/checkpoints/") {
+			return
+		}
+		e.h.before = nil
+		snap := e.snap()
+		b, err := checkpoint.Encode(&margitv1.Checkpoint{SchemaVersion: checkpoint.SchemaVersion, RepoId: repoID, Entries: snap.Manifest.GetEntries()[:1]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ck := checkpoint.Key(repoID, "01JF8ZQ3V5X6Y7Z8A9B0C1D2E4")
+		if _, err := e.s.Put(t.Context(), ck, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha512.Sum384(b)
+		next := proto.CloneOf(snap.Manifest)
+		next.Checkpoint = &margitv1.ObjectRef{Key: ck, Size: uint64(len(b)), Sha384: sum[:]}
+		next.Entries = next.GetEntries()[1:]
+		mb, err := manifest.Encode(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.s.Put(t.Context(), manifest.Key(repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.compactor().Compact(t.Context(), repoID, 0); !errors.Is(err, compact.ErrConflict) {
+		t.Fatalf("Compact = %v, want ErrConflict", err)
+	}
+	if k := e.snap().Manifest.GetCheckpoint().GetKey(); !strings.HasSuffix(k, "E4") {
+		t.Fatalf("manifest checkpoint = %s, want the fold's", k)
+	}
+}
+
+// TestRepackUsesCacheSnapshot checks that a push that commits before the
+// repack reads the manifest is in the plan: its pack is replaced too, so one
+// pack is left.
+func TestRepackUsesCacheSnapshot(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	gets := 0
+	e.h.beforeGet = func(key string) {
+		if key != manifest.Key(repoID) {
+			return
+		}
+		if gets++; gets == 2 {
+			e.h.beforeGet = nil
+			e.push()
+		}
+	}
+	got, err := e.compactor().Compact(t.Context(), repoID, 0)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if n := len(got.Manifest.GetPacks()); n != 1 {
+		t.Fatalf("%d packs, want 1", n)
+	}
+	if got := git(t, e.clone(), nil, "rev-parse", "refs/heads/main"); got != e.head {
+		t.Fatalf("main at %s, want %s", got, e.head)
+	}
+}
+
+// TestCommitDelayAfterLostRace checks that a compaction whose first CAS lost
+// to a push, and whose bound then passed, reports a definite failure: the
+// first CAS can never land.
+func TestCommitDelayAfterLostRace(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	e.h.before = func(key string) {
+		if key == manifest.Key(repoID) {
+			e.h.before = nil
+			e.push()
+			e.now = e.now.Add(wal.MaxCommitDelay)
+		}
+	}
+	_, err := e.compactor().Compact(t.Context(), repoID, 2)
+	if !errors.Is(err, wal.ErrCommitDelay) || errors.Is(err, compact.ErrUnknownOutcome) {
+		t.Fatalf("Compact = %v, want ErrCommitDelay alone", err)
+	}
+}
+
+// TestRepackAfterOtherCompaction checks that a compaction that sees 16 packs,
+// but whose cache finds them already repacked by another compaction, writes
+// nothing.
+func TestRepackAfterOtherCompaction(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	var won manifest.Snapshot
+	gets := 0
+	e.h.beforeGet = func(key string) {
+		if key != manifest.Key(repoID) {
+			return
+		}
+		if gets++; gets == 2 {
+			e.h.beforeGet = nil
+			var err error
+			if won, err = e.compactor().Compact(t.Context(), repoID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := e.compactor().Compact(t.Context(), repoID, 0)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if got.Version != won.Version || e.snap().Version != won.Version {
+		t.Fatal("the second compaction wrote a manifest")
+	}
+}
