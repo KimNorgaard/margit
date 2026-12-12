@@ -129,7 +129,7 @@ The cursor is the only delivery state in the bucket, and it is safe without the 
 A pod MUST raise a webhook's value only after the receiver answered 2xx to every event of every entry up to the new value.
 An entry with no ref updates, such as the entry that creates a repository, has no events and counts as delivered.
 A pod reads the entries above the cursor through the manifest it read in the same pass ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), and it MUST verify each entry's signatures before it sends anything from it ([Spec 7, Signatures](07-signatures.md)).
-An entry that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.3).
+An entry that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.4).
 It is never skipped.
 
 A webhook name that the cursor does not hold gets a start value the first time a pod delivers for that repository.
@@ -164,7 +164,21 @@ Two pods can still send the same event.
 A holder that pauses in the middle of a send can finish it after another pod has taken over, and the new holder sends the event again, because the old one had not recorded it.
 Both raise the cursor, so neither loses the other's progress, and the receiver drops the repeat by event ID.
 
-### 5.3. Retries
+### 5.3. After a push
+
+A sweep comes every 10 seconds, which is slow for a CI pipeline waiting on a push.
+So the pod that commits a push also tries to deliver it at once ([Spec 8, Git over HTTP](08-git-http.md)).
+It does so whether or not it holds the lease.
+
+After the manifest compare-and-swap succeeds, the pod reads the manifest and the cursor again.
+If every matching webhook's cursor value is exactly one below the manifest's `seq`, the newest entry is the only one any of them lacks, and the pod delivers it as Sections 5.1 and 5.4 describe.
+Otherwise it does nothing, and the next sweep delivers the push in order.
+
+This step MUST NOT delay or fail the push.
+A pod that has too much to do drops it, and the sweep catches up.
+A pod that delivers after a push and the lease holder can send the same event, and the receiver drops the repeat by event ID.
+
+### 5.4. Retries
 
 A pod retries a failed delivery after a delay that starts at 1 second and doubles after each failure, up to 5 minutes.
 It never gives up.
@@ -174,7 +188,6 @@ The delay is kept in the pod's memory, so a new holder retries at once.
 
 ## 6. Not specified yet
 
-- Delivery right after a push, without waiting for the next sweep, is not specified yet.
 - Webhooks whose cursor value falls below the oldest entry the manifest still lists are not specified yet.
   Nothing removes entries from the manifest today.
 

@@ -314,6 +314,21 @@ func TestServeWebhooks(t *testing.T) {
 		t.Fatal("no event within two sweeps")
 	}
 
+	// The sweep just delivered, so the nudge delivers the next push before
+	// the next sweep. The pause lets the cursor write land first.
+	time.Sleep(time.Second)
+	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "b"}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
+		if out, err := git(t, work, args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	select {
+	case <-got:
+		<-bodies
+	case <-time.After(eventbridge.SweepEvery / 2):
+		t.Fatal("no event within half a sweep of the push")
+	}
+
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run = %v after shutdown", err)

@@ -50,6 +50,10 @@ type Config struct {
 	Authz    authz.Authorizer
 	Admit    admission.Admitter
 	Log      *slog.Logger
+
+	// Committed, if set, is called after a push commits. It must not block,
+	// because git is still waiting for the hook.
+	Committed func(repoID, org, repo string)
 }
 
 type handler struct {
@@ -259,6 +263,9 @@ func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
 	repoID := req.RepoID
 	switch {
 	case err == nil:
+		if h.Committed != nil {
+			h.Committed(repoID, req.Org, req.Repo)
+		}
 		return hook.Response{}
 	case errors.Is(err, push.ErrRefused), errors.Is(err, admission.ErrDenied):
 		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}

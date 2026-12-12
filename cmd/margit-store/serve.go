@@ -219,30 +219,29 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
+	nudge, stop := startBridge(ctx, st, c, log)
+	defer stop()
 	h := smarthttp.New(smarthttp.Config{
-		Store:    st,
-		Cache:    cache.New(cacheDir, st),
-		WAL:      wal.NewWriter(st, signer, time.Now),
-		Hooks:    hooks,
-		SpoolDir: run,
-		Authn: &token.Authenticator{
-			Keys:        tokenKeys,
-			Revocations: revs,
-			Now:         time.Now,
-		},
-		Authz: authorizer,
-		Admit: policy.New(authorizer),
-		Log:   log,
+		Store:     st,
+		Cache:     cache.New(cacheDir, st),
+		WAL:       wal.NewWriter(st, signer, time.Now),
+		Hooks:     hooks,
+		SpoolDir:  run,
+		Authn:     &token.Authenticator{Keys: tokenKeys, Revocations: revs, Now: time.Now},
+		Authz:     authorizer,
+		Admit:     policy.New(authorizer),
+		Log:       log,
+		Committed: nudge,
 	})
-	defer startBridge(ctx, st, c, log)()
 	return serveHTTP(ctx, ln, withAuth(h, auth))
 }
 
 // startBridge delivers push events to webhooks until ctx ends or stop is
-// called. stop returns once the bridge has released its lease.
-func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (stop func()) {
+// called. nudge, nil without webhooks, reports a committed push. stop returns
+// once the bridge has released its lease.
+func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nudge func(repoID, org, repo string), stop func()) {
 	if len(c.webhooks) == 0 {
-		return func() {}
+		return nil, func() {}
 	}
 	bridge := eventbridge.New(eventbridge.Config{
 		Store:     st,
@@ -259,7 +258,7 @@ func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (sto
 		bridge.Run(ctx)
 		close(done)
 	}()
-	return func() {
+	return bridge.Nudge, func() {
 		cancel()
 		<-done
 	}

@@ -85,7 +85,7 @@ func TestWebhooksBadFile(t *testing.T) {
 // server fails on its own.
 func TestStartBridgeStop(t *testing.T) {
 	c := config{webhooks: []eventbridge.Webhook{{Name: "tekton"}}}
-	stop := startBridge(t.Context(), fake.New(nil), c, slog.New(slog.DiscardHandler))
+	_, stop := startBridge(t.Context(), fake.New(nil), c, slog.New(slog.DiscardHandler))
 	done := make(chan struct{})
 	go func() {
 		stop()
