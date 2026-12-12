@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -70,7 +71,7 @@ func verify(t *testing.T, s objectstore.Getter) string {
 		t.Fatalf("manifest: %v", err)
 	}
 	for _, ref := range snap.Manifest.GetEntries() {
-		if _, _, err := wal.Read(t.Context(), s, verifier(), repo, ref); err != nil {
+		if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); err != nil {
 			t.Fatalf("entry: %v", err)
 		}
 	}
@@ -106,7 +107,7 @@ func TestCrash(t *testing.T) {
 
 				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 				defer cancel()
-				_, err := wal.NewWriter(cs, signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
+				_, err := wal.NewWriter(cs, signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
 					&wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")})
 
 				casSent := step == "manifest"
@@ -126,7 +127,7 @@ func TestCrash(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := wal.NewWriter(s, signer(), clock).Push(t.Context(), wal.Actor{}, repo, after, move(want, oidC), nil); err != nil {
+				if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, after, move(want, oidC), nil); err != nil {
 					t.Fatalf("push after the crash: %v", err)
 				}
 				if got := verify(t, s); got != oidC {

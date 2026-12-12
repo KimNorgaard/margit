@@ -9,6 +9,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -31,7 +33,7 @@ func field(n protowire.Number) []byte {
 
 func TestRoundTrip(t *testing.T) {
 	e := push()
-	b, err := wal.Encode(e, signer())
+	b, err := wal.Encode(e, signingtest.Signer())
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -43,7 +45,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("entry = %v, want %v", got, e)
 	}
 	msg := append([]byte("margit.v1.Entry\x00"), se.GetEntry()...)
-	if err := verifier().Verify(t.Context(), msg, se.GetSignatures()); err != nil {
+	if err := signingtest.Verifier(t, fake.New(time.Now)).Verify(t.Context(), msg, se.GetSignatures()); err != nil {
 		t.Fatalf("signatures over the prefixed entry bytes: %v", err)
 	}
 
@@ -95,7 +97,7 @@ func TestUnknownFieldKept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
-	out, err := wal.Encode(e, signer())
+	out, err := wal.Encode(e, signingtest.Signer())
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -125,7 +127,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	b, err := wal.Encode(push(), signer())
+	b, err := wal.Encode(push(), signingtest.Signer())
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -135,7 +137,7 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			return
 		}
-		out, err := wal.Encode(e, signer())
+		out, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			t.Fatalf("Encode of a decoded entry: %v", err)
 		}
