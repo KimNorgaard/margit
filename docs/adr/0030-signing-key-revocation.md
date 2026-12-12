@@ -1,6 +1,6 @@
 # 0030. Signing key revocation
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 - Feature: Signing key revocation (phase 1), [#101](https://github.com/KimNorgaard/margit/issues/101)
 - Supersedes: the trust rule and the `Verifier` API in [0012](0012-signing.md)
