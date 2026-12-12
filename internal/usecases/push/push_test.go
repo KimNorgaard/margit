@@ -343,6 +343,9 @@ func TestQuarantine(t *testing.T) {
 
 func TestAdmissionRequest(t *testing.T) {
 	e := newEnv(t)
+	if _, err := e.w.SetVisibility(t.Context(), e.id, e.manifest(), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+		t.Fatal(err)
+	}
 	c1 := e.commit()
 	var got *margitv1.AdmissionRequest
 	e.admit = func(_ context.Context, req *margitv1.AdmissionRequest) error {
@@ -363,6 +366,7 @@ func TestAdmissionRequest(t *testing.T) {
 			{Ref: []byte("refs/heads/main"), NewOid: c1},
 			{Ref: []byte("refs/heads/gone")},
 		},
+		Visibility: margitv1.Visibility_VISIBILITY_PUBLIC,
 	}
 	if !proto.Equal(got, want) {
 		t.Errorf("admission request\n got %v\nwant %v", got, want)

@@ -8,6 +8,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -33,7 +34,7 @@ func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest) erro
 		Scopes:  pr.GetScopes(),
 		TokenID: pr.GetTokenId(),
 	}
-	res := authz.Resource{Org: req.GetOrg(), Repo: req.GetRepo()}
+	res := authz.Resource{Org: req.GetOrg(), Repo: req.GetRepo(), Public: manifest.Public(req.GetVisibility())}
 	ok, err := p.authz.Check(ctx, who, authz.Write, res)
 	if err != nil {
 		return fmt.Errorf("policy: authorize: %w", err)

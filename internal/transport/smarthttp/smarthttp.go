@@ -67,56 +67,74 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	p, ok := h.authorize(w, r, org, repo, service)
-	if !ok {
-		return
-	}
-	claim, err := names.Read(r.Context(), h.Store, org, repo)
-	if errors.Is(err, objectstore.ErrNotFound) {
-		http.NotFound(w, r)
+	p, err := h.Authn.Authenticate(r)
+	if errors.Is(err, authn.ErrUnauthenticated) {
+		unauthorized(w)
 		return
 	} else if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
-	switch {
-	case advertise:
-		h.advertise(w, r, service, claim.GetRepoId())
-	case service == uploadPack:
-		h.uploadPack(w, r, claim.GetRepoId())
-	default:
-		h.receivePack(w, r, p, org, repo, claim.GetRepoId())
-	}
-}
 
-// authorize authenticates the request and checks its access to org/repo. It
-// answers the request and returns false when the request may not go on.
-func (h *handler) authorize(w http.ResponseWriter, r *http.Request, org, repo, service string) (authn.Principal, bool) {
+	// A repository that can't be read is checked as private, so the answer
+	// depends on what p may do with the name, not on whether it exists.
+	repoID, public, missing, lookupErr := h.lookup(r, org, repo)
 	act := authz.Read
 	if service == receivePack {
 		act = authz.Write
 	}
-	p, err := h.Authn.Authenticate(r)
-	if errors.Is(err, authn.ErrUnauthenticated) {
-		unauthorized(w)
-		return p, false
-	} else if err != nil {
-		h.fail(w, r, err)
-		return p, false
+	if !h.authorize(w, r, p, act, authz.Resource{Org: org, Repo: repo, Public: public}) {
+		return
 	}
-	allowed, err := h.Authz.Check(r.Context(), p, act, authz.Resource{Org: org, Repo: repo})
+	if missing {
+		http.NotFound(w, r)
+		return
+	} else if lookupErr != nil {
+		h.fail(w, r, lookupErr)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-cache")
+	switch {
+	case advertise:
+		h.advertise(w, r, service, repoID)
+	case service == uploadPack:
+		h.uploadPack(w, r, repoID)
+	default:
+		h.receivePack(w, r, p, org, repo, repoID)
+	}
+}
+
+// lookup resolves org/repo to its ID and reads its visibility. missing is
+// true only for a name without a claim. A claim without a manifest is an
+// error, because the claim is written last.
+func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, public, missing bool, err error) {
+	claim, err := names.Read(r.Context(), h.Store, org, repo)
+	if err != nil {
+		return "", false, errors.Is(err, objectstore.ErrNotFound), err
+	}
+	snap, err := manifest.Read(r.Context(), h.Store, claim.GetRepoId())
+	if err != nil {
+		return "", false, false, err
+	}
+	return claim.GetRepoId(), manifest.Public(snap.Manifest.GetVisibility()), false, nil
+}
+
+// authorize checks p's access to res. It answers the request and returns
+// false when the request may not go on.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, act authz.Action, res authz.Resource) bool {
+	allowed, err := h.Authz.Check(r.Context(), p, act, res)
 	switch {
 	case err != nil:
 		h.fail(w, r, err)
 	case allowed:
-		return p, true
+		return true
 	case p.Anonymous():
 		unauthorized(w)
 	default:
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 	}
-	return p, false
+	return false
 }
 
 func unauthorized(w http.ResponseWriter) {

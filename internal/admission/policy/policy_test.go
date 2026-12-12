@@ -88,3 +88,22 @@ func TestAdmitSchemaVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmitVisibility(t *testing.T) {
+	for v, public := range map[margitv1.Visibility]bool{
+		margitv1.Visibility_VISIBILITY_UNSPECIFIED: false,
+		margitv1.Visibility_VISIBILITY_PRIVATE:     false,
+		margitv1.Visibility_VISIBILITY_PUBLIC:      true,
+		3:                                          false,
+	} {
+		var calls []call
+		req := request()
+		req.Visibility = v
+		if err := policy.New(recorder(true, nil, &calls)).Admit(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 || calls[0].res.Public != public {
+			t.Errorf("visibility %d: checked %+v, want public %v", v, calls, public)
+		}
+	}
+}

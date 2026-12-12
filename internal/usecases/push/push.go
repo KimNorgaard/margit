@@ -114,7 +114,8 @@ func admissionRequest(req Request, updates []*margitv1.RefUpdate) *margitv1.Admi
 			Scopes:  p.Scopes,
 			TokenId: p.TokenID,
 		},
-		Updates: updates,
+		Updates:    updates,
+		Visibility: req.Snapshot.Manifest.GetVisibility(),
 	}
 }
 
