@@ -68,6 +68,19 @@ The feature list and phases are in [docs/features.md](docs/features.md).
 Issues, wikis, CI and package registries are out of scope.
 Use the tools you already have.
 
+## Limitations
+
+margit is built for many small and medium repositories, served to Flux and Tekton on Kubernetes from S3 or GCS.
+It doesn't suit:
+
+- repositories larger than a pod's local disk
+- object stores without conditional writes
+- hiding some branches from people who can read the repository
+- a single small server, where Gitea on one machine is simpler
+
+It doesn't support SSH, Git LFS or removing pushed data yet, and many concurrent writers on one repository cause frequent conflicts.
+Details and plans are in [docs/limitations.md](docs/limitations.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
