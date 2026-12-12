@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Cursor records which events of one repository each webhook has received, at
+// events/cursors/<repo-id>. It is rewritten only by conditional writes that
+// raise values, and never deleted. See docs/adr/0024-webhooks.md.
+message Cursor {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // Webhook name to the highest WAL sequence number delivered to it, or to its
+  // start value before its first delivery.
+  map<string, uint64> delivered = 3;
+}

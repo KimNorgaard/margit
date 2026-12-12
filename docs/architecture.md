@@ -117,7 +117,8 @@ audit/<ulid>                    host-level audit events
 auth/signing-keys               public signing keys
 auth/revocations                revoked token IDs and subjects
 auth/                           SSH keys
-events/cursors/<shard>          event bridge cursors
+events/lease                    event bridge lease
+events/cursors/<repo-id>        webhook progress per repository
 probe/<id>                      startup CAS probe, one per pod start
 ```
 
@@ -280,7 +281,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, the signing key set, the token revocations, organizations, name claims, leases and the admission contract carry schema versions.
+  The manifest, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
