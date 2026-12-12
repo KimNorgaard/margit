@@ -35,6 +35,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Organization members and teams | Policy | 2 | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
 | Repository rename and transfer | Storage | 2 | Serialized through the manifest, redirects on the old name | [#33](https://github.com/KimNorgaard/margit/issues/33) |
 | Point-in-time restore | Storage | 2 | Restore a repository to any WAL sequence inside the retention window | [#34](https://github.com/KimNorgaard/margit/issues/34) |
+| Purge objects | Storage | 2 | Admin removes named objects that no ref reaches, such as a leaked secret, from packs and the bucket, overriding retention for them | [#147](https://github.com/KimNorgaard/margit/issues/147) |
 | Host baseline policy | Policy | 3 | Applies to every repo, repo policy can only tighten it | [#35](https://github.com/KimNorgaard/margit/issues/35) |
 | In-repo ref policy | Policy | 3 | Protected refs, fast-forward only, required signatures, approvals and checks | [#36](https://github.com/KimNorgaard/margit/issues/36) |
 | Commit signature verification (SSH) | Policy | 3 | Per-algorithm allowlist | [#37](https://github.com/KimNorgaard/margit/issues/37) |
