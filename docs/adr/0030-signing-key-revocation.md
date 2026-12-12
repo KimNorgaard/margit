@@ -57,7 +57,7 @@ message Endorsement {
 - A signature by a revoked key counts toward its algorithm only if it verifies and the SHA-384 of `msg` is in that key's endorsement for the scope.
   Otherwise `Verify` returns `ErrSignature`, as for any signature that doesn't verify.
 - Verifying an endorsement can need another endorsement, after a second revocation.
-  `Verify` follows at most as many endorsements as there are revoked IDs, so an endorsement that a revoked key signed for itself fails.
+  `Verify` refuses an endorsement signed by its own `key_id`, and follows at most as many endorsements as there are revoked IDs.
 - The verifier caches each endorsement it has verified, because endorsements are immutable.
   It doesn't cache a missing one, so one written after the pod started is found.
 - `wal.Read` passes the repository ID as the scope, and audit reads pass `audit`.
@@ -76,14 +76,16 @@ It revokes the pair in one run, and reads with `-key-ids` still trusted and ever
 1. For each repository a name claim names, it walks the manifest and the checkpoint chain and reads every entry with `wal.Read`.
    It lists `repos/<id>/wal/` only to read each entry's `LastModified`.
    The chain decides which entries exist, so this LIST discovers nothing.
-1. It does the same for `audit/` and for `auth/endorsements/`, which it lists.
+1. It does the same for `audit/`, and for the endorsements of earlier revocations, under `auth/endorsements/<id>/` for each ID in `-revoked-key-ids`, which it lists.
+   It never endorses an object under a `-key-ids` prefix.
 1. It reports, per scope, the messages signed by the pair before `-before` and every later one with its key and `LastModified`.
    Without `-write` it stops here.
 1. With `-write`, it writes a `SigningKeyRevoked` audit event (key IDs, `before`) first, like other host actions ([ADR 0026](0026-audit-log.md)).
    Then it writes one endorsement per key ID and scope that has a digest, over the messages before `-before`.
-1. If an endorsement exists, it checks it with the pair already counted as revoked and compares its digests with its own.
+1. Before it writes, it lists `auth/endorsements/<id>/` for each ID in `-key-ids`.
+   Every object there must verify with the pair already counted as revoked, and match the scope and digests this run computed.
    It leaves a match, so a rerun after a crash continues.
-   It stops on a mismatch, and the operator deletes that object by hand, which is safe before step 3 below because no pod reads it yet.
+   It stops on any other object, and the operator deletes it by hand, which is safe before step 3 below because no pod reads it yet.
 
 A revocation runs in this order:
 
@@ -98,7 +100,7 @@ A revocation runs in this order:
 | Key, no bucket write access | Forgeries can't reach readers before or after the revocation |
 | Key and bucket write access, after step 2 | A new or replaced message by the revoked key has no endorsement and fails verification |
 | Key and bucket write access, before step 2 | A forgery whose `LastModified` is before `-before` is endorsed. This is accepted |
-| Key and bucket write access, plants an endorsement before step 2 | Step 2 refuses it, because the revoked pair can't sign an endorsement |
+| Key and bucket write access, plants an endorsement before step 2 | Step 2 stops on it, and never endorses it |
 | Bucket write access, deletes an endorsement | Its scope fails closed, like a deleted entry today |
 
 A message that an honest pod signed with the revoked key after `-before` gets no endorsement.
@@ -146,4 +148,4 @@ Its repository fails closed until the operator rewinds it with point-in-time res
     - `Verify` finds an endorsement written after its first miss.
     - Endorsement decoding refuses an unknown schema version and a mismatched key or scope, with a fuzz test.
     - `serve` refuses an ID in both lists and a revoked own key.
-    - `key revoke` against the fake store with a fake clock writes nothing without `-write`, endorses entries, audit events and endorsements before `-before`, resumes after a crash, and stops on a planted or mismatched endorsement.
+    - `key revoke` against the fake store with a fake clock writes nothing without `-write`, endorses entries, audit events and endorsements before `-before`, resumes after a crash, and stops on a planted endorsement, a mismatched one, and one left from an earlier run for a scope that now has no digests.
