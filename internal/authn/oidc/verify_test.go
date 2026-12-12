@@ -61,8 +61,10 @@ type issuer struct {
 	*httptest.Server
 	doc     map[string]string
 	failing atomic.Bool
-	// keys replaces the JWKS endpoint, when a test sets it.
-	keys http.HandlerFunc
+	// keys replaces the JWKS endpoint, and token serves the token endpoint,
+	// when a test sets them.
+	keys  http.HandlerFunc
+	token http.HandlerFunc
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -87,6 +89,7 @@ func newIssuer(t *testing.T) *issuer {
 		}
 		_ = json.NewEncoder(w).Encode(set)
 	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) { is.token(w, r) })
 	is.Server = httptest.NewTLSServer(mux)
 	t.Cleanup(is.Close)
 	is.doc = map[string]string{
