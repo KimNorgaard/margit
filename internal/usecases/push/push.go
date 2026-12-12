@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/refname"
@@ -34,14 +36,37 @@ const (
 	commitObjectType = "commit"
 )
 
-// Commit checks the ref update lines git gave pre-receive and commits them,
-// with the pack in quarantine, on top of snap. gitDir is the cache repository
-// that snap describes, and quarantine is empty for a push without objects.
-func Commit(ctx context.Context, w *wal.Writer, repoID string, snap manifest.Snapshot, gitDir, quarantine string, lines []byte) error { //nolint:revive // argument-limit: the hook hands over exactly these
-	updates, err := parse(lines)
+// Request is a push that pre-receive hands to Commit.
+type Request struct {
+	WAL   *wal.Writer
+	Admit admission.Admitter
+	// Principal sent the push.
+	Principal authn.Principal
+	Org, Repo string
+	RepoID    string
+	Snapshot  manifest.Snapshot
+	// GitDir is the cache repository that Snapshot describes, and Quarantine
+	// is empty for a push without objects.
+	GitDir, Quarantine string
+	// Lines are the ref update lines git gave pre-receive.
+	Lines []byte
+}
+
+// Commit admits the push in req and commits it, with the pack in quarantine,
+// on top of req.Snapshot.
+func Commit(ctx context.Context, req Request) error {
+	updates, err := parse(req.Lines)
 	if err != nil {
 		return err
 	}
+
+	// Admission runs before any check that reads the manifest or the
+	// objects, so a refused client learns nothing about which refs exist.
+	if err := req.Admit.Admit(ctx, admissionRequest(req, updates)); err != nil {
+		return fmt.Errorf("push: %w", err)
+	}
+
+	snap, gitDir, quarantine := req.Snapshot, req.GitDir, req.Quarantine
 	if err := checkNames(snap.Manifest, updates); err != nil {
 		return err
 	}
@@ -72,8 +97,25 @@ func Commit(ctx context.Context, w *wal.Writer, repoID string, snap manifest.Sna
 		return err
 	}
 	defer closePack()
-	_, err = w.Push(ctx, repoID, snap, changes, pack)
+	_, err = req.WAL.Push(ctx, req.RepoID, snap, changes, pack)
 	return err
+}
+
+func admissionRequest(req Request, updates []*margitv1.RefUpdate) *margitv1.AdmissionRequest {
+	p := req.Principal
+	return &margitv1.AdmissionRequest{
+		SchemaVersion: admission.SchemaVersion,
+		RepoId:        req.RepoID,
+		Org:           req.Org,
+		Repo:          req.Repo,
+		Principal: &margitv1.Principal{
+			Subject: p.Subject,
+			Groups:  p.Groups,
+			Scopes:  p.Scopes,
+			TokenId: p.TokenID,
+		},
+		Updates: updates,
+	}
 }
 
 func refused(format string, a ...any) error {

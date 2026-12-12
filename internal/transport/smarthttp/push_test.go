@@ -1,18 +1,29 @@
 package smarthttp_test
 
 import (
+	"context"
 	"crypto/rand"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // refs returns the manifest's refs.
@@ -203,32 +214,85 @@ func TestPushNonUTF8Ref(t *testing.T) {
 
 func TestPushAccess(t *testing.T) {
 	var mu sync.Mutex
-	seen := map[string]smarthttp.Access{}
-	record := func(r *http.Request, _, _ string, a smarthttp.Access) error {
+	var seen []authz.Action
+	record := authz.Func(func(_ context.Context, _ authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		service := r.URL.Query().Get("service")
-		if service == "" {
-			service = filepath.Base(r.URL.Path)
+		if res != (authz.Resource{Org: "acme", Repo: "widgets"}) {
+			t.Errorf("checked %+v", res)
 		}
-		if old, ok := seen[service]; ok && old != a {
-			t.Errorf("%s asked for %v and %v", service, old, a)
-		}
-		seen[service] = a
-		return nil
+		seen = append(seen, act)
+		return true, nil
+	})
+	actions := func() []authz.Action {
+		mu.Lock()
+		defer mu.Unlock()
+		a := seen
+		seen = nil
+		return a
 	}
-	e := newEnv(t, record)
+	e := newEnv(t, access{authn.Anonymous, record, policy.New(record)})
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	actions()
+
+	// The advertisement, the POST and admission.
+	git(t, w, "push", "-q", "origin", "main")
+	if got := actions(); !slices.Equal(got, []authz.Action{authz.Write, authz.Write, authz.Write}) {
+		t.Errorf("push checked %v, want Write three times", got)
+	}
+	git(t, w, "fetch", "-q")
+	if got := actions(); len(got) == 0 || slices.ContainsFunc(got, func(a authz.Action) bool { return a != authz.Read }) {
+		t.Errorf("fetch checked %v, want only Read", got)
+	}
+}
+
+func TestPushAdmission(t *testing.T) {
+	alice := authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenID: "t1"}
+	var mu sync.Mutex
+	var got *margitv1.AdmissionRequest
+	var reason error
+	admit := admitFunc(func(_ context.Context, req *margitv1.AdmissionRequest) error {
+		mu.Lock()
+		defer mu.Unlock()
+		got = req
+		return reason
+	})
+	asAlice := authnFunc(func(*http.Request) (authn.Principal, error) { return alice, nil })
+	e := newEnv(t, access{asAlice, allowAll, admit})
 	w := work(t, e.url+"/acme/widgets")
 	git(t, w, "checkout", "-q", "-b", "main")
 	commitFile(t, w, "a", []byte("a"))
 	git(t, w, "push", "-q", "origin", "main")
-	git(t, w, "fetch", "-q")
-	want := map[string]smarthttp.Access{
-		"git-upload-pack": smarthttp.Read, "git-receive-pack": smarthttp.Write,
+	want := &margitv1.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenId: "t1"}
+	mu.Lock()
+	if !proto.Equal(got.GetPrincipal(), want) || got.GetOrg() != "acme" || got.GetRepo() != "widgets" || got.GetRepoId() != e.id {
+		t.Errorf("admitted %v, want alice's push to acme/widgets", got)
 	}
-	for service, a := range want {
-		if got, ok := seen[service]; !ok || got != a {
-			t.Errorf("%s: access %v (seen %v), want %v", service, got, ok, a)
+
+	mu.Unlock()
+
+	before := e.refs()
+	commitFile(t, w, "b", []byte("b"))
+	for _, tc := range []struct {
+		name   string
+		reason error
+		show   string
+		hide   string
+	}{
+		{"denied", fmt.Errorf("%w: no write access to acme/widgets", admission.ErrDenied), "no write access to acme/widgets", ""},
+		{"no decision", errors.New("openfga at secret-host:8080 unreachable"), "margit: the push failed", "secret-host"},
+	} {
+		mu.Lock()
+		reason = tc.reason
+		mu.Unlock()
+		out, err := gitErr(t, w, "push", "origin", "main")
+		if err == nil || !strings.Contains(out, tc.show) || (tc.hide != "" && strings.Contains(out, tc.hide)) {
+			t.Errorf("%s: push = %v, %s, want %q shown", tc.name, err, out, tc.show)
+		}
+		if refs := e.refs(); !equal(refs, before) {
+			t.Errorf("%s: refs = %v, want %v", tc.name, refs, before)
 		}
 	}
 }
