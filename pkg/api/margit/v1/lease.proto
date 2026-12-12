@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Lease is a lease object, such as events/lease. It is rewritten only by
+// conditional writes and never deleted. See docs/adr/0024-webhooks.md.
+message Lease {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // 16 random bytes that name the holding process, empty when the lease is
+  // free.
+  bytes holder = 3;
+}

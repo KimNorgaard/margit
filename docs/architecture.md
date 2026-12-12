@@ -272,12 +272,15 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims) is a conditional write.
   Contended objects are never deleted.
   A lease is released by a conditional write that marks it free.
+- A lease holds no expiry time, because pod clocks disagree.
+  A pod takes over a held lease only after it has seen one version for 30 seconds on its own monotonic clock.
+  A holder works only until 20 seconds after it sent its last write that landed, so it stops before anyone can take over ([ADR 0024](adr/0024-webhooks.md)).
 - No code checks a version and then acts on it in a separate request.
 - At startup, a pod probes the store for conditional-write support and refuses to start if the probe fails ([ADR 0007](adr/0007-cas-probe.md)).
   The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, the signing key set, the token revocations, organizations, name claims and the admission contract carry schema versions.
+  The manifest, the signing key set, the token revocations, organizations, name claims, leases and the admission contract carry schema versions.
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.

@@ -88,7 +88,7 @@ We use SHA-384 across object hashes, key IDs, and ECDSA signatures to align with
 
 ## 3. Manifest
 
-`Manifest` lives at `repos/<id>/manifest` and is the only mutable object inside a repository's key prefix in this specification (leases, not specified yet, will be another).
+`Manifest` lives at `repos/<id>/manifest` and is the only mutable object inside a repository's key prefix in this specification (per-repository maintenance leases, not specified yet, will be another).
 Every repository change becomes visible at the single compare-and-swap that replaces this object ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
 Because every commit reads and rewrites the manifest, we keep it small and leave out data that belongs elsewhere.
@@ -280,10 +280,10 @@ When the previous visibility was unset in the manifest, the writer records `old`
 | 1 | `old` | `Visibility` | Previous repository visibility, with an unset visibility recorded as `VISIBILITY_PRIVATE`. |
 | 2 | `new` | `Visibility` | New repository visibility. |
 
-## 5. NameClaim, Organization, KeySet, and Revocations
+## 5. NameClaim, Organization, KeySet, Revocations, and Lease
 
-Four structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, and token revocations.
-All four are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
+Five structured objects live outside `repos/<id>/` and hold namespace bindings, public signing keys, token revocations, and leases.
+All five are contended objects, so each carries `schema_version` (`1`) and a 16-byte random `writer_token`, and none of them is ever deleted ([Spec 1, Overview and terminology](01-overview.md)).
 
 ### 5.1. NameClaim
 
@@ -340,6 +340,38 @@ Only signature verification skips keys of unknown algorithms.
 Like the other contended objects in this section, it carries `uint32 schema_version` (`1`) as field `1` and a 16-byte random `bytes writer_token` as field `2`, and a reader MUST refuse a `Revocations` message whose `schema_version` is `0` or unknown.
 Its remaining fields, revocation semantics, and verification rules are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
+### 5.5. Lease
+
+A `Lease` gives one process at a time the right to do some piece of work, such as sweeping repositories for webhooks.
+It is a hint that stops pods from doing the same work twice.
+Every write that work makes is still a conditional write that stays safe without the lease, because a lease can't stop a paused process from sending one more request.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `holder` | `bytes` | 16 random bytes chosen once per process, empty when the lease is free. |
+
+A lease is created with `If-None-Match: *` and rewritten with `If-Match`, and it is never deleted.
+Releasing a lease rewrites it with an empty `holder`, so no store needs a conditional delete.
+
+Pod clocks disagree, so a lease carries no expiry time.
+A process instead watches the lease's version.
+A process MUST NOT take over a lease with a non-empty `holder` until it has seen the same version of the lease for 30 seconds, measured on its own monotonic clock from its first read of that version.
+It MAY take a free lease at once.
+The holder renews every 10 seconds by rewriting the lease, which gives the lease a new version and restarts every observer's wait.
+
+The holder records its monotonic time before it sends each write.
+It MUST stop the work the lease covers 20 seconds after the send of its last write that landed, whether or not it has learned that the lease was taken.
+An observer can't read a version before it is written, so it can't take over before 30 seconds after that send, and the holder stops 10 seconds earlier.
+If the holder loses touch with the store, it stops at that deadline without being told.
+
+A writer that gets `412 Precondition Failed` or an unknown outcome MUST read the lease back and compare `writer_token` with the token it sent.
+A match means the write landed, and the deadline counts from that write's send.
+A read-back that names another holder, or a free lease, means the lease is lost.
+A read-back that still shows the holder's own earlier token means the renew did not land, and the holder MAY renew again before its deadline.
+A lease whose `schema_version` is `0` or unknown MUST NOT be taken over.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -356,7 +388,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, or `Revocations` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, or `Lease` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -375,7 +407,7 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Checkpoints (`repos/<id>/checkpoints/<ulid>`), leases, audit events, post-push events, event cursors, signing-key revocation, and SSH keys are not specified yet.
+Checkpoints (`repos/<id>/checkpoints/<ulid>`), audit events, post-push events, event cursors, signing-key revocation, and SSH keys are not specified yet.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
@@ -598,5 +630,27 @@ message KeySet {
   // DER SubjectPublicKeyInfo (PKIX). Keys are never removed, and a reader keeps
   // keys of algorithms it doesn't know.
   repeated bytes keys = 3;
+}
+```
+
+### A.6. lease.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// Lease is a lease object, such as events/lease. It is rewritten only by
+// conditional writes and never deleted. See docs/adr/0024-webhooks.md.
+message Lease {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // 16 random bytes that name the holding process, empty when the lease is
+  // free.
+  bytes holder = 3;
 }
 ```
