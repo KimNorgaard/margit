@@ -230,8 +230,8 @@ The upgrade path is per-request ref views that share one object directory.
 ### Compaction, retention and GC
 
 - A maintenance role, coordinated with per-repository leases, compacts each repository.
-  Compaction repacks the live packs and writes a checkpoint.
-  It deletes nothing.
+  Compaction repacks the live packs into one pack that keeps every object, unreachable ones included, folds old entries into a checkpoint, and commits by CAS at the same `seq`.
+  It merges a push that won first, refuses to merge over another checkpoint, and deletes nothing ([ADR 0029](adr/0029-compaction-and-gc.md)).
 - GC deletes an object only when it is older than the retention window and no current state references it.
   It never deletes under `audit/`.
   That covers packs, WAL entries, checkpoints and orphans from lost CAS races.

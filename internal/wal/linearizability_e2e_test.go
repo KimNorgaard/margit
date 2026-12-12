@@ -95,8 +95,49 @@ func TestLinearizableS3(t *testing.T) {
 		}
 	}
 
-	counts := runWriters(t, s, 8, 10, nil)
+	counts := runWriters(t, s, 8, 10, false, nil)
 	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 {
 		t.Fatalf("results %v, want commits, conflicts and unknown outcomes", counts)
+	}
+}
+
+// TestLinearizableCompactS3 is TestLinearizableS3 with a compactor folding
+// entries while the writers push.
+func TestLinearizableCompactS3(t *testing.T) {
+	p, s := newBucket(t)
+
+	b, err := proto.Marshal(&margitv1.Manifest{
+		SchemaVersion: manifest.SchemaVersion,
+		WriterToken:   []byte("initial"),
+		DefaultBranch: []byte("refs/heads/main"),
+		Seq:           1,
+		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: oidA}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 5 {
+		for _, f := range []faultproxy.Fault{
+			faultproxy.DropResponse(),
+			faultproxy.FailAfter(http.StatusPreconditionFailed, "PreconditionFailed"),
+			faultproxy.FailAfter(http.StatusServiceUnavailable, "SlowDown"),
+			faultproxy.Fail(http.StatusServiceUnavailable, "SlowDown"),
+			faultproxy.DelayReply(time.Hour),
+			faultproxy.Delay(time.Hour),
+		} {
+			p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/manifest", Cond: faultproxy.CondIfMatch, Skip: 2, Times: 1, Fault: f})
+		}
+	}
+
+	counts := runWriters(t, s, 8, 40, true, nil)
+	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 {
+		t.Fatalf("results %v, want commits, conflicts, unknown outcomes and compactions", counts)
+	}
+	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
+		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)
 	}
 }

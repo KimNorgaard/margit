@@ -140,7 +140,7 @@ Pack uploads run under the caller's request deadline instead.
 Once any pack uploads finish, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 Each individual object-store request inside that phase (the signed entry PUT, each manifest PUT, and each manifest GET during read-back) MUST carry its own 10-second timeout.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
-The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.
+The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.2.
 
 A pack upload has no deadline of its own, and a pod can stall anywhere, so the whole commit needs one more bound.
 A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock since its first upload for the commit, pack or entry.
@@ -279,17 +279,63 @@ The manifest remains consistent and the history remains linearizable at the mome
 | CAS sent, reply lost or pod crashes in flight | Either manifest is unchanged, or manifest advanced atomically to `seq + 1` | Either none of the change or all of it | Unknown until `repos/<id>/manifest` is read |
 | After CAS succeeds, before caller acknowledgment | Manifest at `seq + 1` references the new pack and signed entry | Yes, entire commit is visible | Durable, caller must fetch to observe it |
 
-## 8. Interaction with compaction
+## 8. Compaction
 
-Compaction is not specified yet.
-A future specification will define how maintenance repacks live packs and folds older entries from `Manifest.entries` into checkpoints ([Spec 4, Data formats](04-formats.md)).
+Every push adds a pack to `Manifest.packs` and an entry to `Manifest.entries`, and every commit rewrites the manifest.
+Left alone, both lists grow forever.
+Compaction shrinks them without deleting anything.
+It repacks the live packs into one and moves the oldest entry descriptors into a checkpoint ([Spec 4, Data formats](04-formats.md)), then commits through the same compare-and-swap as a push.
+When and where compaction runs is not specified yet.
 
-One constraint on compaction is fixed by this commit protocol.
+### 8.1. Procedure
+
+A compaction reads the manifest and builds everything on that snapshot:
+
+1. If the manifest lists 16 packs or more, the compactor writes one pack that holds every object of every live pack, whether a ref reaches it or not.
+   It MUST check that the new index names every object ID that the old indexes name, and stop before any upload if one is missing.
+   It uploads the pack data, then the index, under one fresh ULID, each with a create-only PUT.
+1. It folds the entries at the head of `Manifest.entries` that are old enough (Section 8.2).
+1. It uploads a `Checkpoint` with a create-only PUT.
+   The checkpoint lists the folded entries, the packs the new pack replaces, and the manifest's `checkpoint` as `previous`.
+1. It sends a compare-and-swap of a copy of the manifest at the same `seq`, with a new `writer_token`, the new pack in place of the ones it replaces, the remaining entries, and the new checkpoint in `checkpoint`.
+
+A compaction with nothing to fold and fewer than 16 packs writes nothing.
+
+The new pack keeps unreachable objects because the server serves any object in a live pack to a fetch, reachable or not ([Spec 8, Git over HTTP](08-git-http.md)).
+Dropping them would also repeat the failures that [prior art](../prior-art.md#compaction-keeps-every-object) records, where a repack lost an object that a ref still needed.
+Unreachable objects stay until a purge, which is not specified yet.
+
+### 8.2. Fold age
+
 Compaction MUST NOT fold any WAL entry younger than twice the 60-second commit bound (120 seconds).
 How compaction learns an object's age is not specified yet.
 A writer resolving an ambiguous compare-and-swap can spend up to 60 seconds retrying manifest reads.
 Doubling that bound leaves margin so a freshly committed entry stays listed in `Manifest.entries` while its writer is reading the manifest back.
 Without that margin, compaction could fold an entry while its writer is still in read-back, forcing the writer to report unknown outcome for a commit that actually succeeded.
+
+### 8.3. Resolving the compare-and-swap
+
+Compaction commits like a push.
+The compare-and-swap, its read-back and any merge share the 60-second deadline and the 10-second request timeouts of Section 4.
+The one-day bound of Section 4 counts from the compaction's first upload.
+
+After a `412` or a lost reply, the compactor reads the manifest back.
+The compaction landed if the manifest's `checkpoint` is the new checkpoint, or if the chain from it reaches the new checkpoint before it reaches `previous`.
+Otherwise a push or another compaction won first.
+The compactor MAY rebuild its copy on the newer manifest and send the compare-and-swap again, at most 3 times, but only while all three of these hold:
+
+- The newer manifest's `checkpoint` is still the new checkpoint's `previous`.
+- Every pack the new pack replaces is still in `Manifest.packs`.
+- The folded entries still lead `Manifest.entries`.
+
+The first rule keeps the chain whole.
+Without it, a compaction that only repacked could replace a checkpoint that another compaction had just written, and the entries folded into it would drop off the chain.
+When a rule fails, the compaction stops, and its uploads stay for garbage collection.
+A read-back that fails until the deadline, or that finds a `schema_version` it does not know, leaves the outcome unknown.
+No caller depends on the outcome, because the next compaction starts from the manifest again.
+
+A push that loses its compare-and-swap to a compaction reports conflict (Section 6), although no ref moved.
+The client fetches and pushes again, as after any conflict.
 
 Garbage collection is not specified yet.
 A future specification will define the retention window after which unreferenced packs, WAL entries, checkpoints, and unnamed repositories are deleted.

@@ -227,8 +227,9 @@ Four kinds of unreferenced objects can exist in the bucket:
   If creation fails or crashes before the `NameClaim` lands, the `repos/<id>/` prefix stays in the bucket with no name pointing to it, and the requested name remains free.
 - Old startup probe objects.
   Every pod start creates a new `probe/<hex>` key and leaves it behind after the startup probe completes ([Spec 2, The object store contract](02-object-store.md)).
-- Superseded packs and WAL entries once compaction exists.
-  Compaction (not specified yet) will write new repacked packs and checkpoints without deleting the older objects it replaces.
+- Packs that compaction replaced.
+  Compaction writes a new pack and a checkpoint without deleting the packs it replaces ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+  WAL entries it folds stay, because the checkpoint chain names them.
 
 These unreferenced objects are harmless to correctness.
 Readers resolve repositories exclusively through `names/` and resolve packs and WAL entries exclusively through `repos/<id>/manifest`, so an unreferenced upload or unnamed repository is never served, replayed, or enumerated.

@@ -172,8 +172,8 @@ Each document builds on the vocabulary and invariants defined here and specifies
 This series covers the core storage layer and Git over HTTP as they are settled today.
 The capabilities below are planned parts of margit that do not yet have specifications in this series.
 
-- Compaction is not specified yet.
-  It will define how live packs are repacked and how older WAL entries are folded into checkpoints ([Spec 4, Data formats](04-formats.md)) without folding entries younger than twice the commit bound.
+- Scheduling compaction is not specified yet.
+  Compaction itself is specified in [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - Garbage collection is not specified yet.
   It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
 - Ref policy rules are not specified yet.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/anishathalye/porcupine"
 
+	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -20,9 +21,11 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// linIn is a manifest read, or a push that moves main from old to new.
+// linIn is a manifest read, a compaction, or a push that moves main from old
+// to new.
 type linIn struct {
 	read     bool
+	compact  bool
 	old, new string
 }
 
@@ -54,6 +57,9 @@ var refModel = porcupine.Model{
 		if i.read {
 			return o.oid == s, s
 		}
+		if i.compact {
+			return true, s
+		}
 		switch o.result {
 		case resOK:
 			return s == i.old, i.new
@@ -79,6 +85,9 @@ var refModel = porcupine.Model{
 		}
 		if i.read {
 			return "read -> " + short(o.oid)
+		}
+		if i.compact {
+			return "compact: " + o.result
 		}
 		return fmt.Sprintf("push %s->%s: %s", short(i.old), short(i.new), o.result)
 	},
@@ -126,13 +135,26 @@ type writerStore interface {
 // that match their descriptors. It returns the count of each push result.
 // Faults may only hit manifest CAS requests, so any other failure is an error.
 // With wrap set, writer c pushes through wrap(c, s). A writer whose store
-// crashed stops.
-func runWriters(t *testing.T, s writerStore, writers, pushes int, wrap func(c int, s writerStore) writerStore) map[string]int {
+// crashed stops. With compacting set, the pushes carry no pack, and a
+// compactor folds entries while the writers run, counted as "compact <result>".
+func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting bool, wrap func(c int, s writerStore) writerStore) map[string]int { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	h := &history{start: time.Now()}
 	counts := map[string]int{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	done := make(chan struct{})
+	var cwg sync.WaitGroup
+	if compacting {
+		cwg.Go(func() {
+			res := compactLoop(t, s, h, writers+1, done)
+			mu.Lock()
+			for k, n := range res {
+				counts["compact "+k] += n
+			}
+			mu.Unlock()
+		})
+	}
 	for c := range writers {
 		wg.Go(func() {
 			ws := s
@@ -141,6 +163,10 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, wrap func(c in
 			}
 			w := wal.NewWriter(ws, signingtest.Signer(), time.Now)
 			for i := range pushes {
+				if compacting {
+					// Paces the run past the compactor's fold age.
+					time.Sleep(50 * time.Millisecond)
+				}
 				call := h.now()
 				snap, err := manifest.Read(context.Background(), ws, repo)
 				if errors.Is(err, errCrashed) {
@@ -156,8 +182,11 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, wrap func(c in
 				next := fmt.Sprintf("%020d%020d", c+1, i+1)
 				call = h.now()
 				ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
-				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next),
-					&wal.Pack{Data: strings.NewReader("pack " + next), Index: strings.NewReader("index " + next)})
+				var p *wal.Pack
+				if !compacting {
+					p = &wal.Pack{Data: strings.NewReader("pack " + next), Index: strings.NewReader("index " + next)}
+				}
+				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next), p)
 				cancel()
 				ret := h.now()
 				var res string
@@ -182,17 +211,30 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, wrap func(c in
 		})
 	}
 	wg.Wait()
+	close(done)
+	cwg.Wait()
 
 	// A final read pins down the end state.
 	call := h.now()
 	final := verify(t, s)
 	h.add(writers, linIn{read: true}, linOut{oid: final}, call, h.now())
 
-	res, info := porcupine.CheckOperationsVerbose(refModel, h.ops, time.Minute)
+	model := refModel
+	if compacting {
+		// A compaction rewrites the manifest at the same seq, so a push that
+		// loses its CAS to one conflicts while main is still at its old OID.
+		model.Step = func(state, in, out any) (bool, any) {
+			if o, ok := out.(linOut); ok && o.result == resConflict {
+				return true, state
+			}
+			return refModel.Step(state, in, out)
+		}
+	}
+	res, info := porcupine.CheckOperationsVerbose(model, h.ops, time.Minute)
 	if res != porcupine.Ok {
 		// Kept with go test -artifacts.
 		path := t.ArtifactDir() + "/history.html"
-		if err := porcupine.VisualizePath(refModel, info, path); err == nil {
+		if err := porcupine.VisualizePath(model, info, path); err == nil {
 			t.Logf("history written to %s", path)
 		}
 		t.Fatalf("history is %s, results %v", res, counts)
@@ -226,8 +268,90 @@ func TestLinearizable(t *testing.T) {
 		// Outlasts the push and never lands.
 		fake.Delay(time.Hour),
 	)
-	counts := runWriters(t, s, 8, 10, nil)
+	counts := runWriters(t, s, 8, 10, false, nil)
 	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 {
 		t.Fatalf("results %v, want commits, conflicts and unknown outcomes", counts)
+	}
+}
+
+// compactLoop compacts until done is closed. It folds the entries of a
+// manifest it read at least twice pushTimeout ago, as the maintenance loop
+// does with twice wal.CommitTimeout, so a writer's read-back still finds its
+// entry. It returns the count of each result.
+func compactLoop(t *testing.T, s writerStore, h *history, client int, done <-chan struct{}) map[string]int {
+	t.Helper()
+	c := compact.New(s, t.TempDir(), time.Now)
+	type reading struct {
+		seq uint64
+		at  time.Time
+	}
+	var seen []reading
+	counts := map[string]int{}
+	for {
+		select {
+		case <-done:
+			return counts
+		case <-time.After(time.Millisecond):
+		}
+		snap, err := manifest.Read(context.Background(), s, repo)
+		if err != nil {
+			t.Errorf("compactor read: %v", err)
+			return counts
+		}
+		seen = append(seen, reading{snap.Manifest.GetSeq(), time.Now()})
+		var foldTo uint64
+		for _, r := range seen {
+			if time.Since(r.at) >= 2*pushTimeout {
+				foldTo = max(foldTo, r.seq)
+			}
+		}
+
+		if foldTo == 0 {
+			continue
+		}
+		call := h.now()
+		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
+		got, err := c.Compact(ctx, repo, foldTo)
+		cancel()
+		ret := h.now()
+		var res string
+		switch {
+		case err == nil && got.Manifest.GetCheckpoint().GetKey() == snap.Manifest.GetCheckpoint().GetKey():
+			// Nothing was left to fold. Only this loop writes checkpoints.
+			continue
+		case err == nil:
+			res = resOK
+		case errors.Is(err, compact.ErrConflict):
+			res = resConflict
+		case errors.Is(err, compact.ErrUnknownOutcome):
+			res, ret = resUnknown, math.MaxInt64
+		case errors.Is(err, context.DeadlineExceeded):
+			res = resFailed
+		default:
+			t.Errorf("compact: %v", err)
+			return counts
+		}
+		h.add(client, linIn{compact: true}, linOut{result: res}, call, ret)
+		counts[res]++
+	}
+}
+
+func TestLinearizableCompact(t *testing.T) {
+	s := fake.New(nil)
+	setup(t, s)
+	chain(s, fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Cond: fake.CondIfMatch, Skip: 2}, 5,
+		fake.DropResponse(),
+		fake.FailAfter(objectstore.ErrPreconditionFailed),
+		fake.FailAfter(objectstore.ErrUnknownOutcome),
+		fake.Fail(objectstore.ErrUnknownOutcome),
+		fake.DelayReply(time.Hour),
+		fake.Delay(time.Hour),
+	)
+	counts := runWriters(t, s, 8, 40, true, nil)
+	if counts[resOK] == 0 || counts["compact "+resOK] == 0 {
+		t.Fatalf("results %v, want commits and compactions", counts)
+	}
+	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
+		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)
 	}
 }
