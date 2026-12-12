@@ -45,3 +45,12 @@ func Valid(s string) bool {
 	}
 	return true
 }
+
+// Time returns the millisecond time in a valid ULID.
+func Time(s string) time.Time {
+	var ms int64
+	for i := range 10 {
+		ms = ms<<5 | int64(strings.IndexByte(alphabet, s[i]))
+	}
+	return time.UnixMilli(ms)
+}

@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// AccessToken is what a margit access token asserts. See
+// docs/adr/0022-access-tokens.md.
+message AccessToken {
+  // 1 in this release. A verifier refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // A ULID. Its time is the issue time.
+  string id = 2;
+  string subject = 3;
+  repeated string groups = 4;
+  repeated string scopes = 5;
+  // The issue time plus the lifetime, at most 366 days.
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+// SignedToken is an encoded AccessToken and its HMAC-SHA-384.
+message SignedToken {
+  bytes token = 1;
+  Signature mac = 2;
+}
