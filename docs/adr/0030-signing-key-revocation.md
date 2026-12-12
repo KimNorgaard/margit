@@ -78,14 +78,13 @@ It revokes the pair in one run, and reads with `-key-ids` still trusted and ever
    The chain decides which entries exist, so this LIST discovers nothing.
 1. It does the same for `audit/`, and for the endorsements of earlier revocations, under `auth/endorsements/<id>/` for each ID in `-revoked-key-ids`, which it lists.
    It never endorses an object under a `-key-ids` prefix.
-1. It reports, per scope, the messages signed by the pair before `-before` and every later one with its key and `LastModified`.
-   Without `-write` it stops here.
-1. With `-write`, it writes a `SigningKeyRevoked` audit event (key IDs, `before`) first, like other host actions ([ADR 0026](0026-audit-log.md)).
-   Then it writes one endorsement per key ID and scope that has a digest, over the messages before `-before`.
-1. Before it writes, it lists `auth/endorsements/<id>/` for each ID in `-key-ids`.
+1. It lists `auth/endorsements/<id>/` for each ID in `-key-ids`.
    Every object there must verify with the pair already counted as revoked, and match the scope and digests this run computed.
-   It leaves a match, so a rerun after a crash continues.
-   It stops on any other object, and the operator deletes it by hand, which is safe before step 3 below because no pod reads it yet.
+   Any other object is an error, and the operator deletes it by hand, which is safe before step 3 below because no pod reads it yet.
+1. It reports, per scope, the messages signed by the pair before `-before`, every later one with its key and `LastModified`, and the errors.
+   Without `-write`, or with an error, it stops here.
+1. It writes a `SigningKeyRevoked` audit event (key IDs, `before`) first, like other host actions ([ADR 0026](0026-audit-log.md)).
+   Then it writes each endorsement with a digest that the listing didn't find, so a rerun after a crash continues.
 
 A revocation runs in this order:
 
