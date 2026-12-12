@@ -1,6 +1,7 @@
 package smarthttp_test
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -425,6 +427,100 @@ func TestRequestBody(t *testing.T) {
 		}
 		if ct := resp.Header.Get("Content-Type"); ct != "application/x-git-upload-pack-result" {
 			t.Errorf("%s: Content-Type %q", tc.name, ct)
+		}
+	}
+}
+
+// dial opens a raw connection to the env's server that fails reads and writes
+// after two seconds.
+func (e *env) dial() net.Conn {
+	e.t.Helper()
+	var d net.Dialer
+	c, err := d.DialContext(e.t.Context(), "tcp", strings.TrimPrefix(e.url, "http://"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = c.Close() })
+	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		e.t.Fatal(err)
+	}
+	return c
+}
+
+// TestUnreadBody checks that a POST answered before its body arrives is
+// answered at once and its connection closed, though the client never sends
+// the rest of the body.
+func TestUnreadBody(t *testing.T) {
+	deny := access{authn: authn.Anonymous, authz: authz.DenyAll, admit: policy.New(authz.DenyAll)}
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice"}, nil
+	})
+	denyAlice := access{authn: alice, authz: authz.DenyAll, admit: policy.New(authz.DenyAll)}
+
+	// A gzip header followed by a deflate block of the reserved type 3.
+	badGzip := gzipped(t, nil)[:10] + "\xff"
+	for _, tc := range []struct {
+		name   string
+		access access
+		path   string
+		header string
+		body   string
+		status int
+	}{
+		{"no route", allow, "/acme/widgets/info/refs", "Content-Type: " + requestType, "", http.StatusNotFound},
+		{"unauthenticated", deny, "/acme/widgets/git-upload-pack", "Content-Type: " + requestType, "", http.StatusUnauthorized},
+		{"denied", denyAlice, "/acme/widgets/git-upload-pack", "Content-Type: " + requestType, "", http.StatusForbidden},
+		{"upload-pack content type", allow, "/acme/widgets/git-upload-pack", "Content-Type: text/plain", "", http.StatusUnsupportedMediaType},
+		{"receive-pack content type", allow, "/acme/widgets/git-receive-pack", "Content-Type: text/plain", "", http.StatusUnsupportedMediaType},
+		{"invalid gzip", allow, "/acme/widgets/git-upload-pack", "Content-Type: " + requestType + "\r\nContent-Encoding: gzip", badGzip, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, tc.access)
+			c := e.dial()
+			_, err := fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: x\r\n%s\r\nContent-Length: 100000\r\n\r\n%s", tc.path, tc.header, tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			br := bufio.NewReader(c)
+			line, err := br.ReadString('\n')
+			if err != nil {
+				t.Fatalf("status line: %v", err)
+			}
+			if want := fmt.Sprintf("HTTP/1.1 %d ", tc.status); !strings.HasPrefix(line, want) {
+				t.Fatalf("status line %q, want %q", line, want)
+			}
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				t.Fatalf("connection not closed: %v", err)
+			}
+		})
+	}
+}
+
+// TestKeepAlive checks that a fetch whose body was read keeps its connection.
+func TestKeepAlive(t *testing.T) {
+	e := newEnv(t, allow)
+	c := e.dial()
+	br := bufio.NewReader(c)
+	for i := range 2 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+"/acme/widgets/git-upload-pack", strings.NewReader(lsRefs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps(req.Header, post())
+		if err := req.Write(c); err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		resp, err := http.ReadResponse(br, req)
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if resp.StatusCode != http.StatusOK || resp.Close {
+			t.Fatalf("request %d: status %d, close %t", i, resp.StatusCode, resp.Close)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -66,6 +67,11 @@ func New(c Config) http.Handler {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		body := &eofBody{ReadCloser: r.Body}
+		r.Body = body
+		defer h.closeUnread(w, r, body)
+	}
 	org, repo, service, advertise, ok := route(r)
 	if !ok {
 		http.NotFound(w, r)
@@ -107,6 +113,32 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.receivePack(w, r, p, org, repo, repoID)
 	}
+}
+
+// closeUnread fails the read of a body the handler didn't finish, so net/http
+// closes the connection instead of draining the rest from a client that may
+// never send it.
+func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofBody) {
+	if body.eof {
+		return
+	}
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+		h.Log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+	}
+}
+
+// eofBody records whether the request body was read to its end.
+type eofBody struct {
+	io.ReadCloser
+	eof bool
+}
+
+func (b *eofBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.eof = true
+	}
+	return n, err
 }
 
 // lookup resolves org/repo to its ID and reads its visibility. missing is
