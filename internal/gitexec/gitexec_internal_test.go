@@ -2,7 +2,15 @@ package gitexec
 
 import (
 	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestCappedStderr(t *testing.T) {
@@ -15,5 +23,36 @@ func TestCappedStderr(t *testing.T) {
 	}
 	if c.Len() != maxStderr {
 		t.Fatalf("kept %d bytes, want %d", c.Len(), maxStderr)
+	}
+}
+
+func TestWaitDelay(t *testing.T) {
+	defer func(d time.Duration) { waitDelay = d }(waitDelay)
+	waitDelay = 100 * time.Millisecond
+
+	// The background sleep keeps stderr open after git exits.
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nsleep 300 &\necho $! > "+pidFile+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- Run(Command(t.Context(), nil, "version")) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, exec.ErrWaitDelay) {
+			t.Fatalf("Run = %v, want ErrWaitDelay", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run blocked on a pipe held by a surviving child")
 	}
 }

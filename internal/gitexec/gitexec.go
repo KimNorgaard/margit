@@ -9,9 +9,16 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 const maxStderr = 64 << 10
+
+// waitDelay bounds how long Wait waits for git's pipes to close after git
+// exits or ctx ends. A process that escaped the group can hold them forever.
+// It is long because git can exit while a slow client still drains the last
+// pipe buffer of output.
+var waitDelay = time.Minute
 
 // Command returns a git command with args. env adds variables to an
 // environment built from scratch, because the server's holds the store
@@ -25,6 +32,7 @@ func Command(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}, env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = waitDelay
 	return cmd
 }
 
