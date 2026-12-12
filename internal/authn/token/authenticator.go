@@ -44,6 +44,12 @@ func (a *Authenticator) Authenticate(r *http.Request) (authn.Principal, error) {
 	if err != nil {
 		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, err)
 	}
+
+	// Human subjects name their issuer now. An oidc: subject came from a pod
+	// that couldn't tell two issuers apart. See ADR 0025.
+	if strings.HasPrefix(t.GetSubject(), "oidc:") {
+		return authn.Principal{}, fmt.Errorf("%w: token %s has a legacy OIDC subject", authn.ErrUnauthenticated, t.GetId())
+	}
 	revoked, err := a.Revocations.Revoked(r.Context(), t)
 	if err != nil {
 		return authn.Principal{}, err

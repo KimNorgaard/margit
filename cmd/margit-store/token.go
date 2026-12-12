@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -117,6 +119,9 @@ func revoke(ctx context.Context, args []string, stderr io.Writer) error {
 	if id != "" && !ulid.Valid(id) {
 		return fail("-id %q isn't a token ID", id)
 	}
+	if subject != "" && !validSubject(subject) {
+		return fail("-subject %q isn't serviceaccount:<name>, oidc-<issuer key>:<sub> or oidc:<sub>", subject)
+	}
 
 	st, err := newStore(ctx, c)
 	if err != nil {
@@ -128,6 +133,21 @@ func revoke(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stderr, "tokens of %s issued after %s are valid\n", subject, before.UTC().Format(time.RFC3339))
 	return err
+}
+
+// humanSubject matches oidc-<issuer key>:<sub> with a non-empty sub, which
+// may hold any character.
+var humanSubject = regexp.MustCompile(`(?s)^oidc-[0-9a-f]{32}:.`)
+
+// validSubject checks only the shape of a subject, so a revocation for a sub
+// or issuer key that matches nothing still goes through. oidc:<sub> stays
+// valid for tokens from pods that run a version before ADR 0025.
+func validSubject(s string) bool {
+	if name, ok := strings.CutPrefix(s, "serviceaccount:"); ok {
+		return names.CheckOrg(name) == nil
+	}
+	sub, ok := strings.CutPrefix(s, "oidc:")
+	return humanSubject.MatchString(s) || ok && sub != ""
 }
 
 // revokeIn revokes in st and, for a subject, returns the time before which

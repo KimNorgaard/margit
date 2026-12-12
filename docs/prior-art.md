@@ -237,8 +237,9 @@ margit rules:
 ### A subject names its issuer
 
 Gitea resolved a stale OIDC link to an organization account ([#37875](https://github.com/go-gitea/gitea/pull/37875)).
-In margit, a human's subject is `oidc:<sub>` with one configured issuer.
-If an operator changes `-oidc-issuer`, a different person with the same `sub` inherits the old subject's revocations and, later, its relationships in OpenFGA.
+In margit, a human's subject was `oidc:<sub>` with one configured issuer.
+If an operator changed `-oidc-issuer`, a different person with the same `sub` inherited the old subject's revocations and, later, its relationships in OpenFGA.
+[ADR 0025](adr/0025-oidc-subject-issuer.md) puts a hash of the issuer in the subject.
 
 margit rule: a subject is bound to its issuer, or `serve` refuses an issuer change until every old subject is revoked ([#173](https://github.com/KimNorgaard/margit/issues/173)).
 

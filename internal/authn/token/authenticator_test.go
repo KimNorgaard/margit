@@ -69,6 +69,10 @@ func TestAuthenticateRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	legacy, _, err := Issue(k, Claims{Subject: "oidc:alice"}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Basic ignores the user name, so only the cap refuses a long one.
 	long := request(t)
 	long.SetBasicAuth(strings.Repeat("u", 7<<10), tok)
@@ -82,6 +86,7 @@ func TestAuthenticateRefused(t *testing.T) {
 		"basic garbage":  request(t, "Basic !!!"),
 		"unknown key":    request(t, "Bearer "+forged),
 		"GitHub token":   request(t, "Bearer ghp_0123456789"),
+		"legacy OIDC":    request(t, "Bearer "+legacy),
 	} {
 		if _, err := a.Authenticate(r); !errors.Is(err, authn.ErrUnauthenticated) {
 			t.Errorf("%s: %v, want ErrUnauthenticated", name, err)

@@ -67,7 +67,13 @@ Named subjects carry a namespace prefix so identities from distinct sources cann
 
 - Service accounts use `serviceaccount:<name>`, where `<name>` MUST match the organization-name rule `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`.
   Service-account tokens carry no groups.
-- Humans authenticated through OIDC use `oidc:<sub>`, where `<sub>` is the ID token's `sub` claim copied verbatim.
+- Humans authenticated through OIDC use `oidc-<issuer-key>:<sub>`, where `<sub>` is the ID token's `sub` claim copied verbatim.
+  `<issuer-key>` is the first 16 bytes of the SHA-256 digest of the configured issuer URL, exactly as configured, written as 32 lowercase hexadecimal characters.
+  A `sub` is unique only within its issuer (OpenID Connect Core 1.0, Section 2), so without the issuer key a person at a new identity provider whose `sub` equals one at the old provider would inherit that subject's revocations.
+  Changing the configured issuer URL, even by adding a trailing `/`, gives every human a new subject.
+
+Earlier versions gave humans the subject `oidc:<sub>`, which does not name the issuer.
+Pods no longer issue tokens with that prefix and refuse any token that carries it (Section 4.3).
 
 Groups grant no permissions in the built-in authorizer.
 They are carried on the principal and passed to admission for future authorization models.
@@ -156,6 +162,8 @@ Checking the MAC first stops untrusted or malformed protobuf bytes from reaching
    A missing `expires_at` decodes as the Unix epoch (1970-01-01T00:00:00Z) and is rejected as expired.
 1. Reject as invalid if the token's ULID issue time is strictly greater than the current time plus 1 minute.
 1. Reject as invalid if `expires_at` minus the token's ULID issue time exceeds 366 days (8784 hours).
+1. Reject as invalid if `subject` starts with `oidc:`.
+   Such a token came from a pod that did not put the issuer in human subjects, and its holder logs in again.
 1. Check the token against the pod's revocation cache (Section 6).
    If the token is revoked, reject it as invalid.
    If the revocation list cannot be read or carries an unknown schema version, return an internal authentication error (HTTP 500) rather than HTTP 401.
@@ -163,7 +171,7 @@ Checking the MAC first stops untrusted or malformed protobuf bytes from reaching
 Allowing up to 1 minute of forward skew on the ULID issue time tolerates minor clock differences between an issuing host and a verifying pod without rejecting newly minted tokens.
 Expiration in step 10 has no skew leeway.
 
-Every invalid outcome in steps 1 through 13 produces HTTP 401 on Smart HTTP endpoints without telling the caller which step failed.
+Every invalid outcome in steps 1 through 14 produces HTTP 401 on Smart HTTP endpoints without telling the caller which step failed.
 The verifier does not validate scope syntax on the decoded `AccessToken`.
 Scope syntax is validated when tokens are issued and when the OIDC scope map is loaded, and any unparseable scope string grants nothing during authorization.
 
@@ -241,6 +249,17 @@ Two revocation modes exist, and an operator invokes one or the other per run.
   If one or more entries exist for the subject, the writer compares against and updates the first of them, and `before` moves only forward.
   When that entry's stored `before` is greater than or equal to the new `before`, no write occurs, and otherwise it is updated to the new timestamp.
   When the subject has no entry, a new `SubjectRevocation` is appended.
+
+The revocation tool accepts a subject only in one of three shapes, and refuses anything else as a usage error.
+
+- `serviceaccount:<name>`, where `<name>` matches the organization-name rule (Section 3).
+- `oidc-<issuer-key>:<sub>`, where `<issuer-key>` is 32 lowercase hexadecimal characters and `<sub>` is non-empty.
+- `oidc:<sub>`, where `<sub>` is non-empty.
+
+The tool checks the shape only.
+A wrong `sub`, or another deployment's issuer key, still writes a revocation, and that revocation matches nothing.
+The tool accepts `oidc:<sub>` because, during a rollout or after a rollback, pods of an earlier version still issue tokens with that subject and check logins against it.
+Revoking a human in that window means revoking both `oidc-<issuer-key>:<sub>` and `oidc:<sub>`.
 
 When an operator revokes a subject through the revocation tool, the tool sets `before` to the current time plus 1 minute, rounded up to the next whole second, and reports the RFC 3339 UTC timestamp after which tokens of that subject remain valid.
 Adding 1 minute covers tokens minted by an issuer whose clock runs up to 1 minute ahead of the revocation host, matching the forward clock skew permitted during verification, and rounding up to the next whole second avoids moving the cutoff earlier when formatted at whole-second precision.
@@ -331,16 +350,18 @@ Each endpoint supplies its own expected client ID (`aud`), and only browser logi
 1. Read the configured top-level groups claim.
    If absent, the caller has no groups.
    If present, it MUST be a JSON array (not `null`) of non-empty strings, and any `null` element, empty string, non-string element, or non-array value MUST be rejected.
-1. Look up `oidc:<sub>` in the pod's revocation cache.
-   If the cache fails, return HTTP 500.
-   If a revocation entry exists and `before` is strictly greater than `iat`, or `before` is strictly greater than the current time, reject the ID token as invalid.
+1. Look up both `oidc-<issuer-key>:<sub>` (Section 3) and `oidc:<sub>` in the pod's revocation cache.
+   If either lookup fails, return HTTP 500.
+   If an entry for either subject exists and its `before` is strictly greater than `iat`, or strictly greater than the current time, reject the ID token as invalid.
+   The `oidc:<sub>` lookup keeps a revocation written in the earlier subject format effective against the ID tokens it covers.
+   Because `iat` is at most 10 minutes old, such an entry stops refusing logins 10 minutes after its `before` time.
 
 A request aborted by the client or server before verification completes returns HTTP 500.
 Every other failure in steps 1 through 5 classifies the ID token as invalid.
 
 Once verified, the pod maps the ID token to an 8-hour access token.
 
-- `subject` is `oidc:` concatenated with `sub` verbatim.
+- `subject` is `oidc-`, the issuer key, `:` and `sub` verbatim (Section 3).
 - `groups` is the sorted, deduplicated list of ID token groups that appear as keys in the configured scope map.
   A group mapped to an empty array `[]` still appears in `groups`.
 - `scopes` is the sorted, deduplicated union of the scope-map entries for those matched groups.

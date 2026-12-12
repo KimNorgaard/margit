@@ -81,6 +81,13 @@ func TestTokenUsage(t *testing.T) {
 		"both":               revoke("-id="+id, "-subject=serviceaccount:flux"),
 		"lowercase ID":       revoke("-id=" + strings.ToLower(id)),
 		"revoke argument":    revoke("-id="+id, "x"),
+		"short issuer key":   revoke("-subject=oidc-" + strings.Repeat("a", 31) + ":alice"),
+		"long issuer key":    revoke("-subject=oidc-" + strings.Repeat("a", 33) + ":alice"),
+		"uppercase key":      revoke("-subject=oidc-" + strings.Repeat("A", 32) + ":alice"),
+		"empty sub":          revoke("-subject=oidc-" + strings.Repeat("a", 32) + ":"),
+		"empty legacy sub":   revoke("-subject=oidc:"),
+		"unknown prefix":     revoke("-subject=user:alice"),
+		"bad account name":   revoke("-subject=serviceaccount:Flux"),
 	} {
 		if err := run(t.Context(), args, io.Discard, io.Discard); !errors.Is(err, errUsage) {
 			t.Errorf("%s: %v, want errUsage", name, err)
@@ -88,6 +95,15 @@ func TestTokenUsage(t *testing.T) {
 	}
 	if err := run(t.Context(), issue("-key-id", "-key-id="+strings.Repeat("0", 96)), io.Discard, io.Discard); err == nil || errors.Is(err, errUsage) {
 		t.Errorf("unknown key ID: %v, want an error", err)
+	}
+}
+
+func TestValidSubject(t *testing.T) {
+	key := strings.Repeat("0123456789abcdef", 2)
+	for _, s := range []string{"serviceaccount:flux", "oidc-" + key + ":alice", "oidc-" + key + ":a:b", "oidc-" + key + ":\n", "oidc:alice"} {
+		if !validSubject(s) {
+			t.Errorf("%q refused", s)
+		}
 	}
 }
 

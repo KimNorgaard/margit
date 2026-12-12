@@ -2,7 +2,9 @@ package oidc
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +21,16 @@ import (
 // ErrInvalid means an ID token fails a check.
 var ErrInvalid = errors.New("oidc: invalid ID token")
 
-// SubjectPrefix starts the subject of every human token.
-const SubjectPrefix = "oidc:"
+// legacyPrefix started human subjects before they named the issuer. A
+// revocation of a legacy subject still refuses the ID tokens it covers.
+const legacyPrefix = "oidc:"
+
+// issuerKey identifies an issuer in a human subject, as 32 lowercase hex
+// characters of the SHA-256 of the exact -oidc-issuer string.
+func issuerKey(issuer string) string {
+	sum := sha256.Sum256([]byte(issuer))
+	return hex.EncodeToString(sum[:16])
+}
 
 const (
 	// maxAge is how old an ID token may be when it is exchanged, so the
@@ -71,6 +81,8 @@ type Provider struct {
 	cfg      Config
 	provider *gooidc.Provider
 	keys     keySet
+	// prefix starts the subject of every human token from this issuer.
+	prefix string
 }
 
 // Discover fetches the issuer's discovery document. It refuses an issuer, or
@@ -101,7 +113,7 @@ func Discover(ctx context.Context, cfg Config) (*Provider, error) {
 		}
 	}
 	remote := gooidc.NewRemoteKeySet(gooidc.ClientContext(context.Background(), cfg.HTTPClient), doc.JWKSURI)
-	return &Provider{cfg: cfg, provider: p, keys: keySet{remote}}, nil
+	return &Provider{cfg: cfg, provider: p, keys: keySet{remote}, prefix: "oidc-" + issuerKey(cfg.Issuer) + ":"}, nil
 }
 
 // keySet records a failed JWKS fetch in the context's slot, because go-oidc
@@ -196,16 +208,18 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 		return Identity{}, err
 	}
 
-	subject := SubjectPrefix + c.Subject
-	before, ok, err := p.cfg.RevokedBefore(ctx, subject)
-	if err != nil {
-		return Identity{}, err
-	}
+	subject := p.prefix + c.Subject
+	for _, s := range []string{subject, legacyPrefix + c.Subject} {
+		before, ok, err := p.cfg.RevokedBefore(ctx, s)
+		if err != nil {
+			return Identity{}, err
+		}
 
-	// A login after a revocation whose time is still ahead of margit's clock
-	// would yield a token revoked from the start.
-	if ok && (before.After(idt.IssuedAt) || before.After(now)) {
-		return Identity{}, fmt.Errorf("%w: subject %s is revoked", ErrInvalid, subject)
+		// A login after a revocation whose time is still ahead of margit's
+		// clock would yield a token revoked from the start.
+		if ok && (before.After(idt.IssuedAt) || before.After(now)) {
+			return Identity{}, fmt.Errorf("%w: subject %s is revoked", ErrInvalid, s)
+		}
 	}
 	return Identity{Claims: p.claims(subject, groups), Email: c.Email}, nil
 }
