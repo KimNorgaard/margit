@@ -203,3 +203,48 @@ func FuzzDecode(f *testing.F) {
 		}
 	})
 }
+
+func TestPublic(t *testing.T) {
+	for v, want := range map[margitv1.Visibility]bool{
+		margitv1.Visibility_VISIBILITY_UNSPECIFIED: false,
+		margitv1.Visibility_VISIBILITY_PRIVATE:     false,
+		margitv1.Visibility_VISIBILITY_PUBLIC:      true,
+		3:                                          false,
+		-1:                                         false,
+	} {
+		if got := manifest.Public(v); got != want {
+			t.Errorf("Public(%d) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+func TestCheckVisibility(t *testing.T) {
+	for v, ok := range map[margitv1.Visibility]bool{
+		margitv1.Visibility_VISIBILITY_UNSPECIFIED: false,
+		margitv1.Visibility_VISIBILITY_PRIVATE:     true,
+		margitv1.Visibility_VISIBILITY_PUBLIC:      true,
+		3:                                          false,
+		-1:                                         false,
+	} {
+		if err := manifest.CheckVisibility(v); (err == nil) != ok || (err != nil && !errors.Is(err, manifest.ErrVisibility)) {
+			t.Errorf("CheckVisibility(%d) = %v, want ok %v", v, err, ok)
+		}
+	}
+}
+
+// A visibility a later release adds decodes, and reads as private.
+func TestUnknownVisibility(t *testing.T) {
+	m := valid()
+	m.Visibility = 3
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := manifest.Decode(b)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if got.GetVisibility() != 3 || manifest.Public(got.GetVisibility()) {
+		t.Errorf("visibility %d, public %v", got.GetVisibility(), manifest.Public(got.GetVisibility()))
+	}
+}

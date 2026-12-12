@@ -30,6 +30,7 @@ message Entry {
     Push push = 16;
     CreateRepository create_repository = 17;
     SetDefaultBranch set_default_branch = 18;
+    SetVisibility set_visibility = 19;
   }
 }
 
@@ -58,4 +59,11 @@ message CreateRepository {
 message SetDefaultBranch {
   bytes old = 1;
   bytes new = 2;
+}
+
+// SetVisibility changes who may read the repository. An unset visibility is
+// recorded as VISIBILITY_PRIVATE.
+message SetVisibility {
+  Visibility old = 1;
+  Visibility new = 2;
 }

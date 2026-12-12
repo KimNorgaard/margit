@@ -257,6 +257,10 @@ func TestSnapshotWithoutVersion(t *testing.T) {
 			_, err := w.SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev"))
 			return err
 		},
+		"SetVisibility": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.SetVisibility(t.Context(), repo, snap, public)
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
@@ -283,5 +287,105 @@ func TestPushManifestMissing(t *testing.T) {
 	_, err := wal.NewWriter(s, signer(), clock).Push(ctx, "01JF0000000000000000000001", snap, move(oidA, oidB), nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("got %v, want ErrUnknownOutcome wrapping ErrNotFound", err)
+	}
+}
+
+const (
+	private = margitv1.Visibility_VISIBILITY_PRIVATE
+	public  = margitv1.Visibility_VISIBILITY_PUBLIC
+)
+
+func TestSetVisibility(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	w := wal.NewWriter(s, signer(), clock)
+	for i, tt := range []struct{ old, next margitv1.Visibility }{
+		{private, public},
+		{public, private},
+	} {
+		got, err := w.SetVisibility(t.Context(), repo, snap, tt.next)
+		if err != nil {
+			t.Fatalf("SetVisibility(%v): %v", tt.next, err)
+		}
+		m, e := entryAt(t, s)
+		if !proto.Equal(got.Manifest, m) {
+			t.Fatalf("returned %v, stored %v", got.Manifest, m)
+		}
+		seq := snap.Manifest.GetSeq() + 1
+		if m.GetSeq() != seq || m.GetVisibility() != tt.next || len(m.GetRefs()) != len(snap.Manifest.GetRefs()) {
+			t.Fatalf("change %d: manifest = %v", i, m)
+		}
+		want := &margitv1.SetVisibility{Old: tt.old, New: tt.next}
+		if e.GetSeq() != seq || !proto.Equal(e.GetSetVisibility(), want) {
+			t.Errorf("change %d: entry = %v, want %v", i, e, want)
+		}
+		snap = got
+	}
+}
+
+func TestSetVisibilityRefused(t *testing.T) {
+	for _, v := range []margitv1.Visibility{margitv1.Visibility_VISIBILITY_UNSPECIFIED, 3} {
+		s := fake.New(nil)
+		snap := setupDev(t, s)
+		before := keys(t, s)
+		if _, err := wal.NewWriter(s, signer(), clock).SetVisibility(t.Context(), repo, snap, v); !errors.Is(err, manifest.ErrVisibility) {
+			t.Fatalf("SetVisibility(%d) = %v, want ErrVisibility", v, err)
+		}
+		if after := keys(t, s); len(after) != len(before) {
+			t.Fatalf("SetVisibility(%d) wrote %v", v, after)
+		}
+	}
+}
+
+// An unset visibility is private, but one a later release wrote differs from
+// both private and public.
+func TestSetVisibilityUnchanged(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	w := wal.NewWriter(s, signer(), clock)
+	before := keys(t, s)
+	got, err := w.SetVisibility(t.Context(), repo, snap, private)
+	if err != nil {
+		t.Fatalf("SetVisibility: %v", err)
+	}
+	if got.Version != snap.Version || len(keys(t, s)) != len(before) {
+		t.Fatal("setting private on an unset visibility wrote")
+	}
+
+	unknown := manifest.Snapshot{Manifest: proto.CloneOf(snap.Manifest), Version: snap.Version}
+	unknown.Manifest.Visibility = 3
+	if _, err := w.SetVisibility(t.Context(), repo, unknown, private); err != nil {
+		t.Fatalf("SetVisibility over an unknown value: %v", err)
+	}
+	m, e := entryAt(t, s)
+	if m.GetVisibility() != private || e.GetSetVisibility().GetOld() != 3 {
+		t.Errorf("manifest %v, entry %v", m, e)
+	}
+}
+
+func TestSetVisibilityLanded(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
+	if _, err := wal.NewWriter(s, signer(), clock).SetVisibility(t.Context(), repo, snap, public); err != nil {
+		t.Fatalf("SetVisibility: %v", err)
+	}
+	if m, _ := entryAt(t, s); m.GetVisibility() != public {
+		t.Fatalf("manifest = %v", m)
+	}
+}
+
+func TestSetVisibilityConflict(t *testing.T) {
+	s := fake.New(nil)
+	snap := setupDev(t, s)
+	w := wal.NewWriter(s, signer(), clock)
+	if _, err := w.SetDefaultBranch(t.Context(), repo, snap, []byte("refs/heads/dev")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.SetVisibility(t.Context(), repo, snap, public); !errors.Is(err, wal.ErrConflict) {
+		t.Fatalf("got %v, want ErrConflict", err)
+	}
+	if m, _ := entryAt(t, s); m.GetVisibility() == public {
+		t.Fatal("visibility changed")
 	}
 }
