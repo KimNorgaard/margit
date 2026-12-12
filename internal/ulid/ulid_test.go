@@ -65,3 +65,15 @@ func TestValid(t *testing.T) {
 		t.Error("Valid of the largest ULID = false")
 	}
 }
+
+func TestTime(t *testing.T) {
+	// The example from the ULID specification.
+	if got := ulid.Time("01ARYZ6S41TSV4RRFFQ69G5FAV"); got.UnixMilli() != 1469918176385 {
+		t.Errorf("spec example: %d", got.UnixMilli())
+	}
+	for _, at := range []time.Time{time.UnixMilli(0), time.UnixMilli(1), time.Date(2026, 12, 12, 12, 0, 0, 123456789, time.UTC), time.UnixMilli(1<<48 - 1)} {
+		if got, want := ulid.Time(ulid.New(at)), at.Truncate(time.Millisecond); !got.Equal(want) {
+			t.Errorf("Time(New(%v)) = %v, want %v", at, got, want)
+		}
+	}
+}
