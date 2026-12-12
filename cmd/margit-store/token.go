@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/ulid"
+)
+
+func tokenCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "issue":
+			return issue(args[1:], stdout, stderr)
+		case "revoke":
+			return revoke(ctx, args[1:], stderr)
+		}
+	}
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store token issue [flags]\n       margit-store token revoke [flags]")
+	return errUsage
+}
+
+type stringList []string
+
+func (l *stringList) String() string     { return fmt.Sprint(*l) }
+func (l *stringList) Set(s string) error { *l = append(*l, s); return nil }
+
+// issue prints a service-account token to stdout and its ID to stderr. It
+// doesn't touch the store.
+func issue(args []string, stdout, stderr io.Writer) error {
+	var dir, keyID, name string
+	var scopes stringList
+	var ttl time.Duration
+	fs := flag.NewFlagSet("margit-store token issue", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&dir, "token-key-dir", "", "`directory` with the access token keys (required)")
+	fs.StringVar(&keyID, "key-id", "", "`ID` of the key that signs the token (required)")
+	fs.StringVar(&name, "name", "", "service account `name` (required)")
+	fs.Var(&scopes, "scope", "`scope` <org>/<repo|*>:read|write, repeatable")
+	fs.DurationVar(&ttl, "ttl", 0, "lifetime, at most 8784h (required)")
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	fail := func(format string, a ...any) error {
+		_, _ = fmt.Fprintf(stderr, format+"\n", a...)
+		fs.Usage()
+		return errUsage
+	}
+	switch {
+	case fs.NArg() > 0:
+		return fail("unexpected argument %q", fs.Arg(0))
+	case dir == "" || keyID == "" || name == "" || ttl == 0:
+		return fail("-token-key-dir, -key-id, -name and -ttl are required")
+	case ttl < 0 || ttl > token.MaxLifetime:
+		return fail("-ttl must be positive and at most %v", token.MaxLifetime)
+	}
+	if err := names.CheckOrg(name); err != nil {
+		return fail("-name: %v", err)
+	}
+	for _, s := range scopes {
+		if err := builtin.CheckScope(s); err != nil {
+			return fail("-scope: %v", err)
+		}
+	}
+
+	keys, err := token.LoadKeys(dir)
+	if err != nil {
+		return err
+	}
+	k, ok := keys[keyID]
+	if !ok {
+		return fmt.Errorf("no key with ID %s in %s", keyID, dir)
+	}
+	tok, id, err := token.Issue(k, token.Claims{Subject: "serviceaccount:" + name, Scopes: scopes}, time.Now(), ttl)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(stdout, tok); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stderr, id)
+	return err
+}
+
+// revoke revokes one token by ID, or every token of a subject.
+func revoke(ctx context.Context, args []string, stderr io.Writer) error {
+	var c storeConfig
+	var id, subject string
+	fs := flag.NewFlagSet("margit-store token revoke", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addStoreFlags(fs, &c)
+	fs.StringVar(&id, "id", "", "`ID` of the token to revoke")
+	fs.StringVar(&subject, "subject", "", "`subject` whose tokens to revoke")
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	fail := func(format string, a ...any) error {
+		_, _ = fmt.Fprintf(stderr, format+"\n", a...)
+		fs.Usage()
+		return errUsage
+	}
+	if fs.NArg() > 0 {
+		return fail("unexpected argument %q", fs.Arg(0))
+	}
+	if msg := checkStoreFlags(fs, c); msg != "" {
+		return fail("%s", msg)
+	}
+	if (id == "") == (subject == "") {
+		return fail("give exactly one of -id and -subject")
+	}
+	if id != "" && !ulid.Valid(id) {
+		return fail("-id %q isn't a token ID", id)
+	}
+
+	st, err := newStore(ctx, c)
+	if err != nil {
+		return err
+	}
+	before, err := revokeIn(ctx, st, id, subject, time.Now())
+	if err != nil || subject == "" {
+		return err
+	}
+	_, err = fmt.Fprintf(stderr, "tokens of %s issued after %s are valid\n", subject, before.UTC().Format(time.RFC3339))
+	return err
+}
+
+// revokeIn revokes in st and, for a subject, returns the time before which
+// its tokens are revoked.
+func revokeIn(ctx context.Context, st store, id, subject string, now time.Time) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	if id != "" {
+		return time.Time{}, token.RevokeID(ctx, st, id, now)
+	}
+
+	// A verifier accepts tokens issued up to MaxSkew ahead, so the
+	// revocation covers tokens from an issuer whose clock runs ahead. It is
+	// rounded up to the second that revoke prints.
+	before := now.Add(token.MaxSkew)
+	if s := before.Truncate(time.Second); !s.Equal(before) {
+		before = s.Add(time.Second)
+	}
+	return before, token.RevokeSubject(ctx, st, subject, before, now)
+}

@@ -114,7 +114,9 @@ repos/<id>/packs/<ulid>.idx     pack index
 repos/<id>/checkpoints/<ulid>   ref snapshot plus the entries it folds
 repos/<id>/leases/<name>        maintenance leases
 audit/<ulid>                    host-level audit events
-auth/                           signing keys, revocations, SSH keys
+auth/signing-keys               public signing keys
+auth/revocations                revoked token IDs and subjects
+auth/                           SSH keys
 events/cursors/<shard>          event bridge cursors
 probe/<id>                      startup CAS probe, one per pod start
 ```
@@ -267,7 +269,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   LIST is used only to enumerate repositories and names, and by GC.
 - Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
-- Every mutation of a contended object (manifest, signing key set, leases, cursors, organizations, name claims) is a conditional write.
+- Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims) is a conditional write.
   Contended objects are never deleted.
   A lease is released by a conditional write that marks it free.
 - No code checks a version and then acts on it in a separate request.
@@ -275,13 +277,16 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, the signing key set, organizations, name claims and the admission contract carry schema versions.
+  The manifest, the signing key set, the token revocations, organizations, name claims and the admission contract carry schema versions.
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
+  A pod that reads a revocations schema version it doesn't know refuses every token.
 - The signing key set at `auth/signing-keys` only grows.
   A rewrite keeps every key and field, including those the writer doesn't know ([ADR 0012](adr/0012-signing.md)).
   New features add types and don't change existing ones.
+- The token revocations at `auth/revocations` only grow, except that a writer drops entries older than 367 days, whose tokens have all expired.
+  A subject's revocation time only moves forward ([ADR 0022](adr/0022-access-tokens.md)).
 - The manifest holds only refs git can hold.
   Encoding and decoding refuse a name that fails `git check-ref-format`, an OID that isn't a non-zero SHA-1 in lowercase hex, and a ref whose name is a directory of another ref's name ([ADR 0016](adr/0016-local-cache.md)).
   A push that would break this fails before it uploads anything.
@@ -348,14 +353,21 @@ A principal carries a subject, groups and token scopes.
 
 - Access tokens are MACed by margit (see [signing keys](#signing-keys)).
   Pods verify them locally, so no request needs a session store.
+- A token is `mgt_` and the unpadded base64url of a protobuf `SignedToken`, at most 4 KiB ([ADR 0022](adr/0022-access-tokens.md)).
+  Every token expires, at most 366 days after it was issued.
+- The HMAC keys come from a Kubernetes Secret mounted at `-token-key-dir`, and every key in it verifies.
+  A key ID is the SHA-384 of a domain prefix and the key, never the plain hash of the key.
 - Human tokens are short-lived and refreshed through OIDC.
-  Service-account tokens are long-lived, because Flux and Tekton read them from Secrets and can't refresh.
+  Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh.
+  `margit-store token issue` makes them offline, with the subject `serviceaccount:<name>`.
 - Scoped tokens limit a credential to named repositories and actions.
   A Flux token can be read-only on one repository.
 - Every token has an ID.
   Revocation applies to a single token ID or to every token of a subject issued before a given time.
 - Revocations live in one object, `auth/revocations`, which always exists.
-  Pods cache it and revalidate it with a conditional GET.
+  `serve` creates it before it opens the listener, and `margit-store token revoke` adds to it.
+  Pods cache it and revalidate it with a conditional GET once their copy is 10 seconds old.
+  If that GET fails, the request fails with 500, so a revoked token never outlives a store outage.
 - SSH keys are stored in the bucket per principal, so SSH needs no database either.
 
 ### Signing keys

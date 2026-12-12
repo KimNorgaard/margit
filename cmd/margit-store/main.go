@@ -43,11 +43,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	switch {
 	case len(args) > 0 && args[0] == "serve":
 		return serve(ctx, args[1:], stderr)
+	case len(args) > 0 && args[0] == "token":
+		return tokenCmd(ctx, args[1:], stdout, stderr)
 	case len(args) == 1 && args[0] == "version":
 		_, err := fmt.Fprintln(stdout, "margit-store", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store version\n       margit-store hook pre-receive")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store token issue|revoke [flags]\n       margit-store version\n       margit-store hook pre-receive")
 	return errUsage
 }
 
