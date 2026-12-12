@@ -48,10 +48,10 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
+| `audit/<ulid>` | `SignedAuditEvent` protobuf | Create-only | Immutable (never deleted) | [Spec 11, Audit log](11-audit-log.md) |
 | `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
 | `repos/<id>/checkpoints/<ulid>` | Reserved (checkpoints) | Reserved | Reserved | Not specified yet |
 | `repos/<id>/leases/<name>` | Reserved (maintenance leases) | Reserved | Reserved | Not specified yet |
-| `audit/<ulid>` | Reserved (host audit events) | Reserved | Reserved | Not specified yet |
 
 ### 2.1. Reserved keys
 
@@ -61,8 +61,6 @@ Implementations MUST NOT use the reserved keys in the table above for unrelated 
   It will hold ref snapshots and references to folded WAL entries written by compaction.
 - `repos/<id>/leases/<name>` is not specified yet.
   It will hold contended per-repository maintenance leases updated by conditional writes.
-- `audit/<ulid>` is not specified yet.
-  It will hold signed, create-only host-level administrative audit events.
 - Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
 
 ## 3. Identifiers
@@ -119,7 +117,7 @@ Separating write-once payloads from small conditional pointers is what lets marg
 
 ### 4.1. Immutable objects
 
-Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), and signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`) are immutable.
+Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), and audit events (`audit/<ulid>`) are immutable.
 A writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
 
 Reusing a key breaks integrity in two ways.
@@ -204,6 +202,8 @@ No current reader lists the bucket.
 - Enumerating repositories (not specified yet) by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
 - Garbage collection (not specified yet), which will list prefixes to locate unreferenced objects older than the retention window.
+- Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
+  Garbage collection MUST NOT delete under `audit/`.
 
 ## 6. Unreferenced objects
 
@@ -245,6 +245,7 @@ This document uses the terminology and invariants of [Spec 1, Overview and termi
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 11, Audit log](11-audit-log.md).
 - [ADR 0007](../adr/0007-cas-probe.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
 - [ADR 0013](../adr/0013-orgs-and-repositories.md).

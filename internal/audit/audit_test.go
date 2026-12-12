@@ -1,0 +1,277 @@
+package audit_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var at = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+func clock() time.Time { return at }
+
+func event() *margitv1.AuditEvent {
+	return &margitv1.AuditEvent{
+		Actor:        "oidc-0123456789abcdef0123456789abcdef:alice",
+		ActorTokenId: "01JF0000000000000000000001",
+		RequestId:    "01JF0000000000000000000002",
+		Body:         &margitv1.AuditEvent_OrganizationCreated{OrganizationCreated: &margitv1.OrganizationCreated{OrgId: "01JF0000000000000000000003", Name: "acme"}},
+	}
+}
+
+func verifier(t *testing.T) *signing.Verifier {
+	t.Helper()
+	return signingtest.Verifier(t, fake.New(nil))
+}
+
+// write writes event() to s and returns its key.
+func write(t *testing.T, s *fake.Store) string {
+	t.Helper()
+	e := event()
+	if err := audit.NewWriter(s, signingtest.Signer(), clock).Write(t.Context(), e); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	return audit.Prefix + e.GetId()
+}
+
+func get(t *testing.T, s *fake.Store, key string) []byte {
+	t.Helper()
+	o, err := s.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func put(t *testing.T, s *fake.Store, key string, b []byte) {
+	t.Helper()
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWrite(t *testing.T) {
+	s := fake.New(nil)
+	key := write(t, s)
+	id := strings.TrimPrefix(key, audit.Prefix)
+	if !ulid.Valid(id) || !ulid.Time(id).Equal(at) {
+		t.Fatalf("key = %s, want audit/<ULID at %v>", key, at)
+	}
+	got, err := audit.Read(t.Context(), s, verifier(t), key)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	want := event()
+	want.Id = id
+	got.Time = nil
+	if !proto.Equal(got, want) {
+		t.Errorf("event = %v, want %v", got, want)
+	}
+
+	// Each write gets its own key.
+	if other := write(t, s); other == key {
+		t.Errorf("two writes used %s", key)
+	}
+}
+
+// TestWriteTime checks the time apart from TestWrite, because proto.Equal on
+// a Timestamp would hide a wrong clock behind the ID check.
+func TestWriteTime(t *testing.T) {
+	s := fake.New(nil)
+	got, err := audit.Read(t.Context(), s, verifier(t), write(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.GetTime().AsTime().Equal(at) {
+		t.Errorf("time = %v, want %v", got.GetTime().AsTime(), at)
+	}
+}
+
+func TestWriteLostReply(t *testing.T) {
+	s := fake.New(nil)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Times: 1, Fault: fake.DropResponse()})
+	key := write(t, s)
+	if _, err := audit.Read(t.Context(), s, verifier(t), key); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+}
+
+func TestWriteFails(t *testing.T) {
+	boom := errors.New("boom")
+	s := fake.New(nil)
+	s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(boom)})
+	err := audit.NewWriter(s, signingtest.Signer(), clock).Write(t.Context(), event())
+	if !errors.Is(err, boom) {
+		t.Fatalf("Write = %v, want %v", err, boom)
+	}
+}
+
+func list(t *testing.T, s *fake.Store) []string {
+	t.Helper()
+	var keys []string
+	for o, err := range s.List(t.Context(), audit.Prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, o.Key)
+	}
+	return keys
+}
+
+type failingSigner struct{}
+
+func (failingSigner) Sign([]byte) ([]*margitv1.Signature, error) {
+	return nil, errors.New("no key")
+}
+
+func TestWriteSignFails(t *testing.T) {
+	s := fake.New(nil)
+	if err := audit.NewWriter(s, failingSigner{}, clock).Write(t.Context(), event()); err == nil {
+		t.Fatal("Write succeeded without a signature")
+	}
+	if keys := list(t, s); len(keys) != 0 {
+		t.Errorf("wrote %v", keys)
+	}
+}
+
+func TestWriteTooLarge(t *testing.T) {
+	s := fake.New(nil)
+	e := event()
+	e.Body = &margitv1.AuditEvent_TokenIssued{TokenIssued: &margitv1.TokenIssued{Scopes: []string{strings.Repeat("x", 64<<10)}}}
+	if err := audit.NewWriter(s, signingtest.Signer(), clock).Write(t.Context(), e); !errors.Is(err, audit.ErrTooLarge) {
+		t.Fatalf("Write = %v, want ErrTooLarge", err)
+	}
+	if keys := list(t, s); len(keys) != 0 {
+		t.Errorf("wrote %v", keys)
+	}
+}
+
+func TestReadWrongKey(t *testing.T) {
+	s := fake.New(nil)
+	b := get(t, s, write(t, s))
+	for _, key := range []string{audit.Prefix + "01JF0000000000000000000009", audit.Prefix + "x", "other/01JF0000000000000000000009"} {
+		put(t, s, key, b)
+		if _, err := audit.Read(t.Context(), s, verifier(t), key); !errors.Is(err, audit.ErrCorrupt) {
+			t.Errorf("Read %s = %v, want ErrCorrupt", key, err)
+		}
+	}
+}
+
+func TestReadTampered(t *testing.T) {
+	s := fake.New(nil)
+	key := write(t, s)
+	se := &margitv1.SignedAuditEvent{}
+	if err := proto.Unmarshal(get(t, s, key), se); err != nil {
+		t.Fatal(err)
+	}
+	se.Event = bytes.Replace(se.GetEvent(), []byte("acme"), []byte("evil"), 1)
+	b, err := proto.Marshal(se)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := audit.Prefix + "01JF0000000000000000000009"
+	put(t, s, other, b)
+	if _, err := audit.Read(t.Context(), s, verifier(t), other); err == nil || errors.Is(err, audit.ErrCorrupt) {
+		t.Fatalf("Read = %v, want a signature error", err)
+	}
+}
+
+func TestReadUnknownBody(t *testing.T) {
+	const id = "01JF0000000000000000000009"
+	e := event()
+	e.Id, e.Body = id, nil
+	eb, err := proto.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A body case no release defines.
+	eb = protowire.AppendVarint(protowire.AppendTag(eb, 97, protowire.VarintType), 1)
+	sigs, err := signingtest.Signer().Sign(append([]byte("margit.v1.AuditEvent\x00"), eb...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := proto.Marshal(&margitv1.SignedAuditEvent{Event: eb, Signatures: sigs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fake.New(nil)
+	put(t, s, audit.Prefix+id, b)
+	got, err := audit.Read(t.Context(), s, verifier(t), audit.Prefix+id)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if got.GetBody() != nil || got.GetActor() != e.GetActor() {
+		t.Errorf("event = %v, want no body and actor %s", got, e.GetActor())
+	}
+}
+
+func TestReadTooLarge(t *testing.T) {
+	s := fake.New(nil)
+	key := audit.Prefix + "01JF0000000000000000000009"
+	// A valid event with padding in a signature, so only the size refuses it.
+	b, err := proto.Marshal(&margitv1.SignedAuditEvent{Signatures: []*margitv1.Signature{{Value: make([]byte, 64<<10)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, s, key, b)
+	if _, err := audit.Read(t.Context(), s, verifier(t), key); !errors.Is(err, audit.ErrCorrupt) {
+		t.Fatalf("Read = %v, want ErrCorrupt", err)
+	}
+}
+
+func TestReadMissing(t *testing.T) {
+	_, err := audit.Read(t.Context(), fake.New(nil), verifier(t), audit.Prefix+"01JF0000000000000000000009")
+	if !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("Read = %v, want ErrNotFound", err)
+	}
+}
+
+// acceptAll trusts every signature, so the fuzzer reaches the decoders.
+type acceptAll struct{}
+
+func (acceptAll) Verify(context.Context, []byte, []*margitv1.Signature) error { return nil }
+
+func FuzzRead(f *testing.F) {
+	s := fake.New(nil)
+	e := event()
+	if err := audit.NewWriter(s, signingtest.Signer(), clock).Write(f.Context(), e); err != nil {
+		f.Fatal(err)
+	}
+	o, err := s.Get(f.Context(), audit.Prefix+e.GetId(), "")
+	if err != nil {
+		f.Fatal(err)
+	}
+	seed, err := io.ReadAll(o.Body)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(seed)
+	f.Add([]byte{})
+	f.Add([]byte{0x0a, 0xff})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s := fake.New(nil)
+		key := audit.Prefix + "01JF0000000000000000000009"
+		put(t, s, key, b)
+		// Any input either decodes or fails. It must never panic.
+		_, _ = audit.Read(t.Context(), s, acceptAll{}, key)
+	})
+}
