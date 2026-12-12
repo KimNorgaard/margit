@@ -400,7 +400,9 @@ Storage defines the interfaces and calls them at two points:
 - **admit** once per push, from `pre-receive`, with every ref update, the quarantined objects and the manifest snapshot.
 - **authorize-read** on every `upload-pack`, ref advertisement and Storage API read.
 
-`margit-store serve` wires `authz.DenyAll` until the built-in authorizer (#19) exists, so the Smart HTTP handler answers 401 to every request ([ADR 0020](adr/0020-authn-authz-admission.md)).
+Smart HTTP authenticates the request, looks up the name and reads the manifest's visibility, then authorizes ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
+A repository that can't be read, because the name is unknown or for any other reason, is authorized as private.
+It gets 404 or 500 only when the principal may read that name, so a refused client can't tell which repositories exist.
 
 Admission runs in this order, and each step fails closed:
 
@@ -420,7 +422,9 @@ Policy data comes from three places:
 
 - A host baseline policy applies to every repository from the first push.
   Repository policy can add restrictions but never remove the baseline's.
-- Without OpenFGA, the built-in authorizer allows reads of public repositories and decides everything else from token scopes (`acme/app:write`, `acme/*:read`).
+- Without OpenFGA, the built-in authorizer allows reads of public repositories and decides everything else from token scopes.
+  A scope is `<org>/<repo>:read` or `<org>/<repo>:write`, where `<repo>` may be `*` for every repository of the organization, and `write` implies `read`.
+  A scope it can't parse grants nothing, and an anonymous principal's scopes are ignored.
 - With OpenFGA, facts margit owns, such as which organization a repository belongs to, are sent as contextual tuples on each check.
   margit never writes them to OpenFGA, so they can't drift.
   Facts OpenFGA owns (organization members, teams and roles) are managed through the membership API in storage.

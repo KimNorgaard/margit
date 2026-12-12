@@ -32,7 +32,9 @@ type AdmissionRequest struct {
 	Repo          string     `protobuf:"bytes,4,opt,name=repo,proto3" json:"repo,omitempty"`
 	Principal     *Principal `protobuf:"bytes,5,opt,name=principal,proto3" json:"principal,omitempty"`
 	// Every update in the push, in the order git sent them.
-	Updates       []*RefUpdate `protobuf:"bytes,6,rep,name=updates,proto3" json:"updates,omitempty"`
+	Updates []*RefUpdate `protobuf:"bytes,6,rep,name=updates,proto3" json:"updates,omitempty"`
+	// The repository's visibility in the manifest the push is checked against.
+	Visibility    Visibility `protobuf:"varint,7,opt,name=visibility,proto3,enum=margit.v1.Visibility" json:"visibility,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -109,6 +111,13 @@ func (x *AdmissionRequest) GetUpdates() []*RefUpdate {
 	return nil
 }
 
+func (x *AdmissionRequest) GetVisibility() Visibility {
+	if x != nil {
+		return x.Visibility
+	}
+	return Visibility_VISIBILITY_UNSPECIFIED
+}
+
 // Principal is who sent a request. An empty subject is an anonymous client.
 type Principal struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -182,14 +191,17 @@ var File_margit_v1_admission_proto protoreflect.FileDescriptor
 
 const file_margit_v1_admission_proto_rawDesc = "" +
 	"\n" +
-	"\x19margit/v1/admission.proto\x12\tmargit.v1\x1a\x13margit/v1/wal.proto\"\xdc\x01\n" +
+	"\x19margit/v1/admission.proto\x12\tmargit.v1\x1a\x18margit/v1/manifest.proto\x1a\x13margit/v1/wal.proto\"\x93\x02\n" +
 	"\x10AdmissionRequest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x17\n" +
 	"\arepo_id\x18\x02 \x01(\tR\x06repoId\x12\x10\n" +
 	"\x03org\x18\x03 \x01(\tR\x03org\x12\x12\n" +
 	"\x04repo\x18\x04 \x01(\tR\x04repo\x122\n" +
 	"\tprincipal\x18\x05 \x01(\v2\x14.margit.v1.PrincipalR\tprincipal\x12.\n" +
-	"\aupdates\x18\x06 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\"p\n" +
+	"\aupdates\x18\x06 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x125\n" +
+	"\n" +
+	"visibility\x18\a \x01(\x0e2\x15.margit.v1.VisibilityR\n" +
+	"visibility\"p\n" +
 	"\tPrincipal\x12\x18\n" +
 	"\asubject\x18\x01 \x01(\tR\asubject\x12\x16\n" +
 	"\x06groups\x18\x02 \x03(\tR\x06groups\x12\x16\n" +
@@ -213,15 +225,17 @@ var file_margit_v1_admission_proto_goTypes = []any{
 	(*AdmissionRequest)(nil), // 0: margit.v1.AdmissionRequest
 	(*Principal)(nil),        // 1: margit.v1.Principal
 	(*RefUpdate)(nil),        // 2: margit.v1.RefUpdate
+	(Visibility)(0),          // 3: margit.v1.Visibility
 }
 var file_margit_v1_admission_proto_depIdxs = []int32{
 	1, // 0: margit.v1.AdmissionRequest.principal:type_name -> margit.v1.Principal
 	2, // 1: margit.v1.AdmissionRequest.updates:type_name -> margit.v1.RefUpdate
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 2: margit.v1.AdmissionRequest.visibility:type_name -> margit.v1.Visibility
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_admission_proto_init() }
@@ -229,6 +243,7 @@ func file_margit_v1_admission_proto_init() {
 	if File_margit_v1_admission_proto != nil {
 		return
 	}
+	file_margit_v1_manifest_proto_init()
 	file_margit_v1_wal_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{

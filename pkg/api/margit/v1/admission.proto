@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package margit.v1;
 
+import "margit/v1/manifest.proto";
 import "margit/v1/wal.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
@@ -17,6 +18,8 @@ message AdmissionRequest {
   Principal principal = 5;
   // Every update in the push, in the order git sent them.
   repeated RefUpdate updates = 6;
+  // The repository's visibility in the manifest the push is checked against.
+  Visibility visibility = 7;
 }
 
 // Principal is who sent a request. An empty subject is an anonymous client.

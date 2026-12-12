@@ -23,8 +23,10 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
@@ -548,6 +550,77 @@ func waitFor(t *testing.T, cond func() bool) {
 	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out")
+		}
+	}
+}
+
+func TestVisibility(t *testing.T) {
+	b := builtin.New()
+	as := func(scopes ...string) access {
+		alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+			return authn.Principal{Subject: "alice", Scopes: scopes}, nil
+		})
+		return access{alice, b, policy.New(b)}
+	}
+	anonymous := access{authn.Anonymous, b, policy.New(b)}
+	e := newEnv(t, anonymous)
+	e.commit()
+	status := func(a access, path string) int {
+		t.Helper()
+		e.url = e.serve(a)
+		resp, _ := e.do(http.MethodGet, path, nil, nil)
+		return resp.StatusCode
+	}
+	const (
+		widgets = "/acme/widgets/info/refs?service=git-upload-pack"
+		push    = "/acme/widgets/info/refs?service=git-receive-pack"
+		nothing = "/acme/nothing/info/refs?service=git-upload-pack"
+	)
+	if got := status(anonymous, widgets); got != http.StatusUnauthorized {
+		t.Errorf("anonymous read of a private repository: %d, want 401", got)
+	}
+
+	snap, err := manifest.Read(t.Context(), e.s, e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.w.SetVisibility(t.Context(), e.id, snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+		t.Fatal(err)
+	}
+	e.url = e.serve(anonymous)
+	if got := git(t, work(t, e.url+"/acme/widgets"), "rev-parse", "origin/main"); got != e.head {
+		t.Errorf("anonymous clone of a public repository has main at %s, want %s", got, e.head)
+	}
+
+	for _, tc := range []struct {
+		name string
+		a    access
+		path string
+		want int
+	}{
+		{"anonymous push to a public repository", anonymous, push, http.StatusUnauthorized},
+		{"anonymous, unknown name", anonymous, nothing, http.StatusUnauthorized},
+		{"no scope, unknown name", as(), nothing, http.StatusForbidden},
+		{"scope, unknown name", as("acme/*:read"), nothing, http.StatusNotFound},
+		{"other scope, unknown name", as("acme/widgets:read"), nothing, http.StatusForbidden},
+	} {
+		if got := status(tc.a, tc.path); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	// An unreadable manifest hides that the repository is public. A missing
+	// one behind a claim is a broken repository, not an unknown name.
+	for name, fault := range map[string]fake.Fault{
+		"unreadable": fake.Fail(errors.New("unreadable")),
+		"missing":    fake.Fail(objectstore.ErrNotFound),
+	} {
+		e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Times: 2, Fault: fault})
+		if got := status(anonymous, widgets); got != http.StatusUnauthorized {
+			t.Errorf("anonymous, %s manifest: %d, want 401", name, got)
+		}
+		if got := status(as("acme/*:read"), widgets); got != http.StatusInternalServerError {
+			t.Errorf("scope, %s manifest: %d, want 500", name, got)
 		}
 	}
 }

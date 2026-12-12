@@ -21,7 +21,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
-	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
@@ -165,8 +165,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer func() { _ = hooks.Close() }()
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
-	// Anonymous clients and DenyAll get 401 on every git request until the
-	// built-in authorizer (#19) and tokens (#15) exist.
+	// Until tokens (#15) exist, every client is anonymous, so only reads of
+	// public repositories succeed.
+	authorizer := builtin.New()
 	h := smarthttp.New(smarthttp.Config{
 		Store:    st,
 		Cache:    cache.New(cacheDir, st),
@@ -174,8 +175,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Hooks:    hooks,
 		SpoolDir: run,
 		Authn:    authn.Anonymous,
-		Authz:    authz.DenyAll,
-		Admit:    policy.New(authz.DenyAll),
+		Authz:    authorizer,
+		Admit:    policy.New(authorizer),
 		Log:      log,
 	})
 	return serveHTTP(ctx, ln, h)
