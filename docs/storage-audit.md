@@ -48,10 +48,10 @@ Exit:
 
 1. Write the threat model and the traceability matrix.
    The other areas use them to decide what to check.
-2. Run consistency, availability, security, dependency and code assurance work in any order.
-3. Fix critical and high findings from step 2.
-4. Bring in the independent reviewers with the results of steps 1 to 3.
-5. Fix and retest their findings.
+1. Run consistency, availability, security, dependency and code assurance work in any order.
+1. Fix critical and high findings from step 2.
+1. Bring in the independent reviewers with the results of steps 1 to 3.
+1. Fix and retest their findings.
 
 A finding that requires changing a storage invariant or an accepted ADR goes through a new ADR.
 New tools the audit adds, such as a formal model or a fault-testing harness, get a row in `features.md` first, as `AGENTS.md` requires.
@@ -71,9 +71,9 @@ Work:
 - **Formal model** in TLA+ or P of the commit protocol, compaction, retention, GC and cache reconcile, running concurrently.
   The commit part covers the create-only upload order (pack, idx, entry), the manifest CAS, the read-back after a failed CAS, the resends, and the conflict and unknown-outcome results.
   Properties to check:
-  - No acknowledged write is lost.
-  - No two writers commit the same sequence number.
-  - GC never deletes an object that a live manifest, an in-flight writer or the retention window still needs, including when pod clocks disagree.
+    - No acknowledged write is lost.
+    - No two writers commit the same sequence number.
+    - GC never deletes an object that a live manifest, an in-flight writer or the retention window still needs, including when pod clocks disagree.
 - **Model-to-code conformance.**
   Record histories from the Go code under fault testing and check them against the model's transitions, so the model checks the code and not only the design.
   State the bounds the model checker uses.
@@ -234,11 +234,11 @@ Work:
 - **Inventory.**
   List every dependency with its purpose: Go modules (direct, indirect and tools), `git` and the other Alpine packages in the image, the base image, GitHub Actions and the test-only services in `compose.yaml`.
 - **Vet each direct dependency** against written criteria:
-  - Need: what it replaces, and whether the standard library or a few hundred lines could replace it.
-  - Footprint: how many modules it pulls in, and whether it uses `unsafe`, cgo, `init` side effects or network access at startup.
-  - Maintenance: release cadence, number of active maintainers, response to past vulnerabilities.
-  - Security posture: its own Scorecard result, signed releases, vulnerability history.
-  - License compatibility.
+    - Need: what it replaces, and whether the standard library or a few hundred lines could replace it.
+    - Footprint: how many modules it pulls in, and whether it uses `unsafe`, cgo, `init` side effects or network access at startup.
+    - Maintenance: release cadence, number of active maintainers, response to past vulnerabilities.
+    - Security posture: its own Scorecard result, signed releases, vulnerability history.
+    - License compatibility.
 - **Review the largest dependency.**
   The AWS SDK pulls in SSO, SSO OIDC, STS and sign-in modules.
   Decide which ones margit needs.
