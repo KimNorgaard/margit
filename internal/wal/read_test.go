@@ -6,12 +6,14 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -19,7 +21,7 @@ import (
 // stored writes an encoded push entry and returns the store and its descriptor.
 func stored(t *testing.T) (*fake.Store, *margitv1.ObjectRef) {
 	t.Helper()
-	b, err := wal.Encode(push(), signer())
+	b, err := wal.Encode(push(), signingtest.Signer())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +36,7 @@ func stored(t *testing.T) (*fake.Store, *margitv1.ObjectRef) {
 
 func TestRead(t *testing.T) {
 	s, ref := stored(t)
-	_, e, err := wal.Read(t.Context(), s, verifier(), repo, ref)
+	_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -63,7 +65,7 @@ func TestReadCorrupt(t *testing.T) {
 			if tt.adjust != nil {
 				tt.adjust(ref)
 			}
-			if _, _, err := wal.Read(t.Context(), s, verifier(), repo, ref); !errors.Is(err, wal.ErrCorrupt) {
+			if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); !errors.Is(err, wal.ErrCorrupt) {
 				t.Fatalf("got %v, want ErrCorrupt", err)
 			}
 		})
@@ -73,7 +75,7 @@ func TestReadCorrupt(t *testing.T) {
 // An object with trailing bytes past a valid entry fails, even though its
 // first ref.Size bytes match the hash.
 func TestReadTrailingBytes(t *testing.T) {
-	b, err := wal.Encode(push(), signer())
+	b, err := wal.Encode(push(), signingtest.Signer())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +87,7 @@ func TestReadTrailingBytes(t *testing.T) {
 	}
 	sum := sha512.Sum384(b)
 	ref := &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
-	if _, _, err := wal.Read(t.Context(), s, verifier(), repo, ref); !errors.Is(err, wal.ErrCorrupt) {
+	if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); !errors.Is(err, wal.ErrCorrupt) {
 		t.Fatalf("got %v, want ErrCorrupt", err)
 	}
 }
@@ -101,7 +103,7 @@ func storeAt(t *testing.T, s *fake.Store, key string, b []byte) *margitv1.Object
 }
 
 func TestReadSignatures(t *testing.T) {
-	b, err := wal.Encode(push(), signer())
+	b, err := wal.Encode(push(), signingtest.Signer())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,14 +133,14 @@ func TestReadSignatures(t *testing.T) {
 		}
 		s := fake.New(nil)
 		ref := storeAt(t, s, key, b)
-		if _, _, err := wal.Read(t.Context(), s, verifier(), repo, ref); !errors.Is(err, signing.ErrSignature) {
+		if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); !errors.Is(err, signing.ErrSignature) {
 			t.Errorf("%s: got %v, want ErrSignature", name, err)
 		}
 	}
 }
 
 func TestReadWrongPlace(t *testing.T) {
-	b, err := wal.Encode(push(), signer())
+	b, err := wal.Encode(push(), signingtest.Signer())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +158,7 @@ func TestReadWrongPlace(t *testing.T) {
 	for name, tt := range tests {
 		s := fake.New(nil)
 		ref := storeAt(t, s, tt.key, b)
-		if _, _, err := wal.Read(t.Context(), s, verifier(), tt.repo, ref); !errors.Is(err, wal.ErrCorrupt) {
+		if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), tt.repo, ref); !errors.Is(err, wal.ErrCorrupt) {
 			t.Errorf("%s: got %v, want ErrCorrupt", name, err)
 		}
 	}
@@ -165,7 +167,7 @@ func TestReadWrongPlace(t *testing.T) {
 func TestReadErrors(t *testing.T) {
 	s, ref := stored(t)
 	missing := &margitv1.ObjectRef{Key: "repos/r/wal/missing", Size: ref.GetSize(), Sha384: ref.GetSha384()}
-	if _, _, err := wal.Read(t.Context(), s, verifier(), repo, missing); !errors.Is(err, objectstore.ErrNotFound) {
+	if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, missing); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Errorf("missing entry: got %v, want ErrNotFound", err)
 	}
 
@@ -176,7 +178,7 @@ func TestReadErrors(t *testing.T) {
 	}
 	sum := sha512.Sum384(bad)
 	ref = &margitv1.ObjectRef{Key: "repos/r/wal/bad", Size: 1, Sha384: sum[:]}
-	if _, _, err := wal.Read(t.Context(), s, verifier(), repo, ref); err == nil || errors.Is(err, wal.ErrCorrupt) {
+	if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); err == nil || errors.Is(err, wal.ErrCorrupt) {
 		t.Errorf("undecodable entry: got %v, want a decode error", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -126,7 +127,7 @@ func runWriters(t *testing.T, s interface {
 	var wg sync.WaitGroup
 	for c := range writers {
 		wg.Go(func() {
-			w := wal.NewWriter(s, signer(), time.Now)
+			w := wal.NewWriter(s, signingtest.Signer(), time.Now)
 			for i := range pushes {
 				call := h.now()
 				snap, err := manifest.Read(context.Background(), s, repo)
