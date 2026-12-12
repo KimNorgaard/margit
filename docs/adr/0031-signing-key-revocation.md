@@ -1,4 +1,4 @@
-# 0030. Signing key revocation
+# 0031. Signing key revocation
 
 - Status: accepted
 - Date: 2026-12-12
