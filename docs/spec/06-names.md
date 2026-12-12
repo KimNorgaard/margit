@@ -66,8 +66,8 @@ Writers that decode, modify, and re-encode an `Organization` in future revisions
 To create an organization, a server MUST execute the steps below:
 
 1. Validate `<org>` against the organization name rules in Section 2.
-2. Generate a fresh ULID for `id` and a fresh 16-byte random `writer_token`, and encode `Organization` with `schema_version` set to `1`.
-3. Write the encoded message to `orgs/<org>/org` using the create-only with read-back procedure in Section 4, matching on `id`.
+1. Generate a fresh ULID for `id` and a fresh 16-byte random `writer_token`, and encode `Organization` with `schema_version` set to `1`.
+1. Write the encoded message to `orgs/<org>/org` using the create-only with read-back procedure in Section 4, matching on `id`.
 
 Organization creation issues no preliminary GET before the create-only PUT, because no prerequisite objects are uploaded beforehand and a conflict costs only one rejected write.
 The create-only PUT to `orgs/<org>/org` is the commit point of organization creation.
@@ -149,19 +149,19 @@ A server MUST create a repository by executing the five steps below in order:
 
 1. Validate `<org>`, `<repo>`, and the requested default branch against the rules in Section 2.
    If the caller does not specify a default branch, set it to `refs/heads/main`.
-2. Read `orgs/<org>/org`.
+1. Read `orgs/<org>/org`.
    If the object is missing, refuse the request without writing anything.
    Because organizations are never deleted, an organization observed here remains present when the name is claimed in step 5.
-3. Read `names/<org>/<repo>`.
+1. Read `names/<org>/<repo>`.
    If a claim already exists, refuse the request early as already exists.
    This read avoids uploading orphaned objects in the common case, while step 5 resolves concurrent creations.
-4. Generate a fresh ULID for the repository ID and commit sequence number 1 under `repos/<id>/`.
+1. Generate a fresh ULID for the repository ID and commit sequence number 1 under `repos/<id>/`.
    Upload a signed `CreateRepository` entry at `repos/<id>/wal/00000000000000000001-<ulid>` with a create-only PUT ([Spec 7, Signatures](07-signatures.md)), then write the initial `Manifest` at `repos/<id>/manifest` with a create-only PUT.
    The initial manifest carries `schema_version` 1, a fresh `writer_token`, sequence number 1, `default_branch`, no refs, no packs, and the `ObjectRef` (key, size, and SHA-384) of the sequence 1 signed entry.
    This commit runs under the WAL commit bound of one minute overall and 10 seconds per request ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
    Because the repository ID is freshly generated, no other writer contends for `repos/<id>/manifest`, and a read-back that finds no manifest resends the create-only PUT up to 3 times.
    If step 4 fails for any reason, including an unknown outcome on the manifest write, the server MUST stop and report a failure rather than an unknown outcome for repository creation, because the name claim has not been sent.
-5. Write `NameClaim` at `names/<org>/<repo>` with `repo_id` set to the new ULID, using the create-only with read-back procedure in Section 4.
+1. Write `NameClaim` at `names/<org>/<repo>` with `repo_id` set to the new ULID, using the create-only with read-back procedure in Section 4.
    This write is the commit point of repository creation.
    Only an unresolved failure after this PUT is sent produces an unknown outcome for the caller, who can then look up `names/<org>/<repo>` to learn whether creation landed.
 
@@ -225,11 +225,11 @@ Changing the default branch records a `margit.v1.SetDefaultBranch` entry body (f
 To change the default branch of `<org>/<repo>`, a server MUST execute the steps below in order:
 
 1. Validate the requested branch name against the default-branch rule in Section 2.
-2. Resolve `names/<org>/<repo>` to the repository ID and read the current manifest snapshot.
-3. If `Manifest.default_branch` already equals the requested branch, return success without writing a WAL entry or updating the manifest.
-4. Check that the requested branch exists in the snapshot's refs.
+1. Resolve `names/<org>/<repo>` to the repository ID and read the current manifest snapshot.
+1. If `Manifest.default_branch` already equals the requested branch, return success without writing a WAL entry or updating the manifest.
+1. Check that the requested branch exists in the snapshot's refs.
    If it is missing, refuse the request as stale without writing anything to the bucket.
-5. Upload a signed `SetDefaultBranch` entry at seq + 1 with `old` set to the snapshot's `default_branch` and `new` set to the requested branch, then compare-and-swap `repos/<id>/manifest` to seq + 1 with the new `default_branch`, following the timeout bounds and read-back rules of [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+1. Upload a signed `SetDefaultBranch` entry at seq + 1 with `old` set to the snapshot's `default_branch` and `new` set to the requested branch, then compare-and-swap `repos/<id>/manifest` to seq + 1 with the new `default_branch`, following the timeout bounds and read-back rules of [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 
 Step 3 runs before step 4 so setting the default branch to its current value writes nothing even when that branch has no commits yet.
 

@@ -192,13 +192,13 @@ HEAD then names an unborn branch, as in git, and ref policy (#36) can forbid the
 - Listing an organization's repositories and looking up a name by HTTP come with the Storage API (#29).
   Host audit events for organization changes come with #23.
 - Tests:
-  - Name rules accept and refuse a table of names, including `.`, `..`, `a.git`, uppercase and the length limits.
-  - `refname.CheckBranch` agrees with `git check-ref-format --branch` on a table of names and in a fuzz test.
-  - Crash tests stop `createrepo.Create` after the entry, after the manifest, and after the claim landed with its reply dropped.
-    A fresh lookup finds either no repository or one whose manifest and entry verify.
-  - Concurrent creates of one name, against the fake and under `e2e` through `faultproxy`, produce at most one success, and the claim names the winner's ID.
-  - `createorg.Create` with a dropped reply succeeds, and a second create returns `ErrExists`.
-  - `SetDefaultBranch` resolves 412s and dropped replies like `Push`, and refuses a branch that isn't in the snapshot or isn't under `refs/heads/`.
-  - A create whose commit-point reply is dropped and whose read-back first fails with a 5xx still succeeds.
-  - `createrepo.Create` returns an error other than `createrepo.ErrUnknownOutcome` when the entry or manifest upload fails.
-  - Unknown fields survive a rewrite of each new message, and fuzz tests cover `org.Decode` and `names.Decode`, seeded with an empty `id` and `repo_id`.
+    - Name rules accept and refuse a table of names, including `.`, `..`, `a.git`, uppercase and the length limits.
+    - `refname.CheckBranch` agrees with `git check-ref-format --branch` on a table of names and in a fuzz test.
+    - Crash tests stop `createrepo.Create` after the entry, after the manifest, and after the claim landed with its reply dropped.
+      A fresh lookup finds either no repository or one whose manifest and entry verify.
+    - Concurrent creates of one name, against the fake and under `e2e` through `faultproxy`, produce at most one success, and the claim names the winner's ID.
+    - `createorg.Create` with a dropped reply succeeds, and a second create returns `ErrExists`.
+    - `SetDefaultBranch` resolves 412s and dropped replies like `Push`, and refuses a branch that isn't in the snapshot or isn't under `refs/heads/`.
+    - A create whose commit-point reply is dropped and whose read-back first fails with a 5xx still succeeds.
+    - `createrepo.Create` returns an error other than `createrepo.ErrUnknownOutcome` when the entry or manifest upload fails.
+    - Unknown fields survive a rewrite of each new message, and fuzz tests cover `org.Decode` and `names.Decode`, seeded with an empty `id` and `repo_id`.

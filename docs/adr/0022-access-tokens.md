@@ -162,16 +162,16 @@ message SubjectRevocation {
 - `docs/architecture.md` changes in the implementation:
   the token format and keys under authentication, `auth/revocations` in the bucket layout, and among the contended objects and the formats with a schema version.
 - Tests:
-  - Each verification check fails on a token built to break it: a flipped MAC byte, an unknown key ID, a wrong algorithm, schema version 2, an expired token, a lifetime over 366 days, an issue time over a minute ahead, a lowercase ID, a revoked ID, a revoked subject, a string over 4 KiB, and a missing prefix.
-  - Two `Authorization` headers, an empty one and a Basic header over 8 KiB fail.
-  - A key over 128 bytes is refused, and a key ID differs from the key's plain SHA-384.
-  - Keys load from a directory laid out as kubelet mounts a Secret, with `..data` and links.
-  - A subject revocation never moves `before` back when two writers race.
-  - A token issued with `-ttl 8784h` verifies, and `revoke -id` of an ID older than 367 days writes nothing and succeeds.
-  - A token that passes gives the principal its subject, scopes and ID, through Bearer and through Basic.
-  - A token signed with a key that later moves to verify-only still verifies, and fails once its key is removed.
-  - A revocation reaches a pod within 10 seconds, read with a conditional GET, and an unreachable store gives 500.
-  - `revoke` against the fake with dropped replies and 412s ends with the revocation once, keeps unknown fields, and prunes old entries.
-  - `serve` exits 2 without `-token-key-dir` and 1 for a key under 32 bytes.
-  - Under `e2e`, a token with `acme/*:write` clones and pushes a private repository, and the same token after `revoke` gets 401.
-  - Fuzz tests for the token decoder and `Revocations` `Decode`.
+    - Each verification check fails on a token built to break it: a flipped MAC byte, an unknown key ID, a wrong algorithm, schema version 2, an expired token, a lifetime over 366 days, an issue time over a minute ahead, a lowercase ID, a revoked ID, a revoked subject, a string over 4 KiB, and a missing prefix.
+    - Two `Authorization` headers, an empty one and a Basic header over 8 KiB fail.
+    - A key over 128 bytes is refused, and a key ID differs from the key's plain SHA-384.
+    - Keys load from a directory laid out as kubelet mounts a Secret, with `..data` and links.
+    - A subject revocation never moves `before` back when two writers race.
+    - A token issued with `-ttl 8784h` verifies, and `revoke -id` of an ID older than 367 days writes nothing and succeeds.
+    - A token that passes gives the principal its subject, scopes and ID, through Bearer and through Basic.
+    - A token signed with a key that later moves to verify-only still verifies, and fails once its key is removed.
+    - A revocation reaches a pod within 10 seconds, read with a conditional GET, and an unreachable store gives 500.
+    - `revoke` against the fake with dropped replies and 412s ends with the revocation once, keeps unknown fields, and prunes old entries.
+    - `serve` exits 2 without `-token-key-dir` and 1 for a key under 32 bytes.
+    - Under `e2e`, a token with `acme/*:write` clones and pushes a private repository, and the same token after `revoke` gets 401.
+    - Fuzz tests for the token decoder and `Revocations` `Decode`.

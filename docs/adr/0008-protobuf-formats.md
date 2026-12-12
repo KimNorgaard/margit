@@ -141,7 +141,7 @@ message RefUpdate {
 - `docs/architecture.md` adds the schema version refusal to the storage invariants, and says that an entry's key is its writer token, in the implementation change.
 - From v0.1.0, `buf breaking` against the previous release enforces the field rules from ADR 0003.
 - Tests:
-  - `manifest.Decode` refuses schema versions 0 and 2, and duplicate or unsorted refs.
-  - A manifest with an unknown field keeps it through `Decode` and `Encode`, and so does a `SignedEntry`.
-  - An entry with an unknown `oneof` case decodes with no body.
-  - Fuzz tests for `manifest.Decode` and `wal.Decode`.
+    - `manifest.Decode` refuses schema versions 0 and 2, and duplicate or unsorted refs.
+    - A manifest with an unknown field keeps it through `Decode` and `Encode`, and so does a `SignedEntry`.
+    - An entry with an unknown `oneof` case decodes with no body.
+    - Fuzz tests for `manifest.Decode` and `wal.Decode`.

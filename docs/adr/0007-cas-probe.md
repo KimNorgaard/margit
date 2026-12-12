@@ -105,9 +105,9 @@ This feature adds only `Probe` and its tests.
 - Each pod start costs eight requests and one small object.
 - No format or contract changes, and nothing breaking.
 - Tests:
-  - Against the fake in `just test`.
-    Fake faults make each step fail in turn, and a test-only wrapper that drops conditions stands in for a store that ignores them.
-  - Against versitygw in `just e2e`, directly and through `faultproxy`.
-    The proxy fails each step that expects success with a lost reply or a 5xx after the store applied the write.
-    Rules on `Get` steps fire on every attempt, because SDK retries are on for `Get`.
-  - The backend matrix from [ADR 0006](0006-backend-matrix.md) runs the e2e tests against SeaweedFS and RustFS.
+    - Against the fake in `just test`.
+      Fake faults make each step fail in turn, and a test-only wrapper that drops conditions stands in for a store that ignores them.
+    - Against versitygw in `just e2e`, directly and through `faultproxy`.
+      The proxy fails each step that expects success with a lost reply or a 5xx after the store applied the write.
+      Rules on `Get` steps fire on every attempt, because SDK retries are on for `Get`.
+    - The backend matrix from [ADR 0006](0006-backend-matrix.md) runs the e2e tests against SeaweedFS and RustFS.

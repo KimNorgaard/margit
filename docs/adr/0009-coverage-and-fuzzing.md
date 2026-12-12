@@ -93,7 +93,7 @@ That follows the rule that a bug fix comes with a failing test.
   They arrive with the parsers, starting with [#10](https://github.com/KimNorgaard/margit/issues/10).
 - No format or contract changes, and nothing breaking.
 - Tests:
-  - A spike on `main` with Go 1.27 found no exported function at 0% in the merged unit and e2e coverage.
-    A second spike showed that a text profile lists an untested package at 0% and that concatenated profiles sum their counts.
-  - The pull request that adds the gate shows it failing on a test-only exported function with no test, then removes that function.
-  - The pull request that adds `fuzz.yml` runs it on a temporary target that fails, and checks the uploaded artifact.
+    - A spike on `main` with Go 1.27 found no exported function at 0% in the merged unit and e2e coverage.
+      A second spike showed that a text profile lists an untested package at 0% and that concatenated profiles sum their counts.
+    - The pull request that adds the gate shows it failing on a test-only exported function with no test, then removes that function.
+    - The pull request that adds `fuzz.yml` runs it on a temporary target that fails, and checks the uploaded artifact.

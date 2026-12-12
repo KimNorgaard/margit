@@ -47,8 +47,8 @@ Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` s
 `repos/<id>/manifest` itself is unsigned, so a reader of any entry referenced by a manifest MUST check three things before trusting its `body`:
 
 1. The fetched bytes match the `size` and `sha384` recorded in the `ObjectRef`.
-2. Both required signatures verify against trusted key IDs over the domain-prefixed message built from the exact `SignedEntry.entry` bytes ([Spec 7, Signatures](07-signatures.md)).
-3. The decoded `Entry.repo_id` and `Entry.seq` match the repository ID and sequence number in the key that the manifest supplied.
+1. Both required signatures verify against trusted key IDs over the domain-prefixed message built from the exact `SignedEntry.entry` bytes ([Spec 7, Signatures](07-signatures.md)).
+1. The decoded `Entry.repo_id` and `Entry.seq` match the repository ID and sequence number in the key that the manifest supplied.
 
 That third check prevents an altered manifest from substituting a valid signed entry taken from another repository or another sequence number.
 
@@ -99,9 +99,9 @@ Every upload before the manifest MUST use a create-only PUT, and SDK retries MUS
 The writer MUST send the uploads in this order:
 
 1. Pack data at `repos/<id>/packs/<ulid>.pack`, if the commit adds objects.
-2. Pack index at `repos/<id>/packs/<ulid>.idx`, sharing the pack data's ULID, if the commit adds objects.
-3. Signed WAL entry at `repos/<id>/wal/<seq>-<ulid>`, where `<seq>` is `snapshot.seq + 1` zero-padded to 20 digits and `<ulid>` is a fresh ULID.
-4. Manifest at `repos/<id>/manifest` with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS) against the snapshot version.
+1. Pack index at `repos/<id>/packs/<ulid>.idx`, sharing the pack data's ULID, if the commit adds objects.
+1. Signed WAL entry at `repos/<id>/wal/<seq>-<ulid>`, where `<seq>` is `snapshot.seq + 1` zero-padded to 20 digits and `<ulid>` is a fresh ULID.
+1. Manifest at `repos/<id>/manifest` with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS) against the snapshot version.
 
 Each step comes before the objects that point to it.
 Uploading pack data before its index keeps an index from existing before its pack data.
@@ -162,16 +162,16 @@ Once the writer reads and decodes the manifest, it applies the rules below in or
 1. `Manifest.entries` contains this writer's own entry key (`repos/<id>/wal/<seq>-<ulid>`).
    The commit landed.
    The writer returns the read-back manifest and its version as committed, even if later commits have already moved `Manifest.seq` past `snapshot.seq + 1`.
-2. The read-back version equals the snapshot version.
+1. The read-back version equals the snapshot version.
    The compare-and-swap did not land.
    The writer sends the exact same manifest compare-and-swap again, at most 3 times.
    After 3 resends without landing or seeing another version, the writer MUST stop and report unknown outcome.
    If a resend fails with an error before sending, the writer MUST report unknown outcome, because an earlier compare-and-swap may still land.
    For repository creation at `seq` 1, where the first manifest is written create-only, finding no manifest on read-back counts as unchanged and resends the create-only write under the same 3-resend limit.
-3. `Manifest.seq` equals `snapshot.seq` (the manifest changed without advancing `seq`), or `Manifest.entries` lists a different entry key at `snapshot.seq + 1`.
+1. `Manifest.seq` equals `snapshot.seq` (the manifest changed without advancing `seq`), or `Manifest.entries` lists a different entry key at `snapshot.seq + 1`.
    Another writer replaced the manifest first.
    The writer reports conflict.
-4. Any other manifest state.
+1. Any other manifest state.
    The entry at `snapshot.seq + 1` may already have been folded by compaction (not specified yet), so the writer cannot tell who won that sequence number.
    The writer MUST report unknown outcome.
 

@@ -98,19 +98,19 @@ The server answers 404 to every path until a transport registers its routes.
 ## Consequences
 
 - New dependencies:
-  - `github.com/aws/aws-sdk-go-v2/config`, which brings the SDK's STS, SSO and IMDS credential providers.
-  - `golang.org/x/oauth2`, already accepted in ADR 0011 and not yet in `go.mod`.
+    - `github.com/aws/aws-sdk-go-v2/config`, which brings the SDK's STS, SSO and IMDS credential providers.
+    - `golang.org/x/oauth2`, already accepted in ADR 0011 and not yet in `go.mod`.
 - No format or contract changes, and nothing breaking.
   `margit-store` with no arguments now prints usage instead of the version.
 - Closes #100 once implemented.
 - `docs/architecture.md` doesn't change.
 - Tests:
-  - Each flag error exits 2: unknown flag, missing required flag, unknown store, a key ID that isn't 96 lowercase hex characters, an option of the other store, and an argument left after the flags.
-  - A signer whose key IDs aren't all trusted exits 1 before any store request.
-    The test points the store at an address that refuses connections.
-  - Under `e2e`, `serve` against versitygw with `-s3-endpoint` and `-s3-path-style` passes the probe, publishes both keys, and answers 404 on its listener.
-    Without `-s3-path-style` it exits 1 at the probe, which shows the flag changes behavior.
-  - `-store=gcs` with `GOOGLE_APPLICATION_CREDENTIALS` pointing at a missing file exits 1 when it builds the store.
-    `serve` isn't run against fake-gcs-server.
-  - `-listen` is tested by connecting to the chosen port, `-trusted-key-ids` by the trust check, and `-signing-key-dir` by loading the test keys under `internal/signing/testdata/valid/`.
-  - SIGTERM during a slow request lets the request finish before `run` returns.
+    - Each flag error exits 2: unknown flag, missing required flag, unknown store, a key ID that isn't 96 lowercase hex characters, an option of the other store, and an argument left after the flags.
+    - A signer whose key IDs aren't all trusted exits 1 before any store request.
+      The test points the store at an address that refuses connections.
+    - Under `e2e`, `serve` against versitygw with `-s3-endpoint` and `-s3-path-style` passes the probe, publishes both keys, and answers 404 on its listener.
+      Without `-s3-path-style` it exits 1 at the probe, which shows the flag changes behavior.
+    - `-store=gcs` with `GOOGLE_APPLICATION_CREDENTIALS` pointing at a missing file exits 1 when it builds the store.
+      `serve` isn't run against fake-gcs-server.
+    - `-listen` is tested by connecting to the chosen port, `-trusted-key-ids` by the trust check, and `-signing-key-dir` by loading the test keys under `internal/signing/testdata/valid/`.
+    - SIGTERM during a slow request lets the request finish before `run` returns.
