@@ -18,7 +18,7 @@ Server pods hold no durable state of their own, so every key in this layout defi
 
 Object stores provide a flat key namespace with no directory primitive.
 Forward slashes in margit keys are ordinary bytes that group related objects under fixed top-level prefixes.
-The prefix structure separates mutable pointers from write-once uploads, keeps per-repository data under an immutable identifier, and keeps repository names under their own prefix so future `LIST` operations can enumerate repositories without scanning packfiles or log entries.
+The prefix structure separates mutable pointers from write-once uploads, keeps per-repository data under an immutable identifier, and keeps repository names under their own prefix so `LIST` can enumerate repositories without scanning packfiles or log entries.
 
 Every key in the bucket MUST be a non-empty valid UTF-8 string of at most 1024 bytes, as required by [Spec 2, The object store contract](02-object-store.md).
 margit never generates `.` or `..` as keys, which GCS rejects.
@@ -201,7 +201,7 @@ First, some S3-compatible object stores offer eventually consistent `LIST` resul
 Second, `repos/<id>/packs/` and `repos/<id>/wal/` hold unreferenced objects uploaded by in-flight pushes and failed commits.
 Listing those prefixes exposes partial or uncommitted writes instead of the atomic point-in-time state recorded in `repos/<id>/manifest`.
 
-Readers of repository state never list the bucket.
+No reader discovers packs, WAL entries or checkpoints by listing the bucket.
 `LIST` is permitted only for these purposes:
 
 - Enumerating repositories by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
@@ -210,7 +210,7 @@ Readers of repository state never list the bucket.
 - Garbage collection, which lists `names/`, `repos/` and `probe/` to find unreferenced objects older than the retention window (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
-- Revoking a signing key, which lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
+- Revoking a signing key, which lists `names/` to enumerate repositories, lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, lists `audit/` to find audit events and read their `LastModified`, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
 
 ## 6. Unreferenced objects
 
