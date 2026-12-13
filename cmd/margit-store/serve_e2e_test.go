@@ -574,6 +574,8 @@ func TestServeAPI(t *testing.T) {
 		t.Fatalf("anonymous ls-remote of a private repository succeeded:\n%s", out)
 	}
 	call("PATCH", "/-/api/v1/repos/acme/widgets", acme, `{"visibility": "public"}`, http.StatusOK)
+	// The default branch is unborn, and the answer comes after the cache read.
+	call("GET", "/-/api/v1/repos/acme/widgets/tree", acme, "", http.StatusNotFound)
 	if out, err := git(t, t.TempDir(), "clone", "-q", url, "clone"); err != nil {
 		t.Fatalf("anonymous clone: %v\n%s", err, out)
 	}

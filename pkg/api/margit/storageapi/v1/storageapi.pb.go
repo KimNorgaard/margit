@@ -463,6 +463,161 @@ func (x *RefList) GetRefs() []*Ref {
 	return nil
 }
 
+// TreeEntry is one entry of a tree.
+type TreeEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The name, with each run of bytes that aren't UTF-8 replaced by one
+	// U+FFFD.
+	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// The exact name.
+	NameRaw []byte `protobuf:"bytes,2,opt,name=name_raw,json=nameRaw,proto3" json:"name_raw,omitempty"`
+	// "blob", "tree" or "commit", a submodule.
+	Type string `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
+	// Octal, such as "100644".
+	Mode string `protobuf:"bytes,4,opt,name=mode,proto3" json:"mode,omitempty"`
+	// Hex object ID.
+	Oid string `protobuf:"bytes,5,opt,name=oid,proto3" json:"oid,omitempty"`
+	// Bytes, for a blob only.
+	Size          int64 `protobuf:"varint,6,opt,name=size,proto3" json:"size,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TreeEntry) Reset() {
+	*x = TreeEntry{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TreeEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TreeEntry) ProtoMessage() {}
+
+func (x *TreeEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TreeEntry.ProtoReflect.Descriptor instead.
+func (*TreeEntry) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *TreeEntry) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TreeEntry) GetNameRaw() []byte {
+	if x != nil {
+		return x.NameRaw
+	}
+	return nil
+}
+
+func (x *TreeEntry) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *TreeEntry) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *TreeEntry) GetOid() string {
+	if x != nil {
+		return x.Oid
+	}
+	return ""
+}
+
+func (x *TreeEntry) GetSize() int64 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+// Tree is a tree's entries, in git's order.
+type Tree struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Hex object ID.
+	Oid     string       `protobuf:"bytes,1,opt,name=oid,proto3" json:"oid,omitempty"`
+	Entries []*TreeEntry `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	// Set when the tree has more entries than the response holds.
+	Truncated     bool `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Tree) Reset() {
+	*x = Tree{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Tree) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Tree) ProtoMessage() {}
+
+func (x *Tree) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Tree.ProtoReflect.Descriptor instead.
+func (*Tree) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *Tree) GetOid() string {
+	if x != nil {
+		return x.Oid
+	}
+	return ""
+}
+
+func (x *Tree) GetEntries() []*TreeEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *Tree) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 // Error is the body of every error response.
 type Error struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -475,7 +630,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[8]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -487,7 +642,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[8]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -500,7 +655,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{8}
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Error) GetMessage() string {
@@ -553,7 +708,18 @@ const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\bname_raw\x18\x02 \x01(\fR\anameRaw\x12\x10\n" +
 	"\x03oid\x18\x03 \x01(\tR\x03oid\"8\n" +
 	"\aRefList\x12-\n" +
-	"\x04refs\x18\x01 \x03(\v2\x19.margit.storageapi.v1.RefR\x04refs\"@\n" +
+	"\x04refs\x18\x01 \x03(\v2\x19.margit.storageapi.v1.RefR\x04refs\"\x88\x01\n" +
+	"\tTreeEntry\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
+	"\bname_raw\x18\x02 \x01(\fR\anameRaw\x12\x12\n" +
+	"\x04type\x18\x03 \x01(\tR\x04type\x12\x12\n" +
+	"\x04mode\x18\x04 \x01(\tR\x04mode\x12\x10\n" +
+	"\x03oid\x18\x05 \x01(\tR\x03oid\x12\x12\n" +
+	"\x04size\x18\x06 \x01(\x03R\x04size\"q\n" +
+	"\x04Tree\x12\x10\n" +
+	"\x03oid\x18\x01 \x01(\tR\x03oid\x129\n" +
+	"\aentries\x18\x02 \x03(\v2\x1f.margit.storageapi.v1.TreeEntryR\aentries\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"@\n" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
@@ -571,7 +737,7 @@ func file_margit_storageapi_v1_storageapi_proto_rawDescGZIP() []byte {
 	return file_margit_storageapi_v1_storageapi_proto_rawDescData
 }
 
-var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Organization)(nil),              // 0: margit.storageapi.v1.Organization
 	(*Repository)(nil),                // 1: margit.storageapi.v1.Repository
@@ -581,16 +747,19 @@ var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*RepositoryList)(nil),            // 5: margit.storageapi.v1.RepositoryList
 	(*Ref)(nil),                       // 6: margit.storageapi.v1.Ref
 	(*RefList)(nil),                   // 7: margit.storageapi.v1.RefList
-	(*Error)(nil),                     // 8: margit.storageapi.v1.Error
+	(*TreeEntry)(nil),                 // 8: margit.storageapi.v1.TreeEntry
+	(*Tree)(nil),                      // 9: margit.storageapi.v1.Tree
+	(*Error)(nil),                     // 10: margit.storageapi.v1.Error
 }
 var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	1, // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
 	6, // 1: margit.storageapi.v1.RefList.refs:type_name -> margit.storageapi.v1.Ref
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	8, // 2: margit.storageapi.v1.Tree.entries:type_name -> margit.storageapi.v1.TreeEntry
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_margit_storageapi_v1_storageapi_proto_init() }
@@ -605,7 +774,7 @@ func file_margit_storageapi_v1_storageapi_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_storageapi_v1_storageapi_proto_rawDesc), len(file_margit_storageapi_v1_storageapi_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

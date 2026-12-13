@@ -19,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -39,6 +40,8 @@ type store interface {
 // Config holds what the handler needs.
 type Config struct {
 	Store store
+	// Cache holds the git repositories that browse runs git against.
+	Cache *cache.Cache
 	WAL   *wal.Writer
 	Audit *audit.Writer
 	Authn authn.Authenticator
@@ -92,6 +95,9 @@ var routes = []route{
 	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef},
+	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree},
+	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree},
+	{"GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", authz.Read, repository, (*handler).getBlob},
 }
 
 type handler struct {

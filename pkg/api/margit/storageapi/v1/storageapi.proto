@@ -67,6 +67,32 @@ message RefList {
   repeated Ref refs = 1;
 }
 
+// TreeEntry is one entry of a tree.
+message TreeEntry {
+  // The name, with each run of bytes that aren't UTF-8 replaced by one
+  // U+FFFD.
+  string name = 1;
+  // The exact name.
+  bytes name_raw = 2;
+  // "blob", "tree" or "commit", a submodule.
+  string type = 3;
+  // Octal, such as "100644".
+  string mode = 4;
+  // Hex object ID.
+  string oid = 5;
+  // Bytes, for a blob only.
+  int64 size = 6;
+}
+
+// Tree is a tree's entries, in git's order.
+message Tree {
+  // Hex object ID.
+  string oid = 1;
+  repeated TreeEntry entries = 2;
+  // Set when the tree has more entries than the response holds.
+  bool truncated = 3;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;
