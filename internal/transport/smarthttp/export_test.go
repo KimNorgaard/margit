@@ -17,7 +17,7 @@ func SetPushWait(d time.Duration) (restore func()) {
 	return func() { pushWait = old }
 }
 
-// SetReadIdle changes the push body's idle deadline until the returned
+// SetReadIdle changes the request body's idle deadline until the returned
 // function runs.
 func SetReadIdle(d time.Duration) (restore func()) {
 	old := readIdle

@@ -48,7 +48,7 @@ var (
 	// pushWait bounds the wait for a repository's turn and a push slot.
 	pushWait = 30 * time.Second
 
-	// readIdle bounds the time a push body may make no progress.
+	// readIdle bounds the time a fetch or push body may make no progress.
 	readIdle = 60 * time.Second
 )
 
@@ -327,14 +327,23 @@ func pktLine(s string) string {
 }
 
 func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, repoID string) {
-	body, status := readBody(w, r)
+	rc := http.NewResponseController(w)
+	body, status, err := readBody(w, r, rc)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	if status != http.StatusOK {
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 	out := &flushWriter{w: w}
-	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
+	err = h.Cache.Read(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
@@ -547,31 +556,43 @@ func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWrite
 }
 
 // readBody reads the whole request body, decompressed, and returns the status
-// to answer when it is refused.
-func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int) {
+// to answer when it is refused. err is set only for a server fault.
+func readBody(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) (b []byte, status int, err error) {
 	if r.Header.Get("Content-Type") != "application/x-git-upload-pack-request" {
-		return nil, http.StatusUnsupportedMediaType
+		return nil, http.StatusUnsupportedMediaType, nil
 	}
-	var body io.Reader = http.MaxBytesReader(w, r.Body, maxBody)
+
+	// The deadline sits under the decompressor, so it measures network
+	// progress.
+	var body io.Reader = &idleReader{r: http.MaxBytesReader(w, r.Body, maxBody), rc: rc}
 	switch r.Header.Get("Content-Encoding") {
 	case "":
 	case "gzip":
 		zr, err := gzip.NewReader(body)
 		if err != nil {
-			return nil, bodyStatus(err)
+			return readFailed(err)
 		}
 		body = zr
 	default:
-		return nil, http.StatusUnsupportedMediaType
+		return nil, http.StatusUnsupportedMediaType, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(body, maxBody+1))
+	b, err = io.ReadAll(io.LimitReader(body, maxBody+1))
 	switch {
 	case err != nil:
-		return nil, bodyStatus(err)
+		return readFailed(err)
 	case len(b) > maxBody:
-		return nil, http.StatusRequestEntityTooLarge
+		return nil, http.StatusRequestEntityTooLarge, nil
 	}
-	return b, http.StatusOK
+	return b, http.StatusOK, nil
+}
+
+// readFailed maps a body read error to readBody's results. A writer without a
+// read deadline is a server fault.
+func readFailed(err error) ([]byte, int, error) {
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil, 0, err
+	}
+	return nil, bodyStatus(err), nil
 }
 
 func bodyStatus(err error) int {
