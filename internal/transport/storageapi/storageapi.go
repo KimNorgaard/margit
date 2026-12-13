@@ -98,6 +98,8 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree},
 	{"GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", authz.Read, repository, (*handler).getBlob},
+	{"GET /-/api/v1/repos/{org}/{repo}/commits", authz.Read, repository, (*handler).listCommits},
+	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit},
 }
 
 type handler struct {
