@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -736,8 +736,6 @@ The items below are left for later specifications.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Ref policy and additional admission steps are not specified yet.
   Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
-- WAL signing-key revocation is not specified yet.
-  `auth/revocations` revokes access tokens and subjects only, while signing-key revocation remains open in [Spec 7, Signatures](07-signatures.md).
 
 ## References
 
