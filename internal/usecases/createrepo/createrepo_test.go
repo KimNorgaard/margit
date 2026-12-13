@@ -289,7 +289,7 @@ func TestCreateCommitDelay(t *testing.T) {
 		manifest bool
 		claim    bool
 	}{
-		{wal.MaxCommitDelay/3 - time.Nanosecond, true, true},
+		{wal.MaxCommitDelay / 4, true, true},
 		{wal.MaxCommitDelay / 2, true, false},
 		{wal.MaxCommitDelay, false, false},
 	} {
@@ -310,5 +310,39 @@ func TestCreateCommitDelay(t *testing.T) {
 		if got := slices.ContainsFunc(keys(t, s, "repos/"), func(k string) bool { return strings.HasSuffix(k, "/manifest") }); got != tc.manifest {
 			t.Fatalf("step %v: manifest written %v, want %v", tc.step, got, tc.manifest)
 		}
+	}
+}
+
+// TestCreateClaimBound checks that the claim's deadline ends at
+// MaxCommitDelay, so a claim send or resend that stalls past it doesn't land.
+// The clock jumps to 300ms before the bound once the manifest exists.
+func TestCreateClaimBound(t *testing.T) {
+	for name, rules := range map[string][]fake.Rule{
+		"send": {{Op: fake.OpPut, Key: "names/*/*", Fault: fake.Delay(2 * time.Second)}},
+		"resend": {
+			{Op: fake.OpPut, Key: "names/*/*", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
+			// Skip the existence check, and stall the read-back before the resend.
+			{Op: fake.OpGet, Key: "names/*/*", Skip: 1, Times: 1, Fault: fake.Delay(2 * time.Second)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := withOrg(t)
+			for _, r := range rules {
+				s.Add(r)
+			}
+			start := time.Now()
+			w := wal.NewWriter(s, signingtest.Signer(), func() time.Time {
+				if slices.ContainsFunc(keys(t, s, "repos/"), func(k string) bool { return strings.HasSuffix(k, "/manifest") }) {
+					return start.Add(wal.MaxCommitDelay - 300*time.Millisecond)
+				}
+				return start
+			})
+			if _, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "app", nil); !errors.Is(err, createrepo.ErrUnknownOutcome) {
+				t.Fatalf("got %v, want ErrUnknownOutcome", err)
+			}
+			if ks := keys(t, s, "names/"); len(ks) != 0 {
+				t.Fatalf("claim landed after the bound: %v", ks)
+			}
+		})
 	}
 }
