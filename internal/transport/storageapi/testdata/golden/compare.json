@@ -1,0 +1,74 @@
+{
+  "ahead_by": "1",
+  "behind_by": "0",
+  "commits": [
+    {
+      "author": {
+        "email": "t@example.com",
+        "name": "t",
+        "time": "1700000000",
+        "tz_offset": "+0200"
+      },
+      "committer": {
+        "email": "t@example.com",
+        "name": "t",
+        "time": "1700000100",
+        "tz_offset": "+0200"
+      },
+      "message": "c\n",
+      "oid": "1bb609847a0c6f24816f588a7bd12d3faf931aad",
+      "parents": [
+        "1448986a82d2617316bc0540ef9606adaad19972"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "additions": "2",
+      "deletions": "0",
+      "old_path": "",
+      "old_path_raw": "",
+      "path": "README.md",
+      "path_raw": "UkVBRE1FLm1k",
+      "status": "modified"
+    },
+    {
+      "additions": "0",
+      "deletions": "1",
+      "old_path": "",
+      "old_path_raw": "",
+      "path": "a�b c\n%",
+      "path_raw": "Yf9iIGMKJQ==",
+      "status": "deleted"
+    },
+    {
+      "additions": "-1",
+      "deletions": "-1",
+      "old_path": "",
+      "old_path_raw": "",
+      "path": "bin",
+      "path_raw": "Ymlu",
+      "status": "added"
+    },
+    {
+      "additions": "0",
+      "deletions": "1",
+      "old_path": "",
+      "old_path_raw": "",
+      "path": "link",
+      "path_raw": "bGluaw==",
+      "status": "deleted"
+    },
+    {
+      "additions": "0",
+      "deletions": "1",
+      "old_path": "",
+      "old_path_raw": "",
+      "path": "sub",
+      "path_raw": "c3Vi",
+      "status": "deleted"
+    }
+  ],
+  "merge_base": "1448986a82d2617316bc0540ef9606adaad19972",
+  "truncated": false
+}

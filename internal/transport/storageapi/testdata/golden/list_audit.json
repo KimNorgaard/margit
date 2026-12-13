@@ -1,0 +1,60 @@
+{
+  "events": [
+    {
+      "actor": "",
+      "actor_token_id": "",
+      "corrupt": true,
+      "id": "00junk",
+      "key_ids": [],
+      "request_id": "",
+      "time": null
+    },
+    {
+      "actor": "",
+      "actor_token_id": "",
+      "corrupt": false,
+      "id": "<ulid>",
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "request_id": "",
+      "time": "2026-01-01T00:00:01Z",
+      "token_issued": {
+        "expires": "2026-01-01T01:00:00Z",
+        "scopes": [
+          "acme/*:read",
+          "acme/app:write"
+        ],
+        "subject": "serviceaccount:ci",
+        "token_id": "<ulid>"
+      }
+    },
+    {
+      "actor": "",
+      "actor_token_id": "",
+      "corrupt": false,
+      "id": "<ulid>",
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "request_id": "",
+      "time": "2026-01-01T00:00:02Z",
+      "token_revoked": {
+        "before": "2026-01-01T01:00:00Z",
+        "subject": "serviceaccount:ci",
+        "token_id": ""
+      }
+    },
+    {
+      "actor": "",
+      "actor_token_id": "",
+      "corrupt": true,
+      "id": "<ulid>",
+      "key_ids": [],
+      "request_id": "",
+      "time": null
+    }
+  ]
+}
