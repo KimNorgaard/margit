@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -723,6 +724,57 @@ func TestRunNudge(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// TestRunRenewsBetweenSweeps checks that an idle holder whose renew fails
+// renews again before its deadline, and doesn't wait for its next sweep.
+func TestRunRenewsBetweenSweeps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		b := e.bridge(Webhook{Name: "tekton", Repos: []string{"acme/app"}})
+		b.cfg.Now = time.Now
+		b.lease = lease.New(e.s, LeaseKey, bytes.Repeat([]byte{1}, 16), time.Now)
+		var mu sync.Mutex
+		var sent []string
+		b.sendEvent = func(_ context.Context, _ Webhook, id string, _ []byte) error {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, id)
+			return nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			b.Run(ctx)
+			close(done)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		// The first renew in the second sweep lands, but neither its reply
+		// nor the read-back arrives. The second gets a 412 and can't read
+		// back either.
+		time.Sleep(SweepEvery - time.Second)
+		e.s.Add(fake.Rule{Op: fake.OpPut, Key: LeaseKey, Times: 1, Fault: fake.DropResponse()})
+		e.s.Add(fake.Rule{Op: fake.OpGet, Key: LeaseKey, Times: 2, Fault: fake.Fail(errors.New("read failed"))})
+
+		// The third sweep, after the deadline of the first, delivers a new
+		// push only if the bridge still holds the lease.
+		time.Sleep(SweepEvery + 2*time.Second)
+		mu.Lock()
+		before := len(sent)
+		mu.Unlock()
+		e.push(create("refs/heads/main", oidA))
+		time.Sleep(SweepEvery)
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(sent) == before {
+			t.Fatal("no delivery after a failed renew")
+		}
+	})
 }
 
 // commitBare commits an entry without a body, as a reader sees a body type

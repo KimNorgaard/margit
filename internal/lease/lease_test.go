@@ -240,7 +240,7 @@ func TestRenewNotLanded(t *testing.T) {
 	s, c := fake.New(nil), newClock()
 	a := New(s, key, holderA, c.now)
 	acquire(t, a)
-	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	s.Add(fake.Rule{Op: fake.OpPut, Times: 2, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 	err := a.Renew(t.Context())
 	if err == nil || errors.Is(err, ErrLost) {
 		t.Fatalf("Renew = %v, want a retryable error", err)
@@ -250,6 +250,34 @@ func TestRenewNotLanded(t *testing.T) {
 	}
 	if err := a.Renew(t.Context()); err != nil {
 		t.Fatalf("second Renew: %v", err)
+	}
+}
+
+func TestRenewAfterOwnLaterWrite(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+
+	// The renew lands, but neither its reply nor the read-back arrives, so A
+	// still has the version before it.
+	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.DropResponse()})
+	s.Add(fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Fail(errors.New("read failed"))})
+	if err := a.Renew(t.Context()); err == nil || errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want a retryable error", err)
+	}
+	_, landed := stored(t, s)
+
+	// The next renew gets a 412 from that write, and renews from its version.
+	c.add(RenewEvery)
+	if err := a.Renew(t.Context()); err != nil {
+		t.Fatalf("Renew after a 412 from the own write = %v, want nil", err)
+	}
+	if _, v := stored(t, s); v == landed {
+		t.Fatal("the renew after a 412 didn't write the lease")
+	}
+	c.add(Validity - time.Nanosecond)
+	if !a.Held() {
+		t.Fatal("the deadline didn't move with the renew")
 	}
 }
 

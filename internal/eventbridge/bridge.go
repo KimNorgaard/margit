@@ -131,6 +131,12 @@ func (b *Bridge) writeContext(ctx context.Context) (context.Context, context.Can
 func (b *Bridge) Run(ctx context.Context) {
 	t := time.NewTicker(SweepEvery)
 	defer t.Stop()
+
+	// An idle holder renews only when it sweeps, which leaves one renew
+	// before its deadline. This tick renews between sweeps, and retries a
+	// failed renew several times before the deadline.
+	r := time.NewTicker(lease.RenewEvery / 4)
+	defer r.Stop()
 	due := true
 	for ctx.Err() == nil {
 		if due && b.hold(ctx) {
@@ -146,6 +152,11 @@ func (b *Bridge) Run(ctx context.Context) {
 		case <-ctx.Done():
 		case <-t.C:
 			due = true
+		case <-r.C:
+			due = false
+			if b.lease.Held() {
+				b.keep(ctx)
+			}
 		case n := <-b.nudges:
 			due = false
 			b.nudged(ctx, n)
