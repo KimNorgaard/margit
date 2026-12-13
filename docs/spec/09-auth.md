@@ -538,37 +538,60 @@ No client transport exposes visibility changes yet (Section 12).
 
 ### 8.2. Scopes
 
-Each scope grants an action on one repository or all repositories within one organization, using the syntax `<org>/<repo>:<action>`.
-Parsing splits at the first `:` and then at the first `/`.
+A scope grants actions on one repository or on every repository of one organization, using the syntax `<org>/<repo>:<action>`.
+One more scope, the literal string `host:admin`, grants the host-level administrative action and nothing else.
+We keep the two apart so that a leaked administrator token can't push, and a repository administrator can't issue tokens.
+Parsing compares the whole string with `host:admin` first, then splits at the first `:` and then at the first `/`.
 
-- `<org>` MUST match `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`.
+- `<org>` MUST match `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$` and MUST NOT be the reserved name `api` ([Spec 6, Names and repository creation](06-names.md)).
 - `<repo>` MUST be `*` or match `^[a-z0-9][a-z0-9._-]{0,99}$` without ending in `.git`.
-- `<action>` MUST be `read` or `write`.
+- `<action>` MUST be `read`, `write` or `admin`.
 
-There is no organization wildcard (`*/*`) and no host-wide scope.
-Every grant is bounded to a single organization.
+There is no organization wildcard (`*/*`).
+Every repository grant is bounded to a single organization.
 
-When matching a scope against a target repository `{org, repo}` and action (`Read` or `Write`), all three conditions below MUST hold.
+Authorization knows three kinds of target.
+A repository is `{org, repo}`.
+An organization is `{org}` with no repository name, and only `Admin` applies to it, for creating a repository inside it.
+The host is the empty target, and only `HostAdmin` applies to it.
+
+When matching a `<org>/<repo>:<action>` scope against a repository or organization target and an action, all three conditions below MUST hold.
 
 1. The scope's `<org>` equals the target `org` verbatim.
-1. The scope's `<repo>` is `*` or equals the target `repo` verbatim.
-1. The scope's `<action>` is `write` (which grants both `Read` and `Write`), or the scope's `<action>` is `read` and the requested action is `Read`.
+1. The scope's `<repo>` is `*`, or the target is a repository and the scope's `<repo>` equals its `repo` verbatim.
+1. The scope's `<action>` grants the requested action, as the table shows.
+
+| Scope action | `Read` | `Write` | `Admin` |
+| --- | --- | --- | --- |
+| `read` | Yes | No | No |
+| `write` | Yes | Yes | No |
+| `admin` | Yes | Yes | Yes |
+
+A token scoped to one repository therefore can't create repositories, because only `<org>/*:admin` grants `Admin` on an organization.
 
 An unparseable scope string grants nothing.
 Scopes attached to the anonymous principal are ignored.
+`host:admin` grants no repository action, and no repository scope grants `HostAdmin`.
 
 ### 8.3. Built-in authorizer
 
-Authorization defines two actions, `Read` and `Write`.
+Authorization defines four actions, `Read`, `Write`, `Admin` and `HostAdmin`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
+`Admin` covers changes to a repository's settings and repository creation.
+`HostAdmin` covers actions on the host as a whole, such as creating an organization.
 
 The built-in authorizer evaluates rules in the exact order below.
 
-1. If the action is neither `Read` nor `Write`, deny.
+1. If the action and target don't fit together, deny.
+   `HostAdmin` fits only the host target.
+   `Admin` fits an organization or a repository.
+   `Read` and `Write` fit only a repository.
+   Any other action fits nothing.
 1. If the target organization or repository name fails name validation, deny.
 1. If the action is `Read` and the repository is public, allow for any caller including anonymous.
 1. If the principal is anonymous, deny.
-1. If any scope on the principal matches the target repository and action, allow.
+1. If the action is `HostAdmin`, allow when the principal carries the scope `host:admin`, and deny otherwise.
+1. If any scope on the principal matches the target and action, allow.
 1. Otherwise deny.
 
 The authorizer contract distinguishes a denial (`false`) from an error.

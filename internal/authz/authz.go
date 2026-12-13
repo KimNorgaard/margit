@@ -16,9 +16,15 @@ type Action int
 const (
 	Read Action = iota + 1
 	Write
+	// Admin changes a repository's settings, or creates a repository in an
+	// organization.
+	Admin
+	// HostAdmin acts on the host as a whole, on the zero Resource.
+	HostAdmin
 )
 
-// Resource is a repository.
+// Resource is a repository. An empty Repo makes it an organization, and the
+// zero Resource is the host. See docs/adr/0033-storage-api-foundation.md.
 type Resource struct {
 	Org, Repo string
 	// Public is true when anyone may read the repository.

@@ -320,6 +320,7 @@ Repositories live in organizations, addressed as `<org>/<repo>`.
 Two levels, no nesting.
 
 - An organization is a namespace that has members and owns repositories.
+- The organization name `api` is reserved for the Gitea-compatible status API under `/api/v1/`.
 - Users have no personal namespaces.
   A user who wants one creates an organization.
 - Repositories are created through the API or the CLI.
@@ -465,7 +466,9 @@ Policy data comes from three places:
 - A host baseline policy applies to every repository from the first push.
   Repository policy can add restrictions but never remove the baseline's.
 - Without OpenFGA, the built-in authorizer allows reads of public repositories and decides everything else from token scopes.
-  A scope is `<org>/<repo>:read` or `<org>/<repo>:write`, where `<repo>` may be `*` for every repository of the organization, and `write` implies `read`.
+  A scope is `<org>/<repo>:read`, `<org>/<repo>:write` or `<org>/<repo>:admin`, where `<repo>` may be `*` for every repository of the organization, `admin` implies `write`, and `write` implies `read` ([ADR 0033](adr/0033-storage-api-foundation.md)).
+  `Admin` changes a repository's settings, and on an organization it creates a repository, which only `<org>/*:admin` grants.
+  `host:admin` grants `HostAdmin`, for actions on the host such as creating an organization, and no repository action.
   A scope it can't parse grants nothing, and an anonymous principal's scopes are ignored.
 - With OpenFGA, facts margit owns, such as which organization a repository belongs to, are sent as contextual tuples on each check.
   margit never writes them to OpenFGA, so they can't drift.

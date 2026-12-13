@@ -35,7 +35,7 @@ func TestParseScopeMapRefused(t *testing.T) {
 		"null scope":      `{"ops": [null]}`,
 		"number scope":    `{"ops": [1]}`,
 		"string scopes":   `{"ops": "acme/app:read"}`,
-		"bad scope":       `{"ops": ["acme/app:admin"]}`,
+		"bad scope":       `{"ops": ["acme/app:owner"]}`,
 		"trailing data":   `{"ops": []} {}`,
 		"unclosed":        `{"ops": []`,
 		"nested":          `{"ops": [["acme/app:read"]]}`,
