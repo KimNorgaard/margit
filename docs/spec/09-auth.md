@@ -534,7 +534,7 @@ Every other value, including `VISIBILITY_UNSPECIFIED` (`0`) and any unknown futu
 A newly created repository leaves `visibility` unset (`0`) and is therefore private.
 
 Changing visibility accepts only `VISIBILITY_PRIVATE` or `VISIBILITY_PUBLIC` as the target, commits a `SetVisibility` WAL entry (field 19 of `Entry`) and a manifest compare-and-swap with no pack, treats an unset stored value as private for no-change detection and `SetVisibility.old`, and records any unknown stored value verbatim in `SetVisibility.old`.
-No client transport exposes visibility changes yet (Section 12).
+Clients change visibility through the Storage API ([Spec 13, Storage API](13-storage-api.md)).
 
 ### 8.2. Scopes
 
@@ -751,8 +751,6 @@ The items below are left for later specifications.
   CLI clients run device flow directly with the IdP and submit the resulting ID token to `POST /-/auth/token`, and margit provides no device-flow endpoint.
 - Service-account token issuance and revocation through a Storage API are not specified yet.
   Both operations currently run through operator tools outside the HTTP server.
-- Setting repository visibility over a client transport is not specified yet.
-  The WAL entry and manifest update semantics are defined internally, while no client operation invokes them yet.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.

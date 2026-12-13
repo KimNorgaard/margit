@@ -1,0 +1,267 @@
+// Package storageapi serves the Storage API under /-/api/v1/. Every route is
+// an entry in one table that declares its action and resource kind, and one
+// wrapper authenticates and authorizes before any handler runs. See
+// docs/adr/0033-storage-api-foundation.md.
+package storageapi
+
+import (
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"path"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/wal"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+)
+
+// maxBody bounds a request body.
+const maxBody = 64 << 10
+
+type store interface {
+	objectstore.Getter
+	objectstore.Putter
+	objectstore.Lister
+}
+
+// Config holds what the handler needs.
+type Config struct {
+	Store store
+	WAL   *wal.Writer
+	Audit *audit.Writer
+	Authn authn.Authenticator
+	Authz authz.Authorizer
+	Log   *slog.Logger
+}
+
+// kind says which resource a route checks its action on.
+type kind int
+
+const (
+	// host checks the zero authz.Resource.
+	host kind = iota + 1
+	// organization checks the organization named in the path.
+	organization
+	// repository looks up the repository named in the path and checks it.
+	repository
+	// perItem checks nothing before the handler, which checks Read on every
+	// item it returns.
+	perItem
+)
+
+type route struct {
+	pattern string
+	act     authz.Action
+	kind    kind
+	serve   func(h *handler, w http.ResponseWriter, r *http.Request, c *call)
+}
+
+// call is what the wrapper learned about a request before the handler runs.
+type call struct {
+	principal authn.Principal
+	org, repo string
+
+	// repoID and snap are set for a repository route.
+	repoID string
+	snap   manifest.Snapshot
+}
+
+func (c *call) actor(r *http.Request) wal.Actor {
+	return wal.Actor{Subject: c.principal.Subject, TokenID: c.principal.TokenID, RequestID: requestid.FromContext(r.Context())}
+}
+
+// routes is the only place a handler is registered.
+var routes = []route{
+	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg},
+	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg},
+	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos},
+	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo},
+	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo},
+	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo},
+}
+
+type handler struct {
+	Config
+	mux *http.ServeMux
+}
+
+// New returns the Storage API handler, for paths under /-/api/.
+func New(c Config) http.Handler {
+	h := &handler{Config: c, mux: http.NewServeMux()}
+	for _, rt := range routes {
+		h.mux.Handle(rt.pattern, h.wrap(rt))
+	}
+	return h
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	// ServeMux answers a path that isn't clean with a redirect that skips
+	// wrap, and anything it doesn't match with a text error.
+	if _, pattern := h.mux.Handler(r); pattern == "" || path.Clean(r.URL.Path) != r.URL.Path {
+		h.error(w, r, http.StatusNotFound, "not found")
+		return
+	}
+	h.mux.ServeHTTP(w, r)
+}
+
+// wrap authenticates and authorizes a request in the order of ADR 0021, and
+// runs rt's handler only when both pass.
+func (h *handler) wrap(rt route) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := &call{org: r.PathValue("org"), repo: r.PathValue("repo")}
+		if !validPath(c) {
+			h.error(w, r, http.StatusNotFound, "not found")
+			return
+		}
+		p, err := h.Authn.Authenticate(r)
+		if errors.Is(err, authn.ErrUnauthenticated) {
+			h.unauthorized(w, r)
+			return
+		} else if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		c.principal = p
+		if rt.kind != perItem && !h.check(w, r, rt, c) {
+			return
+		}
+		rt.serve(h, w, r, c)
+	})
+}
+
+// validPath reports whether the names in the path, if any, are valid.
+func validPath(c *call) bool {
+	if c.org != "" && names.CheckOrg(c.org) != nil {
+		return false
+	}
+	return c.repo == "" || names.CheckRepo(c.repo) == nil
+}
+
+// check runs the lookup and the authorization of a route that isn't per item.
+// It answers the request and returns false when the request may not go on.
+func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *call) bool {
+	var res authz.Resource
+	var missing bool
+	var lookupErr error
+	switch rt.kind {
+	case host, perItem:
+	case organization:
+		res = authz.Resource{Org: c.org}
+	case repository:
+		// A repository that can't be read is checked as private, so the
+		// answer depends on what the principal may do with the name.
+		c.repoID, c.snap, missing, lookupErr = h.lookup(r, c.org, c.repo)
+		// A failed lookup leaves no manifest, which reads as private.
+		res = authz.Resource{Org: c.org, Repo: c.repo, Public: manifest.Public(c.snap.Manifest.GetVisibility())}
+	}
+	if !h.authorize(w, r, c.principal, rt.act, res) {
+		return false
+	}
+	switch {
+	case missing:
+		h.error(w, r, http.StatusNotFound, "repository not found")
+		return false
+	case lookupErr != nil:
+		h.fail(w, r, lookupErr)
+		return false
+	}
+	return true
+}
+
+// lookup resolves org/repo to its ID and manifest. missing is true only for a
+// name without a claim. A claim without a manifest is an error, because the
+// claim is written last.
+func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
+	claim, err := names.Read(r.Context(), h.Store, org, repo)
+	if err != nil {
+		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
+	}
+	snap, err = manifest.Read(r.Context(), h.Store, claim.GetRepoId())
+	if err != nil {
+		return "", manifest.Snapshot{}, false, err
+	}
+	return claim.GetRepoId(), snap, false, nil
+}
+
+// authorize checks p's access to res. It answers the request and returns
+// false when the request may not go on. An error is no decision, so a denial.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, act authz.Action, res authz.Resource) bool {
+	allowed, err := h.Authz.Check(r.Context(), p, act, res)
+	switch {
+	case err != nil:
+		h.fail(w, r, err)
+	case allowed:
+		return true
+	case p.Anonymous():
+		h.unauthorized(w, r)
+	default:
+		h.error(w, r, http.StatusForbidden, "forbidden")
+	}
+	return false
+}
+
+// decode reads a JSON body into m. It answers the request and returns false
+// when the body is refused.
+func (h *handler) decode(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		h.error(w, r, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
+		h.error(w, r, http.StatusRequestEntityTooLarge, "body too large")
+		return false
+	} else if err != nil {
+		h.error(w, r, http.StatusBadRequest, "can't read body")
+		return false
+	}
+	if err := protojson.Unmarshal(b, m); err != nil {
+		h.error(w, r, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+var marshal = protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}
+
+// write sends m as JSON with status.
+func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, m proto.Message) {
+	b, err := marshal.Marshal(m)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(b); err != nil { //nolint:gosec // G705: protojson output, sent as application/json with nosniff
+		h.Log.DebugContext(r.Context(), "write response", "error", err)
+	}
+}
+
+func (h *handler) error(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	h.write(w, r, status, &storageapiv1.Error{Message: msg, RequestId: requestid.FromContext(r.Context())})
+}
+
+func (h *handler) unauthorized(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="margit"`)
+	h.error(w, r, http.StatusUnauthorized, "unauthorized")
+}
+
+// fail logs err and answers 500, so no internal detail reaches the client.
+func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	h.Log.ErrorContext(r.Context(), "storage api", "method", r.Method, "path", r.URL.Path, "error", err)
+	h.error(w, r, http.StatusInternalServerError, "internal error")
+}

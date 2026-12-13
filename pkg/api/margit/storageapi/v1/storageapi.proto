@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package margit.storageapi.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1;storageapiv1";
+
+// The Storage API's JSON bodies, encoded with protojson and proto field names.
+// They are kept apart from the bucket formats in margit.v1, so a change to
+// either never changes the other. See docs/adr/0033-storage-api-foundation.md.
+
+// Organization is an organization as the API returns it.
+message Organization {
+  // The ULID set at create.
+  string id = 1;
+  string name = 2;
+}
+
+// Repository is a repository as the API returns it.
+message Repository {
+  // The ULID set at create.
+  string id = 1;
+  string org = 2;
+  string name = 3;
+  // "public" or "private".
+  string visibility = 4;
+  // The full ref name, such as refs/heads/main.
+  string default_branch = 5;
+}
+
+// CreateOrganizationRequest is the body of POST /-/api/v1/orgs.
+message CreateOrganizationRequest {
+  string name = 1;
+}
+
+// CreateRepositoryRequest is the body of POST /-/api/v1/orgs/{org}/repos.
+message CreateRepositoryRequest {
+  string name = 1;
+  // Empty means refs/heads/main.
+  string default_branch = 2;
+}
+
+// UpdateRepositoryRequest is the body of PATCH /-/api/v1/repos/{org}/{repo}.
+// An absent field is left unchanged.
+message UpdateRepositoryRequest {
+  optional string default_branch = 1;
+  optional string visibility = 2;
+}
+
+// RepositoryList is one page of an organization's repositories.
+message RepositoryList {
+  repeated Repository repositories = 1;
+}
+
+// Error is the body of every error response.
+message Error {
+  string message = 1;
+  // The ID the server assigned to the request, also in X-Request-Id.
+  string request_id = 2;
+}
