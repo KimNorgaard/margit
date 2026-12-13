@@ -130,9 +130,10 @@ func (m *Maintainer) Run(ctx context.Context) {
 
 // hold sweeps until the lease is lost or ctx ends. A goroutine renews the
 // lease, so a long repack doesn't outlast it, and cancels the sweep when the
-// lease is lost. It alone touches the lease until hold returns.
+// lease is lost. It alone touches the lease until hold returns. The sweep
+// stops at the lease's deadline even when a renew hangs.
 func (m *Maintainer) hold(ctx context.Context) {
-	work, cancel := context.WithCancel(ctx)
+	work, cancel := m.lease.Context(ctx)
 	defer cancel()
 	renewed := make(chan struct{})
 	go func() {

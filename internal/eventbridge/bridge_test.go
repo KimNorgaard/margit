@@ -777,6 +777,84 @@ func TestRunRenewsBetweenSweeps(t *testing.T) {
 	})
 }
 
+// runUntilDeadline runs b with a fresh lease and fails unless ended reports
+// the end of a hanging call by the lease's deadline.
+func runUntilDeadline(t *testing.T, b *Bridge, ended <-chan time.Time) {
+	t.Helper()
+	b.cfg.Now = time.Now
+	b.lease = lease.New(b.cfg.Store, LeaseKey, bytes.Repeat([]byte{1}, 16), time.Now)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		b.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	start := time.Now()
+	select {
+	case at := <-ended:
+		if d := at.Sub(start); d > lease.Validity {
+			t.Fatalf("the call ended %v after the sweep began, past the deadline", d)
+		}
+	case <-time.After(time.Hour):
+		t.Fatal("the call went on past the deadline")
+	}
+}
+
+// TestSendStopsAtDeadline checks that a send in flight ends at the lease's
+// deadline.
+func TestSendStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		e.push(create("refs/heads/main", oidA))
+		b := e.bridge(Webhook{Name: "tekton", Repos: []string{"acme/app"}})
+		ended := make(chan time.Time, 1)
+		b.sendEvent = func(ctx context.Context, _ Webhook, _ string, _ []byte) error {
+			<-ctx.Done()
+			select {
+			case ended <- time.Now():
+			default:
+			}
+			return ctx.Err()
+		}
+		runUntilDeadline(t, b, ended)
+	})
+}
+
+// stallingStore holds each WAL entry read until its context ends.
+type stallingStore struct {
+	*fake.Store
+	ended chan time.Time
+}
+
+func (s *stallingStore) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	if !strings.Contains(key, "/wal/") {
+		return s.Store.Get(ctx, key, ifNoneMatch)
+	}
+	<-ctx.Done()
+	select {
+	case s.ended <- time.Now():
+	default:
+	}
+	return nil, ctx.Err()
+}
+
+// TestStartSearchStopsAtDeadline checks that the start search for a new
+// webhook ends at the lease's deadline while it reads an entry.
+func TestStartSearchStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		e.push(create("refs/heads/main", oidA))
+		b := e.bridge(Webhook{Name: "tekton", Repos: []string{"acme/app"}})
+		s := &stallingStore{Store: e.s, ended: make(chan time.Time, 1)}
+		b.cfg.Store = s
+		runUntilDeadline(t, b, s.ended)
+	})
+}
+
 // commitBare commits an entry without a body, as a reader sees a body type
 // it doesn't know, and returns its seq.
 func (e *env) commitBare() uint64 {

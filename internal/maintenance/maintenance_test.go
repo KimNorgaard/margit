@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/compact"
@@ -355,4 +356,25 @@ func TestCollectCanceled(t *testing.T) {
 	if !m.lastGC.IsZero() {
 		t.Fatal("a canceled collect set lastGC")
 	}
+}
+
+// TestHoldStopsAtDeadline checks that a sweep stops at the lease's deadline
+// before the first renew, as after an acquire whose reply was slow.
+func TestHoldStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		m := e.maintainer()
+		m.cfg.Now = time.Now
+		m.lease = lease.New(e.s, LeaseKey, []byte("0123456789abcdef"), time.Now)
+		if ok, err := m.lease.TryAcquire(t.Context()); !ok || err != nil {
+			t.Fatalf("TryAcquire = %v, %v", ok, err)
+		}
+		time.Sleep(lease.Validity - time.Second)
+		e.s.Add(fake.Rule{Op: fake.OpList, Key: "names/", Fault: fake.Delay(time.Hour)})
+		start := time.Now()
+		m.hold(t.Context())
+		if d := time.Since(start); d > time.Second {
+			t.Fatalf("hold returned %v after the sweep began, %v past the deadline", d, d-time.Second)
+		}
+	})
 }

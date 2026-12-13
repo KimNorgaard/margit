@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -279,6 +280,86 @@ func TestRenewAfterOwnLaterWrite(t *testing.T) {
 	if !a.Held() {
 		t.Fatal("the deadline didn't move with the renew")
 	}
+}
+
+// TestContext checks that the work context ends at the deadline, which a
+// renew moves.
+func TestContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := New(fake.New(nil), key, holderA, time.Now)
+		acquire(t, a)
+		ctx, cancel := a.Context(t.Context())
+		defer cancel()
+		time.Sleep(RenewEvery)
+		if err := a.Renew(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(Validity - time.Nanosecond)
+		synctest.Wait()
+		if ctx.Err() != nil {
+			t.Fatal("the context ended before the deadline of the renew")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if ctx.Err() == nil {
+			t.Fatal("the context outlived the deadline")
+		}
+	})
+}
+
+// TestContextEndsWhenLost checks that the work context ends as soon as a
+// renew reads back another holder, and that a context taken after the
+// deadline has already ended.
+func TestContextEndsWhenLost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		a := New(s, key, holderA, time.Now)
+		acquire(t, a)
+		ctx, cancel := a.Context(t.Context())
+		defer cancel()
+		synctest.Wait()
+
+		// B writes itself in, as after a pause of A longer than TTL.
+		_, v := stored(t, s)
+		raw, err := proto.Marshal(&margitv1.Lease{SchemaVersion: SchemaVersion, WriterToken: holderB, Holder: holderB})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Put(t.Context(), key, bytes.NewReader(raw), int64(len(raw)), objectstore.IfMatch(v)); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+			t.Fatalf("Renew = %v, want ErrLost", err)
+		}
+		synctest.Wait()
+		if ctx.Err() == nil {
+			t.Fatal("the context outlived ErrLost")
+		}
+
+		late, cancel := a.Context(t.Context())
+		defer cancel()
+		if late.Err() == nil {
+			t.Fatal("a context taken without the lease hasn't ended")
+		}
+	})
+}
+
+// TestRenewHangStopsAtDeadline checks that a renew whose write hangs returns
+// ErrLost at the deadline.
+func TestRenewHangStopsAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		a := New(s, key, holderA, time.Now)
+		acquire(t, a)
+		s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Delay(time.Hour)})
+		start := time.Now()
+		if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
+			t.Fatalf("Renew = %v, want ErrLost", err)
+		}
+		if d := time.Since(start); d > Validity {
+			t.Fatalf("Renew returned after %v, past the deadline", d)
+		}
+	})
 }
 
 // slowStore runs a function before each Get, to move a clock while a

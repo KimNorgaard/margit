@@ -140,7 +140,10 @@ func (b *Bridge) Run(ctx context.Context) {
 	due := true
 	for ctx.Err() == nil {
 		if due && b.hold(ctx) {
-			b.sweep(ctx)
+			// A send or read that hangs stops at the lease's deadline.
+			sctx, cancel := b.lease.Context(ctx)
+			b.sweep(sctx)
+			cancel()
 		}
 
 		// Only the holder reports the backlog, so a pod drops it as soon as
