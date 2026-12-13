@@ -31,6 +31,9 @@ var (
 	// refs/heads/.
 	ErrDefaultBranch = errors.New("manifest: invalid default branch")
 
+	// ErrCorrupt means a manifest isn't a protobuf Manifest.
+	ErrCorrupt = errors.New("manifest: corrupt")
+
 	// ErrVisibility means a visibility to set is neither private nor public.
 	ErrVisibility = errors.New("manifest: visibility must be private or public")
 )
@@ -66,7 +69,7 @@ func Encode(m *margitv1.Manifest) ([]byte, error) {
 func Decode(b []byte) (*margitv1.Manifest, error) {
 	m := &margitv1.Manifest{}
 	if err := proto.Unmarshal(b, m); err != nil {
-		return nil, fmt.Errorf("manifest: decode: %w", err)
+		return nil, fmt.Errorf("%w: decode: %w", ErrCorrupt, err)
 	}
 	if err := Validate(m); err != nil {
 		return nil, err

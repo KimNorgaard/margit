@@ -172,6 +172,9 @@ func TestReadErrors(t *testing.T) {
 	}
 	newerRef := put(t, s, repoID, b)
 
+	// Matching size and hash over bytes that aren't a Checkpoint.
+	junk := put(t, s, repoID, []byte{0xff})
+
 	short := proto.CloneOf(good)
 	short.Size--
 	long := proto.CloneOf(good)
@@ -194,6 +197,7 @@ func TestReadErrors(t *testing.T) {
 		target error
 	}{
 		{"short", repoID, short, checkpoint.ErrCorrupt},
+		{"undecodable", repoID, junk, checkpoint.ErrCorrupt},
 		{"long", repoID, long, checkpoint.ErrCorrupt},
 		{"hash", repoID, badHash, checkpoint.ErrCorrupt},
 		{"other repository's ID", repoID, foreign, checkpoint.ErrCorrupt},

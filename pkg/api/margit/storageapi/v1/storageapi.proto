@@ -319,6 +319,26 @@ message Revocation {
   google.protobuf.Timestamp before = 3;
 }
 
+// Problem is one object that failed a check.
+message Problem {
+  string key = 1;
+  string message = 2;
+}
+
+// VerifyReport is the result of checking every object a repository's
+// manifest names.
+message VerifyReport {
+  // The manifest's sequence number.
+  uint64 seq = 1;
+  // The WAL entries, checkpoints and packs read.
+  uint64 entries = 2;
+  uint64 checkpoints = 3;
+  uint64 packs = 4;
+  // Bytes read from packs and indexes.
+  uint64 bytes = 5;
+  repeated Problem problems = 6;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;

@@ -138,6 +138,7 @@ var routes = []route{
 	{"POST /-/api/v1/tokens", authz.HostAdmin, host, (*handler).issueToken, anyone},
 	{"POST /-/api/v1/revocations", authz.HostAdmin, host, (*handler).revoke, anyone},
 	{"GET /-/api/v1/audit", authz.HostAdmin, host, (*handler).listAudit, anyone},
+	{"POST /-/api/v1/repos/{org}/{repo}/verify", authz.HostAdmin, host, (*handler).verify, anyone},
 	{"GET /-/api/v1/audit/{id}", authz.HostAdmin, host, (*handler).getAudit, anyone},
 	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos, anyone},
 	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo, anyone},

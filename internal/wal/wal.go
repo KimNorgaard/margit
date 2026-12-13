@@ -71,7 +71,7 @@ func Decode(b []byte) (*margitv1.SignedEntry, *margitv1.Entry, error) {
 func decodeSigned(b []byte) (*margitv1.SignedEntry, error) {
 	se := &margitv1.SignedEntry{}
 	if err := proto.Unmarshal(b, se); err != nil {
-		return nil, fmt.Errorf("wal: decode signed entry: %w", err)
+		return nil, fmt.Errorf("%w: decode signed entry: %w", ErrCorrupt, err)
 	}
 	return se, nil
 }
@@ -79,7 +79,7 @@ func decodeSigned(b []byte) (*margitv1.SignedEntry, error) {
 func decodeEntry(se *margitv1.SignedEntry) (*margitv1.Entry, error) {
 	e := &margitv1.Entry{}
 	if err := proto.Unmarshal(se.GetEntry(), e); err != nil {
-		return nil, fmt.Errorf("wal: decode entry: %w", err)
+		return nil, fmt.Errorf("%w: decode entry: %w", ErrCorrupt, err)
 	}
 	return e, nil
 }

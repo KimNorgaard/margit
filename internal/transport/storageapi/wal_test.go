@@ -28,7 +28,12 @@ type walEnv struct {
 
 func newWALEnv(t *testing.T) *walEnv {
 	t.Helper()
-	e := newEnv(t, builtin.New())
+	return walOn(t, newEnv(t, builtin.New()))
+}
+
+// walOn builds the repository of newWALEnv in e.
+func walOn(t *testing.T, e *env) *walEnv {
+	t.Helper()
 	e.org("acme")
 	id := e.repo("acme", "app", true) // 1 create, 2 visibility
 	c := compact.New(e.s, t.TempDir(), time.Now)

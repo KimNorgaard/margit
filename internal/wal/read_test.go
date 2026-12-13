@@ -179,8 +179,8 @@ func TestReadErrors(t *testing.T) {
 	}
 	sum := sha512.Sum384(bad)
 	ref = &margitv1.ObjectRef{Key: "repos/r/wal/bad", Size: 1, Sha384: sum[:]}
-	if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); err == nil || errors.Is(err, wal.ErrCorrupt) {
-		t.Errorf("undecodable entry: got %v, want a decode error", err)
+	if _, _, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, ref); !errors.Is(err, wal.ErrCorrupt) {
+		t.Errorf("undecodable entry: got %v, want ErrCorrupt", err)
 	}
 }
 
