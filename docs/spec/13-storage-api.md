@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees, files, history and compare.
-WAL read, audit read and administration are added by later revisions (section 11).
+This version covers organizations, repositories, refs, trees, files, history, compare and the write-ahead log.
+Audit read and administration are added by later revisions (section 12).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -87,6 +87,7 @@ Every request passes these steps, in this order, before the route does anything.
    A server MUST NOT redirect such a path, because a redirect would answer before the check.
 1. Authenticate the request ([Spec 9, Authentication and authorization](09-auth.md)).
    A credential that fails verification is 401.
+   A route that needs a signed-in caller answers an anonymous request with 401 here, before step 3, so the answer doesn't depend on whether the repository exists or is public.
 1. For a repository route, read the name claim and the manifest to learn the visibility.
    A repository whose claim or manifest can't be read is checked as private.
 1. Check the route's action on its target.
@@ -105,7 +106,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Organization create and get |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, refs, browse |
+| The repository in the path | Repository get and update, refs, browse, write-ahead log |
 
 The repository list checks `Read` on each item instead (section 6.1).
 
@@ -283,7 +284,49 @@ The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
 A server MAY bound the time a browse request spends reading objects and sending a file.
 Past the bound, a request whose headers aren't sent yet is 503, and a file response that is still sending is cut off as in section 8.4.
 
-## 9. Status codes
+## 9. Write-ahead log
+
+A repository's write-ahead log is the signed record of every change to it ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+The API lets a reader see that record, so a question like "who moved `main`, and when" has an answer that doesn't depend on trusting the server's memory.
+Each entry names the subject that acted, the ID of its token and the ID of the request.
+A public repository's readers need not learn those, so both routes need a signed-in caller as well as `Read` (section 4, step 2).
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/repos/{org}/{repo}/wal` | Signed in, `Read` on the repository | 200 and a `WALEntryList` |
+| `GET /-/api/v1/repos/{org}/{repo}/wal/{seq}` | Signed in, `Read` on the repository | 200 and a `WALEntry` |
+
+The list starts at the manifest the request read and returns entries newest first.
+It walks the manifest's entries, then the checkpoint chain, because compaction moves entries into checkpoints and keeps every one ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+It takes `limit` and `cursor` (section 3.4).
+The cursor is the decimal sequence number to continue below, so a page is the same whether or not a compaction ran since the last one.
+A cursor that isn't an integer from 1 to the manifest's `seq` is 422.
+In the single-entry path, `{seq}` is a decimal from 1 to the manifest's `seq`, and anything else is 404.
+
+A server MUST read each entry as [Spec 5, The write-ahead log and commit protocol](05-wal.md) requires of any reader.
+It checks the size and SHA-384 hash the descriptor records, both signatures, and the repository ID and sequence number inside the signed entry.
+An entry that fails a check, or a chain that skips a sequence number, fails the request with 500, and the server logs it.
+A server MUST NOT skip such an entry, because a log with a silent hole tells the reader something false.
+
+`WALEntry` has these fields.
+
+| Field | Content |
+| --- | --- |
+| `seq` | The sequence number |
+| `time` | The writing pod's clock when it wrote the entry |
+| `actor`, `actor_token_id`, `request_id` | Who caused the change, empty in entries written before margit recorded them |
+| `key_ids` | The IDs of the keys that signed the entry |
+| `push` | `updates`, the ref updates, each with `ref`, `ref_raw`, `old_oid` and `new_oid` |
+| `create_repository` | `org`, `name` and `default_branch` |
+| `set_default_branch` | `old` and `new` |
+| `set_visibility` | `old` and `new`, each `public` or `private` |
+
+Exactly one of `push`, `create_repository`, `set_default_branch` and `set_visibility` is set, and none is set for an entry body this server doesn't know.
+`ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
+`old_oid` is empty for a new ref and `new_oid` for a deleted one.
+Branch names in `create_repository` and `set_default_branch` have each run of bytes that aren't valid UTF-8 replaced by one U+FFFD.
+
+## 10. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -293,23 +336,25 @@ Past the bound, a request whose headers aren't sent yet is 503, and a file respo
 | The organization or repository doesn't exist, for a caller who may know | 404 |
 | A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
 | A compare patch is over 10 MiB | 422 |
+| A WAL `cursor` fails its check in section 9 | 422 |
 | A browse request runs past the server's bound | 503 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
+| A WAL entry fails its checks, or the chain skips a sequence number | 500 |
 | Any other failure | 500 |
 
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 10. Security considerations
+## 11. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 11. Not specified yet
+## 12. Not specified yet
 
-- WAL read and audit read are not specified yet.
+- Audit read is not specified yet.
 - Token issuance and revocation, repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 

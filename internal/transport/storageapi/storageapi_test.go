@@ -73,7 +73,7 @@ func newEnv(t *testing.T, az authz.Authorizer) *env {
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
 	c := cache.New(t.TempDir(), s, cache.Options{})
 	h := storageapi.New(storageapi.Config{
-		Store: s, Cache: c, WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
+		Store: s, Cache: c, Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
 	})
 	srv := httptest.NewServer(requestid.Middleware(h))
