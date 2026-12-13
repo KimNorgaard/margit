@@ -16,7 +16,7 @@ The CLI (#30) and the web UI (#51) are its first clients, and neither exists yet
 
 ### Document
 
-The hand-written OpenAPI 3.1 document `pkg/api/margit/storageapi/v1/openapi.json` is the source of the Storage API contract.
+The hand-written OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` is the source of the Storage API contract.
 It describes every route in the route table of `internal/transport/storageapi`, with its path and query parameters, request and response schemas, status codes, the `Link` header and the error body.
 Request schemas set `additionalProperties: false`.
 [Spec 13](../spec/13-storage-api.md) stays the normative text, and names the document as the schema of every body.
@@ -27,8 +27,8 @@ The server doesn't serve it.
 ### Generated types
 
 - `oapi-codegen` v2.9.0 (new, Apache-2.0) is a `tool` directive in `go.mod`, as `protoc-gen-go` is.
-- `just generate` runs it with `-generate types` into `pkg/api/margit/storageapi/v1/storageapi.gen.go`, Go package `storageapiv1`.
-  The import path doesn't change.
+- `just generate` runs it with `-generate types` into `pkg/api/storageapi/v1/storageapi.gen.go`, Go package `storageapiv1`.
+  The directory is new, so the generated types and `storageapi.proto` can exist side by side until the handlers move.
 - The generated file is committed, and `just lint` regenerates it and fails on a difference.
 - The types-only output imports only the standard library (tested with v2.9.0).
   `margit-store` links no new module.
@@ -47,10 +47,11 @@ A Go wildcard `{path...}` matches the parameter `{path}` in the document.
 | Topic | Rule |
 |---|---|
 | Responses | `encoding/json/v2` `Marshal` of the generated types. A nil list is written as `[]` |
-| Requests | `encoding/json/v2` `Unmarshal` with `json.RejectUnknownMembers(true)`. Unknown and duplicate fields and data after the value are 400 |
+| Requests | `encoding/json/v2` `Unmarshal` with `json.RejectUnknownMembers(true)`. A body that isn't a JSON object, unknown and duplicate fields, and data after the value are 400 |
+| Times | Handlers convert every time to UTC before they write it |
 | Optional request fields | Pointers, so an absent field is unchanged on `PATCH` |
 | Times that may be unset | Required and nullable, so they are `null` |
-| One of several bodies | Optional properties, at most one present. A WAL entry or audit event with an unknown body has none |
+| One of several bodies | Optional properties, at most one present. A WAL entry or audit event with an unknown body has none. A revocation request with both `token_id` and `subject` is 400, as `protojson` answers it now |
 
 The content type, size limit and 415 and 413 rules of ADR 0033 don't change.
 The document isn't used to validate requests at runtime.
@@ -65,6 +66,7 @@ The handlers keep their own checks, with 422.
 | `IssueTokenRequest.ttl` | `Duration` string, such as `"3600s"` | Integer `ttl_seconds` |
 | Request field names | Proto names and camelCase JSON names | Proto names only |
 | Message of a 400 for a malformed body | `protojson` error text | `encoding/json/v2` error text |
+| Order of fields in a response object | Proto field numbers | Alphabetical, as `oapi-codegen` declares them. JSON objects are unordered, so no client sees a change |
 | Field names in responses, `null` times, `bytes` as standard base64, empty lists as `[]` | | Unchanged |
 
 ### Implementation order
@@ -72,8 +74,9 @@ The handlers keep their own checks, with 422.
 1. The document, the generator, the generated types and the router test.
    No handler changes.
    The document describes the current wire format, with int64 values and times as strings.
-1. Golden tests that record every response body, then the handlers move to the generated types, and `storageapi.proto` and `storageapi.pb.go` are removed.
-   Small helpers write int64 values and times as `protojson` does, so every golden file stays byte for byte the same.
+1. Golden tests that record every response body, then the handlers move to the generated types, and `storageapi.proto`, `storageapi.pb.go` and their directory are removed.
+   The tests compare bodies after [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonicalization (`jsontext.Value.Canonicalize`), because `protojson` adds random whitespace and the field order changes.
+   Small helpers write int64 values and times and parse `ttl` as `protojson` does, so every canonical golden file stays the same.
    The two request changes in the table above ship here, because they come with removing `protojson`.
 1. The response changes and `ttl_seconds`, with the document, the golden files and Spec 13 updated together.
 
@@ -81,7 +84,7 @@ The handlers keep their own checks, with 422.
 
 | ADR | Part |
 |---|---|
-| [0001](0001-project-layout.md) | Storage API types as protobuf in `pkg/api/` |
+| [0001](0001-project-layout.md) | Storage API types as protobuf in `pkg/api/`. They are generated from OpenAPI in `pkg/api/storageapi/v1/` |
 | [0033](0033-storage-api-foundation.md) | The encoding row, the `storageapi.proto` messages, and the alternative of hand-written Go structs |
 | [0034](0034-storage-api-git-read.md) | The `storageapi.proto` messages |
 | [0035](0035-storage-api-wal-audit-read.md) | The `storageapi.proto` messages and times as `google.protobuf.Timestamp` |
@@ -134,6 +137,7 @@ It doesn't serve the document, because no client needs it at runtime.
 - Tests:
     - The router test fails for a route missing from the document and for an operation missing from the route table.
     - `just lint` fails when the generated file differs from the generator's output.
-    - Golden tests record every endpoint's success body and the error body, and show every wire change as a diff in its PR.
-    - A request with an unknown field, a duplicate field, a camelCase field name or data after the value is 400.
+    - Golden tests record every endpoint's success body and the error body in canonical form, and show every wire change as a diff in its PR.
+    - A request with an unknown field, a duplicate field, a camelCase field name, data after the value, or a body of `null`, an array or a string is 400.
+    - Times are written with `Z` when the process runs with a time zone other than UTC.
     - A revocation request with both `token_id` and `subject` is 400, as it is with `protojson`.
