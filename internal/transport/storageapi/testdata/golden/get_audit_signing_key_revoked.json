@@ -1,0 +1,19 @@
+{
+  "actor": "",
+  "actor_token_id": "",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "",
+  "signing_key_revoked": {
+    "before": "2026-01-01T01:00:00Z",
+    "key_ids": [
+      "k0",
+      "k1"
+    ]
+  },
+  "time": "2026-01-01T00:00:04Z"
+}

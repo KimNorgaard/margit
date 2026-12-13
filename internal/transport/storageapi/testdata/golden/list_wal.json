@@ -1,0 +1,92 @@
+{
+  "entries": [
+    {
+      "actor": "serviceaccount:acmeadmin",
+      "actor_token_id": "<ulid>",
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "request_id": "<ulid>",
+      "seq": "5",
+      "set_visibility": {
+        "new": "public",
+        "old": "private"
+      },
+      "time": "2026-01-02T03:04:05.120Z"
+    },
+    {
+      "actor": "serviceaccount:acmeadmin",
+      "actor_token_id": "<ulid>",
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "request_id": "<ulid>",
+      "seq": "4",
+      "set_default_branch": {
+        "new": "refs/heads/dev",
+        "old": "refs/heads/main"
+      },
+      "time": "2026-01-02T03:04:05.120Z"
+    },
+    {
+      "actor": "",
+      "actor_token_id": "",
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "push": {
+        "updates": [
+          {
+            "new_oid": "1bb609847a0c6f24816f588a7bd12d3faf931aad",
+            "old_oid": "",
+            "ref": "refs/heads/dev",
+            "ref_raw": "cmVmcy9oZWFkcy9kZXY="
+          }
+        ]
+      },
+      "request_id": "",
+      "seq": "3",
+      "time": "2026-01-02T03:04:05.120Z"
+    },
+    {
+      "actor": "",
+      "actor_token_id": "",
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "push": {
+        "updates": [
+          {
+            "new_oid": "1448986a82d2617316bc0540ef9606adaad19972",
+            "old_oid": "",
+            "ref": "refs/heads/main",
+            "ref_raw": "cmVmcy9oZWFkcy9tYWlu"
+          }
+        ]
+      },
+      "request_id": "",
+      "seq": "2",
+      "time": "2026-01-02T03:04:05.120Z"
+    },
+    {
+      "actor": "serviceaccount:acmeadmin",
+      "actor_token_id": "<ulid>",
+      "create_repository": {
+        "default_branch": "refs/heads/main",
+        "name": "app",
+        "org": "acme"
+      },
+      "key_ids": [
+        "<key-id>",
+        "<key-id>"
+      ],
+      "request_id": "<ulid>",
+      "seq": "1",
+      "time": "2026-01-02T03:04:05.120Z"
+    }
+  ]
+}

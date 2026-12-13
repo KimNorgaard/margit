@@ -1,0 +1,11 @@
+{
+  "repositories": [
+    {
+      "default_branch": "refs/heads/dev",
+      "id": "<ulid>",
+      "name": "app",
+      "org": "acme",
+      "visibility": "public"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "actor": "",
+  "actor_token_id": "",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "",
+  "signing_key_added": {
+    "algorithm": "ed25519",
+    "key_id": "k1"
+  },
+  "time": "2026-01-01T00:00:03Z"
+}

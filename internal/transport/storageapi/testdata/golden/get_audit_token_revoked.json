@@ -1,0 +1,17 @@
+{
+  "actor": "",
+  "actor_token_id": "",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "",
+  "time": "2026-01-01T00:00:02Z",
+  "token_revoked": {
+    "before": "2026-01-01T01:00:00Z",
+    "subject": "serviceaccount:ci",
+    "token_id": ""
+  }
+}

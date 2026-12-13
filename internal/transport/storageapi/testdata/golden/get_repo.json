@@ -1,0 +1,7 @@
+{
+  "default_branch": "refs/heads/main",
+  "id": "<ulid>",
+  "name": "app",
+  "org": "acme",
+  "visibility": "private"
+}

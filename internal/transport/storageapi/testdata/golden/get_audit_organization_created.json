@@ -1,0 +1,16 @@
+{
+  "actor": "serviceaccount:admin",
+  "actor_token_id": "<ulid>",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "organization_created": {
+    "name": "acme",
+    "org_id": "<ulid>"
+  },
+  "request_id": "<ulid>",
+  "time": "2026-01-01T00:00:03Z"
+}

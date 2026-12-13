@@ -1,0 +1,19 @@
+{
+  "author": {
+    "email": "t@example.com",
+    "name": "t",
+    "time": "1700000000",
+    "tz_offset": "+0200"
+  },
+  "committer": {
+    "email": "t@example.com",
+    "name": "t",
+    "time": "1700000100",
+    "tz_offset": "+0200"
+  },
+  "message": "c\n",
+  "oid": "1bb609847a0c6f24816f588a7bd12d3faf931aad",
+  "parents": [
+    "1448986a82d2617316bc0540ef9606adaad19972"
+  ]
+}
