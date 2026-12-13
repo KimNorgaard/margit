@@ -262,7 +262,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			"Pushes that reached the commit or were refused a slot, by result.", "result"),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
 }
 
@@ -274,6 +274,10 @@ func loadLocal(c config) (signer *signing.Signer, tokenKeys token.Keys, setup au
 		return
 	}
 	if tokenKeys, err = token.LoadKeys(c.tokenKeyDir); err != nil {
+		return
+	}
+	if _, ok := tokenKeys[c.oidc.issueKeyID]; c.oidc.issueKeyID != "" && !ok {
+		err = fmt.Errorf("-token-issue-key-id %s isn't in -token-key-dir", c.oidc.issueKeyID)
 		return
 	}
 	if c.oidc.issuer != "" {

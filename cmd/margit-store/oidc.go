@@ -50,7 +50,7 @@ func addOIDCFlags(fs *flag.FlagSet, c *oidcConfig) {
 	fs.StringVar(&c.groupsClaim, "oidc-groups-claim", "groups", "ID token `claim` with the groups")
 	fs.StringVar(&c.algorithms, "oidc-algorithms", strings.Join(oidc.DefaultAlgorithms, ","), "comma-separated accepted signature `algorithms`")
 	fs.StringVar(&c.scopeMapFile, "oidc-scope-map", "", "JSON `file` mapping group names to scopes")
-	fs.StringVar(&c.issueKeyID, "token-issue-key-id", "", "`ID` of the key in -token-key-dir that signs human tokens")
+	fs.StringVar(&c.issueKeyID, "token-issue-key-id", "", "`ID` of the key in -token-key-dir that signs human tokens and tokens issued through the Storage API")
 }
 
 // checkOIDCFlags returns what is wrong with the OIDC flags without reading a
@@ -59,7 +59,7 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 	if c.issuer == "" {
 		var set string
 		fs.Visit(func(f *flag.Flag) {
-			if (strings.HasPrefix(f.Name, "oidc-") && f.Name != "oidc-issuer") || f.Name == "token-issue-key-id" {
+			if strings.HasPrefix(f.Name, "oidc-") && f.Name != "oidc-issuer" {
 				set = f.Name
 			}
 		})

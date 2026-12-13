@@ -195,6 +195,8 @@ A pod MUST refuse to start if the token-key directory is unreadable, holds no ke
 Every key in the directory verifies tokens and login cookies.
 Issuance uses one explicitly named key ID.
 The offline token-issuing tool takes the target key ID from its configuration, and a pod with OIDC enabled MUST be configured with an issuing key ID that exists in its token-key directory to sign human access tokens and browser login cookies.
+A pod without OIDC MAY be configured with an issuing key ID too, so a host admin can issue service-account tokens through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 11).
+A pod MUST refuse to start if its issuing key ID isn't in its token-key directory.
 
 Keys rotate without downtime by keeping verification keys separate from the active issuing key.
 Operators first add the new key file to the directory and roll out the pods so every pod verifies it, then switch issuance to the new key ID, and finally remove the old key file once all tokens issued under it have expired (at most 366 days for service-account tokens, or 8 hours for human tokens).
@@ -540,7 +542,9 @@ Clients change visibility through the Storage API ([Spec 13, Storage API](13-sto
 
 A scope grants actions on one repository or on every repository of one organization, using the syntax `<org>/<repo>:<action>`.
 One more scope, the literal string `host:admin`, grants the host-level administrative action and nothing else.
-We keep the two apart so that a leaked administrator token can't push, and a repository administrator can't issue tokens.
+We keep the two apart so that a repository administrator can't issue tokens, and an administrator token used by mistake can't push.
+It is not a security boundary against a leaked administrator token, because a host admin can issue a token with any repository scope through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 11).
+The API never issues `host:admin` itself.
 Parsing compares the whole string with `host:admin` first, then splits at the first `:` and then at the first `/`.
 
 - `<org>` MUST match `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$` and MUST NOT be the reserved name `api` ([Spec 6, Names and repository creation](06-names.md)).
@@ -749,8 +753,6 @@ The items below are left for later specifications.
 
 - OAuth 2.0 device flow is not specified yet.
   CLI clients run device flow directly with the IdP and submit the resulting ID token to `POST /-/auth/token`, and margit provides no device-flow endpoint.
-- Service-account token issuance and revocation through a Storage API are not specified yet.
-  Both operations currently run through operator tools outside the HTTP server.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
@@ -778,3 +780,4 @@ This document relies on the specifications and companion documents below.
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 13, Storage API](13-storage-api.md).

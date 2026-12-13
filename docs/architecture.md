@@ -476,6 +476,7 @@ Policy data comes from three places:
   A scope is `<org>/<repo>:read`, `<org>/<repo>:write` or `<org>/<repo>:admin`, where `<repo>` may be `*` for every repository of the organization, `admin` implies `write`, and `write` implies `read` ([ADR 0033](adr/0033-storage-api-foundation.md)).
   `Admin` changes a repository's settings, and on an organization it creates a repository, which only `<org>/*:admin` grants.
   `host:admin` grants `HostAdmin`, for actions on the host such as creating an organization, and no repository action.
+  A host admin can issue a token with any repository scope through the Storage API, so `host:admin` is in effect full access, and the API never issues `host:admin` itself ([ADR 0036](adr/0036-storage-api-admin.md)).
   A scope it can't parse grants nothing, and an anonymous principal's scopes are ignored.
 - With OpenFGA, facts margit owns, such as which organization a repository belongs to, are sent as contextual tuples on each check.
   margit never writes them to OpenFGA, so they can't drift.

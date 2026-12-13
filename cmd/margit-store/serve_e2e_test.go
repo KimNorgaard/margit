@@ -23,6 +23,7 @@ import (
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -38,6 +39,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 )
 
 // s3Endpoint names the host, because the AWS SDK always uses path-style
@@ -542,7 +544,7 @@ func TestServeCompacts(t *testing.T) {
 func TestServeAPI(t *testing.T) {
 	// A budget of one byte evicts each repository once its request ends.
 	adminAddr := freeAddr(t)
-	addr, bucket, _, _, _ := startServe(t, "-admin-listen="+adminAddr, "-cache-max-bytes=1")
+	addr, bucket, _, _, _ := startServe(t, "-admin-listen="+adminAddr, "-cache-max-bytes=1", "-token-issue-key-id="+tokenKeyID(t))
 	issue := func(name, scope string) string {
 		var tok strings.Builder
 		if err := run(t.Context(), tokenArgs(bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name="+name, "-scope="+scope, "-ttl=1h"), &tok, io.Discard); err != nil {
@@ -550,7 +552,7 @@ func TestServeAPI(t *testing.T) {
 		}
 		return strings.TrimSpace(tok.String())
 	}
-	call := func(method, path, tok, body string, want int) {
+	call := func(method, path, tok, body string, want int) []byte {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+addr+path, strings.NewReader(body))
 		if err != nil {
@@ -567,8 +569,15 @@ func TestServeAPI(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Fatalf("%s %s = %d, want %d: %s", method, path, resp.StatusCode, want, b)
 		}
+		return b
 	}
-	admin, acme := issue("admin", "host:admin"), issue("acme", "acme/*:admin")
+	admin := issue("admin", "host:admin")
+	// The admin issues the organization's token through the API.
+	var issued storageapiv1.IssuedToken
+	if err := protojson.Unmarshal(call("POST", "/-/api/v1/tokens", admin, `{"name": "acme", "scopes": ["acme/*:admin"], "ttl": "3600s"}`, http.StatusCreated), &issued); err != nil {
+		t.Fatal(err)
+	}
+	acme := issued.GetToken()
 	call("POST", "/-/api/v1/orgs", admin, `{"name": "acme"}`, http.StatusCreated)
 	call("POST", "/-/api/v1/orgs/acme/repos", acme, `{"name": "widgets"}`, http.StatusCreated)
 	url := "http://" + addr + "/acme/widgets.git"

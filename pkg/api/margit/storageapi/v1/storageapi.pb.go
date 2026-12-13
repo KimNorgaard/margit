@@ -9,6 +9,7 @@ package storageapiv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
@@ -2039,6 +2040,275 @@ func (x *AuditEventList) GetEvents() []*AuditEvent {
 	return nil
 }
 
+// IssueTokenRequest issues a token for the service account
+// serviceaccount:<name>.
+type IssueTokenRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Scopes        []string               `protobuf:"bytes,2,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	Ttl           *durationpb.Duration   `protobuf:"bytes,3,opt,name=ttl,proto3" json:"ttl,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IssueTokenRequest) Reset() {
+	*x = IssueTokenRequest{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IssueTokenRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IssueTokenRequest) ProtoMessage() {}
+
+func (x *IssueTokenRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IssueTokenRequest.ProtoReflect.Descriptor instead.
+func (*IssueTokenRequest) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *IssueTokenRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *IssueTokenRequest) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
+func (x *IssueTokenRequest) GetTtl() *durationpb.Duration {
+	if x != nil {
+		return x.Ttl
+	}
+	return nil
+}
+
+// IssuedToken holds the only copy of a new token.
+type IssuedToken struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
+	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	Expires       *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires,proto3" json:"expires,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IssuedToken) Reset() {
+	*x = IssuedToken{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IssuedToken) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IssuedToken) ProtoMessage() {}
+
+func (x *IssuedToken) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IssuedToken.ProtoReflect.Descriptor instead.
+func (*IssuedToken) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *IssuedToken) GetToken() string {
+	if x != nil {
+		return x.Token
+	}
+	return ""
+}
+
+func (x *IssuedToken) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *IssuedToken) GetExpires() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Expires
+	}
+	return nil
+}
+
+// RevokeRequest revokes one token, or every token of a subject issued before
+// now.
+type RevokeRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Target:
+	//
+	//	*RevokeRequest_TokenId
+	//	*RevokeRequest_Subject
+	Target        isRevokeRequest_Target `protobuf_oneof:"target"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeRequest) Reset() {
+	*x = RevokeRequest{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeRequest) ProtoMessage() {}
+
+func (x *RevokeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeRequest.ProtoReflect.Descriptor instead.
+func (*RevokeRequest) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *RevokeRequest) GetTarget() isRevokeRequest_Target {
+	if x != nil {
+		return x.Target
+	}
+	return nil
+}
+
+func (x *RevokeRequest) GetTokenId() string {
+	if x != nil {
+		if x, ok := x.Target.(*RevokeRequest_TokenId); ok {
+			return x.TokenId
+		}
+	}
+	return ""
+}
+
+func (x *RevokeRequest) GetSubject() string {
+	if x != nil {
+		if x, ok := x.Target.(*RevokeRequest_Subject); ok {
+			return x.Subject
+		}
+	}
+	return ""
+}
+
+type isRevokeRequest_Target interface {
+	isRevokeRequest_Target()
+}
+
+type RevokeRequest_TokenId struct {
+	TokenId string `protobuf:"bytes,1,opt,name=token_id,json=tokenId,proto3,oneof"`
+}
+
+type RevokeRequest_Subject struct {
+	Subject string `protobuf:"bytes,2,opt,name=subject,proto3,oneof"`
+}
+
+func (*RevokeRequest_TokenId) isRevokeRequest_Target() {}
+
+func (*RevokeRequest_Subject) isRevokeRequest_Target() {}
+
+// Revocation is a revocation that took effect.
+type Revocation struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	TokenId string                 `protobuf:"bytes,1,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	Subject string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	// Set for a subject. Its tokens issued before it are revoked.
+	Before        *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=before,proto3" json:"before,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Revocation) Reset() {
+	*x = Revocation{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Revocation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Revocation) ProtoMessage() {}
+
+func (x *Revocation) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Revocation.ProtoReflect.Descriptor instead.
+func (*Revocation) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *Revocation) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *Revocation) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *Revocation) GetBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Before
+	}
+	return nil
+}
+
 // Error is the body of every error response.
 type Error struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -2051,7 +2321,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[29]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2063,7 +2333,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[29]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2076,7 +2346,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{29}
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *Error) GetMessage() string {
@@ -2097,7 +2367,7 @@ var File_margit_storageapi_v1_storageapi_proto protoreflect.FileDescriptor
 
 const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\n" +
-	"%margit/storageapi/v1/storageapi.proto\x12\x14margit.storageapi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"2\n" +
+	"%margit/storageapi/v1/storageapi.proto\x12\x14margit.storageapi.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"2\n" +
 	"\fOrganization\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"\x89\x01\n" +
@@ -2241,7 +2511,24 @@ const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\akey_ids\x18\x01 \x03(\tR\x06keyIds\x122\n" +
 	"\x06before\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x06before\"J\n" +
 	"\x0eAuditEventList\x128\n" +
-	"\x06events\x18\x01 \x03(\v2 .margit.storageapi.v1.AuditEventR\x06events\"@\n" +
+	"\x06events\x18\x01 \x03(\v2 .margit.storageapi.v1.AuditEventR\x06events\"l\n" +
+	"\x11IssueTokenRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
+	"\x06scopes\x18\x02 \x03(\tR\x06scopes\x12+\n" +
+	"\x03ttl\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x03ttl\"i\n" +
+	"\vIssuedToken\x12\x14\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\x124\n" +
+	"\aexpires\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\aexpires\"R\n" +
+	"\rRevokeRequest\x12\x1b\n" +
+	"\btoken_id\x18\x01 \x01(\tH\x00R\atokenId\x12\x1a\n" +
+	"\asubject\x18\x02 \x01(\tH\x00R\asubjectB\b\n" +
+	"\x06target\"u\n" +
+	"\n" +
+	"Revocation\x12\x19\n" +
+	"\btoken_id\x18\x01 \x01(\tR\atokenId\x12\x18\n" +
+	"\asubject\x18\x02 \x01(\tR\asubject\x122\n" +
+	"\x06before\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x06before\"@\n" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
@@ -2259,7 +2546,7 @@ func file_margit_storageapi_v1_storageapi_proto_rawDescGZIP() []byte {
 	return file_margit_storageapi_v1_storageapi_proto_rawDescData
 }
 
-var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
 var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Organization)(nil),              // 0: margit.storageapi.v1.Organization
 	(*Repository)(nil),                // 1: margit.storageapi.v1.Repository
@@ -2290,8 +2577,13 @@ var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*AuditOrganizationCreated)(nil),  // 26: margit.storageapi.v1.AuditOrganizationCreated
 	(*AuditSigningKeyRevoked)(nil),    // 27: margit.storageapi.v1.AuditSigningKeyRevoked
 	(*AuditEventList)(nil),            // 28: margit.storageapi.v1.AuditEventList
-	(*Error)(nil),                     // 29: margit.storageapi.v1.Error
-	(*timestamppb.Timestamp)(nil),     // 30: google.protobuf.Timestamp
+	(*IssueTokenRequest)(nil),         // 29: margit.storageapi.v1.IssueTokenRequest
+	(*IssuedToken)(nil),               // 30: margit.storageapi.v1.IssuedToken
+	(*RevokeRequest)(nil),             // 31: margit.storageapi.v1.RevokeRequest
+	(*Revocation)(nil),                // 32: margit.storageapi.v1.Revocation
+	(*Error)(nil),                     // 33: margit.storageapi.v1.Error
+	(*timestamppb.Timestamp)(nil),     // 34: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),       // 35: google.protobuf.Duration
 }
 var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	1,  // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
@@ -2302,28 +2594,31 @@ var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	11, // 5: margit.storageapi.v1.CommitList.commits:type_name -> margit.storageapi.v1.Commit
 	11, // 6: margit.storageapi.v1.Comparison.commits:type_name -> margit.storageapi.v1.Commit
 	13, // 7: margit.storageapi.v1.Comparison.files:type_name -> margit.storageapi.v1.FileChange
-	30, // 8: margit.storageapi.v1.WALEntry.time:type_name -> google.protobuf.Timestamp
+	34, // 8: margit.storageapi.v1.WALEntry.time:type_name -> google.protobuf.Timestamp
 	17, // 9: margit.storageapi.v1.WALEntry.push:type_name -> margit.storageapi.v1.WALPush
 	18, // 10: margit.storageapi.v1.WALEntry.create_repository:type_name -> margit.storageapi.v1.WALCreateRepository
 	19, // 11: margit.storageapi.v1.WALEntry.set_default_branch:type_name -> margit.storageapi.v1.WALSetDefaultBranch
 	20, // 12: margit.storageapi.v1.WALEntry.set_visibility:type_name -> margit.storageapi.v1.WALSetVisibility
 	16, // 13: margit.storageapi.v1.WALPush.updates:type_name -> margit.storageapi.v1.WALRefUpdate
 	15, // 14: margit.storageapi.v1.WALEntryList.entries:type_name -> margit.storageapi.v1.WALEntry
-	30, // 15: margit.storageapi.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	34, // 15: margit.storageapi.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
 	23, // 16: margit.storageapi.v1.AuditEvent.token_issued:type_name -> margit.storageapi.v1.AuditTokenIssued
 	24, // 17: margit.storageapi.v1.AuditEvent.token_revoked:type_name -> margit.storageapi.v1.AuditTokenRevoked
 	25, // 18: margit.storageapi.v1.AuditEvent.signing_key_added:type_name -> margit.storageapi.v1.AuditSigningKeyAdded
 	26, // 19: margit.storageapi.v1.AuditEvent.organization_created:type_name -> margit.storageapi.v1.AuditOrganizationCreated
 	27, // 20: margit.storageapi.v1.AuditEvent.signing_key_revoked:type_name -> margit.storageapi.v1.AuditSigningKeyRevoked
-	30, // 21: margit.storageapi.v1.AuditTokenIssued.expires:type_name -> google.protobuf.Timestamp
-	30, // 22: margit.storageapi.v1.AuditTokenRevoked.before:type_name -> google.protobuf.Timestamp
-	30, // 23: margit.storageapi.v1.AuditSigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	34, // 21: margit.storageapi.v1.AuditTokenIssued.expires:type_name -> google.protobuf.Timestamp
+	34, // 22: margit.storageapi.v1.AuditTokenRevoked.before:type_name -> google.protobuf.Timestamp
+	34, // 23: margit.storageapi.v1.AuditSigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
 	22, // 24: margit.storageapi.v1.AuditEventList.events:type_name -> margit.storageapi.v1.AuditEvent
-	25, // [25:25] is the sub-list for method output_type
-	25, // [25:25] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	35, // 25: margit.storageapi.v1.IssueTokenRequest.ttl:type_name -> google.protobuf.Duration
+	34, // 26: margit.storageapi.v1.IssuedToken.expires:type_name -> google.protobuf.Timestamp
+	34, // 27: margit.storageapi.v1.Revocation.before:type_name -> google.protobuf.Timestamp
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_margit_storageapi_v1_storageapi_proto_init() }
@@ -2345,13 +2640,17 @@ func file_margit_storageapi_v1_storageapi_proto_init() {
 		(*AuditEvent_OrganizationCreated)(nil),
 		(*AuditEvent_SigningKeyRevoked)(nil),
 	}
+	file_margit_storageapi_v1_storageapi_proto_msgTypes[31].OneofWrappers = []any{
+		(*RevokeRequest_TokenId)(nil),
+		(*RevokeRequest_Subject)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_storageapi_v1_storageapi_proto_rawDesc), len(file_margit_storageapi_v1_storageapi_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   34,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
