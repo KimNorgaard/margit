@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -70,10 +71,15 @@ type Lease struct {
 	seenAt time.Time
 
 	// The lease as this process holds it.
-	held     bool
-	cur      *margitv1.Lease
-	version  objectstore.Version
+	held    bool
+	cur     *margitv1.Lease
+	version objectstore.Version
+
+	// mu guards deadline and gone, which a Context reads from its own
+	// goroutine. gone is closed while the lease isn't held.
+	mu       sync.Mutex
 	deadline time.Time
+	gone     chan struct{}
 }
 
 // New returns the lease at key for the process named by holder, 16 random
@@ -85,12 +91,70 @@ func New(s store, key string, holder []byte, now func() time.Time) *Lease {
 	if len(holder) != 16 {
 		panic("lease: holder must be 16 bytes")
 	}
-	return &Lease{s: s, key: key, holder: bytes.Clone(holder), now: now, ttl: TTL, validity: Validity}
+	gone := make(chan struct{})
+	close(gone)
+	return &Lease{s: s, key: key, holder: bytes.Clone(holder), now: now, ttl: TTL, validity: Validity, gone: gone}
 }
 
 // Held reports whether the holder may work now.
 func (l *Lease) Held() bool {
-	return l.held && l.now().Before(l.deadline)
+	return l.held && l.left() > 0
+}
+
+// drop gives the lease up, which ends every Context at once.
+func (l *Lease) drop() {
+	l.held = false
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.deadline = time.Time{}
+	select {
+	case <-l.gone:
+	default:
+		close(l.gone)
+	}
+}
+
+// left returns the time until the deadline.
+func (l *Lease) left() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.deadline.Sub(l.now())
+}
+
+// Context returns a copy of ctx that ends at the lease's deadline, or when the
+// lease is lost or released, so the work it covers stops there even while a
+// request hangs. Each renew that lands moves the deadline, and the context
+// with it. Its timers assume that now runs at the rate of time.Now. The caller
+// cancels it when the work ends.
+func (l *Lease) Context(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	l.mu.Lock()
+	gone := l.gone
+	l.mu.Unlock()
+	if l.left() <= 0 {
+		cancel()
+		return ctx, cancel
+	}
+	go func() {
+		defer cancel()
+		for {
+			left := l.left()
+			if left <= 0 {
+				return
+			}
+			t := time.NewTimer(left)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-gone:
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return ctx, cancel
 }
 
 // TryAcquire takes the lease if it is missing, free, or expired, and reports
@@ -100,7 +164,7 @@ func (l *Lease) TryAcquire(ctx context.Context) (bool, error) {
 	if l.Held() {
 		return true, nil
 	}
-	l.held = false
+	l.drop()
 	cur, version, err := l.read(ctx)
 	cond := objectstore.IfMatch(version)
 	switch {
@@ -139,9 +203,13 @@ func (l *Lease) TryAcquire(ctx context.Context) (bool, error) {
 // holder renews again.
 func (l *Lease) Renew(ctx context.Context) error {
 	if !l.Held() {
-		l.held = false
+		l.drop()
 		return ErrLost
 	}
+
+	// A write that hangs past the deadline can't keep the lease.
+	ctx, cancel := context.WithTimeout(ctx, l.left())
+	defer cancel()
 	err := l.write(ctx, l.cur, l.holder, objectstore.IfMatch(l.version))
 	if errors.Is(err, errNotRenewed) && l.Held() {
 		// The read-back gave the version to renew from, so renew at once
@@ -149,7 +217,7 @@ func (l *Lease) Renew(ctx context.Context) error {
 		err = l.write(ctx, l.cur, l.holder, objectstore.IfMatch(l.version))
 	}
 	if !l.Held() {
-		l.held = false
+		l.drop()
 		return ErrLost
 	}
 	return err
@@ -167,7 +235,7 @@ func (l *Lease) Release(ctx context.Context) error {
 		// whose reply was lost, so free the version read back.
 		err = l.write(ctx, l.cur, nil, objectstore.IfMatch(l.version))
 	}
-	l.held = false
+	l.drop()
 	switch {
 	case errors.Is(err, ErrLost):
 		return nil
@@ -218,17 +286,25 @@ func (l *Lease) write(ctx context.Context, cur *margitv1.Lease, holder []byte, c
 		l.cur, l.version = got, version
 		return errNotRenewed
 	default:
-		l.held = false
+		l.drop()
 		return ErrLost
 	}
 }
 
 func (l *Lease) hold(cur *margitv1.Lease, version objectstore.Version, sent time.Time) {
 	if len(cur.GetHolder()) == 0 {
-		l.held = false
+		l.drop()
 		return
 	}
-	l.held, l.cur, l.version, l.deadline = true, cur, version, sent.Add(l.validity)
+	l.held, l.cur, l.version = true, cur, version
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.deadline = sent.Add(l.validity)
+	select {
+	case <-l.gone:
+		l.gone = make(chan struct{})
+	default:
+	}
 }
 
 func (l *Lease) read(ctx context.Context) (*margitv1.Lease, objectstore.Version, error) {
