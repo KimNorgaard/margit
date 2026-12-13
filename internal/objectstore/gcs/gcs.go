@@ -205,10 +205,20 @@ type listPage struct {
 
 // List implements objectstore.Lister.
 func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
+	return s.listFrom(ctx, prefix, delimiter, "")
+}
+
+// ListAfter implements objectstore.Lister. GCS's startOffset includes the
+// key itself, so a key equal to after is skipped.
+func (s *Store) ListAfter(ctx context.Context, prefix, after string) iter.Seq2[objectstore.Entry, error] {
+	return s.listFrom(ctx, prefix, "", after)
+}
+
+func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) iter.Seq2[objectstore.Entry, error] {
 	return func(yield func(objectstore.Entry, error) bool) {
 		token := ""
 		for {
-			page, err := s.listPage(ctx, prefix, delimiter, token)
+			page, err := s.listPage(ctx, prefix, delimiter, after, token)
 			if err != nil {
 				yield(objectstore.Entry{}, fmt.Errorf("objectstore/gcs: list %s: %w", prefix, err))
 				return
@@ -219,6 +229,9 @@ func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[ob
 				return
 			}
 			for _, e := range entries {
+				if after != "" && e.Key == after {
+					continue
+				}
 				if !yield(e, nil) {
 					return
 				}
@@ -231,10 +244,13 @@ func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[ob
 	}
 }
 
-func (s *Store) listPage(ctx context.Context, prefix, delimiter, token string) (*listPage, error) {
+func (s *Store) listPage(ctx context.Context, prefix, delimiter, after, token string) (*listPage, error) {
 	q := url.Values{"prefix": {prefix}}
 	if delimiter != "" {
 		q.Set("delimiter", delimiter)
+	}
+	if after != "" {
+		q.Set("startOffset", after)
 	}
 	if token != "" {
 		q.Set("pageToken", token)
