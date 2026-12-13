@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -144,7 +144,7 @@ The 60-second commit bound also sets the minimum age compaction must respect bef
 
 A pack upload has no deadline of its own, and a pod can stall anywhere, so the whole commit needs one more bound.
 A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock since its first upload for the commit, pack or entry.
-Garbage collection deletes an unreferenced object once it is older than the retention window ([Spec 2, The object store contract](02-object-store.md)).
+Garbage collection deletes an unreferenced object once it is older than the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 Without this bound, a writer that woke up after that could commit a manifest that names an object GC already deleted.
 
 | Phase or request | Time bound | Reason |
@@ -359,8 +359,7 @@ Correctness does not depend on the lease.
 A paused holder can still send one more compare-and-swap after another pod has taken over, and the rules of Section 8.3 make that safe.
 Two compactions of one repository at once waste work and lose nothing.
 
-Garbage collection is not specified yet.
-A future specification will define the retention window after which unreferenced packs, WAL entries, checkpoints, and unnamed repositories are deleted.
+The lease holder also runs garbage collection once an hour ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 ## 9. What this protocol learned from prior systems
 

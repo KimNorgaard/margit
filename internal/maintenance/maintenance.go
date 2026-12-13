@@ -1,4 +1,4 @@
-// Package maintenance runs compaction in one pod at a time. See
+// Package maintenance runs compaction and GC in one pod at a time. See
 // docs/adr/0029-compaction-and-gc.md.
 package maintenance
 
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -32,6 +33,9 @@ const (
 	// compacted.
 	FoldAt = 256
 
+	// GCEvery is how often the holder runs GC.
+	GCEvery = time.Hour
+
 	// FoldAge is how long ago the holder must have seen an entry in a
 	// manifest before it folds it, so the entry's writer finds it during its
 	// read-back (ADR 0010).
@@ -48,6 +52,7 @@ type store interface {
 type Config struct {
 	Store     store
 	Compactor *compact.Compactor
+	GC        *gc.GC
 	Log       *slog.Logger
 
 	// Now must carry a monotonic reading, as time.Now does. The fold age and
@@ -55,7 +60,8 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Maintainer compacts repositories while it holds the maintenance lease.
+// Maintainer compacts repositories and runs GC while it holds the
+// maintenance lease.
 type Maintainer struct {
 	cfg   Config
 	lease *lease.Lease
@@ -66,6 +72,9 @@ type Maintainer struct {
 	// seen holds, per repository, the manifest seqs this process read and
 	// when.
 	seen map[string][]reading
+
+	// lastGC is when GC last started, or zero.
+	lastGC time.Time
 
 	// Tests shorten these.
 	sweepEvery, renewEvery, acquireEvery time.Duration
@@ -130,12 +139,25 @@ func (m *Maintainer) hold(ctx context.Context) {
 
 	for work.Err() == nil {
 		m.sweep(work)
+		m.collect(work)
 		select {
 		case <-work.Done():
 		case <-time.After(m.sweepEvery):
 		}
 	}
 	<-renewed
+}
+
+// collect runs GC when it last started GCEvery ago or more, or never.
+func (m *Maintainer) collect(ctx context.Context) {
+	now := m.cfg.Now()
+	if ctx.Err() != nil || now.Sub(m.lastGC) < GCEvery {
+		return
+	}
+	m.lastGC = now
+	if err := m.cfg.GC.Run(ctx); err != nil && ctx.Err() == nil {
+		m.cfg.Log.ErrorContext(ctx, "gc", "error", err)
+	}
 }
 
 // renew renews the lease until it is lost or ctx ends.

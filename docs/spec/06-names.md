@@ -1,7 +1,7 @@
 # 6. Names and repository creation
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -202,7 +202,7 @@ Because name claims are contended objects and MUST NOT be deleted, a crash betwe
 
 Because `repos/<id>/` is unreachable until `names/<org>/<repo>` points at it, a crash or dropped reply at any point during repository creation leaves the bucket in a consistent state.
 A failed creation MUST NOT delete any entry or manifest it already uploaded (Invariant 4 of [Spec 1, Overview and terminology](01-overview.md)).
-Deleting after a failure risks destroying objects referenced by a claim whose reply was lost, while unreferenced `repos/<id>/` prefixes stay invisible until garbage collection (not specified yet) removes them after the retention window.
+Deleting after a failure risks destroying objects referenced by a claim whose reply was lost, while unreferenced `repos/<id>/` prefixes stay invisible until garbage collection removes them after the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 | Failure point | Objects left in bucket | Name state | Recovery |
 | --- | --- | --- | --- |

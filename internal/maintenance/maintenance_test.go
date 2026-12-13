@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -121,6 +123,7 @@ func (e *env) maintainer() *Maintainer {
 	m := New(Config{
 		Store:     e.s,
 		Compactor: compact.New(e.s, e.t.TempDir(), e.clock.now),
+		GC:        gc.New(e.s, e.clock.now, slog.New(slog.NewTextHandler(e.log, nil))),
 		Log:       slog.New(slog.NewTextHandler(e.log, nil)),
 		Now:       e.clock.now,
 	})
@@ -287,5 +290,69 @@ func TestRunReleases(t *testing.T) {
 	<-done
 	if got := holder(t, e.s); len(got) != 0 {
 		t.Fatalf("holder after Run = %q, want free", got)
+	}
+}
+
+// TestGCHourly checks that the holder runs GC on its first sweep and then
+// once GCEvery has passed.
+func TestGCHourly(t *testing.T) {
+	e := newEnv(t)
+	m := e.maintainer()
+	m.lease = lease.New(e.s, LeaseKey, []byte("0123456789abcdef"), time.Now)
+	m.sweepEvery, m.renewEvery = time.Millisecond, time.Millisecond
+	if ok, err := m.lease.TryAcquire(t.Context()); !ok || err != nil {
+		t.Fatalf("TryAcquire = %v, %v", ok, err)
+	}
+	probe := func(b string) string {
+		k := "probe/" + strings.Repeat(b, 16)
+		if _, err := e.s.Put(t.Context(), k, strings.NewReader("x"), 1, objectstore.CreateOnly()); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	exists := func(k string) bool {
+		o, err := e.s.Get(t.Context(), k, "")
+		if err != nil {
+			return false
+		}
+		_ = o.Body.Close()
+		return true
+	}
+
+	first := probe("ab")
+	e.clock.add(gc.Retention + time.Second)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		m.hold(ctx)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+	waitFor(t, "the first GC", func() bool { return !exists(first) })
+
+	// The store dates the second probe by the real clock, so it is already
+	// past the retention window on the test clock.
+	second := probe("cd")
+	e.clock.add(GCEvery - time.Nanosecond)
+	time.Sleep(50 * time.Millisecond)
+	if !exists(second) {
+		t.Fatal("GC ran again before GCEvery")
+	}
+	e.clock.add(time.Nanosecond)
+	waitFor(t, "the second GC", func() bool { return !exists(second) })
+}
+
+// TestCollectCanceled checks that a run canceled before it starts doesn't
+// count as the hour's GC.
+func TestCollectCanceled(t *testing.T) {
+	m := newEnv(t).maintainer()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m.collect(ctx)
+	if !m.lastGC.IsZero() {
+		t.Fatal("a canceled collect set lastGC")
 	}
 }

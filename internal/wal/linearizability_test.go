@@ -1,19 +1,24 @@
 package wal_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/anishathalye/porcupine"
 
 	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -135,8 +140,9 @@ type writerStore interface {
 // that match their descriptors. It returns the count of each push result.
 // Faults may only hit manifest CAS requests, so any other failure is an error.
 // With wrap set, writer c pushes through wrap(c, s). A writer whose store
-// crashed stops. With compacting set, the pushes carry no pack, and a
-// compactor folds entries while the writers run, counted as "compact <result>".
+// crashed stops. With compacting set, the pushes carry no pack, a compactor
+// folds entries while the writers run, counted as "compact <result>", and GC
+// runs alongside, counted as "gc deleted".
 func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting bool, wrap func(c int, s writerStore) writerStore) map[string]int { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	h := &history{start: time.Now()}
@@ -152,6 +158,12 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 			for k, n := range res {
 				counts["compact "+k] += n
 			}
+			mu.Unlock()
+		})
+		cwg.Go(func() {
+			n := gcLoop(t, s, done)
+			mu.Lock()
+			counts["gc deleted"] = n
 			mu.Unlock()
 		})
 	}
@@ -336,6 +348,62 @@ func compactLoop(t *testing.T, s writerStore, h *history, client int, done <-cha
 	}
 }
 
+// deleting counts deletes.
+type deleting struct {
+	gcStore
+	n atomic.Int64
+}
+
+func (d *deleting) Delete(ctx context.Context, key string) error {
+	err := d.gcStore.Delete(ctx, key)
+	if err == nil {
+		d.n.Add(1)
+	}
+	return err
+}
+
+type gcStore interface {
+	objectstore.Getter
+	objectstore.Lister
+	objectstore.Deleter
+}
+
+// gcLoop runs GC until done is closed and returns the number of deletes. Its
+// clock runs ahead, so it deletes unreferenced objects 4*pushTimeout old.
+// Pushes and compactions send their last CAS within pushTimeout, as
+// wal.MaxCommitDelay bounds them in production, and the margin covers
+// LastModified's one-second precision on S3.
+func gcLoop(t *testing.T, s writerStore, done <-chan struct{}) int {
+	t.Helper()
+	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(context.Background(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Errorf("claim: %v", err)
+		return 0
+	}
+	gs, ok := s.(gcStore)
+	if !ok {
+		t.Error("the store can't list or delete")
+		return 0
+	}
+	d := &deleting{gcStore: gs}
+	ahead := gc.Retention - 4*pushTimeout
+	g := gc.New(d, func() time.Time { return time.Now().Add(ahead) }, slog.New(slog.DiscardHandler))
+	for {
+		select {
+		case <-done:
+			return int(d.n.Load())
+		case <-time.After(50 * time.Millisecond):
+		}
+		if err := g.Run(context.Background()); err != nil {
+			t.Errorf("gc: %v", err)
+			return int(d.n.Load())
+		}
+	}
+}
+
 func TestLinearizableCompact(t *testing.T) {
 	s := fake.New(nil)
 	setup(t, s)
@@ -348,8 +416,8 @@ func TestLinearizableCompact(t *testing.T) {
 		fake.Delay(time.Hour),
 	)
 	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts["compact "+resOK] == 0 {
-		t.Fatalf("results %v, want commits and compactions", counts)
+	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 {
+		t.Fatalf("results %v, want commits, compactions and deletes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)

@@ -1,7 +1,7 @@
 # 1. Overview and terminology
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -116,6 +116,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 1. Contended objects MUST NOT be deleted.
    Deleting a manifest, name claim, organization, signing key set, or revocations object allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers or breaks version history.
    Deleting `auth/revocations` makes every revoked token valid again.
+   The one exception is the manifest of an unnamed repository, which garbage collection deletes after the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 1. A failed commit MUST NOT delete any object it uploaded.
    When a manifest compare-and-swap returns precondition failed or unknown outcome, the writer leaves its pack, pack index, and signed entry in the bucket.
@@ -172,8 +173,6 @@ Each document builds on the vocabulary and invariants defined here and specifies
 This series covers the core storage layer and Git over HTTP as they are settled today.
 The capabilities below are planned parts of margit that do not yet have specifications in this series.
 
-- Garbage collection is not specified yet.
-  It will define when unreferenced packs, WAL entries, unnamed repositories, and old probe objects can be deleted after the retention window.
 - Ref policy rules are not specified yet.
   They will define host baseline rules, ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
 - SSH transport is not specified yet.

@@ -234,9 +234,13 @@ The upgrade path is per-request ref views that share one object directory.
   It folds only entries up to the highest `seq` it read in a manifest at least 120 seconds earlier on its own monotonic clock.
   Compaction repacks the live packs into one pack that keeps every object, unreachable ones included, folds old entries into a checkpoint, and commits by CAS at the same `seq`.
   It merges a push that won first, refuses to merge over another checkpoint, and deletes nothing ([ADR 0029](adr/0029-compaction-and-gc.md)).
-- GC deletes an object only when it is older than the retention window and no current state references it.
-  It never deletes under `audit/`.
-  That covers packs, WAL entries, checkpoints and orphans from lost CAS races.
+- The maintenance lease holder runs GC once an hour.
+  GC deletes an object only when it is older than the retention window, `gc.Retention` (7 days), by the store's `LastModified`, and no current state references it.
+  That covers packs, WAL entries, checkpoints, orphans from lost CAS races, unnamed repositories and old probe objects.
+  A replaced pack ages from the checkpoint that replaced it.
+- GC reads the manifest and the whole checkpoint chain before it lists a repository, and skips a repository it can't read whole.
+  It deletes no unnamed repository in a run where any claim failed to read.
+  It never deletes under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`, and leaves alone any key it doesn't recognize.
 - Inside the retention window, a repository can be restored to any WAL sequence, and every entry stays readable.
 
 ### Event delivery
@@ -274,7 +278,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The key holds a fresh ULID, so it is the entry's writer token.
   The entry upload, the CAS and the read-back finish within `wal.CommitTimeout`.
   No writer sends a commit point, a manifest CAS or a name claim, more than `wal.MaxCommitDelay` (1 day) after its first upload, so an orphan GC judged old never becomes live ([ADR 0029](adr/0029-compaction-and-gc.md)).
-  Compaction doesn't fold entries younger than twice `wal.CommitTimeout` by their store `LastModified`, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
+  Compaction folds only entries it saw in a manifest at least twice `wal.CommitTimeout` earlier, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.
   LIST is used only to enumerate repositories and names, to read the audit log under `audit/`, by GC, and by `margit-store key revoke`.
@@ -283,7 +287,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
 - Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims) is a conditional write.
-  Contended objects are never deleted.
+  Contended objects are never deleted, apart from the manifest of an unnamed repository, which GC deletes with the rest of the repository after the retention window.
+  No writer reaches a repository except through a name claim, and creation sends its claim within `wal.MaxCommitDelay`.
   A lease is released by a conditional write that marks it free.
 - A lease holds no expiry time, because pod clocks disagree.
   A pod takes over a held lease only after it has seen one version for 30 seconds on its own monotonic clock.

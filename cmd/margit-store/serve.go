@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
+	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -74,6 +75,7 @@ type store interface {
 	objectstore.Getter
 	objectstore.Putter
 	objectstore.Lister
+	objectstore.Deleter
 }
 
 func parseFlags(args []string, stderr io.Writer) (config, error) {
@@ -323,13 +325,14 @@ func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nud
 	}
 }
 
-// startMaintenance compacts repositories while this pod holds the
+// startMaintenance compacts repositories and runs GC while this pod holds the
 // maintenance lease. Compactions build packs under run. The returned stop
 // returns once the lease is written free.
 func startMaintenance(ctx context.Context, st store, run string, log *slog.Logger) (stop func()) {
 	m := maintenance.New(maintenance.Config{
 		Store:     st,
 		Compactor: compact.New(st, run, time.Now),
+		GC:        gc.New(st, time.Now, log),
 		Log:       log,
 		Now:       time.Now,
 	})
