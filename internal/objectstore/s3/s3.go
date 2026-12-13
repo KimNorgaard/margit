@@ -136,10 +136,22 @@ func checkSize(body io.ReadSeeker, size int64) error {
 
 // List implements objectstore.Lister.
 func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
+	return s.listFrom(ctx, prefix, delimiter, "")
+}
+
+// ListAfter implements objectstore.Lister.
+func (s *Store) ListAfter(ctx context.Context, prefix, after string) iter.Seq2[objectstore.Entry, error] {
+	return s.listFrom(ctx, prefix, "", after)
+}
+
+func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) iter.Seq2[objectstore.Entry, error] {
 	return func(yield func(objectstore.Entry, error) bool) {
 		in := &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: &prefix}
 		if delimiter != "" {
 			in.Delimiter = &delimiter
+		}
+		if after != "" {
+			in.StartAfter = &after
 		}
 		pages := s3.NewListObjectsV2Paginator(s.client, in)
 		for pages.HasMorePages() {

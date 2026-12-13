@@ -41,6 +41,7 @@ func Run(t *testing.T, newStore func(t *testing.T) Store) {
 		{"ConcurrentCreateOnly", testConcurrentCreateOnly},
 		{"List", testList},
 		{"ListPaging", testListPaging},
+		{"ListAfter", testListAfter},
 		{"Delete", testDelete},
 		{"Bodies", testBodies},
 		{"ShortBody", testShortBody},
