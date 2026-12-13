@@ -143,6 +143,11 @@ func (l *Lease) Renew(ctx context.Context) error {
 		return ErrLost
 	}
 	err := l.write(ctx, l.cur, l.holder, objectstore.IfMatch(l.version))
+	if errors.Is(err, errNotRenewed) && l.Held() {
+		// The read-back gave the version to renew from, so renew at once
+		// instead of waiting for the caller's next renew.
+		err = l.write(ctx, l.cur, l.holder, objectstore.IfMatch(l.version))
+	}
 	if !l.Held() {
 		l.held = false
 		return ErrLost
