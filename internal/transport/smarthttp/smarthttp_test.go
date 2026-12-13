@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -100,6 +101,9 @@ type access struct {
 	committed func(repoID, org, repo string)
 	maxPushes int
 	pushes    *metrics.Counter
+
+	// store, if set, is the handler's Store in place of the env's.
+	store objectstore.Getter
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -170,8 +174,12 @@ func (e *env) serve(a access) string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	var store objectstore.Getter = e.s
+	if a.store != nil {
+		store = a.store
+	}
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
-		Store: e.s, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
+		Store: store, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
 	}))
@@ -730,5 +738,120 @@ func TestVisibility(t *testing.T) {
 		if got := status(as("acme/*:read"), widgets); got != http.StatusInternalServerError {
 			t.Errorf("scope, %s manifest: %d, want 500", name, got)
 		}
+	}
+}
+
+// afterRead runs fn once, right after the first manifest read returns, and
+// hands back the bytes read before fn ran.
+type afterRead struct {
+	objectstore.Getter
+	once sync.Once
+	fn   func()
+}
+
+func (a *afterRead) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := a.Getter.Get(ctx, key, v)
+	if err != nil || !strings.HasSuffix(key, "/manifest") {
+		return o, err
+	}
+	b, err := io.ReadAll(o.Body)
+	_ = o.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	a.once.Do(a.fn)
+	return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(b)), Size: o.Size, Version: o.Version}, nil
+}
+
+// TestTurnedPrivate checks that a fetch authorized while the repository was
+// public isn't served what was pushed after it turned private.
+func TestTurnedPrivate(t *testing.T) {
+	b := builtin.New()
+	anonymous := access{authn: authn.Anonymous, authz: b, admit: policy.New(b)}
+	as := func(scopes ...string) access {
+		return access{authn: authnFunc(func(*http.Request) (authn.Principal, error) {
+			return authn.Principal{Subject: "alice", Scopes: scopes}, nil
+		}), authz: b, admit: policy.New(b)}
+	}
+
+	// failing allows a public repository and fails for a private one.
+	failing := authz.Func(func(_ context.Context, _ authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+		if res.Public {
+			return true, nil
+		}
+		return false, errors.New("authorizer down")
+	})
+	broken := access{authn: authn.Anonymous, authz: failing, admit: policy.New(failing)}
+	const (
+		advertisement = "/acme/widgets/info/refs?service=git-upload-pack"
+		fetch         = "/acme/widgets/git-upload-pack"
+	)
+	for _, tc := range []struct {
+		name   string
+		a      access
+		method string
+		path   string
+		want   int
+	}{
+		{"advertisement", anonymous, http.MethodGet, advertisement, http.StatusUnauthorized},
+		{"body sent after the change", anonymous, http.MethodPost, fetch, http.StatusUnauthorized},
+		{"no scope", as(), http.MethodGet, advertisement, http.StatusForbidden},
+		{"reader", as("acme/widgets:read"), http.MethodPost, fetch, http.StatusOK},
+		{"authorizer error", broken, http.MethodGet, advertisement, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, tc.a)
+			e.commit()
+			if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, e.snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+				t.Fatal(err)
+			}
+			var secret string
+			changed := make(chan struct{})
+			a := tc.a
+			a.store = &afterRead{Getter: e.s, fn: func() {
+				defer close(changed)
+				snap, err := manifest.Read(t.Context(), e.s, e.id)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				e.snap, err = e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, snap, margitv1.Visibility_VISIBILITY_PRIVATE)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				secret = e.commit()
+			}}
+			e.url = e.serve(a)
+
+			var header http.Header
+			var body io.Reader
+			if tc.method == http.MethodPost {
+				pr, pw := io.Pipe()
+				header, body = post(), pr
+				go func() {
+					<-changed
+					_, _ = io.WriteString(pw, lsRefs)
+					_ = pw.Close()
+				}()
+			}
+			resp, got := e.do(tc.method, tc.path, header, body)
+			<-changed
+			if resp.StatusCode != tc.want {
+				t.Errorf("status %d, want %d", resp.StatusCode, tc.want)
+			}
+			if tc.want == http.StatusOK {
+				if !strings.Contains(string(got), secret) {
+					t.Errorf("reader not served %s:\n%s", secret, got)
+				}
+				return
+			}
+			if resp.Header.Get("Cache-Control") != "" {
+				t.Errorf("Cache-Control %q on a refusal", resp.Header.Get("Cache-Control"))
+			}
+			if secret == "" || strings.Contains(string(got), secret) {
+				t.Errorf("served %s, pushed after the repository turned private:\n%s", secret, got)
+			}
+		})
 	}
 }

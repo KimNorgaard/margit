@@ -81,6 +81,13 @@ Every request MUST pass these checks in order:
 1. Validate the request headers (Section 2).
    A `POST /<org>/<repo>/git-receive-pack` then waits for a push slot (Section 8.1).
 1. Read and validate the request body (Section 2) and invoke Git.
+   For both `git-upload-pack` routes and the `git-receive-pack` advertisement, if the manifest snapshot that Git will serve is not public and step 3 read the repository as public, the server MUST authorize the principal again with the repository as private before Git starts.
+   A denial or an authorizer error answers as in step 4.
+   A push gets the same check from push admission, which reads the visibility of the snapshot it commits on.
+
+The repository can turn private between step 3 and the read of the cache (Section 4.3), which reads the manifest again.
+An upload-pack `POST` widens that gap, because the client decides when to send its body.
+Without the second check, a client authorized on the public state would be served refs and objects pushed after the repository turned private.
 
 Credentials, principal resolution, token scopes, revocations, and access policy are specified in [Spec 9, Authentication and authorization](09-auth.md).
 Anonymous clients can clone and fetch public repositories, and clients presenting access tokens with matching scopes can read and write.

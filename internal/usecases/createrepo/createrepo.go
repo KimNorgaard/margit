@@ -73,11 +73,6 @@ func Create(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, r
 	start := w.Now()
 	id := ulid.New(time.Now())
 	if _, err := w.Create(ctx, a, id, orgName, repoName, branch); err != nil {
-		// No claim was sent, so the repository can't become visible, and an
-		// unknown outcome of these writes is a definite failure.
-		if errors.Is(err, wal.ErrUnknownOutcome) || errors.Is(err, objectstore.ErrUnknownOutcome) {
-			return "", fmt.Errorf("createrepo: %s/%s: %v", orgName, repoName, err) //nolint:errorlint // Callers must not see an unknown outcome.
-		}
 		return "", fmt.Errorf("createrepo: %s/%s: %w", orgName, repoName, err)
 	}
 

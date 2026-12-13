@@ -449,6 +449,7 @@ Storage defines the interfaces and calls them at two points:
 Smart HTTP authenticates the request, looks up the name and reads the manifest's visibility, then authorizes ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
 A repository that can't be read, because the name is unknown or for any other reason, is authorized as private.
 It gets 404 or 500 only when the principal may read that name, so a refused client can't tell which repositories exist.
+A read authorized on a public manifest is authorized again as private when the snapshot git serves is not public, so a repository that turned private during the request isn't served on the authorization of its public state.
 
 Admission runs in this order, and each step fails closed:
 

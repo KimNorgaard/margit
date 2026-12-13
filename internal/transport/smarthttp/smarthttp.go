@@ -131,7 +131,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if service == receivePack {
 		act = authz.Write
 	}
-	if !h.authorize(w, r, p, act, authz.Resource{Org: org, Repo: repo, Public: public}) {
+	res := authz.Resource{Org: org, Repo: repo, Public: public}
+	if !h.authorize(w, r, p, act, res) {
 		return
 	}
 	if missing {
@@ -145,9 +146,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	switch {
 	case advertise:
-		h.advertise(w, r, service, repoID)
+		h.advertise(w, r, h.recheck(r, p, act, res), service, repoID)
 	case service == uploadPack:
-		h.uploadPack(w, r, repoID)
+		h.uploadPack(w, r, h.recheck(r, p, act, res), repoID)
 	default:
 		h.receivePack(w, r, p, org, repo, repoID)
 	}
@@ -206,9 +207,62 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Prin
 	case p.Anonymous():
 		unauthorized(w)
 	default:
-		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		forbidden(w)
 	}
 	return false
+}
+
+// Errors from a recheck, all wrapping errRecheck.
+var (
+	errRecheck      = errors.New("authorize the served snapshot")
+	errUnauthorized = fmt.Errorf("%w: anonymous, repository turned private", errRecheck)
+	errForbidden    = fmt.Errorf("%w: forbidden, repository turned private", errRecheck)
+)
+
+// recheck returns a check of the snapshot that git will serve. A repository
+// that turned private after authorize read it as public is authorized again,
+// so a client can't be served private state on the authorization of the
+// public state.
+func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, res authz.Resource) func(manifest.Snapshot) error {
+	return func(snap manifest.Snapshot) error {
+		if !res.Public || manifest.Public(snap.Manifest.GetVisibility()) {
+			return nil
+		}
+		res.Public = false
+		allowed, err := h.Authz.Check(r.Context(), p, act, res)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%w: %w", errRecheck, err)
+		case allowed:
+			return nil
+		case p.Anonymous():
+			return errUnauthorized
+		default:
+			return errForbidden
+		}
+	}
+}
+
+// refused answers a request whose recheck failed, as authorize would have,
+// and reports whether it did.
+func (h *handler) refused(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, errRecheck) {
+		return false
+	}
+	w.Header().Del("Cache-Control")
+	switch {
+	case errors.Is(err, errUnauthorized):
+		unauthorized(w)
+	case errors.Is(err, errForbidden):
+		forbidden(w)
+	default:
+		h.fail(w, r, err)
+	}
+	return true
+}
+
+func forbidden(w http.ResponseWriter) {
+	http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 }
 
 func unauthorized(w http.ResponseWriter) {
@@ -247,12 +301,17 @@ func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 // succeeded. Under v0 a service header with nothing after it is a valid empty
 // repository, and git fetch --prune would delete every remote-tracking ref.
 // receive-pack speaks only v0 and v1.
-func (h *handler) advertise(w http.ResponseWriter, r *http.Request, service, repoID string) {
+func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string) {
 	var out bytes.Buffer
-	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
+		if err := check(snap); err != nil {
+			return err
+		}
 		return h.git(r, gitDir, nil, &out, service, true, nil)
 	})
-	if err != nil {
+	if h.refused(w, r, err) {
+		return
+	} else if err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -267,7 +326,7 @@ func pktLine(s string) string {
 	return fmt.Sprintf("%04x%s", len(s)+4, s)
 }
 
-func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, repoID string) {
+func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, repoID string) {
 	body, status := readBody(w, r)
 	if status != http.StatusOK {
 		http.Error(w, http.StatusText(status), status)
@@ -275,9 +334,15 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, repoID stri
 	}
 	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 	out := &flushWriter{w: w}
-	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
+		if err := check(snap); err != nil {
+			return err
+		}
 		return h.git(r, gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 	})
+	if h.refused(w, r, err) {
+		return
+	}
 	h.finish(w, r, out, err)
 }
 
