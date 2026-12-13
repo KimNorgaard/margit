@@ -201,10 +201,11 @@ First, some S3-compatible object stores offer eventually consistent `LIST` resul
 Second, `repos/<id>/packs/` and `repos/<id>/wal/` hold unreferenced objects uploaded by in-flight pushes and failed commits.
 Listing those prefixes exposes partial or uncommitted writes instead of the atomic point-in-time state recorded in `repos/<id>/manifest`.
 
-No current reader lists the bucket.
+Readers of repository state never list the bucket.
 `LIST` is permitted only for these purposes:
 
-- Enumerating repositories (not specified yet) by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
+- Enumerating repositories by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
+  The webhook sweep ([Spec 10, Webhooks](10-webhooks.md)) and compaction ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) enumerate repositories this way.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
 - Garbage collection, which lists `names/`, `repos/` and `probe/` to find unreferenced objects older than the retention window (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
