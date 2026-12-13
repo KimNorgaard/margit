@@ -22,7 +22,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Admission and read-authz interfaces | Storage | 1 | Called from `pre-receive` and on every read | [#18](https://github.com/KimNorgaard/margit/issues/18) |
 | Built-in authorizer | Storage | 1 | Visibility and token scopes | [#19](https://github.com/KimNorgaard/margit/issues/19) |
 | Webhooks from WAL | Storage | 1 | Signed, at-least-once, event IDs. Tekton Triggers, Flux receivers | [#20](https://github.com/KimNorgaard/margit/issues/20) |
-| Compaction, retention and GC | Storage | 1 | Per-repo leases, checkpoints, nothing deleted inside the retention window | [#21](https://github.com/KimNorgaard/margit/issues/21) |
+| Compaction, retention and GC | Storage | 1 | One maintenance lease, checkpoints, nothing deleted inside the retention window | [#21](https://github.com/KimNorgaard/margit/issues/21) |
 | Default branch and HEAD | Storage | 1 | Stored in the manifest | [#22](https://github.com/KimNorgaard/margit/issues/22) |
 | Audit log | Storage | 1 | Repository actions as WAL entries, host actions under `audit/` | [#23](https://github.com/KimNorgaard/margit/issues/23) |
 | Organizations | Storage | 1 | `<org>/<repo>`, two levels | [#24](https://github.com/KimNorgaard/margit/issues/24) |

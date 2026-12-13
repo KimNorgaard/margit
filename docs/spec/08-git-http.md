@@ -408,7 +408,6 @@ The capabilities below sit adjacent to Smart HTTP and are left for later specifi
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same local cache and `pre-receive` commit path as HTTP.
 - Push certificates are not specified yet.
   They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
-- Scheduling compaction after a push is not specified yet.
 - Limits on concurrent fetches and per-principal limits on pushes are not specified yet.
 - Git LFS is not specified yet.
   It will define large-object storage and transfer outside Git packfiles.

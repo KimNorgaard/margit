@@ -50,17 +50,15 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
 | `auth/endorsements/<key-id>/<scope>` | `SignedEndorsement` protobuf | Create-only | Immutable (fixed key, see section 4.1) | [Spec 7, Signatures](07-signatures.md) |
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
+| `maintenance/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `audit/<ulid>` | `SignedAuditEvent` protobuf | Create-only | Immutable (never deleted) | [Spec 11, Audit log](11-audit-log.md) |
 | `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
-| `repos/<id>/leases/<name>` | Reserved (maintenance leases) | Reserved | Reserved | Not specified yet |
 
 ### 2.1. Reserved keys
 
 Implementations MUST NOT use the reserved keys in the table above for unrelated data.
 
-- `repos/<id>/leases/<name>` is not specified yet.
-  It will hold contended per-repository maintenance leases updated by conditional writes.
 - Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
 
 ## 3. Identifiers
@@ -139,8 +137,7 @@ A writer MUST NOT overwrite an endorsement.
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
-In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, `events/lease`, and `events/cursors/<repo-id>`.
-Reserved keys for per-repository maintenance leases (`repos/<id>/leases/<name>`) will follow the same rules when specified.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>`.
 
 Writers MUST obey four rules for every contended object:
 
@@ -154,7 +151,7 @@ Writers MUST obey four rules for every contended object:
 1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
-In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/revocations`, `events/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
 `orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
 `auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
 `auth/revocations` grows too, except that a subject's `before` time can move forward and every write drops token IDs and subject entries whose ULID time or `before` time is more than 367 days before the writer's clock ([Spec 9, Authentication and authorization](09-auth.md)).
