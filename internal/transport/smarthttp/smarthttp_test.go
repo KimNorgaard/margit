@@ -516,6 +516,38 @@ func TestUnreadBody(t *testing.T) {
 	}
 }
 
+// TestFetchBodyIdle checks that a fetch body that stalls gets 408 and a closed
+// connection. The gzip case stalls before the gzip header, so the deadline
+// must apply below the decompressor.
+func TestFetchBodyIdle(t *testing.T) {
+	defer smarthttp.SetReadIdle(200 * time.Millisecond)()
+	for _, tc := range []struct{ name, header string }{
+		{"plain", ""},
+		{"gzip", "Content-Encoding: gzip\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, allow)
+			c := e.dial()
+			_, err := fmt.Fprintf(c, "POST /acme/widgets/git-upload-pack HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\n%sContent-Length: 100\r\n\r\n", requestType, tc.header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			br := bufio.NewReader(c)
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatalf("response: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestTimeout {
+				t.Fatalf("answer %d, want 408", resp.StatusCode)
+			}
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				t.Fatalf("connection not closed: %v", err)
+			}
+		})
+	}
+}
+
 // TestKeepAlive checks that a fetch whose body was read keeps its connection.
 func TestKeepAlive(t *testing.T) {
 	e := newEnv(t, allow)

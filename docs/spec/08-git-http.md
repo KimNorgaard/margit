@@ -210,6 +210,10 @@ If `git upload-pack` fails, the pod MUST return HTTP 500 with no advertisement.
 
 For the negotiation `POST`, the pod MUST read and, when `Content-Encoding: gzip` is present, decompress the entire request body into memory within the 10 MiB limits before acquiring the repository lock.
 Reading the body first keeps a slow client from holding the shared lock and allows the pod to return HTTP 400 or 413 before starting Git.
+While it reads, the pod MUST fail the request with HTTP 408 and close the connection when 60 seconds pass without any body bytes arriving.
+Fetches from public repositories need no credentials, so without this limit an anonymous client could send headers, stop, and hold a connection for as long as it stays open.
+The limit counts bytes as transmitted, so a gzip stream that stalls before its header fails the same way.
+A client that keeps sending a few bytes a minute still holds its connection, and per-client limits are not specified yet.
 Once `git upload-pack` runs, the pod streams stdout directly to the HTTP response.
 If `git upload-pack` fails after response bytes have already been written, the pod cannot change the status code and MUST abort the HTTP connection so the client observes an interrupted stream rather than a clean response.
 
