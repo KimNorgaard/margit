@@ -191,14 +191,14 @@ type Comparison struct {
 
 // CreateOrganizationRequest The body of an organization create.
 type CreateOrganizationRequest struct {
-	Name *string `json:"name,omitempty"`
+	Name string `json:"name"`
 }
 
 // CreateRepositoryRequest The body of a repository create.
 type CreateRepositoryRequest struct {
 	// DefaultBranch Empty or absent means refs/heads/main.
 	DefaultBranch *string `json:"default_branch,omitempty"`
-	Name          *string `json:"name,omitempty"`
+	Name          string  `json:"name"`
 }
 
 // Error The body of every error response.
@@ -238,13 +238,13 @@ type FileChangeStatus string
 
 // IssueTokenRequest Issues a token for the service account serviceaccount:<name>.
 type IssueTokenRequest struct {
-	Name *string `json:"name,omitempty"`
+	Name string `json:"name"`
 
 	// Scopes Repository scopes. host:admin is refused.
-	Scopes *[]string `json:"scopes,omitempty"`
+	Scopes []string `json:"scopes"`
 
 	// Ttl The lifetime, a protojson duration such as 3600s. Positive and at most 366 days.
-	Ttl *string `json:"ttl,omitempty"`
+	Ttl string `json:"ttl"`
 }
 
 // IssuedToken The only copy of a new token.

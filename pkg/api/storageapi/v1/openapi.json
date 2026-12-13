@@ -506,6 +506,12 @@
           "200": {
             "description": "The blob's bytes. Text is text/plain with UTF-8, and anything else is an attachment.",
             "headers": {
+              "Content-Length": {
+                "description": "The blob's length in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
               "Content-Disposition": {
                 "description": "attachment, for a file that isn't text.",
                 "schema": {
@@ -570,7 +576,21 @@
         ],
         "responses": {
           "200": {
-            "description": "The headers of the file response."
+            "description": "The headers of the file response.",
+            "headers": {
+              "Content-Length": {
+                "description": "The blob's length in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment, for a file that isn't text.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -1413,7 +1433,10 @@
           "name": {
             "type": "string"
           }
-        }
+        },
+        "required": [
+          "name"
+        ]
       },
       "CreateRepositoryRequest": {
         "type": "object",
@@ -1427,7 +1450,10 @@
             "type": "string",
             "description": "Empty or absent means refs/heads/main."
           }
-        }
+        },
+        "required": [
+          "name"
+        ]
       },
       "UpdateRepositoryRequest": {
         "type": "object",
@@ -2119,7 +2145,12 @@
             "type": "string",
             "description": "The lifetime, a protojson duration such as 3600s. Positive and at most 366 days."
           }
-        }
+        },
+        "required": [
+          "name",
+          "scopes",
+          "ttl"
+        ]
       },
       "IssuedToken": {
         "type": "object",
