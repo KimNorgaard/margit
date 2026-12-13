@@ -92,6 +92,8 @@ A counter's series for a fixed label value SHOULD exist with the value 0 before 
 | `margit_store_request_duration_seconds` | histogram | `method`, `code` |
 | `margit_pushes_total` | counter | `result` |
 | `margit_cache_size_bytes` | gauge | none |
+| `margit_cache_evictions_total` | counter | none |
+| `margit_cache_evicted_bytes_total` | counter | none |
 | `margit_webhook_backlog_entries` | gauge | `webhook` |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | none |
 | `margit_compaction_duration_seconds` | histogram | none |
@@ -121,11 +123,25 @@ A push refused earlier, for example for authentication, is not counted.
 | `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |
 | `error` | failed for any other reason. |
 
-### 5.5. Cache size
+### 5.5. Cache size and evictions
 
 `margit_cache_size_bytes` is the total size of the regular files under the pod's cache directory, read at each scrape.
 Push bodies spooled to disk are included, because they use the same volume.
 A file that is removed during the count adds nothing.
+
+An operator can give a pod a budget for the repositories it caches.
+When the cached repositories grow past it, the pod removes whole repositories until they fit again.
+A repository larger than the whole budget goes first, then the least recently used.
+A repository that a request is using is never removed ([ADR 0037](../adr/0037-cache-eviction.md)).
+Removal loses nothing, because the bucket holds every repository, but the next request for it downloads it again.
+
+`margit_cache_evictions_total` counts the repositories removed to stay under the budget.
+`margit_cache_evicted_bytes_total` adds the size of each removed repository, counted in regular files as above.
+A pod without a budget reports both as 0.
+An eviction rate close to the request rate means most requests download their repository, and the budget is too small for the repositories this pod serves.
+
+The budget counts cached repositories only.
+Spooled push bodies and the repository a compaction builds can't be removed, so `margit_cache_size_bytes` can exceed the budget.
 
 ### 5.6. Webhook backlog and sweeps
 

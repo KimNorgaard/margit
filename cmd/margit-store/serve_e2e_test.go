@@ -540,7 +540,9 @@ func TestServeCompacts(t *testing.T) {
 // admin creates a repository and makes it public, and an anonymous client
 // clones it.
 func TestServeAPI(t *testing.T) {
-	addr, bucket, _, _, _ := startServe(t)
+	// A budget of one byte evicts each repository once its request ends.
+	adminAddr := freeAddr(t)
+	addr, bucket, _, _, _ := startServe(t, "-admin-listen="+adminAddr, "-cache-max-bytes=1")
 	issue := func(name, scope string) string {
 		var tok strings.Builder
 		if err := run(t.Context(), tokenArgs(bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name="+name, "-scope="+scope, "-ttl=1h"), &tok, io.Discard); err != nil {
@@ -578,5 +580,10 @@ func TestServeAPI(t *testing.T) {
 	call("GET", "/-/api/v1/repos/acme/widgets/tree", acme, "", http.StatusNotFound)
 	if out, err := git(t, t.TempDir(), "clone", "-q", url, "clone"); err != nil {
 		t.Fatalf("anonymous clone: %v\n%s", err, out)
+	}
+	out := adminGet(t, adminAddr, "/metrics")
+	if strings.Contains(out, "margit_cache_evictions_total 0\n") || !strings.Contains(out, "margit_cache_evictions_total ") ||
+		strings.Contains(out, "margit_cache_evicted_bytes_total 0\n") || !strings.Contains(out, "margit_cache_evicted_bytes_total ") {
+		t.Errorf("metrics lack an eviction:\n%s", out)
 	}
 }

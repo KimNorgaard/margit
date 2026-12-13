@@ -67,6 +67,7 @@ type config struct {
 	trusted     []string
 	revoked     []string
 	cacheDir    string
+	cacheMax    int64
 	maxPushes   int
 	oidc        oidcConfig
 	webhooks    []eventbridge.Webhook
@@ -90,6 +91,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
+	fs.Int64Var(&c.cacheMax, "cache-max-bytes", 0, "`bytes` of cached repositories above which the least recently used are evicted, 0 for no limit")
 	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
@@ -119,6 +121,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	}
 	if c.maxPushes < 1 {
 		return fail("-max-pushes must be at least 1")
+	}
+	if c.cacheMax < 0 {
+		return fail("-cache-max-bytes must not be negative")
 	}
 	var err error
 	if c.trusted, err = keyIDs(trusted); err != nil {
@@ -240,7 +245,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, st, run, reg, log)()
-	repos := cache.New(cacheDir, st, cache.Options{})
+	repos := newCache(cacheDir, st, c.cacheMax, reg)
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
 		Cache:     repos,
@@ -437,6 +442,18 @@ func withAPI(next, api http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// newCache returns the repository cache, with its eviction counters in reg.
+func newCache(dir string, g objectstore.Getter, maxBytes int64, reg *metrics.Registry) *cache.Cache {
+	evictions := reg.Counter("margit_cache_evictions_total", "Repositories evicted from the cache to stay under -cache-max-bytes.")
+	evicted := reg.Counter("margit_cache_evicted_bytes_total", "Bytes of the repositories evicted from the cache.")
+	evictions.Add(0)
+	evicted.Add(0)
+	return cache.New(dir, g, cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
+		evictions.Inc()
+		evicted.Add(float64(n))
+	}})
 }
 
 // runDir holds the hook, its socket and spooled push bodies.
