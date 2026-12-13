@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -28,6 +29,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/maintenance"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -57,6 +59,7 @@ type storeConfig struct {
 type config struct {
 	storeConfig
 	listen      string
+	adminListen string
 	keyDir      string
 	tokenKeyDir string
 	trusted     []string
@@ -79,6 +82,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("margit-store serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
+	fs.StringVar(&c.adminListen, "admin-listen", ":8081", "HTTP listen `address` for the probes and metrics")
 	addStoreFlags(fs, &c.storeConfig)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
@@ -176,34 +180,24 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	log := slog.New(requestid.LogHandler{Handler: slog.NewJSONHandler(stderr, nil)})
 
-	// The signer, trust check and cache cleanup need no network, so a bad
-	// Secret, trust list or cache directory fails before the pod touches the
-	// bucket.
-	signer, err := signing.LoadSigner(c.keyDir)
+	// The admin listener opens before startup, so /livez passes while startup
+	// waits on the store, and closes after the Git listener has shut down.
+	reg := metrics.NewRegistry()
+	var ready atomic.Bool
+	stopAdmin, err := startAdmin(ctx, c.adminListen, adminHandler(&ready, reg), log)
 	if err != nil {
 		return err
 	}
-	tokenKeys, err := token.LoadKeys(c.tokenKeyDir)
-	if err != nil {
-		return err
-	}
-	var setup authSetup
-	if c.oidc.issuer != "" {
-		if setup, err = readOIDCFiles(c.oidc, tokenKeys); err != nil {
-			return err
-		}
-	}
-	for _, k := range signer.PublicKeys() {
-		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
-			return fmt.Errorf("own signing key %s isn't in -trusted-key-ids", id)
-		}
-	}
-	cacheDir, err := prepareCacheDir(c.cacheDir)
+	defer stopAdmin()
+
+	signer, tokenKeys, setup, cacheDir, err := loadLocal(c)
 	if err != nil {
 		return err
 	}
 
-	st, err := newStore(ctx, c.storeConfig)
+	st, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds",
+		"Duration of object store HTTP requests up to the response headers, by method and status code.",
+		metrics.DefBuckets, "method", "code"))
 	if err != nil {
 		return err
 	}
@@ -219,8 +213,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
-	// The listener opens only now, so a TCP readiness probe reports ready
-	// after the CAS probe, key publishing and the revocations exist.
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.listen)
 	if err != nil {
 		return err
@@ -253,8 +245,54 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Log:       log,
 		Committed: nudge,
 		MaxPushes: c.maxPushes,
+		Pushes: reg.Counter("margit_pushes_total",
+			"Pushes that reached the commit or were refused a slot, by result.", "result"),
 	})
+	ready.Store(true)
 	return serveHTTP(ctx, ln, requestid.Middleware(withAuth(h, auth)))
+}
+
+// loadLocal loads the keys and OIDC files and prepares the cache. None of it
+// needs the network, so a bad Secret, trust list or cache directory fails
+// before the pod touches the bucket.
+func loadLocal(c config) (signer *signing.Signer, tokenKeys token.Keys, setup authSetup, cacheDir string, err error) {
+	if signer, err = signing.LoadSigner(c.keyDir); err != nil {
+		return
+	}
+	if tokenKeys, err = token.LoadKeys(c.tokenKeyDir); err != nil {
+		return
+	}
+	if c.oidc.issuer != "" {
+		if setup, err = readOIDCFiles(c.oidc, tokenKeys); err != nil {
+			return
+		}
+	}
+	for _, k := range signer.PublicKeys() {
+		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
+			err = fmt.Errorf("own signing key %s isn't in -trusted-key-ids", id)
+			return
+		}
+	}
+	cacheDir, err = prepareCacheDir(c.cacheDir)
+	return
+}
+
+// startAdmin serves h on addr until stop is called. It keeps serving after ctx
+// ends, so probes and scrapes still answer while running requests finish.
+func startAdmin(ctx context.Context, addr string, h http.Handler, log *slog.Logger) (stop func(), err error) {
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+	go func() { done <- serveHTTP(actx, ln, h) }()
+	return func() {
+		cancel()
+		if err := <-done; err != nil {
+			log.ErrorContext(ctx, "admin listener", "error", err)
+		}
+	}, nil
 }
 
 // startBridge delivers push events to webhooks until ctx ends or stop is
@@ -400,7 +438,8 @@ func prepareCacheDir(dir string) (string, error) {
 	return dir, nil
 }
 
-func newStore(ctx context.Context, c storeConfig) (store, error) {
+// newStore builds the store. h, if set, times each HTTP request.
+func newStore(ctx context.Context, c storeConfig, h *metrics.Histogram) (store, error) {
 	if c.store == storeGCS {
 		// The token source keeps this context, and requests still running
 		// after SIGTERM need token refreshes.
@@ -408,6 +447,7 @@ func newStore(ctx context.Context, c storeConfig) (store, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gcs credentials: %w", err)
 		}
+		client.Transport = storeTimer{h: h, next: client.Transport.RoundTrip}
 		return gcs.New(client, gcsEndpoint, c.bucket), nil
 	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx)
@@ -419,6 +459,9 @@ func newStore(ctx context.Context, c storeConfig) (store, error) {
 			o.BaseEndpoint = &c.s3Endpoint
 		}
 		o.UsePathStyle = c.s3PathStyle
+
+		// Options run after the SDK has resolved its default client.
+		o.HTTPClient = storeTimer{h: h, next: o.HTTPClient.Do}
 	}), nil
 }
 

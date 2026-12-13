@@ -28,7 +28,7 @@ func webhookArgs(t *testing.T, endpoint, config string) []string {
 		t.Fatal(err)
 	}
 	return []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + endpoint, "-s3-path-style",
 		"-public-url=https://git.example.com", "-webhooks=" + p,
 	}

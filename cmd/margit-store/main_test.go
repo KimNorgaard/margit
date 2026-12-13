@@ -62,6 +62,18 @@ func isolate(t *testing.T) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", missing)
 }
 
+// freeAddr returns a local address that nothing listens on.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
 // countingServer answers every request with status and counts them.
 func countingServer(t *testing.T, status int) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
@@ -89,7 +101,7 @@ func TestRunUsage(t *testing.T) {
 		return out
 	}
 	gcs := []string{"-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + ids}
-	serve := func(args ...string) []string { return append([]string{"serve"}, args...) }
+	serve := func(args ...string) []string { return append([]string{"serve", "-admin-listen=127.0.0.1:0"}, args...) }
 
 	tests := map[string][]string{
 		"no command":             nil,
@@ -220,7 +232,7 @@ func TestServeUntrustedOwnKey(t *testing.T) {
 	srv, n := countingServer(t, http.StatusOK)
 	ids := trustedIDs(t)
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + ids[0] + "," + strings.Repeat("a", 96), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -242,7 +254,7 @@ func TestServeShortTokenKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + dir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + dir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -259,7 +271,7 @@ func TestServeProbeFailure(t *testing.T) {
 	isolate(t)
 	srv, n := countingServer(t, http.StatusInternalServerError)
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 
@@ -275,7 +287,7 @@ func TestServeProbeFailure(t *testing.T) {
 func TestServeGCSCredentials(t *testing.T) {
 	isolate(t)
 	args := []string{
-		"serve", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-store=gcs", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","),
 	}
 
@@ -342,7 +354,7 @@ func TestServeCleansCache(t *testing.T) {
 		}
 	}
 	args := []string{
-		"serve", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + dir,
+		"serve", "-admin-listen=127.0.0.1:0", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + dir,
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style",
 	}
 

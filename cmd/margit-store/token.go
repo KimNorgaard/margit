@@ -97,7 +97,7 @@ func issue(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := newStore(ctx, c)
+	st, err := newStore(ctx, c, nil)
 	if err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func revoke(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := newStore(ctx, c)
+	st, err := newStore(ctx, c, nil)
 	if err != nil {
 		return err
 	}

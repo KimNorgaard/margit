@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -74,18 +73,6 @@ func newBucket(t *testing.T) (string, *s3.Store) {
 	return bucket, s3.New(cfg, bucket, opts)
 }
 
-// freeAddr returns a local address that nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
-}
-
 // startServe runs serve with extra flags on a new bucket until it answers.
 // stop ends it, and done then receives what run returned.
 func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.Store, stop context.CancelFunc, done <-chan error) {
@@ -94,7 +81,7 @@ func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.S
 	bucket, store = newBucket(t)
 	addr = freeAddr(t)
 	args := append([]string{
-		"serve", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(), "-s3-path-style",
 	}, extra...)
 
@@ -136,7 +123,8 @@ func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.S
 }
 
 func TestServe(t *testing.T) {
-	addr, _, store, cancel, done := startServe(t)
+	admin := freeAddr(t)
+	addr, _, store, cancel, done := startServe(t, "-admin-listen="+admin)
 	ids := trustedIDs(t)
 
 	// An anonymous client can't read or write a repository that isn't public.
@@ -185,6 +173,37 @@ func TestServe(t *testing.T) {
 		t.Fatalf("verify against the published key set: %v", err)
 	}
 
+	// The pod is ready, the store requests and the counted results show, and
+	// no repository name does.
+	get := func(path string) string {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+admin+path, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, resp.StatusCode)
+		}
+		return string(b)
+	}
+	get("/readyz")
+	out := get("/metrics")
+	for _, want := range []string{
+		`margit_store_request_duration_seconds_count{method="PUT",code="200"} `,
+		`margit_store_request_duration_seconds_count{method="PUT",code="412"} `,
+		`margit_pushes_total{result="busy"} 0`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("metrics lack %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "widgets") || strings.Contains(out, "acme") {
+		t.Errorf("metrics name a repository:\n%s", out)
+	}
+
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run = %v after shutdown", err)
@@ -195,7 +214,7 @@ func TestServeWithoutPathStyle(t *testing.T) {
 	isolate(t)
 	bucket, _ := newBucket(t)
 	args := []string{
-		"serve", "-listen=" + freeAddr(t), "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-listen=" + freeAddr(t), "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(),
 	}
 

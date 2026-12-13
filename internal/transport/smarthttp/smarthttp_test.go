@@ -29,6 +29,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -98,6 +99,7 @@ type access struct {
 	admit     admission.Admitter
 	committed func(repoID, org, repo string)
 	maxPushes int
+	pushes    *metrics.Counter
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -171,7 +173,7 @@ func (e *env) serve(a access) string {
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
 		Store: e.s, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
-		Committed: a.committed, MaxPushes: max(a.maxPushes, 1),
+		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
 	}))
 	e.t.Cleanup(srv.Close)
 	return srv.URL
