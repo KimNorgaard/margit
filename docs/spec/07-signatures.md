@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -299,7 +299,9 @@ An operator revokes a compromised key pair in three steps.
 1. Rotate the keys as section 8 describes, so no pod signs with the compromised keys.
 1. Run the operator tool against the bucket, with the pods' trusted and revoked lists, the compromised key IDs, and a cut-off time.
    The tool finds every message the pair signed: the WAL entries of every named repository, through the manifest and its checkpoints, the audit events, and the endorsements of earlier revocations.
-   It reads each message's store `LastModified` with a LIST, once, and endorses the messages stored before the cut-off.
+   It reads each message's store `LastModified` with a LIST before it reads the message, and endorses the messages stored before the cut-off.
+   It stops if a read returns another version than the LIST did, because the `LastModified` it would judge belongs to other bytes.
+   It endorses exactly the bytes it verified.
    It verifies only the messages the pair signed, so messages an earlier revocation left unendorsed don't stop it.
    It first reports what it would endorse and every later message, and writes only when the operator asks it to.
 1. Move the compromised key IDs from the trusted list to the revoked list on every pod and verifier.
