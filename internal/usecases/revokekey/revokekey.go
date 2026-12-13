@@ -161,7 +161,18 @@ func (o pairOnly) Verify(ctx context.Context, scope string, msg []byte, sigs []*
 }
 
 func (o pairOnly) signed(sigs []*margitv1.Signature) bool {
-	return slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(o.ids, s.GetKeyId()) })
+	return signedBy(o.ids, sigs)
+}
+
+// signedBy reports whether sigs hold a signature by a key in ids of an
+// algorithm the verifier knows. The verifier skips other algorithms, and
+// verifies every signature of a known one by a trusted key, so once sigs
+// verify with ids trusted, such a signature is one that verified.
+func signedBy(ids []string, sigs []*margitv1.Signature) bool {
+	return slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool {
+		alg := s.GetAlgorithm()
+		return (alg == signing.MLDSA87 || alg == signing.ECDSAP384) && slices.Contains(ids, s.GetKeyId())
+	})
 }
 
 // repoIDs returns the IDs of the named repositories. A repository no name
@@ -269,7 +280,7 @@ func (p *Plan) findEndorsements(ctx context.Context, st *pinned, v pairOnly, rev
 
 // add files msg under scope if a key in KeyIDs signed it.
 func (p *Plan) add(scope, key string, lm map[string]time.Time, msg []byte, sigs []*margitv1.Signature) {
-	if !slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(p.KeyIDs, s.GetKeyId()) }) {
+	if !signedBy(p.KeyIDs, sigs) {
 		return
 	}
 	// An object missing from the listing has no time to judge, so it isn't
