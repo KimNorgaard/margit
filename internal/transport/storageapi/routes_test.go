@@ -46,7 +46,7 @@ func TestRoutesWrapped(t *testing.T) {
 			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
-		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1").Replace(path)
+		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000").Replace(path)
 		checked = nil
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))

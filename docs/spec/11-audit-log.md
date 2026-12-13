@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -203,6 +203,8 @@ That is an exception to the rule that readers do not list the bucket ([Spec 3, B
 The rule exists because a listed pack or WAL entry can be visible before what it depends on, or can belong to a commit that never happened.
 An event depends only on its signing keys, which a pod publishes before it signs anything, and an event that is in the bucket is complete.
 
+The Storage API lists and reads events for a host admin ([Spec 13, Storage API](13-storage-api.md)).
+
 Audit events are never deleted, by garbage collection or anything else.
 No retention period is specified yet.
 
@@ -221,7 +223,6 @@ A deployment that needs deletions to be detectable or impossible SHOULD store `a
 
 ## 10. Not specified yet
 
-- The API that lists and reads audit events is not specified yet.
 - Retention of audit events is not specified yet.
 
 ## References
@@ -236,4 +237,5 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [Spec 6, Names and repository creation](06-names.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0026, Audit log](../adr/0026-audit-log.md).

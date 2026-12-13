@@ -221,6 +221,71 @@ message WALEntryList {
   repeated WALEntry entries = 1;
 }
 
+// AuditEvent is one host-level event of the audit log, after its signatures
+// were verified, or an object under audit/ that isn't a valid event.
+message AuditEvent {
+  // The ULID of the event, or for a corrupt object its key without audit/.
+  string id = 1;
+  // The clock of the pod that wrote the event.
+  google.protobuf.Timestamp time = 2;
+  // The subject of the principal that acted, "operator" for a margit-store
+  // command, or "pod:<hostname>" for an action a pod takes on its own.
+  string actor = 3;
+  string actor_token_id = 4;
+  string request_id = 5;
+  // The keys that signed the event.
+  repeated string key_ids = 6;
+  // Set for an object that fails its checks, and then no other field but id
+  // is set.
+  bool corrupt = 7;
+  // Unset for a body this server doesn't know.
+  oneof body {
+    AuditTokenIssued token_issued = 16;
+    AuditTokenRevoked token_revoked = 17;
+    AuditSigningKeyAdded signing_key_added = 18;
+    AuditOrganizationCreated organization_created = 19;
+    AuditSigningKeyRevoked signing_key_revoked = 20;
+  }
+}
+
+// AuditTokenIssued records a new access token, never the token itself.
+message AuditTokenIssued {
+  string token_id = 1;
+  string subject = 2;
+  repeated string scopes = 3;
+  google.protobuf.Timestamp expires = 4;
+}
+
+// AuditTokenRevoked records a revocation of one token, with token_id, or of
+// every token of a subject issued before a time, with subject and before.
+message AuditTokenRevoked {
+  string token_id = 1;
+  string subject = 2;
+  google.protobuf.Timestamp before = 3;
+}
+
+message AuditSigningKeyAdded {
+  string key_id = 1;
+  string algorithm = 2;
+}
+
+message AuditOrganizationCreated {
+  string org_id = 1;
+  string name = 2;
+}
+
+// AuditSigningKeyRevoked records that an operator endorsed the messages the
+// revoked keys signed before a time.
+message AuditSigningKeyRevoked {
+  repeated string key_ids = 1;
+  google.protobuf.Timestamp before = 2;
+}
+
+// AuditEventList is one page of the audit log, oldest first.
+message AuditEventList {
+  repeated AuditEvent events = 1;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;

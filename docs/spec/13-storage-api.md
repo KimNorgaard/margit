@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees, files, history, compare and the write-ahead log.
-Audit read and administration are added by later revisions (section 12).
+This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log and the audit log.
+Administration is added by a later revision (section 13).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -104,7 +104,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Organization create and get |
+| The host | Organization create and get, audit log |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, refs, browse, write-ahead log |
 
@@ -326,7 +326,57 @@ Exactly one of `push`, `create_repository`, `set_default_branch` and `set_visibi
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
 Branch names in `create_repository` and `set_default_branch` have each run of bytes that aren't valid UTF-8 replaced by one U+FFFD.
 
-## 10. Status codes
+## 10. Audit log
+
+The audit log records host actions, such as issuing a token or creating an organization, as signed events under `audit/` ([Spec 11, Audit log](11-audit-log.md)).
+Those actions belong to the host, so reading the log takes `HostAdmin`.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/audit` | `HostAdmin` on the host | 200 and an `AuditEventList` |
+| `GET /-/api/v1/audit/{id}` | `HostAdmin` on the host | 200 and an `AuditEvent` |
+
+Nothing names an event, so the list lists `audit/` and returns the objects in key order.
+An object at the key `audit/` itself, which some bucket consoles write for a folder, is not in the list, because it has no ID to page past.
+An event's key is its ULID, and a ULID starts with its time, so for events key order is time order, oldest first.
+The list takes `limit` and `cursor` (section 3.4).
+The cursor is the key, without `audit/`, of the last object a page returned, and the next page lists from just after it.
+A server SHOULD start the listing at that key, so a reader that follows the log doesn't list it from the start for every page ([Spec 2, The object store contract](02-object-store.md)).
+
+`since`, an RFC 3339 time, starts the list at the first event in the same millisecond or later, because a ULID holds milliseconds.
+So a page can begin with events from earlier in that millisecond.
+A `since` before 1970 starts at the beginning, and one that doesn't parse is 422.
+A `cursor` takes precedence over `since`, and `Link` carries only the cursor.
+
+A server MUST read each object as [Spec 11, Audit log](11-audit-log.md) requires, which checks the size, both signatures and the ID.
+An object that fails one of those checks is in the list as an `AuditEvent` with `corrupt` set, and with `id` set to its key without `audit/`, and nothing else.
+An operator then sees that the object is there, and a junk object at any key can't stop audit reads.
+Any other failure, such as a store error while reading the object or the signing keys, fails the request with 500.
+A server MUST NOT show an event as corrupt because of such a failure, because the event may be valid.
+An object that disappears between the list and the read fails the request too, because events are never deleted.
+
+In the single-event path, `{id}` MUST be a ULID, and anything else is 404.
+A ULID with no object is 404, and a corrupt object is 200 with `corrupt` set, as in the list.
+A corrupt object at a key that isn't a ULID shows only in the list.
+
+`AuditEvent` has these fields.
+
+| Field | Content |
+| --- | --- |
+| `id` | The event's ULID, or a corrupt object's key without `audit/` |
+| `time` | The writing pod's clock when it wrote the event |
+| `actor`, `actor_token_id`, `request_id` | Who acted, as [Spec 11, Audit log](11-audit-log.md) defines them |
+| `key_ids` | The IDs of the keys that signed the event |
+| `corrupt` | Set for an object that fails its checks |
+| `token_issued` | `token_id`, `subject`, `scopes` and `expires` |
+| `token_revoked` | `token_id` for one token, or `subject` and `before` for a subject |
+| `signing_key_added` | `key_id` and `algorithm` |
+| `organization_created` | `org_id` and `name` |
+| `signing_key_revoked` | `key_ids` and `before` |
+
+At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
+
+## 11. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -336,7 +386,7 @@ Branch names in `create_repository` and `set_default_branch` have each run of by
 | The organization or repository doesn't exist, for a caller who may know | 404 |
 | A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
 | A compare patch is over 10 MiB | 422 |
-| A WAL `cursor` fails its check in section 9 | 422 |
+| A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | A browse request runs past the server's bound | 503 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
 | A WAL entry fails its checks, or the chain skips a sequence number | 500 |
@@ -345,16 +395,15 @@ Branch names in `create_repository` and `set_default_branch` have each run of by
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 11. Security considerations
+## 12. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 12. Not specified yet
+## 13. Not specified yet
 
-- Audit read is not specified yet.
 - Token issuance and revocation, repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
@@ -364,6 +413,7 @@ The API accepts only bearer tokens and Basic credentials, never cookies, so a cr
 - B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
 - M. Nottingham, "Web Linking", RFC 8288, October 2017.
 - Protocol Buffers, "ProtoJSON Format", <https://protobuf.dev/programming-guides/json/>.
+- [Spec 2, The object store contract](02-object-store.md).
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 6, Names and repository creation](06-names.md).

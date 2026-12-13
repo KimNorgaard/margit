@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -123,10 +121,7 @@ func entrySeq(repoID string, ref *margitv1.ObjectRef) (uint64, error) {
 func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) *storageapiv1.WALEntry {
 	out := &storageapiv1.WALEntry{
 		Seq: e.GetSeq(), Actor: e.GetActor(), ActorTokenId: e.GetActorTokenId(), RequestId: e.GetRequestId(),
-		KeyIds: make([]string, 0, len(se.GetSignatures())),
-	}
-	if e.GetTime() != nil {
-		out.Time = timestamppb.New(e.GetTime().AsTime())
+		Time: timestamp(e.GetTime()), KeyIds: make([]string, 0, len(se.GetSignatures())),
 	}
 	for _, s := range se.GetSignatures() {
 		out.KeyIds = append(out.KeyIds, s.GetKeyId())

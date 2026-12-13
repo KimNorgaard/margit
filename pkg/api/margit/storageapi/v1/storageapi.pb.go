@@ -1508,6 +1508,537 @@ func (x *WALEntryList) GetEntries() []*WALEntry {
 	return nil
 }
 
+// AuditEvent is one host-level event of the audit log, after its signatures
+// were verified, or an object under audit/ that isn't a valid event.
+type AuditEvent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The ULID of the event, or for a corrupt object its key without audit/.
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// The clock of the pod that wrote the event.
+	Time *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=time,proto3" json:"time,omitempty"`
+	// The subject of the principal that acted, "operator" for a margit-store
+	// command, or "pod:<hostname>" for an action a pod takes on its own.
+	Actor        string `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
+	ActorTokenId string `protobuf:"bytes,4,opt,name=actor_token_id,json=actorTokenId,proto3" json:"actor_token_id,omitempty"`
+	RequestId    string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// The keys that signed the event.
+	KeyIds []string `protobuf:"bytes,6,rep,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty"`
+	// Set for an object that fails its checks, and then no other field but id
+	// is set.
+	Corrupt bool `protobuf:"varint,7,opt,name=corrupt,proto3" json:"corrupt,omitempty"`
+	// Unset for a body this server doesn't know.
+	//
+	// Types that are valid to be assigned to Body:
+	//
+	//	*AuditEvent_TokenIssued
+	//	*AuditEvent_TokenRevoked
+	//	*AuditEvent_SigningKeyAdded
+	//	*AuditEvent_OrganizationCreated
+	//	*AuditEvent_SigningKeyRevoked
+	Body          isAuditEvent_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditEvent) Reset() {
+	*x = AuditEvent{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditEvent) ProtoMessage() {}
+
+func (x *AuditEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditEvent.ProtoReflect.Descriptor instead.
+func (*AuditEvent) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *AuditEvent) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Time
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetActor() string {
+	if x != nil {
+		return x.Actor
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetActorTokenId() string {
+	if x != nil {
+		return x.ActorTokenId
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AuditEvent) GetKeyIds() []string {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetCorrupt() bool {
+	if x != nil {
+		return x.Corrupt
+	}
+	return false
+}
+
+func (x *AuditEvent) GetBody() isAuditEvent_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetTokenIssued() *AuditTokenIssued {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_TokenIssued); ok {
+			return x.TokenIssued
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetTokenRevoked() *AuditTokenRevoked {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_TokenRevoked); ok {
+			return x.TokenRevoked
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetSigningKeyAdded() *AuditSigningKeyAdded {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SigningKeyAdded); ok {
+			return x.SigningKeyAdded
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetOrganizationCreated() *AuditOrganizationCreated {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_OrganizationCreated); ok {
+			return x.OrganizationCreated
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetSigningKeyRevoked() *AuditSigningKeyRevoked {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SigningKeyRevoked); ok {
+			return x.SigningKeyRevoked
+		}
+	}
+	return nil
+}
+
+type isAuditEvent_Body interface {
+	isAuditEvent_Body()
+}
+
+type AuditEvent_TokenIssued struct {
+	TokenIssued *AuditTokenIssued `protobuf:"bytes,16,opt,name=token_issued,json=tokenIssued,proto3,oneof"`
+}
+
+type AuditEvent_TokenRevoked struct {
+	TokenRevoked *AuditTokenRevoked `protobuf:"bytes,17,opt,name=token_revoked,json=tokenRevoked,proto3,oneof"`
+}
+
+type AuditEvent_SigningKeyAdded struct {
+	SigningKeyAdded *AuditSigningKeyAdded `protobuf:"bytes,18,opt,name=signing_key_added,json=signingKeyAdded,proto3,oneof"`
+}
+
+type AuditEvent_OrganizationCreated struct {
+	OrganizationCreated *AuditOrganizationCreated `protobuf:"bytes,19,opt,name=organization_created,json=organizationCreated,proto3,oneof"`
+}
+
+type AuditEvent_SigningKeyRevoked struct {
+	SigningKeyRevoked *AuditSigningKeyRevoked `protobuf:"bytes,20,opt,name=signing_key_revoked,json=signingKeyRevoked,proto3,oneof"`
+}
+
+func (*AuditEvent_TokenIssued) isAuditEvent_Body() {}
+
+func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
+
+func (*AuditEvent_SigningKeyAdded) isAuditEvent_Body() {}
+
+func (*AuditEvent_OrganizationCreated) isAuditEvent_Body() {}
+
+func (*AuditEvent_SigningKeyRevoked) isAuditEvent_Body() {}
+
+// AuditTokenIssued records a new access token, never the token itself.
+type AuditTokenIssued struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TokenId       string                 `protobuf:"bytes,1,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	Subject       string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Scopes        []string               `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	Expires       *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditTokenIssued) Reset() {
+	*x = AuditTokenIssued{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditTokenIssued) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditTokenIssued) ProtoMessage() {}
+
+func (x *AuditTokenIssued) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditTokenIssued.ProtoReflect.Descriptor instead.
+func (*AuditTokenIssued) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *AuditTokenIssued) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *AuditTokenIssued) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *AuditTokenIssued) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
+func (x *AuditTokenIssued) GetExpires() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Expires
+	}
+	return nil
+}
+
+// AuditTokenRevoked records a revocation of one token, with token_id, or of
+// every token of a subject issued before a time, with subject and before.
+type AuditTokenRevoked struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TokenId       string                 `protobuf:"bytes,1,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	Subject       string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Before        *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=before,proto3" json:"before,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditTokenRevoked) Reset() {
+	*x = AuditTokenRevoked{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditTokenRevoked) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditTokenRevoked) ProtoMessage() {}
+
+func (x *AuditTokenRevoked) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditTokenRevoked.ProtoReflect.Descriptor instead.
+func (*AuditTokenRevoked) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *AuditTokenRevoked) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *AuditTokenRevoked) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *AuditTokenRevoked) GetBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Before
+	}
+	return nil
+}
+
+type AuditSigningKeyAdded struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	KeyId         string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Algorithm     string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditSigningKeyAdded) Reset() {
+	*x = AuditSigningKeyAdded{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditSigningKeyAdded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditSigningKeyAdded) ProtoMessage() {}
+
+func (x *AuditSigningKeyAdded) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditSigningKeyAdded.ProtoReflect.Descriptor instead.
+func (*AuditSigningKeyAdded) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *AuditSigningKeyAdded) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *AuditSigningKeyAdded) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+type AuditOrganizationCreated struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	OrgId         string                 `protobuf:"bytes,1,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditOrganizationCreated) Reset() {
+	*x = AuditOrganizationCreated{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditOrganizationCreated) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditOrganizationCreated) ProtoMessage() {}
+
+func (x *AuditOrganizationCreated) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditOrganizationCreated.ProtoReflect.Descriptor instead.
+func (*AuditOrganizationCreated) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *AuditOrganizationCreated) GetOrgId() string {
+	if x != nil {
+		return x.OrgId
+	}
+	return ""
+}
+
+func (x *AuditOrganizationCreated) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// AuditSigningKeyRevoked records that an operator endorsed the messages the
+// revoked keys signed before a time.
+type AuditSigningKeyRevoked struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	KeyIds        []string               `protobuf:"bytes,1,rep,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty"`
+	Before        *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=before,proto3" json:"before,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditSigningKeyRevoked) Reset() {
+	*x = AuditSigningKeyRevoked{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditSigningKeyRevoked) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditSigningKeyRevoked) ProtoMessage() {}
+
+func (x *AuditSigningKeyRevoked) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditSigningKeyRevoked.ProtoReflect.Descriptor instead.
+func (*AuditSigningKeyRevoked) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *AuditSigningKeyRevoked) GetKeyIds() []string {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+func (x *AuditSigningKeyRevoked) GetBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Before
+	}
+	return nil
+}
+
+// AuditEventList is one page of the audit log, oldest first.
+type AuditEventList struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Events        []*AuditEvent          `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuditEventList) Reset() {
+	*x = AuditEventList{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuditEventList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuditEventList) ProtoMessage() {}
+
+func (x *AuditEventList) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuditEventList.ProtoReflect.Descriptor instead.
+func (*AuditEventList) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *AuditEventList) GetEvents() []*AuditEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
 // Error is the body of every error response.
 type Error struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -1520,7 +2051,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[22]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1532,7 +2063,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[22]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1545,7 +2076,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{22}
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *Error) GetMessage() string {
@@ -1674,7 +2205,43 @@ const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\x03old\x18\x01 \x01(\tR\x03old\x12\x10\n" +
 	"\x03new\x18\x02 \x01(\tR\x03new\"H\n" +
 	"\fWALEntryList\x128\n" +
-	"\aentries\x18\x01 \x03(\v2\x1e.margit.storageapi.v1.WALEntryR\aentries\"@\n" +
+	"\aentries\x18\x01 \x03(\v2\x1e.margit.storageapi.v1.WALEntryR\aentries\"\x9e\x05\n" +
+	"\n" +
+	"AuditEvent\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
+	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x14\n" +
+	"\x05actor\x18\x03 \x01(\tR\x05actor\x12$\n" +
+	"\x0eactor_token_id\x18\x04 \x01(\tR\factorTokenId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x12\x17\n" +
+	"\akey_ids\x18\x06 \x03(\tR\x06keyIds\x12\x18\n" +
+	"\acorrupt\x18\a \x01(\bR\acorrupt\x12K\n" +
+	"\ftoken_issued\x18\x10 \x01(\v2&.margit.storageapi.v1.AuditTokenIssuedH\x00R\vtokenIssued\x12N\n" +
+	"\rtoken_revoked\x18\x11 \x01(\v2'.margit.storageapi.v1.AuditTokenRevokedH\x00R\ftokenRevoked\x12X\n" +
+	"\x11signing_key_added\x18\x12 \x01(\v2*.margit.storageapi.v1.AuditSigningKeyAddedH\x00R\x0fsigningKeyAdded\x12c\n" +
+	"\x14organization_created\x18\x13 \x01(\v2..margit.storageapi.v1.AuditOrganizationCreatedH\x00R\x13organizationCreated\x12^\n" +
+	"\x13signing_key_revoked\x18\x14 \x01(\v2,.margit.storageapi.v1.AuditSigningKeyRevokedH\x00R\x11signingKeyRevokedB\x06\n" +
+	"\x04body\"\x95\x01\n" +
+	"\x10AuditTokenIssued\x12\x19\n" +
+	"\btoken_id\x18\x01 \x01(\tR\atokenId\x12\x18\n" +
+	"\asubject\x18\x02 \x01(\tR\asubject\x12\x16\n" +
+	"\x06scopes\x18\x03 \x03(\tR\x06scopes\x124\n" +
+	"\aexpires\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aexpires\"|\n" +
+	"\x11AuditTokenRevoked\x12\x19\n" +
+	"\btoken_id\x18\x01 \x01(\tR\atokenId\x12\x18\n" +
+	"\asubject\x18\x02 \x01(\tR\asubject\x122\n" +
+	"\x06before\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x06before\"K\n" +
+	"\x14AuditSigningKeyAdded\x12\x15\n" +
+	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1c\n" +
+	"\talgorithm\x18\x02 \x01(\tR\talgorithm\"E\n" +
+	"\x18AuditOrganizationCreated\x12\x15\n" +
+	"\x06org_id\x18\x01 \x01(\tR\x05orgId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"e\n" +
+	"\x16AuditSigningKeyRevoked\x12\x17\n" +
+	"\akey_ids\x18\x01 \x03(\tR\x06keyIds\x122\n" +
+	"\x06before\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x06before\"J\n" +
+	"\x0eAuditEventList\x128\n" +
+	"\x06events\x18\x01 \x03(\v2 .margit.storageapi.v1.AuditEventR\x06events\"@\n" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
@@ -1692,7 +2259,7 @@ func file_margit_storageapi_v1_storageapi_proto_rawDescGZIP() []byte {
 	return file_margit_storageapi_v1_storageapi_proto_rawDescData
 }
 
-var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Organization)(nil),              // 0: margit.storageapi.v1.Organization
 	(*Repository)(nil),                // 1: margit.storageapi.v1.Repository
@@ -1716,8 +2283,15 @@ var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*WALSetDefaultBranch)(nil),       // 19: margit.storageapi.v1.WALSetDefaultBranch
 	(*WALSetVisibility)(nil),          // 20: margit.storageapi.v1.WALSetVisibility
 	(*WALEntryList)(nil),              // 21: margit.storageapi.v1.WALEntryList
-	(*Error)(nil),                     // 22: margit.storageapi.v1.Error
-	(*timestamppb.Timestamp)(nil),     // 23: google.protobuf.Timestamp
+	(*AuditEvent)(nil),                // 22: margit.storageapi.v1.AuditEvent
+	(*AuditTokenIssued)(nil),          // 23: margit.storageapi.v1.AuditTokenIssued
+	(*AuditTokenRevoked)(nil),         // 24: margit.storageapi.v1.AuditTokenRevoked
+	(*AuditSigningKeyAdded)(nil),      // 25: margit.storageapi.v1.AuditSigningKeyAdded
+	(*AuditOrganizationCreated)(nil),  // 26: margit.storageapi.v1.AuditOrganizationCreated
+	(*AuditSigningKeyRevoked)(nil),    // 27: margit.storageapi.v1.AuditSigningKeyRevoked
+	(*AuditEventList)(nil),            // 28: margit.storageapi.v1.AuditEventList
+	(*Error)(nil),                     // 29: margit.storageapi.v1.Error
+	(*timestamppb.Timestamp)(nil),     // 30: google.protobuf.Timestamp
 }
 var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	1,  // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
@@ -1728,18 +2302,28 @@ var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	11, // 5: margit.storageapi.v1.CommitList.commits:type_name -> margit.storageapi.v1.Commit
 	11, // 6: margit.storageapi.v1.Comparison.commits:type_name -> margit.storageapi.v1.Commit
 	13, // 7: margit.storageapi.v1.Comparison.files:type_name -> margit.storageapi.v1.FileChange
-	23, // 8: margit.storageapi.v1.WALEntry.time:type_name -> google.protobuf.Timestamp
+	30, // 8: margit.storageapi.v1.WALEntry.time:type_name -> google.protobuf.Timestamp
 	17, // 9: margit.storageapi.v1.WALEntry.push:type_name -> margit.storageapi.v1.WALPush
 	18, // 10: margit.storageapi.v1.WALEntry.create_repository:type_name -> margit.storageapi.v1.WALCreateRepository
 	19, // 11: margit.storageapi.v1.WALEntry.set_default_branch:type_name -> margit.storageapi.v1.WALSetDefaultBranch
 	20, // 12: margit.storageapi.v1.WALEntry.set_visibility:type_name -> margit.storageapi.v1.WALSetVisibility
 	16, // 13: margit.storageapi.v1.WALPush.updates:type_name -> margit.storageapi.v1.WALRefUpdate
 	15, // 14: margit.storageapi.v1.WALEntryList.entries:type_name -> margit.storageapi.v1.WALEntry
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	30, // 15: margit.storageapi.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	23, // 16: margit.storageapi.v1.AuditEvent.token_issued:type_name -> margit.storageapi.v1.AuditTokenIssued
+	24, // 17: margit.storageapi.v1.AuditEvent.token_revoked:type_name -> margit.storageapi.v1.AuditTokenRevoked
+	25, // 18: margit.storageapi.v1.AuditEvent.signing_key_added:type_name -> margit.storageapi.v1.AuditSigningKeyAdded
+	26, // 19: margit.storageapi.v1.AuditEvent.organization_created:type_name -> margit.storageapi.v1.AuditOrganizationCreated
+	27, // 20: margit.storageapi.v1.AuditEvent.signing_key_revoked:type_name -> margit.storageapi.v1.AuditSigningKeyRevoked
+	30, // 21: margit.storageapi.v1.AuditTokenIssued.expires:type_name -> google.protobuf.Timestamp
+	30, // 22: margit.storageapi.v1.AuditTokenRevoked.before:type_name -> google.protobuf.Timestamp
+	30, // 23: margit.storageapi.v1.AuditSigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	22, // 24: margit.storageapi.v1.AuditEventList.events:type_name -> margit.storageapi.v1.AuditEvent
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_margit_storageapi_v1_storageapi_proto_init() }
@@ -1754,13 +2338,20 @@ func file_margit_storageapi_v1_storageapi_proto_init() {
 		(*WALEntry_SetDefaultBranch)(nil),
 		(*WALEntry_SetVisibility)(nil),
 	}
+	file_margit_storageapi_v1_storageapi_proto_msgTypes[22].OneofWrappers = []any{
+		(*AuditEvent_TokenIssued)(nil),
+		(*AuditEvent_TokenRevoked)(nil),
+		(*AuditEvent_SigningKeyAdded)(nil),
+		(*AuditEvent_OrganizationCreated)(nil),
+		(*AuditEvent_SigningKeyRevoked)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_storageapi_v1_storageapi_proto_rawDesc), len(file_margit_storageapi_v1_storageapi_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   23,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
