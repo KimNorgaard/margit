@@ -41,6 +41,8 @@ func TestCheckOrg(t *testing.T) {
 		"acme.corp":             false,
 		"a/b":                   false,
 		"acme\n":                false,
+		"api":                   false,
+		"apis":                  true,
 	} {
 		err := names.CheckOrg(name)
 		if ok && err != nil {

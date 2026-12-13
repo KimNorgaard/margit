@@ -43,7 +43,9 @@ A server MUST validate organization names, repository names, and branch names ag
 
 A repository name cannot start with `.`, which rules out `.` and `..` as names and keeps them out of key segments and local cache paths.
 A repository name cannot end in `.git` because Git clients may append `.git` when addressing a repository over HTTP.
-Reserved names, such as names needed for Storage API routes, are not specified yet.
+The organization name `api` is reserved, and a server MUST refuse it.
+The name is held for a Gitea-compatible commit status API under `/api/v1/`, which is where Git over HTTP would serve an organization named `api`.
+The Storage API needs no reserved name, because it lives under `/-/`, and no organization name starts with `-`.
 
 Organization IDs (`Organization.id`) and repository IDs (`NameClaim.repo_id`) are server-generated ULIDs.
 Because IDs become parts of bucket keys and local cache paths, readers MUST refuse any `Organization` or `NameClaim` whose ID is empty or is not a valid ULID ([Spec 3, Bucket layout](03-bucket-layout.md)).

@@ -1,17 +1,22 @@
 // Package builtin is the authorizer used without OpenFGA. It allows reads of
 // public repositories and decides everything else from token scopes. See
-// docs/adr/0021-visibility-and-builtin-authorizer.md.
+// docs/adr/0021-visibility-and-builtin-authorizer.md and
+// docs/adr/0033-storage-api-foundation.md.
 package builtin
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/names"
 )
+
+// hostAdmin is the scope that grants authz.HostAdmin.
+const hostAdmin = "host:admin"
 
 // Authorizer is the built-in authz.Authorizer.
 type Authorizer struct{}
@@ -25,10 +30,7 @@ func New() *Authorizer {
 // named principal's scopes grants. It denies everything else and never
 // returns an error.
 func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
-	if act != authz.Read && act != authz.Write {
-		return false, nil
-	}
-	if !valid(res.Org, res.Repo) {
+	if !applies(act, res) {
 		return false, nil
 	}
 	if act == authz.Read && res.Public {
@@ -36,6 +38,9 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	}
 	if p.Anonymous() {
 		return false, nil
+	}
+	if act == authz.HostAdmin {
+		return slices.Contains(p.Scopes, hostAdmin), nil
 	}
 	for _, s := range p.Scopes {
 		if grants(s, act, res) {
@@ -45,22 +50,41 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	return false, nil
 }
 
+// applies reports whether act can be granted on res at all: HostAdmin only on
+// the host, Admin on an organization or a repository, and Read and Write only
+// on a repository.
+func applies(act authz.Action, res authz.Resource) bool {
+	switch act {
+	case authz.HostAdmin:
+		return res == authz.Resource{}
+	case authz.Admin:
+		return names.CheckOrg(res.Org) == nil && (res.Repo == "" || names.CheckRepo(res.Repo) == nil)
+	case authz.Read, authz.Write:
+		return names.CheckOrg(res.Org) == nil && names.CheckRepo(res.Repo) == nil
+	default:
+		return false
+	}
+}
+
 // grants reports whether scope s, <org>/<repo>:<action> with <repo> a name or
-// *, allows act on res. A scope it can't parse grants nothing.
+// *, allows act on res. Only a * scope grants on an organization. A scope it
+// can't parse grants nothing.
 func grants(s string, act authz.Action, res authz.Resource) bool {
 	target, action, ok := strings.Cut(s, ":")
 	if !ok {
 		return false
 	}
-
-	// Check has validated res, so a name that equals it is valid too.
+	// Check has validated res, so a name that equals it is valid too. An
+	// organization has an empty Repo, which an empty scope name must not match.
 	org, repo, ok := strings.Cut(target, "/")
-	if !ok || org != res.Org || (repo != "*" && repo != res.Repo) {
+	if !ok || org != res.Org || (repo != "*" && (repo == "" || repo != res.Repo)) {
 		return false
 	}
 	switch action {
-	case "write":
+	case "admin":
 		return true
+	case "write":
+		return act != authz.Admin
 	case "read":
 		return act == authz.Read
 	default:
@@ -68,17 +92,17 @@ func grants(s string, act authz.Action, res authz.Resource) bool {
 	}
 }
 
-func valid(org, repo string) bool {
-	return names.CheckOrg(org) == nil && names.CheckRepo(repo) == nil
-}
-
-// CheckScope reports whether s is a scope that can grant something:
-// <org>/<repo>:<action>, with <repo> a name or *, and <action> read or write.
+// CheckScope reports whether s is a scope that can grant something: host:admin,
+// or <org>/<repo>:<action>, with <repo> a name or *, and <action> read, write
+// or admin.
 func CheckScope(s string) error {
+	if s == hostAdmin {
+		return nil
+	}
 	target, action, _ := strings.Cut(s, ":")
 	org, repo, _ := strings.Cut(target, "/")
-	if action != "read" && action != "write" {
-		return fmt.Errorf("scope %q: the action isn't read or write", s)
+	if action != "read" && action != "write" && action != "admin" {
+		return fmt.Errorf("scope %q: the action isn't read, write or admin", s)
 	}
 	if err := names.CheckOrg(org); err != nil {
 		return fmt.Errorf("scope %q: %w", s, err)

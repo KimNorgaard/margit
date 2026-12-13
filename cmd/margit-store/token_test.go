@@ -98,7 +98,7 @@ func TestTokenUsage(t *testing.T) {
 		"negative ttl":                issue("-ttl", "-ttl=-1h"),
 		"ttl over 366 days":           issue("-ttl", "-ttl=8785h"),
 		"bad name":                    issue("-name", "-name=Flux"),
-		"bad scope":                   issue("", "-scope=acme/app:admin"),
+		"bad scope":                   issue("", "-scope=acme/app:owner"),
 		"issue argument":              issue("", "x"),
 		"no store":                    {"token", "revoke", "-bucket=b", "-signing-key-dir=" + keyDir, "-id=" + id},
 		"neither":                     revoke(),

@@ -38,9 +38,10 @@ var (
 	repoName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
 )
 
-// CheckOrg returns ErrName unless org is a valid organization name.
+// CheckOrg returns ErrName unless org is a valid organization name. api is
+// reserved, because the Gitea-compatible status API serves /api/v1/.
 func CheckOrg(org string) error {
-	if !orgName.MatchString(org) {
+	if !orgName.MatchString(org) || org == "api" {
 		return fmt.Errorf("%w: organization %q", ErrName, org)
 	}
 	return nil
