@@ -89,7 +89,7 @@ func (w *Writer) Write(ctx context.Context, e *margitv1.AuditEvent) error {
 	if err != nil {
 		return fmt.Errorf("audit: encode event: %w", err)
 	}
-	sigs, err := w.signer.Sign(message(eb))
+	sigs, err := w.signer.Sign(Message(eb))
 	if err != nil {
 		return fmt.Errorf("audit: sign event: %w", err)
 	}
@@ -114,43 +114,43 @@ func (w *Writer) Write(ctx context.Context, e *margitv1.AuditEvent) error {
 	return nil
 }
 
-// Read reads the event at key. It verifies the signatures with v before it
+// Read reads the event at key and returns it with its signed envelope. It verifies the signatures with v before it
 // decodes the event, and the event's ID must equal the ULID in key, so an
 // event copied to another key is refused. An event whose body type this code
 // doesn't know has no body, and callers skip it.
-func Read(ctx context.Context, g objectstore.Getter, v Verifier, key string) (*margitv1.AuditEvent, error) {
+func Read(ctx context.Context, g objectstore.Getter, v Verifier, key string) (*margitv1.SignedAuditEvent, *margitv1.AuditEvent, error) {
 	o, err := g.Get(ctx, key, "")
 	if err != nil {
-		return nil, fmt.Errorf("audit: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
 	defer func() { _ = o.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(o.Body, maxSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("audit: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
 	if len(b) > maxSize {
-		return nil, fmt.Errorf("%w: %s is over %d bytes", ErrCorrupt, key, maxSize)
+		return nil, nil, fmt.Errorf("%w: %s is over %d bytes", ErrCorrupt, key, maxSize)
 	}
 	se, err := decodeSigned(b)
 	if err != nil {
-		return nil, fmt.Errorf("audit: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
-	if err := v.Verify(ctx, endorsementScope, message(se.GetEvent()), se.GetSignatures()); err != nil {
-		return nil, fmt.Errorf("audit: read %s: %w", key, err)
+	if err := v.Verify(ctx, endorsementScope, Message(se.GetEvent()), se.GetSignatures()); err != nil {
+		return nil, nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
 	e, err := decodeEvent(se)
 	if err != nil {
-		return nil, fmt.Errorf("audit: read %s: %w", key, err)
+		return nil, nil, fmt.Errorf("audit: read %s: %w", key, err)
 	}
 	id, ok := strings.CutPrefix(key, Prefix)
 	if !ok || !ulid.Valid(id) || e.GetId() != id {
-		return nil, fmt.Errorf("%w: %s holds event %q", ErrCorrupt, key, e.GetId())
+		return nil, nil, fmt.Errorf("%w: %s holds event %q", ErrCorrupt, key, e.GetId())
 	}
-	return e, nil
+	return se, e, nil
 }
 
-// message returns the bytes the signatures over event cover.
-func message(event []byte) []byte {
+// Message returns the bytes the signatures over event cover.
+func Message(event []byte) []byte {
 	return append([]byte(messagePrefix), event...)
 }
 

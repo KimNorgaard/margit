@@ -19,35 +19,50 @@ import (
 
 // signer is one signer per test binary, because ML-DSA key generation is slow.
 var signer = sync.OnceValue(func() *signing.Signer {
-	dir, err := os.MkdirTemp("", "signingtest")
-	if err != nil {
-		panic(err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	m, err := mldsa.GenerateKey(mldsa.MLDSA87())
-	if err != nil {
-		panic(err)
-	}
-	e, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		panic(err)
-	}
-	for name, k := range map[string]any{signing.MLDSA87File: m, signing.ECDSAP384File: e} {
-		der, err := x509.MarshalPKCS8PrivateKey(k)
-		if err != nil {
-			panic(err)
-		}
-		b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
-			panic(err)
-		}
-	}
-	s, err := signing.LoadSigner(dir)
+	s, err := generate()
 	if err != nil {
 		panic(err)
 	}
 	return s
 })
+
+// NewSigner returns a signer with a new key pair, for tests that need keys
+// other than Signer's, such as a rotation or a revocation.
+func NewSigner(tb testing.TB) *signing.Signer {
+	tb.Helper()
+	s, err := generate()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return s
+}
+
+func generate() (*signing.Signer, error) {
+	dir, err := os.MkdirTemp("", "signingtest")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	m, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		return nil, err
+	}
+	e, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	for name, k := range map[string]any{signing.MLDSA87File: m, signing.ECDSAP384File: e} {
+		der, err := x509.MarshalPKCS8PrivateKey(k)
+		if err != nil {
+			return nil, err
+		}
+		b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return signing.LoadSigner(dir)
+}
 
 // Signer returns the test binary's signer.
 func Signer() *signing.Signer {

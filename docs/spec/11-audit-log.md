@@ -79,6 +79,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 17 | `token_revoked` | `TokenRevoked` | `oneof body` case for a token revocation. |
 | 18 | `signing_key_added` | `SigningKeyAdded` | `oneof body` case for a key added to `auth/signing-keys`. |
 | 19 | `organization_created` | `OrganizationCreated` | `oneof body` case for a new organization. |
+| 20 | `signing_key_revoked` | `SigningKeyRevoked` | `oneof body` case for a revocation of signing keys. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -119,6 +120,13 @@ It sets `token_id` for a single token, or `subject` and `before` for every token
 | --- | --- | --- | --- |
 | 1 | `org_id` | `string` | The organization's ULID, `Organization.id`. |
 | 2 | `name` | `string` | The organization's name. |
+
+`SigningKeyRevoked` records that an operator endorsed the messages a compromised key pair signed before a cut-off ([Spec 7, Signatures](07-signatures.md)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `key_ids` | `repeated string` | The revoked key IDs. |
+| 2 | `before` | `google.protobuf.Timestamp` | The cut-off. Messages stored before it are endorsed. |
 
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the event rather than fail.
@@ -164,6 +172,7 @@ Key publication is the exception, because its event is signed with the key it re
 | Revoking a token ID or a subject with the operator tool | `TokenRevoked` | `operator` | Before `auth/revocations` changes. |
 | Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
 | A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
+| Revoking signing keys with the operator tool | `SigningKeyRevoked` | `operator` | Before the first endorsement is written. A rerun after a failure writes a second event. |
 
 `TokenIssued.expires` equals the token's `expires_at`, which counts from the time in the token ID ([Spec 9, Authentication and authorization](09-auth.md)).
 A subject revocation records the `before` it writes, and a token ID revocation leaves `before` unset.

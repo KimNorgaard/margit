@@ -72,6 +72,24 @@ func TestVerifyEndorsed(t *testing.T) {
 	}
 }
 
+// ReadEndorsement returns the endorsement and refuses one that Verify would.
+func TestReadEndorsement(t *testing.T) {
+	r := newRevocation(t)
+	r.endorse(t, r.cur, r.old, "repo", signing.Digest(msg))
+	id := ids(r.old)[0]
+	_, e, err := r.v.ReadEndorsement(t.Context(), id, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.GetKeyId() != id || len(e.GetDigests()) != 1 || !bytes.Equal(e.GetDigests()[0], signing.Digest(msg)) {
+		t.Errorf("ReadEndorsement = %v", e)
+	}
+	r.endorse(t, r.old, r.old, "other", signing.Digest(msg))
+	if _, _, err := r.v.ReadEndorsement(t.Context(), id, "other"); !errors.Is(err, signing.ErrSignature) {
+		t.Fatalf("self-signed: ReadEndorsement = %v, want ErrSignature", err)
+	}
+}
+
 func TestVerifyEndorsementRejects(t *testing.T) {
 	tests := map[string]func(t *testing.T, r *revocation){
 		"no endorsement": func(t *testing.T, _ *revocation) { t.Helper() },

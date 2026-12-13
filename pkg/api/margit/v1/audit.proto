@@ -33,6 +33,7 @@ message AuditEvent {
     TokenRevoked token_revoked = 17;
     SigningKeyAdded signing_key_added = 18;
     OrganizationCreated organization_created = 19;
+    SigningKeyRevoked signing_key_revoked = 20;
   }
 }
 
@@ -63,4 +64,11 @@ message SigningKeyAdded {
 message OrganizationCreated {
   string org_id = 1;
   string name = 2;
+}
+
+// SigningKeyRevoked records that an operator endorsed the messages a revoked
+// key pair signed before a cut-off. See docs/adr/0031-signing-key-revocation.md.
+message SigningKeyRevoked {
+  repeated string key_ids = 1;
+  google.protobuf.Timestamp before = 2;
 }

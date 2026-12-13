@@ -402,7 +402,7 @@ func checkAudit(t *testing.T, store *s3.Store, signer *signing.Signer, tokenID s
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := audit.Read(t.Context(), store, v, o.Key)
+		_, e, err := audit.Read(t.Context(), store, v, o.Key)
 		if err != nil {
 			t.Fatal(err)
 		}

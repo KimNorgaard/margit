@@ -33,7 +33,7 @@ func events(t *testing.T, s *fake.Store) []*margitv1.AuditEvent {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := audit.Read(t.Context(), s, v, o.Key)
+		_, e, err := audit.Read(t.Context(), s, v, o.Key)
 		if err != nil {
 			t.Fatal(err)
 		}
