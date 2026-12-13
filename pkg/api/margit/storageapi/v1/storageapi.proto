@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package margit.storageapi.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1;storageapiv1";
 
 // The Storage API's JSON bodies, encoded with protojson and proto field names.
@@ -156,6 +158,67 @@ message Comparison {
   repeated FileChange files = 5;
   // Set when commits or files hold fewer than there are.
   bool truncated = 6;
+}
+
+// WALEntry is one entry of a repository's write-ahead log, after its size,
+// hash and signatures were verified.
+message WALEntry {
+  uint64 seq = 1;
+  // The clock of the pod that wrote the entry.
+  google.protobuf.Timestamp time = 2;
+  // The subject of the principal that caused the entry, empty in entries
+  // written before margit recorded it.
+  string actor = 3;
+  string actor_token_id = 4;
+  string request_id = 5;
+  // The keys that signed the entry.
+  repeated string key_ids = 6;
+  // Unset for a body this server doesn't know.
+  oneof body {
+    WALPush push = 16;
+    WALCreateRepository create_repository = 17;
+    WALSetDefaultBranch set_default_branch = 18;
+    WALSetVisibility set_visibility = 19;
+  }
+}
+
+// WALRefUpdate is one ref a push changed.
+message WALRefUpdate {
+  // The name, with each run of bytes that aren't UTF-8 replaced by one
+  // U+FFFD.
+  string ref = 1;
+  // The exact name.
+  bytes ref_raw = 2;
+  // Empty for a new ref.
+  string old_oid = 3;
+  // Empty for a deleted ref.
+  string new_oid = 4;
+}
+
+message WALPush {
+  repeated WALRefUpdate updates = 1;
+}
+
+message WALCreateRepository {
+  string org = 1;
+  string name = 2;
+  string default_branch = 3;
+}
+
+message WALSetDefaultBranch {
+  string old = 1;
+  string new = 2;
+}
+
+// WALSetVisibility holds "public" or "private".
+message WALSetVisibility {
+  string old = 1;
+  string new = 2;
+}
+
+// WALEntryList is one page of a write-ahead log, newest first.
+message WALEntryList {
+  repeated WALEntry entries = 1;
 }
 
 // Error is the body of every error response.

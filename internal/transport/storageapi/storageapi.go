@@ -5,6 +5,7 @@
 package storageapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -26,10 +27,15 @@ import (
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // maxBody bounds a request body.
 const maxBody = 64 << 10
+
+type verifier interface {
+	Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error
+}
 
 type store interface {
 	objectstore.Getter
@@ -42,11 +48,13 @@ type Config struct {
 	Store store
 	// Cache holds the git repositories that browse runs git against.
 	Cache *cache.Cache
-	WAL   *wal.Writer
-	Audit *audit.Writer
-	Authn authn.Authenticator
-	Authz authz.Authorizer
-	Log   *slog.Logger
+	// Verifier checks the signatures of WAL entries.
+	Verifier verifier
+	WAL      *wal.Writer
+	Audit    *audit.Writer
+	Authn    authn.Authenticator
+	Authz    authz.Authorizer
+	Log      *slog.Logger
 }
 
 // kind says which resource a route checks its action on.
@@ -69,7 +77,18 @@ type route struct {
 	act     authz.Action
 	kind    kind
 	serve   func(h *handler, w http.ResponseWriter, r *http.Request, c *call)
+	caller  caller
 }
+
+// caller says who may call a route at all, before its check.
+type caller int
+
+const (
+	anyone caller = iota + 1
+	// signedIn refuses anonymous callers before the lookup, even where the
+	// action is allowed, so the answer doesn't depend on the repository.
+	signedIn
+)
 
 // call is what the wrapper learned about a request before the handler runs.
 type call struct {
@@ -87,20 +106,23 @@ func (c *call) actor(r *http.Request) wal.Actor {
 
 // routes is the only place a handler is registered.
 var routes = []route{
-	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg},
-	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg},
-	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos},
-	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo},
-	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo},
-	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo},
-	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs},
-	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef},
-	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree},
-	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree},
-	{"GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", authz.Read, repository, (*handler).getBlob},
-	{"GET /-/api/v1/repos/{org}/{repo}/commits", authz.Read, repository, (*handler).listCommits},
-	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit},
-	{"GET /-/api/v1/repos/{org}/{repo}/compare", authz.Read, repository, (*handler).compare},
+	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg, anyone},
+	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg, anyone},
+	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos, anyone},
+	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo, anyone},
+	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", authz.Read, repository, (*handler).getBlob, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/commits", authz.Read, repository, (*handler).listCommits, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/compare", authz.Read, repository, (*handler).compare, anyone},
+	// WAL entries name the principals that acted.
+	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
+	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},
 }
 
 type handler struct {
@@ -154,6 +176,10 @@ func (h *handler) wrap(rt route) http.Handler {
 			return
 		}
 		c.principal = p
+		if rt.caller == signedIn && p.Anonymous() {
+			h.unauthorized(w, r)
+			return
+		}
 		if rt.kind != perItem && !h.check(w, r, rt, c) {
 			return
 		}

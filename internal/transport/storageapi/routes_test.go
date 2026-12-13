@@ -42,21 +42,26 @@ func TestRoutesWrapped(t *testing.T) {
 			t.Errorf("%q: pattern needs a method and a path under /-/api/v1/", rt.pattern)
 			continue
 		}
-		if rt.serve == nil || rt.act == 0 || rt.kind == 0 {
-			t.Errorf("%q: missing handler, action or kind", rt.pattern)
+		if rt.serve == nil || rt.act == 0 || rt.kind == 0 || rt.caller == 0 {
+			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
-		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40)).Replace(path)
+		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1").Replace(path)
 		checked = nil
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
-		switch rt.kind {
-		case perItem:
+		switch {
+		case rt.caller == signedIn:
+			// An anonymous caller is refused before any lookup or check.
+			if w.Code != http.StatusUnauthorized || len(checked) != 0 {
+				t.Errorf("%q: status %d, checks %v, want 401 before any check", rt.pattern, w.Code, checked)
+			}
+		case rt.kind == perItem:
 			// The denied item is left out, and the list is empty.
 			if w.Code != http.StatusOK || len(checked) != 1 || checked[0] != rt.act || strings.Contains(w.Body.String(), "app") {
 				t.Errorf("%q: status %d, checks %v, body %s, want 200 after one check of %v", rt.pattern, w.Code, checked, w.Body, rt.act)
 			}
-		case host, organization, repository:
+		default:
 			if w.Code != http.StatusUnauthorized || len(checked) != 1 || checked[0] != rt.act {
 				t.Errorf("%q: status %d, checks %v, want 401 after one check of %v", rt.pattern, w.Code, checked, rt.act)
 			}

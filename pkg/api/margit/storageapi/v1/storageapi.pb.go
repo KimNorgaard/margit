@@ -9,6 +9,7 @@ package storageapiv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -1009,6 +1010,504 @@ func (x *Comparison) GetTruncated() bool {
 	return false
 }
 
+// WALEntry is one entry of a repository's write-ahead log, after its size,
+// hash and signatures were verified.
+type WALEntry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Seq   uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	// The clock of the pod that wrote the entry.
+	Time *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=time,proto3" json:"time,omitempty"`
+	// The subject of the principal that caused the entry, empty in entries
+	// written before margit recorded it.
+	Actor        string `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
+	ActorTokenId string `protobuf:"bytes,4,opt,name=actor_token_id,json=actorTokenId,proto3" json:"actor_token_id,omitempty"`
+	RequestId    string `protobuf:"bytes,5,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// The keys that signed the entry.
+	KeyIds []string `protobuf:"bytes,6,rep,name=key_ids,json=keyIds,proto3" json:"key_ids,omitempty"`
+	// Unset for a body this server doesn't know.
+	//
+	// Types that are valid to be assigned to Body:
+	//
+	//	*WALEntry_Push
+	//	*WALEntry_CreateRepository
+	//	*WALEntry_SetDefaultBranch
+	//	*WALEntry_SetVisibility
+	Body          isWALEntry_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALEntry) Reset() {
+	*x = WALEntry{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALEntry) ProtoMessage() {}
+
+func (x *WALEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALEntry.ProtoReflect.Descriptor instead.
+func (*WALEntry) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *WALEntry) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *WALEntry) GetTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Time
+	}
+	return nil
+}
+
+func (x *WALEntry) GetActor() string {
+	if x != nil {
+		return x.Actor
+	}
+	return ""
+}
+
+func (x *WALEntry) GetActorTokenId() string {
+	if x != nil {
+		return x.ActorTokenId
+	}
+	return ""
+}
+
+func (x *WALEntry) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *WALEntry) GetKeyIds() []string {
+	if x != nil {
+		return x.KeyIds
+	}
+	return nil
+}
+
+func (x *WALEntry) GetBody() isWALEntry_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *WALEntry) GetPush() *WALPush {
+	if x != nil {
+		if x, ok := x.Body.(*WALEntry_Push); ok {
+			return x.Push
+		}
+	}
+	return nil
+}
+
+func (x *WALEntry) GetCreateRepository() *WALCreateRepository {
+	if x != nil {
+		if x, ok := x.Body.(*WALEntry_CreateRepository); ok {
+			return x.CreateRepository
+		}
+	}
+	return nil
+}
+
+func (x *WALEntry) GetSetDefaultBranch() *WALSetDefaultBranch {
+	if x != nil {
+		if x, ok := x.Body.(*WALEntry_SetDefaultBranch); ok {
+			return x.SetDefaultBranch
+		}
+	}
+	return nil
+}
+
+func (x *WALEntry) GetSetVisibility() *WALSetVisibility {
+	if x != nil {
+		if x, ok := x.Body.(*WALEntry_SetVisibility); ok {
+			return x.SetVisibility
+		}
+	}
+	return nil
+}
+
+type isWALEntry_Body interface {
+	isWALEntry_Body()
+}
+
+type WALEntry_Push struct {
+	Push *WALPush `protobuf:"bytes,16,opt,name=push,proto3,oneof"`
+}
+
+type WALEntry_CreateRepository struct {
+	CreateRepository *WALCreateRepository `protobuf:"bytes,17,opt,name=create_repository,json=createRepository,proto3,oneof"`
+}
+
+type WALEntry_SetDefaultBranch struct {
+	SetDefaultBranch *WALSetDefaultBranch `protobuf:"bytes,18,opt,name=set_default_branch,json=setDefaultBranch,proto3,oneof"`
+}
+
+type WALEntry_SetVisibility struct {
+	SetVisibility *WALSetVisibility `protobuf:"bytes,19,opt,name=set_visibility,json=setVisibility,proto3,oneof"`
+}
+
+func (*WALEntry_Push) isWALEntry_Body() {}
+
+func (*WALEntry_CreateRepository) isWALEntry_Body() {}
+
+func (*WALEntry_SetDefaultBranch) isWALEntry_Body() {}
+
+func (*WALEntry_SetVisibility) isWALEntry_Body() {}
+
+// WALRefUpdate is one ref a push changed.
+type WALRefUpdate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The name, with each run of bytes that aren't UTF-8 replaced by one
+	// U+FFFD.
+	Ref string `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	// The exact name.
+	RefRaw []byte `protobuf:"bytes,2,opt,name=ref_raw,json=refRaw,proto3" json:"ref_raw,omitempty"`
+	// Empty for a new ref.
+	OldOid string `protobuf:"bytes,3,opt,name=old_oid,json=oldOid,proto3" json:"old_oid,omitempty"`
+	// Empty for a deleted ref.
+	NewOid        string `protobuf:"bytes,4,opt,name=new_oid,json=newOid,proto3" json:"new_oid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALRefUpdate) Reset() {
+	*x = WALRefUpdate{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALRefUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALRefUpdate) ProtoMessage() {}
+
+func (x *WALRefUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALRefUpdate.ProtoReflect.Descriptor instead.
+func (*WALRefUpdate) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *WALRefUpdate) GetRef() string {
+	if x != nil {
+		return x.Ref
+	}
+	return ""
+}
+
+func (x *WALRefUpdate) GetRefRaw() []byte {
+	if x != nil {
+		return x.RefRaw
+	}
+	return nil
+}
+
+func (x *WALRefUpdate) GetOldOid() string {
+	if x != nil {
+		return x.OldOid
+	}
+	return ""
+}
+
+func (x *WALRefUpdate) GetNewOid() string {
+	if x != nil {
+		return x.NewOid
+	}
+	return ""
+}
+
+type WALPush struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Updates       []*WALRefUpdate        `protobuf:"bytes,1,rep,name=updates,proto3" json:"updates,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALPush) Reset() {
+	*x = WALPush{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALPush) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALPush) ProtoMessage() {}
+
+func (x *WALPush) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALPush.ProtoReflect.Descriptor instead.
+func (*WALPush) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *WALPush) GetUpdates() []*WALRefUpdate {
+	if x != nil {
+		return x.Updates
+	}
+	return nil
+}
+
+type WALCreateRepository struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Org           string                 `protobuf:"bytes,1,opt,name=org,proto3" json:"org,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	DefaultBranch string                 `protobuf:"bytes,3,opt,name=default_branch,json=defaultBranch,proto3" json:"default_branch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALCreateRepository) Reset() {
+	*x = WALCreateRepository{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALCreateRepository) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALCreateRepository) ProtoMessage() {}
+
+func (x *WALCreateRepository) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALCreateRepository.ProtoReflect.Descriptor instead.
+func (*WALCreateRepository) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *WALCreateRepository) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *WALCreateRepository) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *WALCreateRepository) GetDefaultBranch() string {
+	if x != nil {
+		return x.DefaultBranch
+	}
+	return ""
+}
+
+type WALSetDefaultBranch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Old           string                 `protobuf:"bytes,1,opt,name=old,proto3" json:"old,omitempty"`
+	New           string                 `protobuf:"bytes,2,opt,name=new,proto3" json:"new,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALSetDefaultBranch) Reset() {
+	*x = WALSetDefaultBranch{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALSetDefaultBranch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALSetDefaultBranch) ProtoMessage() {}
+
+func (x *WALSetDefaultBranch) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALSetDefaultBranch.ProtoReflect.Descriptor instead.
+func (*WALSetDefaultBranch) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *WALSetDefaultBranch) GetOld() string {
+	if x != nil {
+		return x.Old
+	}
+	return ""
+}
+
+func (x *WALSetDefaultBranch) GetNew() string {
+	if x != nil {
+		return x.New
+	}
+	return ""
+}
+
+// WALSetVisibility holds "public" or "private".
+type WALSetVisibility struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Old           string                 `protobuf:"bytes,1,opt,name=old,proto3" json:"old,omitempty"`
+	New           string                 `protobuf:"bytes,2,opt,name=new,proto3" json:"new,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALSetVisibility) Reset() {
+	*x = WALSetVisibility{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALSetVisibility) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALSetVisibility) ProtoMessage() {}
+
+func (x *WALSetVisibility) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALSetVisibility.ProtoReflect.Descriptor instead.
+func (*WALSetVisibility) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *WALSetVisibility) GetOld() string {
+	if x != nil {
+		return x.Old
+	}
+	return ""
+}
+
+func (x *WALSetVisibility) GetNew() string {
+	if x != nil {
+		return x.New
+	}
+	return ""
+}
+
+// WALEntryList is one page of a write-ahead log, newest first.
+type WALEntryList struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Entries       []*WALEntry            `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WALEntryList) Reset() {
+	*x = WALEntryList{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WALEntryList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WALEntryList) ProtoMessage() {}
+
+func (x *WALEntryList) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WALEntryList.ProtoReflect.Descriptor instead.
+func (*WALEntryList) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *WALEntryList) GetEntries() []*WALEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 // Error is the body of every error response.
 type Error struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -1021,7 +1520,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[15]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1033,7 +1532,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[15]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1046,7 +1545,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{15}
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Error) GetMessage() string {
@@ -1067,7 +1566,7 @@ var File_margit_storageapi_v1_storageapi_proto protoreflect.FileDescriptor
 
 const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\n" +
-	"%margit/storageapi/v1/storageapi.proto\x12\x14margit.storageapi.v1\"2\n" +
+	"%margit/storageapi/v1/storageapi.proto\x12\x14margit.storageapi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"2\n" +
 	"\fOrganization\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"\x89\x01\n" +
@@ -1143,7 +1642,39 @@ const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\tbehind_by\x18\x03 \x01(\x03R\bbehindBy\x126\n" +
 	"\acommits\x18\x04 \x03(\v2\x1c.margit.storageapi.v1.CommitR\acommits\x126\n" +
 	"\x05files\x18\x05 \x03(\v2 .margit.storageapi.v1.FileChangeR\x05files\x12\x1c\n" +
-	"\ttruncated\x18\x06 \x01(\bR\ttruncated\"@\n" +
+	"\ttruncated\x18\x06 \x01(\bR\ttruncated\"\x83\x04\n" +
+	"\bWALEntry\x12\x10\n" +
+	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
+	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x14\n" +
+	"\x05actor\x18\x03 \x01(\tR\x05actor\x12$\n" +
+	"\x0eactor_token_id\x18\x04 \x01(\tR\factorTokenId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x05 \x01(\tR\trequestId\x12\x17\n" +
+	"\akey_ids\x18\x06 \x03(\tR\x06keyIds\x123\n" +
+	"\x04push\x18\x10 \x01(\v2\x1d.margit.storageapi.v1.WALPushH\x00R\x04push\x12X\n" +
+	"\x11create_repository\x18\x11 \x01(\v2).margit.storageapi.v1.WALCreateRepositoryH\x00R\x10createRepository\x12Y\n" +
+	"\x12set_default_branch\x18\x12 \x01(\v2).margit.storageapi.v1.WALSetDefaultBranchH\x00R\x10setDefaultBranch\x12O\n" +
+	"\x0eset_visibility\x18\x13 \x01(\v2&.margit.storageapi.v1.WALSetVisibilityH\x00R\rsetVisibilityB\x06\n" +
+	"\x04body\"k\n" +
+	"\fWALRefUpdate\x12\x10\n" +
+	"\x03ref\x18\x01 \x01(\tR\x03ref\x12\x17\n" +
+	"\aref_raw\x18\x02 \x01(\fR\x06refRaw\x12\x17\n" +
+	"\aold_oid\x18\x03 \x01(\tR\x06oldOid\x12\x17\n" +
+	"\anew_oid\x18\x04 \x01(\tR\x06newOid\"G\n" +
+	"\aWALPush\x12<\n" +
+	"\aupdates\x18\x01 \x03(\v2\".margit.storageapi.v1.WALRefUpdateR\aupdates\"b\n" +
+	"\x13WALCreateRepository\x12\x10\n" +
+	"\x03org\x18\x01 \x01(\tR\x03org\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12%\n" +
+	"\x0edefault_branch\x18\x03 \x01(\tR\rdefaultBranch\"9\n" +
+	"\x13WALSetDefaultBranch\x12\x10\n" +
+	"\x03old\x18\x01 \x01(\tR\x03old\x12\x10\n" +
+	"\x03new\x18\x02 \x01(\tR\x03new\"6\n" +
+	"\x10WALSetVisibility\x12\x10\n" +
+	"\x03old\x18\x01 \x01(\tR\x03old\x12\x10\n" +
+	"\x03new\x18\x02 \x01(\tR\x03new\"H\n" +
+	"\fWALEntryList\x128\n" +
+	"\aentries\x18\x01 \x03(\v2\x1e.margit.storageapi.v1.WALEntryR\aentries\"@\n" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
@@ -1161,7 +1692,7 @@ func file_margit_storageapi_v1_storageapi_proto_rawDescGZIP() []byte {
 	return file_margit_storageapi_v1_storageapi_proto_rawDescData
 }
 
-var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Organization)(nil),              // 0: margit.storageapi.v1.Organization
 	(*Repository)(nil),                // 1: margit.storageapi.v1.Repository
@@ -1178,7 +1709,15 @@ var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*CommitList)(nil),                // 12: margit.storageapi.v1.CommitList
 	(*FileChange)(nil),                // 13: margit.storageapi.v1.FileChange
 	(*Comparison)(nil),                // 14: margit.storageapi.v1.Comparison
-	(*Error)(nil),                     // 15: margit.storageapi.v1.Error
+	(*WALEntry)(nil),                  // 15: margit.storageapi.v1.WALEntry
+	(*WALRefUpdate)(nil),              // 16: margit.storageapi.v1.WALRefUpdate
+	(*WALPush)(nil),                   // 17: margit.storageapi.v1.WALPush
+	(*WALCreateRepository)(nil),       // 18: margit.storageapi.v1.WALCreateRepository
+	(*WALSetDefaultBranch)(nil),       // 19: margit.storageapi.v1.WALSetDefaultBranch
+	(*WALSetVisibility)(nil),          // 20: margit.storageapi.v1.WALSetVisibility
+	(*WALEntryList)(nil),              // 21: margit.storageapi.v1.WALEntryList
+	(*Error)(nil),                     // 22: margit.storageapi.v1.Error
+	(*timestamppb.Timestamp)(nil),     // 23: google.protobuf.Timestamp
 }
 var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	1,  // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
@@ -1189,11 +1728,18 @@ var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	11, // 5: margit.storageapi.v1.CommitList.commits:type_name -> margit.storageapi.v1.Commit
 	11, // 6: margit.storageapi.v1.Comparison.commits:type_name -> margit.storageapi.v1.Commit
 	13, // 7: margit.storageapi.v1.Comparison.files:type_name -> margit.storageapi.v1.FileChange
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	23, // 8: margit.storageapi.v1.WALEntry.time:type_name -> google.protobuf.Timestamp
+	17, // 9: margit.storageapi.v1.WALEntry.push:type_name -> margit.storageapi.v1.WALPush
+	18, // 10: margit.storageapi.v1.WALEntry.create_repository:type_name -> margit.storageapi.v1.WALCreateRepository
+	19, // 11: margit.storageapi.v1.WALEntry.set_default_branch:type_name -> margit.storageapi.v1.WALSetDefaultBranch
+	20, // 12: margit.storageapi.v1.WALEntry.set_visibility:type_name -> margit.storageapi.v1.WALSetVisibility
+	16, // 13: margit.storageapi.v1.WALPush.updates:type_name -> margit.storageapi.v1.WALRefUpdate
+	15, // 14: margit.storageapi.v1.WALEntryList.entries:type_name -> margit.storageapi.v1.WALEntry
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_margit_storageapi_v1_storageapi_proto_init() }
@@ -1202,13 +1748,19 @@ func file_margit_storageapi_v1_storageapi_proto_init() {
 		return
 	}
 	file_margit_storageapi_v1_storageapi_proto_msgTypes[4].OneofWrappers = []any{}
+	file_margit_storageapi_v1_storageapi_proto_msgTypes[15].OneofWrappers = []any{
+		(*WALEntry_Push)(nil),
+		(*WALEntry_CreateRepository)(nil),
+		(*WALEntry_SetDefaultBranch)(nil),
+		(*WALEntry_SetVisibility)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_storageapi_v1_storageapi_proto_rawDesc), len(file_margit_storageapi_v1_storageapi_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -262,7 +262,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			"Pushes that reached the commit or were refused a slot, by result.", "result"),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Cache: repos, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
 }
 
