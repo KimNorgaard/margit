@@ -303,6 +303,7 @@ An operator revokes a compromised key pair in three steps.
    It stops if a read returns another version than the LIST did, because the `LastModified` it would judge belongs to other bytes.
    It endorses exactly the bytes it verified.
    It verifies only the messages the pair signed, so messages an earlier revocation left unendorsed don't stop it.
+   A message counts as the pair's only through a signature by the pair with an algorithm of section 2, because a verifier checks those and skips every other signature.
    It first reports what it would endorse and every later message, and writes only when the operator asks it to.
 1. Move the compromised key IDs from the trusted list to the revoked list on every pod and verifier.
 

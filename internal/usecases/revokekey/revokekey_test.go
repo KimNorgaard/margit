@@ -567,3 +567,33 @@ func TestFindEndorsesVerifiedCopy(t *testing.T) {
 		t.Errorf("endorsed %d endorsements other than the %d stored", len(got), len(want))
 	}
 }
+
+// A signature by the pair that the verifier skips doesn't make a message the
+// pair's. A bucket writer adds one, of an unknown algorithm, to an event that
+// cur signed.
+func TestFindSkippedSignature(t *testing.T) {
+	e := newEnv(t)
+	if err := audit.NewWriter(e.st, e.cur, func() time.Time { return e.now }).Write(t.Context(), &margitv1.AuditEvent{Actor: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys(t, e.st, audit.Prefix) {
+		b, v := get(t, e.st, key)
+		se := &margitv1.SignedAuditEvent{}
+		if err := proto.Unmarshal(b, se); err != nil {
+			t.Fatal(err)
+		}
+		if hasKey(se.GetSignatures(), ids(e.old)) {
+			continue
+		}
+		se.Signatures = append(se.Signatures, &margitv1.Signature{Algorithm: "X", KeyId: ids(e.old)[0]})
+		put(t, e.st, key, marshal(t, se), objectstore.IfMatch(v))
+	}
+	p := e.find(t, e.config())
+	if len(p.Later) != 1 || p.Later[0].Key != e.late.GetKey() {
+		t.Errorf("later = %+v, want only %s", p.Later, e.late.GetKey())
+	}
+}
+
+func hasKey(sigs []*margitv1.Signature, ids []string) bool {
+	return slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(ids, s.GetKeyId()) })
+}
