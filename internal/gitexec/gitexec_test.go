@@ -89,6 +89,33 @@ func TestCancelKillsGroup(t *testing.T) {
 	waitFor(t, func() bool { return syscall.Kill(pid, 0) != nil })
 }
 
+func TestExitKillsGroup(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	// git exits while its child keeps running, as when the OOM killer takes
+	// upload-pack and leaves pack-objects behind.
+	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\n", pidFile))
+	if err := gitexec.Run(gitexec.Command(t.Context(), nil, "upload-pack")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return syscall.Kill(pid, 0) != nil })
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {

@@ -150,6 +150,8 @@ Forgetting the snapshot after every push forces the next request to reconcile aw
 Every Git child process MUST run in its own process group and with an environment built from scratch containing only `PATH`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`, and, when validated, `GIT_PROTOCOL` (plus the hook socket path and push ID passed to `git receive-pack`, and the quarantine object directory and repository alternate passed to the pre-commit object checks).
 Building the environment from scratch keeps object-store credentials away from Git and hooks, and disabling system and global configuration prevents host settings from changing Git's behavior.
 When an HTTP client disconnects, the pod MUST kill the entire Git process group before releasing the repository lock, because `git upload-pack` spawns `git pack-objects` and killing only the parent would leave a child reading the repository after the lock is released ([ADR 0017](../adr/0017-clone-and-fetch.md)).
+The pod MUST also kill the group after the Git process exits on its own, before releasing the lock.
+If the OOM killer takes `git upload-pack`, `git pack-objects` keeps running, and the next reconciliation would delete packs it is still reading.
 
 ## 5. Fetch
 

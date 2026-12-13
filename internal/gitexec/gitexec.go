@@ -25,8 +25,8 @@ var waitDelay = time.Minute
 // credentials.
 //
 // git runs in its own process group, and the whole group is killed when ctx
-// ends. upload-pack starts pack-objects, which must not outlive the cache
-// lock.
+// ends. Run also kills it after git exits. upload-pack starts pack-objects,
+// which must not outlive the cache lock.
 func Command(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}, env...)
@@ -36,11 +36,20 @@ func Command(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// Run runs cmd. Its error holds the first 64 KiB of git's stderr.
+// Run runs cmd and kills its process group once git exits, so a child such as
+// pack-objects can't outlive a parent that died on its own. Its error holds the
+// first 64 KiB of git's stderr.
 func Run(cmd *exec.Cmd) error {
 	var stderr capped
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if cmd.Process != nil {
+		// ESRCH means the group is already gone. Wait has reaped git, so the
+		// ID is free once the group is empty, but another group can take it
+		// only after the PID space wraps between the reap and this kill.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if err != nil {
 		return fmt.Errorf("gitexec: %v: %w: %s", cmd.Args[1:], err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return nil
