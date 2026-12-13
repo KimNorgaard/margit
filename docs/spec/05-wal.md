@@ -143,7 +143,10 @@ A 10-second per-request timeout stops one stalled network request from consuming
 The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.2.
 
 A pack upload has no deadline of its own, and a pod can stall anywhere, so the whole commit needs one more bound.
-A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock since its first upload for the commit, pack or entry.
+A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock or on its wall clock since its first upload for the commit, pack or entry.
+It checks both clocks because each can miss the delay.
+The monotonic clock on Linux stops while a virtual machine is suspended, and the wall clock can step back.
+A wall clock that steps forward makes the writer fail a commit it could have sent, which is safe.
 Garbage collection deletes an unreferenced object once it is older than the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 Without this bound, a writer that woke up after that could commit a manifest that names an object GC already deleted.
 

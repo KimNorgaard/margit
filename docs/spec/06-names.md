@@ -92,6 +92,7 @@ Recognizing the write by its immutable ID rather than its `writer_token` means a
 When a read-back finds the object missing, the writer resends the exact same create-only PUT, keeping the same immutable ID so a delayed earlier attempt cannot appear as a different writer's claim.
 
 The create-only PUT and all subsequent read-backs and resends MUST run under an overall deadline of one minute, and each individual PUT or GET request MUST carry a 10-second timeout.
+A writer MUST NOT send a PUT, first or resent, once the deadline has passed on its monotonic clock or on its wall clock, because the monotonic clock stops while a virtual machine is suspended.
 A failed read-back GET MUST be retried with backoff until it returns the object or not found, or until the one-minute deadline expires.
 A local failure before the first write is sent, such as an invalid key or an invalid write condition, means nothing reached the store and MUST be reported as a definite failure ([Spec 2, The object store contract](02-object-store.md)).
 A request that is already cancelled before the first write is also a definite failure.
@@ -171,7 +172,8 @@ A server MUST create a repository by executing the five steps below in order:
    If step 4 fails for any reason, including an unknown outcome on the manifest write, the server MUST stop and report a failure rather than an unknown outcome for repository creation, because the name claim has not been sent.
 1. Write `NameClaim` at `names/<org>/<repo>` with `repo_id` set to the new ULID, using the create-only with read-back procedure in Section 4.
    This write is the commit point of repository creation.
-   The server MUST NOT send it once one day has passed on its monotonic clock since step 4 began, and reports a failure instead.
+   The server MUST NOT send it, first or resent, once one day has passed on its monotonic clock or on its wall clock since step 4 began, and reports a failure instead.
+   Both clocks count for the reason given in [Spec 5, The write-ahead log and commit protocol](05-wal.md).
    An unnamed `repos/<id>/` is an orphan to garbage collection once it is old enough, so a claim sent later could name a repository GC is deleting ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
    Only an unresolved failure after this PUT is sent produces an unknown outcome for the caller, who can then look up `names/<org>/<repo>` to learn whether creation landed.
 

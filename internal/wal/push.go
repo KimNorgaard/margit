@@ -33,6 +33,14 @@ const CommitTimeout = time.Minute
 // docs/adr/0029-compaction-and-gc.md.
 const MaxCommitDelay = 24 * time.Hour
 
+// Elapsed returns the time from start to now that a writer measures against
+// MaxCommitDelay, the larger of the monotonic and the wall-clock difference.
+// The monotonic clock stops while a VM is suspended, and the wall clock can
+// step back.
+func Elapsed(start, now time.Time) time.Duration {
+	return max(now.Sub(start), now.Round(0).Sub(start.Round(0)))
+}
+
 const (
 	// requestTimeout bounds each entry upload and manifest request, so a hung
 	// request leaves time for the read-back.
@@ -359,7 +367,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
 	for resends := 0; ; resends++ {
-		if w.now().Sub(start) >= MaxCommitDelay {
+		if Elapsed(start, w.now()) >= MaxCommitDelay {
 			if resends > 0 {
 				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, ErrCommitDelay)
 			}

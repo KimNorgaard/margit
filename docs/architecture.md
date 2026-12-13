@@ -281,6 +281,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The key holds a fresh ULID, so it is the entry's writer token.
   The entry upload, the CAS and the read-back finish within `wal.CommitTimeout`.
   No writer sends a commit point, a manifest CAS or a name claim, more than `wal.MaxCommitDelay` (1 day) after its first upload, so an orphan GC judged old never becomes live ([ADR 0029](adr/0029-compaction-and-gc.md)).
+  The writer measures the delay on its monotonic and its wall clock and refuses when either passes the bound, because the monotonic clock stops during a VM suspend.
   Compaction folds only entries it saw in a manifest at least twice `wal.CommitTimeout` earlier, so the key is still in the manifest during the read-back ([ADR 0010](adr/0010-wal-write-path.md)).
   SDK retries are disabled on conditional writes.
 - Readers never discover packs, WAL entries or checkpoints by LIST.

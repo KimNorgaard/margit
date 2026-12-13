@@ -316,7 +316,7 @@ func (c *Compactor) commit(ctx context.Context, p *plan, base manifest.Snapshot)
 
 		// The commit point is the CAS, and GC may have judged the uploads
 		// old orphans after MaxCommitDelay.
-		if c.now().Sub(p.start) >= wal.MaxCommitDelay {
+		if wal.Elapsed(p.start, c.now()) >= wal.MaxCommitDelay {
 			if sent {
 				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, wal.ErrCommitDelay)
 			}
