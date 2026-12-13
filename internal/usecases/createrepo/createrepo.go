@@ -89,7 +89,7 @@ func Create(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, r
 	// writer's clock, so a stall between the two readings only shortens the
 	// deadline.
 	now := time.Now()
-	left := wal.MaxCommitDelay - w.Now().Sub(start)
+	left := wal.MaxCommitDelay - wal.Elapsed(start, w.Now())
 	if left <= 0 {
 		return "", fmt.Errorf("createrepo: %s/%s: %w", orgName, repoName, wal.ErrCommitDelay)
 	}

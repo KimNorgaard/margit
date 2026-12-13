@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/clocktest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -652,6 +653,46 @@ func TestCommitDelay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestElapsed(t *testing.T) {
+	start := time.Now()
+	for name, tc := range map[string]struct {
+		now  time.Time
+		want time.Duration
+	}{
+		"both clocks":           {start.Add(time.Hour), time.Hour},
+		"suspend":               {clocktest.Suspend(start.Add(time.Hour), 2*wal.MaxCommitDelay), 2*wal.MaxCommitDelay + time.Hour},
+		"wall clock steps back": {clocktest.Suspend(start.Add(time.Hour), -2*time.Hour), time.Hour},
+		"no monotonic readings": {start.Round(0).Add(time.Hour), time.Hour},
+	} {
+		if got := wal.Elapsed(start, tc.now); got != tc.want {
+			t.Errorf("%s: Elapsed = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// TestCommitDelayWallClock checks that a writer sends no CAS once
+// MaxCommitDelay has passed on the wall clock while the monotonic clock stood
+// still, as it does while a VM is suspended.
+func TestCommitDelayWallClock(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	start := time.Now()
+	readings := 0
+	w := wal.NewWriter(s, signingtest.Signer(), func() time.Time {
+		readings++
+		if readings == 1 {
+			return start
+		}
+		return clocktest.Suspend(start, wal.MaxCommitDelay)
+	})
+	if _, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil); !errors.Is(err, wal.ErrCommitDelay) {
+		t.Fatalf("got %v, want ErrCommitDelay", err)
+	}
+	if got := mainAt(t, s); got != oidA {
+		t.Fatalf("main at %s, want no commit", got)
 	}
 }
 

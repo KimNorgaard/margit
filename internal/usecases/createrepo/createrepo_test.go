@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/clocktest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -343,5 +344,25 @@ func TestCreateClaimBound(t *testing.T) {
 				t.Fatalf("claim landed after the bound: %v", ks)
 			}
 		})
+	}
+}
+
+// TestCreateCommitDelayWallClock checks that Create sends no name claim once
+// MaxCommitDelay has passed on the wall clock while the monotonic clock stood
+// still, as it does while a VM is suspended.
+func TestCreateCommitDelayWallClock(t *testing.T) {
+	s := withOrg(t)
+	start := time.Now()
+	w := wal.NewWriter(s, signingtest.Signer(), func() time.Time {
+		if slices.ContainsFunc(keys(t, s, "repos/"), func(k string) bool { return strings.HasSuffix(k, "/manifest") }) {
+			return clocktest.Suspend(start, wal.MaxCommitDelay)
+		}
+		return start
+	})
+	if _, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "app", nil); !errors.Is(err, wal.ErrCommitDelay) {
+		t.Fatalf("got %v, want ErrCommitDelay", err)
+	}
+	if ks := keys(t, s, "names/"); len(ks) != 0 {
+		t.Fatalf("Create claimed %v", ks)
 	}
 }

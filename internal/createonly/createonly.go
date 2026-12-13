@@ -50,11 +50,15 @@ type Mine func(body []byte) (bool, error)
 // while the object is missing, and gives up with ErrUnknownOutcome when ctx
 // ends. The caller sets ctx's deadline.
 func Put(ctx context.Context, s store, key string, body []byte, mine Mine) error {
-	// A context that is already done sends no write, so nothing was created.
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("createonly: put %s: %w", key, err)
-	}
 	for sent := 0; ; sent++ {
+		// A context that is already done sends no write, so the first write
+		// creates nothing when it is done.
+		if err := done(ctx); err != nil {
+			if sent > 0 {
+				return fmt.Errorf("%w: %s: %w", ErrUnknownOutcome, key, err)
+			}
+			return fmt.Errorf("createonly: put %s: %w", key, err)
+		}
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 		_, err := s.Put(rctx, key, bytes.NewReader(body), int64(len(body)), objectstore.CreateOnly())
 		cancel()
@@ -124,4 +128,17 @@ func get(ctx context.Context, g objectstore.Getter, key string) ([]byte, error) 
 	}
 	defer func() { _ = o.Body.Close() }()
 	return io.ReadAll(o.Body)
+}
+
+// done returns ctx's error, or context.DeadlineExceeded once its deadline has
+// passed on the wall clock. A context's timer runs on the monotonic clock,
+// which stops while a VM is suspended.
+func done(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Round(0).Before(d.Round(0)) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }

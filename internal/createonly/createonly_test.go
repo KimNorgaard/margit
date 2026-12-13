@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/clocktest"
 	"github.com/KimNorgaard/margit/internal/createonly"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -163,6 +164,57 @@ func TestPutDoneContext(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || errors.Is(err, createonly.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want a definite context.Canceled", err)
 	}
+}
+
+// suspendedCtx is a context whose deadline can pass on the wall clock alone, as
+// it does while a VM is suspended and the context's timer stands still.
+type suspendedCtx struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c *suspendedCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// suspendingStore suspends the VM for two hours after each Put, past the
+// context's deadline.
+type suspendingStore struct {
+	*fake.Store
+	ctx *suspendedCtx
+}
+
+func (s suspendingStore) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	v, err := s.Store.Put(ctx, key, body, size, cond)
+	s.ctx.deadline = clocktest.Suspend(s.ctx.deadline, -2*time.Hour)
+	return v, err
+}
+
+// A deadline that passed on the wall clock stops the first write and every
+// resend, though the context's timer hasn't fired.
+func TestPutWallClockDeadline(t *testing.T) {
+	t.Run("first write", func(t *testing.T) {
+		s := fake.New(nil)
+		ctx := &suspendedCtx{Context: t.Context(), deadline: clocktest.Suspend(time.Now().Add(time.Hour), -2*time.Hour)}
+		err := createonly.Put(ctx, s, key, []byte("a"), mine([]byte("a")))
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, createonly.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want a definite context.DeadlineExceeded", err)
+		}
+		if _, err := s.Get(t.Context(), key, ""); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("Put wrote %s", key)
+		}
+	})
+
+	t.Run("resend", func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		ctx := &suspendedCtx{Context: t.Context(), deadline: time.Now().Add(time.Hour)}
+		err := createonly.Put(ctx, suspendingStore{Store: s, ctx: ctx}, key, []byte("a"), mine([]byte("a")))
+		if !errors.Is(err, createonly.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want ErrUnknownOutcome", err)
+		}
+		if _, err := s.Get(t.Context(), key, ""); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("Put resent %s", key)
+		}
+	})
 }
 
 // A hung write times out on its own, leaving time for the read-back.

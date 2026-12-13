@@ -16,6 +16,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/clocktest"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -421,24 +422,32 @@ func TestCompactionWinsFirst(t *testing.T) {
 }
 
 // TestCommitDelay checks that compaction sends no CAS once MaxCommitDelay has
-// passed since its first upload.
+// passed since its first upload, on both clocks or on the wall clock alone, as
+// after a VM suspend.
 func TestCommitDelay(t *testing.T) {
-	e := newEnv(t)
-	for range compact.RepackAt {
-		e.push()
-	}
-	before := e.snap()
-	e.h.before = func(key string) {
-		if strings.HasSuffix(key, ".pack") {
-			e.now = e.now.Add(wal.MaxCommitDelay)
-		}
-	}
-	_, err := e.compactor().Compact(t.Context(), repoID, 2)
-	if !errors.Is(err, wal.ErrCommitDelay) || errors.Is(err, compact.ErrUnknownOutcome) {
-		t.Fatalf("Compact = %v, want ErrCommitDelay alone", err)
-	}
-	if e.snap().Version != before.Version {
-		t.Fatal("the manifest changed")
+	for name, stall := range map[string]func(time.Time) time.Time{
+		"both clocks": func(t time.Time) time.Time { return t.Add(wal.MaxCommitDelay) },
+		"wall clock":  func(t time.Time) time.Time { return clocktest.Suspend(t, wal.MaxCommitDelay) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			for range compact.RepackAt {
+				e.push()
+			}
+			before := e.snap()
+			e.h.before = func(key string) {
+				if strings.HasSuffix(key, ".pack") {
+					e.now = stall(e.now)
+				}
+			}
+			_, err := e.compactor().Compact(t.Context(), repoID, 2)
+			if !errors.Is(err, wal.ErrCommitDelay) || errors.Is(err, compact.ErrUnknownOutcome) {
+				t.Fatalf("Compact = %v, want ErrCommitDelay alone", err)
+			}
+			if e.snap().Version != before.Version {
+				t.Fatal("the manifest changed")
+			}
+		})
 	}
 }
 
