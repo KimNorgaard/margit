@@ -2,6 +2,7 @@ package storageapi_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"flag"
@@ -25,6 +26,10 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata/go
 // are written.
 var walTime = time.Date(2026, 1, 2, 3, 4, 5, 120_000_000, time.UTC)
 
+// packSizes holds the fields whose values depend on how the local git
+// compresses a pack.
+var packSizes = map[string]bool{"pack_bytes": true, "bytes": true}
+
 // ulidPattern and keyIDPattern match the IDs that differ between runs:
 // repository, organization and request IDs, and the IDs of the test signing
 // keys, which are generated per process.
@@ -44,7 +49,7 @@ func TestGolden(t *testing.T) {
 	var w *wal.Writer
 	e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) {
 		w = wal.NewWriter(c.Store, signingtest.Signer(), clock)
-		c.WAL, c.Audit, c.Tokens = w, audit.NewWriter(c.Store, signingtest.Signer(), clock), &fakeTokens{}
+		c.WAL, c.Audit, c.Tokens = w, audit.NewWriter(c.Store, signingtest.Signer(), clock), &fractionTokens{}
 	})
 	e.w = w
 
@@ -93,9 +98,12 @@ func TestGolden(t *testing.T) {
 	check("get_wal", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/wal/2", "reader", ""))
 	check("verify", http.StatusOK, e.do("POST", "/-/api/v1/repos/acme/app/verify", "admin", ""))
 	check("usage", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/usage", "admin", ""))
-	check("issue_token", http.StatusCreated, e.do("POST", "/-/api/v1/tokens", "admin", `{"name":"ci","scopes":["acme/*:read"],"ttl":"3600s"}`))
+	check("issue_token", http.StatusCreated, e.do("POST", "/-/api/v1/tokens", "admin", `{"name":"ci","scopes":["acme/*:read"],"ttl":"3600.25s"}`))
 	check("revoke_token", http.StatusOK, e.do("POST", "/-/api/v1/revocations", "admin", `{"token_id":"01JF0000000000000000000005"}`))
 	check("revoke_subject", http.StatusOK, e.do("POST", "/-/api/v1/revocations", "admin", `{"subject":"serviceaccount:ci"}`))
+
+	// The organization create above wrote the only event of e, at walTime.
+	check("list_audit_fraction", http.StatusOK, e.do("GET", "/-/api/v1/audit", "admin", ""))
 
 	// Two events of newAuditEnv share a millisecond, so their order depends on
 	// their random ULID suffixes, and the list stops before them.
@@ -104,6 +112,14 @@ func TestGolden(t *testing.T) {
 	for body, id := range a.ids {
 		check("get_audit_"+body, http.StatusOK, a.do("GET", "/-/api/v1/audit/"+id, "admin", ""))
 	}
+}
+
+// fractionTokens answers a revocation with a time that has a fraction.
+type fractionTokens struct{ fakeTokens }
+
+func (f *fractionTokens) Revoke(ctx context.Context, a wal.Actor, id, subject string) (time.Time, error) {
+	before, err := f.fakeTokens.Revoke(ctx, a, id, subject)
+	return before.Add(250 * time.Millisecond), err
 }
 
 // repoID returns the ID of org/repo.
@@ -153,6 +169,9 @@ func normalize(v any) any {
 	case map[string]any:
 		for k, x := range v {
 			v[k] = normalize(x)
+			if packSizes[k] {
+				v[k] = sizePlaceholder(x)
+			}
 		}
 	case []any:
 		for i, x := range v {
@@ -167,6 +186,15 @@ func normalize(v any) any {
 		}
 	}
 	return v
+}
+
+// sizePlaceholder replaces a size with a value of the same JSON type, so a
+// size written as a number instead of a string still shows as a difference.
+func sizePlaceholder(v any) any {
+	if _, ok := v.(string); ok {
+		return "<size>"
+	}
+	return -1
 }
 
 // canonical returns b canonicalized and indented, so a golden file diffs

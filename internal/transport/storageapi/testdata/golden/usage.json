@@ -1,7 +1,7 @@
 {
   "checkpointed": false,
   "index_bytes": "2648",
-  "pack_bytes": "1067",
+  "pack_bytes": "<size>",
   "packs": "2",
   "pending_entries": "5",
   "refs": "2",
