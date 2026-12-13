@@ -167,6 +167,15 @@ func (s *Store) write(key string, data []byte, cond objectstore.Condition) (obje
 // List implements objectstore.Lister. It takes a snapshot when iteration
 // starts, which is more than S3 promises, so callers must not rely on it.
 func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
+	return s.listFrom(ctx, prefix, delimiter, "")
+}
+
+// ListAfter implements objectstore.Lister, with List's snapshot.
+func (s *Store) ListAfter(ctx context.Context, prefix, after string) iter.Seq2[objectstore.Entry, error] {
+	return s.listFrom(ctx, prefix, "", after)
+}
+
+func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) iter.Seq2[objectstore.Entry, error] {
 	return func(yield func(objectstore.Entry, error) bool) {
 		if err := ctx.Err(); err != nil {
 			yield(objectstore.Entry{}, err)
@@ -180,7 +189,7 @@ func (s *Store) List(ctx context.Context, prefix, delimiter string) iter.Seq2[ob
 		s.mu.Lock()
 		keys := make([]string, 0, len(s.objects))
 		for k := range s.objects {
-			if strings.HasPrefix(k, prefix) {
+			if strings.HasPrefix(k, prefix) && k > after {
 				keys = append(keys, k)
 			}
 		}

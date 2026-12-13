@@ -74,6 +74,18 @@ func testListPaging(t *testing.T, s Store) {
 	if got := listed(t, s, "page/", ""); !slices.Equal(got, want) {
 		t.Errorf("List returned %d keys, want %d in order", len(got), n)
 	}
+	// A start key keeps holding on the pages after the first. "page/" isn't
+	// a key, so all 1001 keys come back, which takes two pages of 1000.
+	var after []string
+	for e, err := range s.ListAfter(t.Context(), "page/", "page/") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		after = append(after, e.Key)
+	}
+	if !slices.Equal(after, want) {
+		t.Errorf("ListAfter returned %d keys, want %d in order", len(after), n)
+	}
 	// Stopping inside the first page and at its last entry checks that an
 	// implementation doesn't fetch and yield the next page after a break.
 	for _, stop := range []int{1, 1000} {
@@ -130,4 +142,41 @@ func testShortBody(t *testing.T, s Store) {
 	wantErr(t, "Put with a body shorter than size", err, objectstore.ErrUnknownOutcome)
 	_, err = s.Get(t.Context(), "k", "")
 	wantErr(t, "Get after a short body", err, objectstore.ErrNotFound)
+}
+
+func testListAfter(t *testing.T, s Store) {
+	t.Helper()
+	for _, k := range []string{"a/1", "a/2", "a/3", "a0", "b"} {
+		mustPut(t, s, k, k, objectstore.CreateOnly())
+	}
+	cases := []struct {
+		prefix, after string
+		want          []string
+	}{
+		{"a/", "", []string{"a/1", "a/2", "a/3"}},
+		{"a/", "a/1", []string{"a/2", "a/3"}},
+		// A key that isn't there starts at the next one.
+		{"a/", "a/15", []string{"a/2", "a/3"}},
+		{"a/", "a/3", nil},
+		// A start before the prefix lists the whole prefix, and one after it
+		// lists nothing.
+		{"a/", "0", []string{"a/1", "a/2", "a/3"}},
+		{"a/", "a0", nil},
+		{"", "a/3", []string{"a0", "b"}},
+	}
+	for _, c := range cases {
+		var got []string
+		for e, err := range s.ListAfter(t.Context(), c.prefix, c.after) {
+			if err != nil {
+				t.Fatalf("ListAfter(%q, %q): %v", c.prefix, c.after, err)
+			}
+			if e.IsPrefix || e.Version == "" {
+				t.Errorf("ListAfter entry %+v", e)
+			}
+			got = append(got, e.Key)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("ListAfter(%q, %q) = %q, want %q", c.prefix, c.after, got, c.want)
+		}
+	}
 }

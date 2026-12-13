@@ -108,6 +108,8 @@ func (c *call) actor(r *http.Request) wal.Actor {
 var routes = []route{
 	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg, anyone},
 	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg, anyone},
+	{"GET /-/api/v1/audit", authz.HostAdmin, host, (*handler).listAudit, anyone},
+	{"GET /-/api/v1/audit/{id}", authz.HostAdmin, host, (*handler).getAudit, anyone},
 	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos, anyone},
 	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo, anyone},

@@ -37,7 +37,7 @@ Making every write conditional catches accidental key reuse on write-once object
 | Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys` and revalidating `auth/revocations` |
 | PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing packs, indexes, WAL entries, name claims, organizations, and the first revision of manifests, leases, and cursors |
 | PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest`, updating `auth/signing-keys` and `auth/revocations`, and rewriting `events/lease` and `events/cursors/<repo-id>` |
-| LIST | `GET /?list-type=2` (`ListObjectsV2`) | Enumerating repositories through `names/`, and scanning prefixes during GC |
+| LIST | `GET /?list-type=2` (`ListObjectsV2`) | Enumerating repositories through `names/`, scanning prefixes during GC, and paging through `audit/` |
 | DELETE | `DELETE /<key>` | Removing unreferenced objects and old probe objects during GC |
 
 ### 2.1. GET
@@ -89,6 +89,10 @@ A store MUST return entries in lexicographic key order.
 Each object entry MUST carry the key, byte size, version, and `LastModified` timestamp from the store's own clock.
 When a delimiter is supplied, keys sharing a substring ending in that delimiter MUST be grouped into a single common-prefix entry, so listing `names/<org>/` with delimiter `/` returns entries under that organization and groups any deeper keys by prefix.
 When a listing spans multiple pages, the client MUST follow continuation tokens transparently until all matching entries have been yielded.
+
+A listing without a delimiter MAY start after a given key, so a reader that pages through a long prefix, such as the audit log, doesn't list what it has already seen ([Spec 11, Audit log](11-audit-log.md)).
+It then MUST return only keys that sort after that key, whether or not the key exists, on every page.
+On S3 the start key is `StartAfter`.
 
 ### 2.6. DELETE
 
@@ -336,7 +340,7 @@ A conformance suite for this contract MUST verify every operation, validation ru
 - Conditional GET returns not modified when given the current version and returns the full object and current version when given a stale version.
 - Concurrent `If-Match` atomicity launches 32 writers racing against one key and one initial version, and verifies that exactly one writer succeeds and the other 31 fail with precondition failed.
 - Concurrent create-only atomicity launches 32 writers racing to create one absent key, and verifies that exactly one writer succeeds and the other 31 fail with precondition failed.
-- LIST returns keys in lexicographic order, applies prefix filtering and delimiter grouping into common prefixes, and pages across multi-page results.
+- LIST returns keys in lexicographic order, applies prefix filtering and delimiter grouping into common prefixes, pages across multi-page results, and starts after a given key.
 - DELETE removes an existing key and succeeds without error on a missing key.
 - PUT and GET transfer empty bodies and multi-megabyte bodies accurately.
 
@@ -370,7 +374,7 @@ Speaking the JSON API with OAuth 2.0 credentials (scope `https://www.googleapis.
 | Conditional GET | `GET /storage/v1/b/<bucket>/o/<name>?alt=media&ifGenerationNotMatch=<v>` | Version from `x-goog-generation`, HTTP 304 is not modified, HTTP 404 is not found |
 | PUT create-only | `POST /upload/storage/v1/b/<bucket>/o?uploadType=media&name=<name>&ifGenerationMatch=0` | New version from JSON `generation` field |
 | PUT compare-and-swap | `POST /upload/storage/v1/b/<bucket>/o?uploadType=media&name=<name>&ifGenerationMatch=<v>` | New version from JSON `generation` field |
-| LIST | `GET /storage/v1/b/<bucket>/o?prefix=<p>&delimiter=<d>&pageToken=<t>` | `LastModified` from `updated`, common prefixes from `prefixes` |
+| LIST | `GET /storage/v1/b/<bucket>/o?prefix=<p>&delimiter=<d>&startOffset=<k>&pageToken=<t>` | `LastModified` from `updated`, common prefixes from `prefixes`. `startOffset` includes the key itself, so the client skips a key equal to the start key |
 | DELETE | `DELETE /storage/v1/b/<bucket>/o/<name>` | HTTP 404 is success |
 
 Object names in URL path segments MUST be percent-escaped so `/` and other reserved characters remain part of the `<name>` segment.

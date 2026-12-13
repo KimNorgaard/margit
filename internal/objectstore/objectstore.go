@@ -124,6 +124,10 @@ type Lister interface {
 	// IsPrefix entry. List is not a snapshot: on S3, writes made while it runs
 	// may or may not appear.
 	List(ctx context.Context, prefix, delimiter string) iter.Seq2[Entry, error]
+
+	// ListAfter is List without a delimiter, from the first key after the key
+	// after. It saves listing what a caller has already seen.
+	ListAfter(ctx context.Context, prefix, after string) iter.Seq2[Entry, error]
 }
 
 // Deleter deletes objects. Only GC deletes.

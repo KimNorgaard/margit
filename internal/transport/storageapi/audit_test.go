@@ -1,0 +1,285 @@
+package storageapi_test
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	neturl "net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var auditBase = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// auditEnv holds five events, one of each body type, with the third and
+// fourth in the same millisecond, and four corrupt objects among them.
+type auditEnv struct {
+	*env
+	ids     map[string]string // body type to event ID
+	corrupt []string
+	keys    []string // every key without audit/, in order
+}
+
+func newAuditEnv(t *testing.T) *auditEnv {
+	t.Helper()
+	e := &auditEnv{env: newEnv(t, builtin.New()), ids: map[string]string{}}
+	expires := timestamppb.New(auditBase.Add(time.Hour))
+	for _, ev := range []struct {
+		at   time.Duration
+		name string
+		body *margitv1.AuditEvent
+	}{
+		{time.Second, "token_issued", &margitv1.AuditEvent{Body: &margitv1.AuditEvent_TokenIssued{TokenIssued: &margitv1.TokenIssued{
+			TokenId: "01JF0000000000000000000003", Subject: "serviceaccount:ci", Scopes: []string{"acme/*:read", "acme/app:write"}, Expires: expires,
+		}}}},
+		{2 * time.Second, "token_revoked", &margitv1.AuditEvent{Body: &margitv1.AuditEvent_TokenRevoked{TokenRevoked: &margitv1.TokenRevoked{
+			Subject: "serviceaccount:ci", Before: expires,
+		}}}},
+		{3 * time.Second, "signing_key_added", &margitv1.AuditEvent{Body: &margitv1.AuditEvent_SigningKeyAdded{SigningKeyAdded: &margitv1.SigningKeyAdded{
+			KeyId: "k1", Algorithm: "ed25519",
+		}}}},
+		{3 * time.Second, "organization_created", &margitv1.AuditEvent{
+			Actor: "serviceaccount:admin", ActorTokenId: "01JF0000000000000000000001", RequestId: "01JF000000000000000000000R",
+			Body: &margitv1.AuditEvent_OrganizationCreated{OrganizationCreated: &margitv1.OrganizationCreated{OrgId: "01JF00000000000000000000AC", Name: "acme"}},
+		}},
+		{4 * time.Second, "signing_key_revoked", &margitv1.AuditEvent{Body: &margitv1.AuditEvent_SigningKeyRevoked{SigningKeyRevoked: &margitv1.SigningKeyRevoked{
+			KeyIds: []string{"k0", "k1"}, Before: expires,
+		}}}},
+	} {
+		w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase.Add(ev.at) })
+		if err := w.Write(t.Context(), ev.body); err != nil {
+			t.Fatal(err)
+		}
+		e.ids[ev.name] = ev.body.GetId()
+	}
+
+	valid := e.object(audit.Prefix + e.ids["token_issued"])
+	var se margitv1.SignedAuditEvent
+	if err := proto.Unmarshal(valid, &se); err != nil {
+		t.Fatal(err)
+	}
+	se.Event = append(se.Event, 0)
+	tampered, err := proto.Marshal(&se)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, b := range map[string][]byte{
+		// Junk at keys that sort before and after every event.
+		"00junk": []byte("junk"),
+		"zz/x":   []byte("junk"),
+		// A valid event copied to another ULID.
+		ulid.New(auditBase.Add(2500 * time.Millisecond)): valid,
+		// An event whose signatures don't cover it.
+		ulid.New(auditBase.Add(3500 * time.Millisecond)): tampered,
+	} {
+		e.put(audit.Prefix+key, b)
+		e.corrupt = append(e.corrupt, key)
+	}
+	for o, err := range e.s.List(t.Context(), audit.Prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.keys = append(e.keys, o.Key[len(audit.Prefix):])
+	}
+	return e
+}
+
+func (e *auditEnv) object(key string) []byte {
+	e.t.Helper()
+	o, err := e.s.Get(e.t.Context(), key, "")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+func (e *auditEnv) put(key string, b []byte) {
+	e.t.Helper()
+	if _, err := e.s.Put(e.t.Context(), key, strings.NewReader(string(b)), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// list follows Link from path and returns every event and the page sizes.
+func (e *auditEnv) list(path string) ([]*storageapiv1.AuditEvent, []int) {
+	e.t.Helper()
+	var got []*storageapiv1.AuditEvent
+	var sizes []int
+	for path != "" {
+		if len(sizes) == 10 {
+			e.t.Fatal("too many pages")
+		}
+		r := e.do("GET", path, "admin", "")
+		var list storageapiv1.AuditEventList
+		r.decode(e.t, http.StatusOK, &list)
+		got = append(got, list.GetEvents()...)
+		sizes = append(sizes, len(list.GetEvents()))
+		path = nextLink(e.t, r)
+		if u, _ := neturl.Parse(path); u != nil && u.Query().Has("since") {
+			e.t.Errorf("Link %q carries since", path)
+		}
+	}
+	return got, sizes
+}
+
+func ids(events []*storageapiv1.AuditEvent) []string {
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		out = append(out, ev.GetId())
+	}
+	return out
+}
+
+func TestListAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	got, sizes := e.list("/-/api/v1/audit?limit=4")
+	if !slices.Equal(ids(got), e.keys) || !slices.Equal(sizes, []int{4, 4, 1}) {
+		t.Fatalf("ids %v in pages %v, want %v in pages of 4", ids(got), sizes, e.keys)
+	}
+
+	byID := map[string]*storageapiv1.AuditEvent{}
+	for _, ev := range got {
+		byID[ev.GetId()] = ev
+		corrupt := slices.Contains(e.corrupt, ev.GetId())
+		if ev.GetCorrupt() != corrupt {
+			t.Errorf("%s: corrupt %v, want %v", ev.GetId(), ev.GetCorrupt(), corrupt)
+		}
+		if corrupt && !proto.Equal(ev, &storageapiv1.AuditEvent{Id: ev.GetId(), Corrupt: true}) {
+			t.Errorf("corrupt %s has more than its ID: %v", ev.GetId(), ev)
+		}
+		if !corrupt && (len(ev.GetKeyIds()) != 2 || ev.GetTime() == nil) {
+			t.Errorf("%s has keys %v and time %v", ev.GetId(), ev.GetKeyIds(), ev.GetTime())
+		}
+	}
+	expires := auditBase.Add(time.Hour)
+	if b := byID[e.ids["token_issued"]].GetTokenIssued(); b.GetTokenId() != "01JF0000000000000000000003" || b.GetSubject() != "serviceaccount:ci" ||
+		!slices.Equal(b.GetScopes(), []string{"acme/*:read", "acme/app:write"}) || !b.GetExpires().AsTime().Equal(expires) {
+		t.Errorf("token_issued = %v", b)
+	}
+	if b := byID[e.ids["token_revoked"]].GetTokenRevoked(); b.GetSubject() != "serviceaccount:ci" || b.GetTokenId() != "" || !b.GetBefore().AsTime().Equal(expires) {
+		t.Errorf("token_revoked = %v", b)
+	}
+	if b := byID[e.ids["signing_key_added"]].GetSigningKeyAdded(); b.GetKeyId() != "k1" || b.GetAlgorithm() != "ed25519" {
+		t.Errorf("signing_key_added = %v", b)
+	}
+	if ev := byID[e.ids["organization_created"]]; ev.GetOrganizationCreated().GetOrgId() != "01JF00000000000000000000AC" || ev.GetOrganizationCreated().GetName() != "acme" ||
+		ev.GetActor() != "serviceaccount:admin" || ev.GetActorTokenId() != "01JF0000000000000000000001" || ev.GetRequestId() != "01JF000000000000000000000R" ||
+		!ev.GetTime().AsTime().Equal(auditBase.Add(3*time.Second)) {
+		t.Errorf("organization_created = %v", ev)
+	}
+	if b := byID[e.ids["signing_key_revoked"]].GetSigningKeyRevoked(); !slices.Equal(b.GetKeyIds(), []string{"k0", "k1"}) || !b.GetBefore().AsTime().Equal(expires) {
+		t.Errorf("signing_key_revoked = %v", b)
+	}
+}
+
+// TestListAuditFolder has an object at audit/ itself, as a bucket console
+// writes for a folder. The list leaves it out, so its pages end.
+func TestListAuditFolder(t *testing.T) {
+	e := newAuditEnv(t)
+	e.put(audit.Prefix, nil)
+	if got, _ := e.list("/-/api/v1/audit?limit=1"); !slices.Equal(ids(got), e.keys) {
+		t.Errorf("ids %v, want %v", ids(got), e.keys)
+	}
+}
+
+func TestListAuditSince(t *testing.T) {
+	e := newAuditEnv(t)
+	from := func(id string) []string { return e.keys[slices.Index(e.keys, id):] }
+	third := min(e.ids["signing_key_added"], e.ids["organization_created"])
+	for since, want := range map[string][]string{
+		"1969-12-31T23:59:59Z": e.keys,
+		"2026-01-01T00:00:00Z": e.keys[1:],
+		// Within the millisecond of the third and fourth events.
+		"2026-01-01T00:00:03.0005Z":      from(third),
+		"2026-01-01T01:00:03.0005+01:00": from(third),
+		"2026-01-01T00:00:03.001Z":       e.keys[slices.Index(e.keys, third)+2:],
+		"2027-01-01T00:00:00Z":           e.keys[len(e.keys)-1:],
+	} {
+		got, _ := e.list("/-/api/v1/audit?limit=3&since=" + neturl.QueryEscape(since))
+		if !slices.Equal(ids(got), want) {
+			t.Errorf("since %s = %v, want %v", since, ids(got), want)
+		}
+	}
+	// A cursor takes precedence over since.
+	got, _ := e.list("/-/api/v1/audit?since=2027-01-01T00:00:00Z&cursor=00junk")
+	if !slices.Equal(ids(got), e.keys[1:]) {
+		t.Errorf("cursor with since = %v, want %v", ids(got), e.keys[1:])
+	}
+	for _, q := range []string{"since=yesterday", "since=2026-01-01", "limit=0"} {
+		if r := e.do("GET", "/-/api/v1/audit?"+q, "admin", ""); r.status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status %d, want 422", q, r.status)
+		}
+	}
+}
+
+func TestGetAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	var ev storageapiv1.AuditEvent
+	e.do("GET", "/-/api/v1/audit/"+e.ids["signing_key_added"], "admin", "").decode(t, http.StatusOK, &ev)
+	if ev.GetSigningKeyAdded().GetKeyId() != "k1" || ev.GetCorrupt() {
+		t.Errorf("event = %v", &ev)
+	}
+	for _, id := range e.corrupt {
+		if !ulid.Valid(id) {
+			continue
+		}
+		var ev storageapiv1.AuditEvent
+		e.do("GET", "/-/api/v1/audit/"+id, "admin", "").decode(t, http.StatusOK, &ev)
+		if !proto.Equal(&ev, &storageapiv1.AuditEvent{Id: id, Corrupt: true}) {
+			t.Errorf("corrupt %s = %v", id, &ev)
+		}
+	}
+	// Only a ULID names an event, so junk at other keys is only in the list.
+	for _, id := range []string{"00junk", ulid.New(auditBase), strings.ToLower(e.ids["signing_key_added"])} {
+		if r := e.do("GET", "/-/api/v1/audit/"+id, "admin", ""); r.status != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", id, r.status)
+		}
+	}
+}
+
+// TestAuditStoreError fails the read of one valid event. The request fails,
+// and the event is never shown as corrupt.
+func TestAuditStoreError(t *testing.T) {
+	e := newAuditEnv(t)
+	id := e.ids["token_revoked"]
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: audit.Prefix + id, Fault: fake.Fail(errors.New("boom"))})
+	for _, path := range []string{"/-/api/v1/audit", "/-/api/v1/audit/" + id} {
+		if r := e.do("GET", path, "admin", ""); r.status != http.StatusInternalServerError {
+			t.Errorf("%s: status %d, want 500", path, r.status)
+		}
+	}
+	e.s.Add(fake.Rule{Op: fake.OpList, Key: audit.Prefix, Fault: fake.Fail(errors.New("boom"))})
+	if r := e.do("GET", "/-/api/v1/audit?since=2027-01-01T00:00:00Z", "admin", ""); r.status != http.StatusInternalServerError {
+		t.Errorf("list error: status %d, want 500", r.status)
+	}
+}
+
+func TestAuditRefused(t *testing.T) {
+	e := newAuditEnv(t)
+	for _, path := range []string{"/-/api/v1/audit", "/-/api/v1/audit/" + e.ids["token_issued"]} {
+		for who, want := range map[string]int{"": http.StatusUnauthorized, "acmeadmin": http.StatusForbidden, "reader": http.StatusForbidden} {
+			if r := e.do("GET", path, who, ""); r.status != want {
+				t.Errorf("%q on %s: status %d, want %d", who, path, r.status, want)
+			}
+		}
+	}
+}
