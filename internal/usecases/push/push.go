@@ -51,6 +51,8 @@ type Request struct {
 	GitDir, Quarantine string
 	// Lines are the ref update lines git gave pre-receive.
 	Lines []byte
+	// Atomic is true when the client asked receive-pack for an atomic push.
+	Atomic bool
 }
 
 // Commit admits the push in req and commits it, with the pack in quarantine,
@@ -68,7 +70,7 @@ func Commit(ctx context.Context, req Request) error {
 	}
 
 	snap, gitDir, quarantine := req.Snapshot, req.GitDir, req.Quarantine
-	if err := checkNames(snap.Manifest, updates); err != nil {
+	if err := checkNames(snap.Manifest, updates, req.Atomic); err != nil {
 		return err
 	}
 	env := objectEnv(gitDir, quarantine)
@@ -156,7 +158,9 @@ func oid(b []byte) string {
 // checkNames refuses names receive-pack refuses after pre-receive. It walks
 // the lines in order, because receive-pack updates refs one at a time, so a
 // create next to an existing ref fails unless an earlier line deleted it.
-func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate) error {
+// An atomic push updates all refs in one transaction, which git refuses when
+// it holds a ref and a ref under it, so a directory/file swap fails too.
+func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate, atomic bool) error {
 	refs := refSet(m)
 	seen := make(map[string]bool, len(updates))
 	for _, u := range updates {
@@ -178,6 +182,16 @@ func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate) error {
 			return refused("%q conflicts with %q", name, other)
 		}
 		refs[name] = true
+	}
+	if atomic {
+		for _, u := range updates {
+			name := string(u.GetRef())
+			for i := strings.IndexByte(name, '/'); i >= 0; i = next(name, i) {
+				if seen[name[:i]] {
+					return refused("%q and %q can't change in one atomic push", name[:i], name)
+				}
+			}
+		}
 	}
 	return nil
 }

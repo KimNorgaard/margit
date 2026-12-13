@@ -303,6 +303,10 @@ The pod MUST run these steps in order:
    A ref name MUST NOT appear on more than one line.
    An update MUST NOT create a directory/file conflict against the current ref set (such as `refs/heads/a` alongside `refs/heads/a/b`), checked in the order lines arrive because Git updates refs one by one in that order.
    A directory/file swap succeeds when the delete arrives before the create and is refused otherwise.
+   An atomic push is different, because Git applies it as one ref transaction and refuses a transaction that names both a ref and a ref under it, whatever the operations.
+   So when the request asks for the `atomic` capability, a push MUST NOT name both a ref and a ref under it, and a directory/file swap is refused in either order.
+   The pod reads the capabilities from the spooled request body as `git receive-pack` does, after the NUL of each command pkt-line before the first flush.
+   A body it can't read that far, within 10 MiB, counts as atomic, which can only refuse more.
 1. Check that every created or updated branch (`refs/heads/...`) points at a commit object, using `git cat-file --batch-check` with the quarantine directory as the object directory and the repository's `objects/` directory as the alternate.
    This refuses annotated tags, trees, and blobs pushed to branches.
 1. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.

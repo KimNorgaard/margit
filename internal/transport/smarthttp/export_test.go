@@ -24,3 +24,6 @@ func SetReadIdle(d time.Duration) (restore func()) {
 	readIdle = d
 	return func() { readIdle = old }
 }
+
+// AtomicPush exposes atomicPush to the fuzz target.
+var AtomicPush = atomicPush
