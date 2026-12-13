@@ -30,7 +30,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Public and private repositories | Storage | 1 | Private by default, anonymous read for public | [#26](https://github.com/KimNorgaard/margit/issues/26) |
 | Push concurrency limit | Storage | 1 | Per pod | [#27](https://github.com/KimNorgaard/margit/issues/27) |
 | Health endpoints and metrics | Storage | 1 | Kubernetes probes, Prometheus metrics for CAS conflicts, store latency, cache size, webhook backlog | [#28](https://github.com/KimNorgaard/margit/issues/28) |
-| Storage API | Storage | 1 | Repos, refs, browse, compare, WAL read, admin | [#29](https://github.com/KimNorgaard/margit/issues/29) |
+| Storage API | Storage | 1 | Repos, refs, browse, compare, WAL read, admin, described by an OpenAPI document | [#29](https://github.com/KimNorgaard/margit/issues/29) |
 | CLI: auth, org, repo, admin | CLI | 1 | OIDC device flow, git credential helper | [#30](https://github.com/KimNorgaard/margit/issues/30) |
 | ReBAC via OpenFGA | Policy | 2 | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
 | Organization members and teams | Policy | 2 | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
