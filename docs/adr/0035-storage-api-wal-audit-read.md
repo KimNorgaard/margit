@@ -1,6 +1,6 @@
 # 0035. Storage API WAL and audit read
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 
