@@ -124,6 +124,40 @@ message CommitList {
   repeated Commit commits = 1;
 }
 
+// FileChange is one file that differs between a comparison's merge base and
+// head.
+message FileChange {
+  // The path, with each run of bytes that aren't UTF-8 replaced by one
+  // U+FFFD.
+  string path = 1;
+  // The exact path.
+  bytes path_raw = 2;
+  // The path before a rename, and empty otherwise.
+  string old_path = 3;
+  bytes old_path_raw = 4;
+  // "added", "modified", "deleted", "renamed" or "type_changed".
+  string status = 5;
+  // Lines added and deleted, or -1 for a binary file.
+  int64 additions = 6;
+  int64 deletions = 7;
+}
+
+// Comparison is what head adds to base since their merge base.
+message Comparison {
+  // Hex object ID.
+  string merge_base = 1;
+  // Commits in head that aren't in base.
+  int64 ahead_by = 2;
+  // Commits in base that aren't in head.
+  int64 behind_by = 3;
+  // The commits ahead, newest first.
+  repeated Commit commits = 4;
+  // The files that differ between the merge base and head.
+  repeated FileChange files = 5;
+  // Set when commits or files hold fewer than there are.
+  bool truncated = 6;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;

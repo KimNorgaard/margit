@@ -818,6 +818,197 @@ func (x *CommitList) GetCommits() []*Commit {
 	return nil
 }
 
+// FileChange is one file that differs between a comparison's merge base and
+// head.
+type FileChange struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The path, with each run of bytes that aren't UTF-8 replaced by one
+	// U+FFFD.
+	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	// The exact path.
+	PathRaw []byte `protobuf:"bytes,2,opt,name=path_raw,json=pathRaw,proto3" json:"path_raw,omitempty"`
+	// The path before a rename, and empty otherwise.
+	OldPath    string `protobuf:"bytes,3,opt,name=old_path,json=oldPath,proto3" json:"old_path,omitempty"`
+	OldPathRaw []byte `protobuf:"bytes,4,opt,name=old_path_raw,json=oldPathRaw,proto3" json:"old_path_raw,omitempty"`
+	// "added", "modified", "deleted", "renamed" or "type_changed".
+	Status string `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
+	// Lines added and deleted, or -1 for a binary file.
+	Additions     int64 `protobuf:"varint,6,opt,name=additions,proto3" json:"additions,omitempty"`
+	Deletions     int64 `protobuf:"varint,7,opt,name=deletions,proto3" json:"deletions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileChange) Reset() {
+	*x = FileChange{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileChange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileChange) ProtoMessage() {}
+
+func (x *FileChange) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileChange.ProtoReflect.Descriptor instead.
+func (*FileChange) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *FileChange) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *FileChange) GetPathRaw() []byte {
+	if x != nil {
+		return x.PathRaw
+	}
+	return nil
+}
+
+func (x *FileChange) GetOldPath() string {
+	if x != nil {
+		return x.OldPath
+	}
+	return ""
+}
+
+func (x *FileChange) GetOldPathRaw() []byte {
+	if x != nil {
+		return x.OldPathRaw
+	}
+	return nil
+}
+
+func (x *FileChange) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *FileChange) GetAdditions() int64 {
+	if x != nil {
+		return x.Additions
+	}
+	return 0
+}
+
+func (x *FileChange) GetDeletions() int64 {
+	if x != nil {
+		return x.Deletions
+	}
+	return 0
+}
+
+// Comparison is what head adds to base since their merge base.
+type Comparison struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Hex object ID.
+	MergeBase string `protobuf:"bytes,1,opt,name=merge_base,json=mergeBase,proto3" json:"merge_base,omitempty"`
+	// Commits in head that aren't in base.
+	AheadBy int64 `protobuf:"varint,2,opt,name=ahead_by,json=aheadBy,proto3" json:"ahead_by,omitempty"`
+	// Commits in base that aren't in head.
+	BehindBy int64 `protobuf:"varint,3,opt,name=behind_by,json=behindBy,proto3" json:"behind_by,omitempty"`
+	// The commits ahead, newest first.
+	Commits []*Commit `protobuf:"bytes,4,rep,name=commits,proto3" json:"commits,omitempty"`
+	// The files that differ between the merge base and head.
+	Files []*FileChange `protobuf:"bytes,5,rep,name=files,proto3" json:"files,omitempty"`
+	// Set when commits or files hold fewer than there are.
+	Truncated     bool `protobuf:"varint,6,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Comparison) Reset() {
+	*x = Comparison{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Comparison) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Comparison) ProtoMessage() {}
+
+func (x *Comparison) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Comparison.ProtoReflect.Descriptor instead.
+func (*Comparison) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *Comparison) GetMergeBase() string {
+	if x != nil {
+		return x.MergeBase
+	}
+	return ""
+}
+
+func (x *Comparison) GetAheadBy() int64 {
+	if x != nil {
+		return x.AheadBy
+	}
+	return 0
+}
+
+func (x *Comparison) GetBehindBy() int64 {
+	if x != nil {
+		return x.BehindBy
+	}
+	return 0
+}
+
+func (x *Comparison) GetCommits() []*Commit {
+	if x != nil {
+		return x.Commits
+	}
+	return nil
+}
+
+func (x *Comparison) GetFiles() []*FileChange {
+	if x != nil {
+		return x.Files
+	}
+	return nil
+}
+
+func (x *Comparison) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
 // Error is the body of every error response.
 type Error struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -830,7 +1021,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[13]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -842,7 +1033,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[13]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -855,7 +1046,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{13}
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Error) GetMessage() string {
@@ -933,7 +1124,26 @@ const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\amessage\x18\x05 \x01(\tR\amessage\"D\n" +
 	"\n" +
 	"CommitList\x126\n" +
-	"\acommits\x18\x01 \x03(\v2\x1c.margit.storageapi.v1.CommitR\acommits\"@\n" +
+	"\acommits\x18\x01 \x03(\v2\x1c.margit.storageapi.v1.CommitR\acommits\"\xcc\x01\n" +
+	"\n" +
+	"FileChange\x12\x12\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\x12\x19\n" +
+	"\bpath_raw\x18\x02 \x01(\fR\apathRaw\x12\x19\n" +
+	"\bold_path\x18\x03 \x01(\tR\aoldPath\x12 \n" +
+	"\fold_path_raw\x18\x04 \x01(\fR\n" +
+	"oldPathRaw\x12\x16\n" +
+	"\x06status\x18\x05 \x01(\tR\x06status\x12\x1c\n" +
+	"\tadditions\x18\x06 \x01(\x03R\tadditions\x12\x1c\n" +
+	"\tdeletions\x18\a \x01(\x03R\tdeletions\"\xf1\x01\n" +
+	"\n" +
+	"Comparison\x12\x1d\n" +
+	"\n" +
+	"merge_base\x18\x01 \x01(\tR\tmergeBase\x12\x19\n" +
+	"\bahead_by\x18\x02 \x01(\x03R\aaheadBy\x12\x1b\n" +
+	"\tbehind_by\x18\x03 \x01(\x03R\bbehindBy\x126\n" +
+	"\acommits\x18\x04 \x03(\v2\x1c.margit.storageapi.v1.CommitR\acommits\x126\n" +
+	"\x05files\x18\x05 \x03(\v2 .margit.storageapi.v1.FileChangeR\x05files\x12\x1c\n" +
+	"\ttruncated\x18\x06 \x01(\bR\ttruncated\"@\n" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
@@ -951,7 +1161,7 @@ func file_margit_storageapi_v1_storageapi_proto_rawDescGZIP() []byte {
 	return file_margit_storageapi_v1_storageapi_proto_rawDescData
 }
 
-var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Organization)(nil),              // 0: margit.storageapi.v1.Organization
 	(*Repository)(nil),                // 1: margit.storageapi.v1.Repository
@@ -966,7 +1176,9 @@ var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Signature)(nil),                 // 10: margit.storageapi.v1.Signature
 	(*Commit)(nil),                    // 11: margit.storageapi.v1.Commit
 	(*CommitList)(nil),                // 12: margit.storageapi.v1.CommitList
-	(*Error)(nil),                     // 13: margit.storageapi.v1.Error
+	(*FileChange)(nil),                // 13: margit.storageapi.v1.FileChange
+	(*Comparison)(nil),                // 14: margit.storageapi.v1.Comparison
+	(*Error)(nil),                     // 15: margit.storageapi.v1.Error
 }
 var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	1,  // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
@@ -975,11 +1187,13 @@ var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
 	10, // 3: margit.storageapi.v1.Commit.author:type_name -> margit.storageapi.v1.Signature
 	10, // 4: margit.storageapi.v1.Commit.committer:type_name -> margit.storageapi.v1.Signature
 	11, // 5: margit.storageapi.v1.CommitList.commits:type_name -> margit.storageapi.v1.Commit
-	6,  // [6:6] is the sub-list for method output_type
-	6,  // [6:6] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	11, // 6: margit.storageapi.v1.Comparison.commits:type_name -> margit.storageapi.v1.Commit
+	13, // 7: margit.storageapi.v1.Comparison.files:type_name -> margit.storageapi.v1.FileChange
+	8,  // [8:8] is the sub-list for method output_type
+	8,  // [8:8] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_margit_storageapi_v1_storageapi_proto_init() }
@@ -994,7 +1208,7 @@ func file_margit_storageapi_v1_storageapi_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_storageapi_v1_storageapi_proto_rawDesc), len(file_margit_storageapi_v1_storageapi_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

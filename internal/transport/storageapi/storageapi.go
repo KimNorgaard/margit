@@ -100,6 +100,7 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", authz.Read, repository, (*handler).getBlob},
 	{"GET /-/api/v1/repos/{org}/{repo}/commits", authz.Read, repository, (*handler).listCommits},
 	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit},
+	{"GET /-/api/v1/repos/{org}/{repo}/compare", authz.Read, repository, (*handler).compare},
 }
 
 type handler struct {
@@ -264,7 +265,7 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, m pr
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if _, err := w.Write(b); err != nil { //nolint:gosec // G705: protojson output, sent as application/json with nosniff
+	if _, err := w.Write(b); err != nil { //nolint:gosec,nolintlint // G705: protojson sent as application/json with nosniff. gosec reports it on some runs only.
 		h.Log.DebugContext(r.Context(), "write response", "error", err)
 	}
 }
