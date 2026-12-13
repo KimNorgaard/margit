@@ -157,9 +157,7 @@ func (h *handler) listRepos(w http.ResponseWriter, r *http.Request, c *call) {
 		list.Repositories = append(list.Repositories, repo)
 	}
 	if more {
-		last := list.GetRepositories()[len(list.GetRepositories())-1].GetName()
-		q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {last}}
-		w.Header().Set("Link", "<"+r.URL.Path+"?"+q.Encode()+`>; rel="next"`)
+		setNext(w, r, url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {list.GetRepositories()[len(list.GetRepositories())-1].GetName()}})
 	}
 	h.write(w, r, http.StatusOK, list)
 }
@@ -181,6 +179,11 @@ func (h *handler) readable(r *http.Request, c *call, name string) (*storageapiv1
 		return nil, lookupErr
 	}
 	return toRepository(id, c.org, name, snap), nil
+}
+
+// setNext links the next page, at r's path with the query q.
+func setNext(w http.ResponseWriter, r *http.Request, q url.Values) {
+	w.Header().Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
 }
 
 func parseLimit(s string) (int, bool) {
