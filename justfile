@@ -32,6 +32,10 @@ e2e:
     mkdir -p coverage
     go test -race -tags e2e -coverprofile=coverage/e2e.out ./...
 
+# Run the load measurements against the local servers, which `just up` starts. They run without -race, which would distort the timings, and print their results as Markdown tables.
+perf run="^TestPerf" *args:
+    go test -count=1 -tags e2e,perf -run '{{ run }}' -timeout 4h -v {{ args }} ./cmd/margit-store/
+
 # Merge the coverage profiles, print coverage per package, and fail on exported functions at 0%.
 cover:
     #!/usr/bin/env bash
