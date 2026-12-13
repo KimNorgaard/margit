@@ -85,7 +85,7 @@ Gitaly, Gitea and Forgejo split the work the same way.
   Reimplementing these is where walgit's and objgit's own implementations went wrong ([prior art](prior-art.md#check-connectivity-on-every-push)).
 - margit installs one hook, `pre-receive`.
   It runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
-- git runs with an environment built from scratch, so it never sees the store credentials, and in its own process group, so a canceled request kills every git process it started ([ADR 0017](adr/0017-clone-and-fetch.md)).
+- git runs with an environment built from scratch, so it never sees the store credentials, and in its own process group, so a canceled request, or git exiting, kills every git process it started ([ADR 0017](adr/0017-clone-and-fetch.md)).
 - The cost is one process per Git request and a `git` dependency in the container image.
 
 ### Transports
