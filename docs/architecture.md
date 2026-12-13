@@ -196,6 +196,8 @@ margit runs `git receive-pack` with configuration that makes this hold:
 - `receive.denyDeleteCurrent=ignore`, and no other `receive.deny*` rules.
   Git must not reject a ref update after `pre-receive` has already made it durable.
   All such rules live in margit's policy.
+- `receive.shallowUpdate=true`, for the same reason.
+  margit's connectivity check ignores shallow roots, so it still refuses incomplete pushes, and reconcile deletes the `shallow` file git writes.
 - `receive.certNonceSeed` from a Secret shared by all pods, and `receive.certNonceSlop`, so push certificates verify when the two HTTP requests of a push hit different pods.
   Git derives the nonce from the repository path too, so every pod uses the same cache path for a repository.
 - No `reference-transaction` hook.

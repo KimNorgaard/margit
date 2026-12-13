@@ -238,6 +238,7 @@ func TestReconcileReplacesFiles(t *testing.T) {
 			"objects/pack/tmp_pack_x":   "x",
 			"objects/pack/pack-a.pack":  "x",
 			"description":               "x",
+			"shallow":                   c1 + "\n",
 		} {
 			p := filepath.Join(gitDir, name)
 			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
