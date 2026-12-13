@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 const (
@@ -127,17 +127,17 @@ func (g *git) comparison(ctx context.Context, base, head, mb string) (*storageap
 		return nil, err
 	}
 	behind, ahead, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
-	if cmp.BehindBy, err = strconv.ParseInt(behind, 10, 64); err != nil {
+	b, errB := strconv.ParseInt(behind, 10, 64)
+	a, errA := strconv.ParseInt(ahead, 10, 64)
+	if errB != nil || errA != nil {
 		return nil, fmt.Errorf("storageapi: rev-list printed %q", out)
 	}
-	if cmp.AheadBy, err = strconv.ParseInt(ahead, 10, 64); err != nil {
-		return nil, fmt.Errorf("storageapi: rev-list printed %q", out)
-	}
+	cmp.BehindBy, cmp.AheadBy = decimal(b), decimal(a)
 	list, err := g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count="+strconv.Itoa(maxCompareCommits+1), "--end-of-options", base+".."+head)
 	if err != nil {
 		return nil, err
 	}
-	commits := list.GetCommits()
+	commits := list.Commits
 	if len(commits) > maxCompareCommits {
 		commits, cmp.Truncated = commits[:maxCompareCommits], true
 	}
@@ -146,13 +146,13 @@ func (g *git) comparison(ctx context.Context, base, head, mb string) (*storageap
 	if err != nil {
 		return nil, err
 	}
-	cmp.Files, cmp.Truncated = files, cmp.GetTruncated() || truncated
+	cmp.Files, cmp.Truncated = files, cmp.Truncated || truncated
 	return cmp, nil
 }
 
 // files lists the files that differ between a and b, with renames found.
 // git prints the statuses and the line counts in two runs, in the same order.
-func (g *git) files(ctx context.Context, a, b string) ([]*storageapiv1.FileChange, bool, error) {
+func (g *git) files(ctx context.Context, a, b string) ([]storageapiv1.FileChange, bool, error) {
 	status, err := g.capture(ctx, maxFileList, "diff", "--name-status", "-z", "--find-renames", "--end-of-options", a, b)
 	if err != nil {
 		return nil, false, err
@@ -174,29 +174,29 @@ func (g *git) files(ctx context.Context, a, b string) ([]*storageapiv1.FileChang
 
 // join adds the line counts to the files, which must list the same paths
 // unless a cap cut either list, and keeps maxCompareFiles of them.
-func join(files []*storageapiv1.FileChange, counts []lineCount, cut bool) ([]*storageapiv1.FileChange, bool, error) {
+func join(files []storageapiv1.FileChange, counts []lineCount, cut bool) ([]storageapiv1.FileChange, bool, error) {
 	n := min(len(files), len(counts), maxCompareFiles)
 	truncated := cut || len(files) > n || len(counts) > n
 	if !cut && len(files) != len(counts) {
 		return nil, false, fmt.Errorf("storageapi: git diff listed %d statuses and %d counts", len(files), len(counts))
 	}
 	files = files[:n]
-	for i, f := range files {
-		c := counts[i]
-		if !bytes.Equal(c.path, f.GetPathRaw()) {
-			return nil, false, fmt.Errorf("storageapi: git diff listed %q and %q at %d", f.GetPathRaw(), c.path, i)
+	for i := range files {
+		f, c := &files[i], counts[i]
+		if !bytes.Equal(c.path, f.PathRaw) {
+			return nil, false, fmt.Errorf("storageapi: git diff listed %q and %q at %d", f.PathRaw, c.path, i)
 		}
-		f.Additions, f.Deletions = c.additions, c.deletions
+		f.Additions, f.Deletions = decimal(c.additions), decimal(c.deletions)
 	}
 	return files, truncated, nil
 }
 
-var statuses = map[byte]string{'A': "added", 'M': "modified", 'D': "deleted", 'R': "renamed", 'T': "type_changed"}
+var statuses = map[byte]storageapiv1.FileChangeStatus{'A': "added", 'M': "modified", 'D': "deleted", 'R': "renamed", 'T': "type_changed"}
 
 // parseNameStatus parses git diff --name-status -z, where a rename has a
 // score and two paths, old first.
-func parseNameStatus(t [][]byte) ([]*storageapiv1.FileChange, error) {
-	var files []*storageapiv1.FileChange
+func parseNameStatus(t [][]byte) ([]storageapiv1.FileChange, error) {
+	var files []storageapiv1.FileChange
 	for len(t) >= 2 {
 		if len(t[0]) == 0 {
 			return nil, errors.New("storageapi: git diff printed an empty status")
@@ -205,7 +205,7 @@ func parseNameStatus(t [][]byte) ([]*storageapiv1.FileChange, error) {
 		if !ok {
 			return nil, fmt.Errorf("storageapi: git diff printed the status %q", t[0])
 		}
-		f := &storageapiv1.FileChange{Status: s}
+		f := storageapiv1.FileChange{Status: s}
 		if s == "renamed" {
 			if len(t) < 3 {
 				break

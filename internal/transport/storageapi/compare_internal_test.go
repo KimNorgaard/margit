@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // TestFileListsRefused covers output git doesn't print, which fails the
@@ -25,15 +25,15 @@ func TestFileListsRefused(t *testing.T) {
 }
 
 func TestJoin(t *testing.T) {
-	file := func(p string) *storageapiv1.FileChange { return &storageapiv1.FileChange{PathRaw: []byte(p)} }
-	if _, _, err := join([]*storageapiv1.FileChange{file("a")}, []lineCount{{path: []byte("b")}}, false); err == nil {
+	file := func(p string) storageapiv1.FileChange { return storageapiv1.FileChange{PathRaw: []byte(p)} }
+	if _, _, err := join([]storageapiv1.FileChange{file("a")}, []lineCount{{path: []byte("b")}}, false); err == nil {
 		t.Error("different paths: no error")
 	}
-	if _, _, err := join([]*storageapiv1.FileChange{file("a"), file("b")}, []lineCount{{path: []byte("a")}}, false); err == nil {
+	if _, _, err := join([]storageapiv1.FileChange{file("a"), file("b")}, []lineCount{{path: []byte("a")}}, false); err == nil {
 		t.Error("different lengths: no error")
 	}
-	files, truncated, err := join([]*storageapiv1.FileChange{file("a"), file("b")}, []lineCount{{path: []byte("a"), additions: 3}}, true)
-	if err != nil || len(files) != 1 || files[0].GetAdditions() != 3 || !truncated {
+	files, truncated, err := join([]storageapiv1.FileChange{file("a"), file("b")}, []lineCount{{path: []byte("a"), additions: 3}}, true)
+	if err != nil || len(files) != 1 || files[0].Additions != "3" || !truncated {
 		t.Errorf("cut lists: got %v, %v, %v", files, truncated, err)
 	}
 }
@@ -44,7 +44,7 @@ func TestFileListsCut(t *testing.T) {
 	status := &capped{max: len("M\x00a\x00R100\x00old\x00ne")}
 	_, _ = status.Write([]byte("M\x00a\x00R100\x00old\x00new\x00"))
 	files, err := parseNameStatus(status.tokens())
-	if err != nil || len(files) != 1 || files[0].GetPath() != "a" || !status.over {
+	if err != nil || len(files) != 1 || files[0].Path != "a" || !status.over {
 		t.Errorf("got %v, %v, over %v", files, err, status.over)
 	}
 	counts, err := parseNumstat((&capped{buf: []byte("1\t0\ta\x000\t0\t\x00old\x00"), max: 99}).tokens())

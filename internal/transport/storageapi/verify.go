@@ -15,8 +15,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // verify reads every object the repository's manifest names and reports the
@@ -29,12 +29,15 @@ func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
 	if !ok {
 		return
 	}
-	v := &check{h: h, repoID: repoID, rep: &storageapiv1.VerifyReport{Problems: []*storageapiv1.Problem{}}}
+	v := &check{h: h, repoID: repoID}
 	if err := v.run(ctx); err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	h.write(w, r, http.StatusOK, v.rep)
+	h.write(w, r, http.StatusOK, &storageapiv1.VerifyReport{
+		Seq: decimal(v.seq), Entries: decimal(v.entries), Checkpoints: decimal(v.checkpoints),
+		Packs: decimal(v.packsRead), Bytes: decimal(v.bytes), Problems: v.problems,
+	})
 }
 
 // claimed returns the ID of the repository in the path. It answers the
@@ -56,7 +59,9 @@ func (h *handler) claimed(w http.ResponseWriter, r *http.Request, c *call) (stri
 type check struct {
 	h      *handler
 	repoID string
-	rep    *storageapiv1.VerifyReport
+
+	seq, entries, checkpoints, packsRead, bytes uint64
+	problems                                    []storageapiv1.Problem
 }
 
 // damage reports whether err means the object is damaged, as opposed to a
@@ -74,7 +79,7 @@ func damage(err error) bool {
 }
 
 func (v *check) problem(key, format string, a ...any) {
-	v.rep.Problems = append(v.rep.Problems, &storageapiv1.Problem{Key: key, Message: fmt.Sprintf(format, a...)})
+	v.problems = append(v.problems, storageapiv1.Problem{Key: key, Message: fmt.Sprintf(format, a...)})
 }
 
 func (v *check) run(ctx context.Context) error {
@@ -85,7 +90,7 @@ func (v *check) run(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	v.rep.Seq = snap.Manifest.GetSeq()
+	v.seq = snap.Manifest.GetSeq()
 	if err := v.chain(ctx, snap.Manifest); err != nil {
 		return err
 	}
@@ -116,7 +121,7 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 			} else if err != nil {
 				return err
 			}
-			v.rep.Entries++
+			v.entries++
 		}
 		if older == nil {
 			break
@@ -129,7 +134,7 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 		} else if err != nil {
 			return err
 		}
-		v.rep.Checkpoints++
+		v.checkpoints++
 		holder = older.GetKey()
 		descs, older = cp.GetEntries(), cp.GetPrevious()
 	}
@@ -156,7 +161,7 @@ func (v *check) packs(ctx context.Context, m *margitv1.Manifest) error {
 				v.problem(ref.GetKey(), "%s", msg)
 			}
 		}
-		v.rep.Packs++
+		v.packsRead++
 	}
 	if len(missing) == 0 {
 		return nil
@@ -190,7 +195,7 @@ func (v *check) object(ctx context.Context, ref *margitv1.ObjectRef) (string, er
 	sum := sha512.New384()
 	// One byte past the size is enough to tell that the object is too long.
 	n, err := io.Copy(sum, io.LimitReader(o.Body, int64(ref.GetSize())+1)) //nolint:gosec // A size above MaxInt64 can't match anyway.
-	v.rep.Bytes += uint64(n)                                               //nolint:gosec // n is never negative.
+	v.bytes += uint64(n)                                                   //nolint:gosec // n is never negative.
 	if err != nil {
 		return "", err
 	}

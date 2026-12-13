@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // listRefs answers a page of the manifest's refs, which are sorted by name.
@@ -21,21 +21,21 @@ func (h *handler) listRefs(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	prefix, cursor := []byte(q.Get("prefix")), []byte(q.Get("cursor"))
-	list := &storageapiv1.RefList{Refs: []*storageapiv1.Ref{}}
+	list := &storageapiv1.RefList{}
 	for _, ref := range c.snap.Manifest.GetRefs() {
 		name := ref.GetName()
 		if !bytes.HasPrefix(name, prefix) || bytes.Compare(name, cursor) <= 0 {
 			continue
 		}
-		if len(list.GetRefs()) == limit {
+		if len(list.Refs) == limit {
 			q := url.Values{}
 			if len(prefix) > 0 {
 				q.Set("prefix", string(prefix))
 			}
-			setNext(w, r, limit, string(list.GetRefs()[limit-1].GetNameRaw()), q)
+			setNext(w, r, limit, string(list.Refs[limit-1].NameRaw), q)
 			break
 		}
-		list.Refs = append(list.Refs, toRef(ref))
+		list.Refs = append(list.Refs, *toRef(ref))
 	}
 	h.write(w, r, http.StatusOK, list)
 }

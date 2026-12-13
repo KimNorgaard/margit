@@ -10,8 +10,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // listWAL answers a page of the repository's WAL, newest first. The cursor is
@@ -33,17 +33,15 @@ func (h *handler) listWAL(w http.ResponseWriter, r *http.Request, c *call) {
 		}
 		from = n - 1
 	}
-	list := &storageapiv1.WALEntryList{Entries: []*storageapiv1.WALEntry{}}
 	entries, err := h.walEntries(r.Context(), c, from, limit)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	list.Entries = entries
-	if n := len(entries); n == limit && entries[n-1].GetSeq() > 1 {
-		setNext(w, r, limit, strconv.FormatUint(entries[n-1].GetSeq(), 10), nil)
+	if n := len(entries); n == limit && entries[n-1].Seq != "1" {
+		setNext(w, r, limit, entries[n-1].Seq, nil)
 	}
-	h.write(w, r, http.StatusOK, list)
+	h.write(w, r, http.StatusOK, &storageapiv1.WALEntryList{Entries: entries})
 }
 
 // getWAL answers one entry.
@@ -58,14 +56,14 @@ func (h *handler) getWAL(w http.ResponseWriter, r *http.Request, c *call) {
 		h.fail(w, r, err)
 		return
 	}
-	h.write(w, r, http.StatusOK, entries[0])
+	h.write(w, r, http.StatusOK, &entries[0])
 }
 
 // walEntries reads up to n entries from seq from down, newest first. It
 // walks the manifest's entries, then the checkpoint chain, from the head, so
 // a gap above from fails the request too. A gap is damage, because every
 // committed entry stays on the chain.
-func (h *handler) walEntries(ctx context.Context, c *call, from uint64, n int) ([]*storageapiv1.WALEntry, error) {
+func (h *handler) walEntries(ctx context.Context, c *call, from uint64, n int) ([]storageapiv1.WALEntry, error) {
 	var refs []*margitv1.ObjectRef
 	descs := c.snap.Manifest.GetEntries()
 	older := c.snap.Manifest.GetCheckpoint()
@@ -95,7 +93,7 @@ func (h *handler) walEntries(ctx context.Context, c *call, from uint64, n int) (
 		}
 		descs, older = cp.GetEntries(), cp.GetPrevious()
 	}
-	out := make([]*storageapiv1.WALEntry, 0, len(refs))
+	out := make([]storageapiv1.WALEntry, 0, len(refs))
 	for _, ref := range refs {
 		se, e, err := wal.Read(ctx, h.Store, h.Verifier, c.repoID, ref)
 		if err != nil {
@@ -119,9 +117,9 @@ func entrySeq(repoID string, ref *margitv1.ObjectRef) (uint64, error) {
 	return seq, nil
 }
 
-func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) *storageapiv1.WALEntry {
-	out := &storageapiv1.WALEntry{
-		Seq: e.GetSeq(), Actor: e.GetActor(), ActorTokenId: e.GetActorTokenId(), RequestId: e.GetRequestId(),
+func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEntry {
+	out := storageapiv1.WALEntry{
+		Seq: decimal(e.GetSeq()), Actor: e.GetActor(), ActorTokenId: e.GetActorTokenId(), RequestId: e.GetRequestId(),
 		Time: timestamp(e.GetTime()), KeyIds: make([]string, 0, len(se.GetSignatures())),
 	}
 	for _, s := range se.GetSignatures() {
@@ -129,26 +127,26 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) *storageapiv1.WALEn
 	}
 	switch b := e.GetBody().(type) {
 	case *margitv1.Entry_Push:
-		p := &storageapiv1.WALPush{Updates: make([]*storageapiv1.WALRefUpdate, 0, len(b.Push.GetUpdates()))}
+		p := &storageapiv1.WALPush{Updates: make([]storageapiv1.WALRefUpdate, 0, len(b.Push.GetUpdates()))}
 		for _, u := range b.Push.GetUpdates() {
-			p.Updates = append(p.Updates, &storageapiv1.WALRefUpdate{
+			p.Updates = append(p.Updates, storageapiv1.WALRefUpdate{
 				Ref: validUTF8(u.GetRef()), RefRaw: u.GetRef(), OldOid: u.GetOldOid(), NewOid: u.GetNewOid(),
 			})
 		}
-		out.Body = &storageapiv1.WALEntry_Push{Push: p}
+		out.Push = p
 	case *margitv1.Entry_CreateRepository:
 		cr := b.CreateRepository
-		out.Body = &storageapiv1.WALEntry_CreateRepository{CreateRepository: &storageapiv1.WALCreateRepository{
+		out.CreateRepository = &storageapiv1.WALCreateRepository{
 			Org: cr.GetOrg(), Name: cr.GetName(), DefaultBranch: validUTF8(cr.GetDefaultBranch()),
-		}}
+		}
 	case *margitv1.Entry_SetDefaultBranch:
-		out.Body = &storageapiv1.WALEntry_SetDefaultBranch{SetDefaultBranch: &storageapiv1.WALSetDefaultBranch{
+		out.SetDefaultBranch = &storageapiv1.WALSetDefaultBranch{
 			Old: validUTF8(b.SetDefaultBranch.GetOld()), New: validUTF8(b.SetDefaultBranch.GetNew()),
-		}}
+		}
 	case *margitv1.Entry_SetVisibility:
-		out.Body = &storageapiv1.WALEntry_SetVisibility{SetVisibility: &storageapiv1.WALSetVisibility{
+		out.SetVisibility = &storageapiv1.WALSetVisibility{
 			Old: visibility(b.SetVisibility.GetOld()), New: visibility(b.SetVisibility.GetNew()),
-		}}
+		}
 	}
 	return out
 }

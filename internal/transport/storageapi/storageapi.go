@@ -5,7 +5,10 @@
 package storageapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -14,9 +17,6 @@ import (
 	"net/url"
 	"path"
 	"time"
-
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -27,8 +27,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // maxBody bounds a request body.
@@ -291,9 +291,9 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Prin
 	return false
 }
 
-// decode reads a JSON body into m. It answers the request and returns false
-// when the body is refused.
-func (h *handler) decode(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+// decode reads a JSON object into v and refuses unknown and duplicate fields.
+// It answers the request and returns false when the body is refused.
+func (h *handler) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		h.error(w, r, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 		return false
@@ -306,25 +306,28 @@ func (h *handler) decode(w http.ResponseWriter, r *http.Request, m proto.Message
 		h.error(w, r, http.StatusBadRequest, "can't read body")
 		return false
 	}
-	if err := protojson.Unmarshal(b, m); err != nil {
+	// Unmarshal takes null for an object and leaves v unchanged.
+	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' {
+		h.error(w, r, http.StatusBadRequest, "invalid JSON: the body must be an object")
+		return false
+	}
+	if err := json.Unmarshal(b, v, json.RejectUnknownMembers(true)); err != nil {
 		h.error(w, r, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return false
 	}
 	return true
 }
 
-var marshal = protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: true}
-
-// write sends m as JSON with status.
-func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, m proto.Message) {
-	b, err := marshal.Marshal(m)
+// write sends v as JSON with status.
+func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v any) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if _, err := w.Write(b); err != nil { //nolint:gosec,nolintlint // G705: protojson sent as application/json with nosniff. gosec reports it on some runs only.
+	if _, err := w.Write(b); err != nil { //nolint:gosec,nolintlint // G705: JSON sent as application/json with nosniff. gosec reports it on some runs only.
 		h.Log.DebugContext(r.Context(), "write response", "error", err)
 	}
 }

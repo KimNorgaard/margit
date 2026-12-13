@@ -4,10 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/KimNorgaard/margit/internal/ulid"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // hostAdminScope is never issued through the API, so a leaked admin token
@@ -19,17 +17,22 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request, c *call) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	for _, s := range req.GetScopes() {
+	for _, s := range req.Scopes {
 		if s == hostAdminScope {
 			h.error(w, r, http.StatusUnprocessableEntity, "the API doesn't issue host:admin")
 			return
 		}
 	}
-	if err := req.GetTtl().CheckValid(); err != nil {
+	ttl, ok := parseTTL(req.Ttl)
+	if !ok {
+		h.error(w, r, http.StatusBadRequest, "invalid JSON: ttl must be a duration such as 3600s")
+		return
+	}
+	if req.Ttl == "" {
 		h.error(w, r, http.StatusUnprocessableEntity, "ttl must be a duration")
 		return
 	}
-	tok, id, expires, err := h.Tokens.Issue(r.Context(), c.actor(r), req.GetName(), req.GetScopes(), req.GetTtl().AsDuration())
+	tok, id, expires, err := h.Tokens.Issue(r.Context(), c.actor(r), req.Name, req.Scopes, ttl)
 	switch {
 	case errors.Is(err, ErrNoIssueKey):
 		h.error(w, r, http.StatusNotImplemented, "this server has no token issue key")
@@ -38,7 +41,7 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request, c *call) {
 	case err != nil:
 		h.fail(w, r, err)
 	default:
-		h.write(w, r, http.StatusCreated, &storageapiv1.IssuedToken{Token: tok, Id: id, Expires: timestamppb.New(expires)})
+		h.write(w, r, http.StatusCreated, &storageapiv1.IssuedToken{Token: tok, Id: id, Expires: timeString(expires)})
 	}
 }
 
@@ -47,15 +50,19 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request, c *call) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	id, subject := req.GetTokenId(), req.GetSubject()
-	switch req.GetTarget().(type) {
-	case *storageapiv1.RevokeRequest_TokenId:
-		if !ulid.Valid(id) {
+	var id, subject string
+	switch {
+	case req.TokenId != nil && req.Subject != nil:
+		// protojson refused both members of a oneof as malformed JSON.
+		h.error(w, r, http.StatusBadRequest, "invalid JSON: give token_id or subject, not both")
+		return
+	case req.TokenId != nil:
+		if id = *req.TokenId; !ulid.Valid(id) {
 			h.error(w, r, http.StatusUnprocessableEntity, "token_id must be a token ID")
 			return
 		}
-	case *storageapiv1.RevokeRequest_Subject:
-		if subject == "" {
+	case req.Subject != nil:
+		if subject = *req.Subject; subject == "" {
 			h.error(w, r, http.StatusUnprocessableEntity, "subject must not be empty")
 			return
 		}
@@ -72,7 +79,7 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request, c *call) {
 	default:
 		out := &storageapiv1.Revocation{TokenId: id, Subject: subject}
 		if subject != "" {
-			out.Before = timestamppb.New(before)
+			out.Before = timeString(before)
 		}
 		h.write(w, r, http.StatusOK, out)
 	}
