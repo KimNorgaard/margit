@@ -190,13 +190,14 @@ func TestCreateFailsBeforeClaim(t *testing.T) {
 	for name, r := range map[string]fake.Rule{
 		"existence check": {Op: fake.OpGet, Key: "names/*/*", Fault: fake.Fail(errCrash)},
 		"entry":           {Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Fail(errCrash)},
+		"entry outcome":   {Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
 		"manifest":        {Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := withOrg(t)
 			s.Add(r)
 			_, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil)
-			if err == nil || errors.Is(err, createrepo.ErrUnknownOutcome) {
+			if err == nil || errors.Is(err, createrepo.ErrUnknownOutcome) || errors.Is(err, wal.ErrUnknownOutcome) || errors.Is(err, objectstore.ErrUnknownOutcome) {
 				t.Fatalf("got %v, want a definite error", err)
 			}
 			if ks := keys(t, s, "names/"); len(ks) != 0 {

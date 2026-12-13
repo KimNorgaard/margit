@@ -239,6 +239,15 @@ func TestVerifyRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	hsToken, _ := hsJWS.CompactSerialize()
+	nullTyp, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.SignatureAlgorithm(keys[0].alg), Key: keys[0].priv}, (&jose.SignerOptions{}).WithHeader("kid", keys[0].id).WithHeader("typ", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullTypJWS, err := nullTyp.Sign(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullTypToken, _ := nullTypJWS.CompactSerialize()
 
 	for name, tc := range map[string]struct {
 		raw   string
@@ -265,6 +274,14 @@ func TestVerifyRefused(t *testing.T) {
 		"empty group":      {sign(t, keys[0], "", set("groups", []any{""})), ""},
 		"number group":     {sign(t, keys[0], "", set("groups", []any{1})), ""},
 		"string groups":    {sign(t, keys[0], "", set("groups", "ops")), ""},
+		"null typ":         {nullTypToken, ""},
+		"null sub":         {sign(t, keys[0], "", set("sub", nil)), ""},
+		"null azp":         {sign(t, keys[0], "", set("azp", nil)), ""},
+		"null email":       {sign(t, keys[0], "", set("email", nil)), ""},
+		"null events":      {sign(t, keys[0], "", set("events", nil)), ""},
+		"null scope":       {sign(t, keys[0], "", set("scope", nil)), ""},
+		"null scp":         {sign(t, keys[0], "", set("scp", nil)), ""},
+		"null nbf":         {sign(t, keys[0], "", set("nbf", nil)), ""},
 		"ES256 by default": {sign(t, keys[2], "", is.claimsFor()), ""},
 		"unknown key":      {sign(t, key{"other", "RS256", mustKey(rsa.GenerateKey(rand.Reader, 2048))}, "", is.claimsFor()), ""},
 		"alg none":         {unsigned, ""},
