@@ -2,7 +2,9 @@ package main
 
 import (
 	"io"
+	"io/fs"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -55,3 +57,19 @@ func (t storeTimer) Do(r *http.Request) (*http.Response, error) {
 }
 
 func (t storeTimer) RoundTrip(r *http.Request) (*http.Response, error) { return t.Do(r) }
+
+// dirSize returns the bytes in regular files under dir. Files that vanish or
+// can't be read while it walks count as 0, because a scrape must not fail on a
+// push or reconcile that removes files.
+func dirSize(dir string) int64 {
+	var n int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}

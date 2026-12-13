@@ -230,7 +230,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
-	nudge, stop := startBridge(ctx, st, c, log)
+	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
+		func() float64 { return float64(dirSize(cacheDir)) })
+	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, st, run, log)()
 	h := smarthttp.New(smarthttp.Config{
@@ -298,7 +300,7 @@ func startAdmin(ctx context.Context, addr string, h http.Handler, log *slog.Logg
 // startBridge delivers push events to webhooks until ctx ends or stop is
 // called. nudge, nil without webhooks, reports a committed push. stop returns
 // once the bridge has released its lease.
-func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nudge func(repoID, org, repo string), stop func()) {
+func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry, log *slog.Logger) (nudge func(repoID, org, repo string), stop func()) {
 	if len(c.webhooks) == 0 {
 		return nil, func() {}
 	}
@@ -310,6 +312,10 @@ func startBridge(ctx context.Context, st store, c config, log *slog.Logger) (nud
 		PublicURL: c.oidc.publicURL,
 		Log:       log,
 		Now:       time.Now,
+		Backlog: reg.Gauge("margit_webhook_backlog_entries",
+			"WAL entries above each webhook's cursor, summed over its repositories, after the last full sweep.", "webhook"),
+		SweepSeconds: reg.Histogram("margit_eventbridge_sweep_duration_seconds",
+			"Duration of each full event bridge sweep.", []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 60}),
 	})
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})

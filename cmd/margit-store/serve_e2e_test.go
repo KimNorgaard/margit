@@ -122,6 +122,23 @@ func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.S
 	return addr, bucket, store, cancel, errc
 }
 
+// adminGet returns the body of path on the admin listener, and fails the test
+// unless the answer is 200.
+func adminGet(t *testing.T, admin, path string) string {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+admin+path, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d", path, resp.StatusCode)
+	}
+	return string(b)
+}
+
 func TestServe(t *testing.T) {
 	admin := freeAddr(t)
 	addr, _, store, cancel, done := startServe(t, "-admin-listen="+admin)
@@ -175,22 +192,8 @@ func TestServe(t *testing.T) {
 
 	// The pod is ready, the store requests and the counted results show, and
 	// no repository name does.
-	get := func(path string) string {
-		t.Helper()
-		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+admin+path, nil)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		b, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("GET %s = %d", path, resp.StatusCode)
-		}
-		return string(b)
-	}
-	get("/readyz")
-	out := get("/metrics")
+	adminGet(t, admin, "/readyz")
+	out := adminGet(t, admin, "/metrics")
 	for _, want := range []string{
 		`margit_store_request_duration_seconds_count{method="PUT",code="200"} `,
 		`margit_store_request_duration_seconds_count{method="PUT",code="412"} `,
@@ -330,7 +333,8 @@ func TestServeWebhooks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	addr, bucket, store, cancel, done := startServe(t, "-public-url=https://git.example.com", "-webhooks="+filepath.Join(dir, "webhooks.json"))
+	admin := freeAddr(t)
+	addr, bucket, store, cancel, done := startServe(t, "-admin-listen="+admin, "-public-url=https://git.example.com", "-webhooks="+filepath.Join(dir, "webhooks.json"))
 	signer, err := signing.LoadSigner(keyDir)
 	if err != nil {
 		t.Fatal(err)
@@ -382,6 +386,30 @@ func TestServeWebhooks(t *testing.T) {
 		<-bodies
 	case <-time.After(eventbridge.SweepEvery / 2):
 		t.Fatal("no event within half a sweep of the push")
+	}
+
+	// A sweep after the deliveries reports an empty backlog. The metrics
+	// name the webhook and nothing that identifies the repository, the
+	// receiver, the secret or the token.
+	var out string
+	for deadline := time.Now().Add(3 * eventbridge.SweepEvery); ; {
+		out = adminGet(t, admin, "/metrics")
+		if strings.Contains(out, `margit_webhook_backlog_entries{webhook="tekton"} 0`+"\n") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no empty backlog within three sweeps:\n%s", out)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !strings.Contains(out, "margit_eventbridge_sweep_duration_seconds_count ") ||
+		strings.Contains(out, "margit_cache_size_bytes 0\n") || !strings.Contains(out, "margit_cache_size_bytes ") {
+		t.Errorf("metrics lack a sweep or a cache size:\n%s", out)
+	}
+	for _, secret := range []string{"acme", "widgets", strings.TrimPrefix(recv.URL, "http://"), "s3cret", strings.TrimSpace(tok.String())} {
+		if strings.Contains(out, secret) {
+			t.Errorf("metrics contain %q:\n%s", secret, out)
+		}
 	}
 
 	cancel()
