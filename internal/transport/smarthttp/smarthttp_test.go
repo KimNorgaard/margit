@@ -104,6 +104,9 @@ type access struct {
 
 	// store, if set, is the handler's Store in place of the env's.
 	store objectstore.Getter
+
+	// cacheMax is the cache's budget.
+	cacheMax int64
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -179,7 +182,7 @@ func (e *env) serve(a access) string {
 		store = a.store
 	}
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
-		Store: store, Cache: cache.New(dir, e.s), WAL: e.w, Hooks: hooks,
+		Store: store, Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
 	}))

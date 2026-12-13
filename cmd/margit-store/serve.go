@@ -240,7 +240,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, st, run, reg, log)()
-	repos := cache.New(cacheDir, st)
+	repos := cache.New(cacheDir, st, cache.Options{})
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
 		Cache:     repos,

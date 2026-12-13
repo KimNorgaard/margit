@@ -71,7 +71,7 @@ func newEnv(t *testing.T, az authz.Authorizer) *env {
 	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
-	c := cache.New(t.TempDir(), s)
+	c := cache.New(t.TempDir(), s, cache.Options{})
 	h := storageapi.New(storageapi.Config{
 		Store: s, Cache: c, WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),

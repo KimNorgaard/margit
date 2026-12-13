@@ -166,7 +166,7 @@ func (c *Compactor) repack(ctx context.Context, repoID string) (*margitv1.Pack, 
 
 	var data, index string
 	var snap manifest.Snapshot
-	err := cache.New(dir, c.s).Read(ctx, repoID, func(gitDir string, got manifest.Snapshot) error {
+	err := cache.New(dir, c.s, cache.Options{}).Read(ctx, repoID, func(gitDir string, got manifest.Snapshot) error {
 		snap = got
 		if len(got.Manifest.GetPacks()) < RepackAt {
 			return nil
