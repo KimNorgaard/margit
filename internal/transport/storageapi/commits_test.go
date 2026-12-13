@@ -137,8 +137,8 @@ func TestGetCommit(t *testing.T) {
 	h.do("GET", "/-/api/v1/repos/acme/app/commits/"+odd, "appreader", "").decode(t, http.StatusOK, &c)
 	a, cm := c.Author, c.Committer
 	if c.Oid != odd || !slices.Equal(c.Parents, []string{h.m, h.c1}) || c.Message != "subject\n\nbody �\n" ||
-		a.Name != "n�" || a.Email != "a@example.com" || a.Time != "300000000000" || a.TzOffset != "+0530" ||
-		cm.Name != "c" || cm.Time != "1700000000" || cm.TzOffset != "-0700" {
+		a.Name != "n�" || a.Email != "a@example.com" || a.Time != 300000000000 || a.TzOffset != "+0530" ||
+		cm.Name != "c" || cm.Time != 1700000000 || cm.TzOffset != "-0700" {
 		t.Errorf("got %v", &c)
 	}
 

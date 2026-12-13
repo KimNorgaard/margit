@@ -5,7 +5,7 @@
       "name": "README.md",
       "name_raw": "UkVBRE1FLm1k",
       "oid": "e2bd1550b11947a1bcbec6a139dc428f93a47d33",
-      "size": "6",
+      "size": 6,
       "type": "blob"
     },
     {
@@ -13,7 +13,7 @@
       "name": "a�b c\n%",
       "name_raw": "Yf9iIGMKJQ==",
       "oid": "dc48465477a861bbbd7654d2792582a5ed144f33",
-      "size": "3",
+      "size": 3,
       "type": "blob"
     },
     {
@@ -21,7 +21,7 @@
       "name": "docs",
       "name_raw": "ZG9jcw==",
       "oid": "6566a947656ac242329ffe5d925e5c0ac35094ea",
-      "size": "0",
+      "size": 0,
       "type": "tree"
     },
     {
@@ -29,7 +29,7 @@
       "name": "link",
       "name_raw": "bGluaw==",
       "oid": "42061c01a1c70097d1e4579f29a5adf40abdec95",
-      "size": "9",
+      "size": 9,
       "type": "blob"
     },
     {
@@ -37,7 +37,7 @@
       "name": "sub",
       "name_raw": "c3Vi",
       "oid": "1111111111111111111111111111111111111111",
-      "size": "0",
+      "size": 0,
       "type": "commit"
     }
   ],

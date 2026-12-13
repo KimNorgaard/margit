@@ -33,7 +33,7 @@ func TestJoin(t *testing.T) {
 		t.Error("different lengths: no error")
 	}
 	files, truncated, err := join([]storageapiv1.FileChange{file("a"), file("b")}, []lineCount{{path: []byte("a"), additions: 3}}, true)
-	if err != nil || len(files) != 1 || files[0].Additions != "3" || !truncated {
+	if err != nil || len(files) != 1 || files[0].Additions != 3 || !truncated {
 		t.Errorf("cut lists: got %v, %v, %v", files, truncated, err)
 	}
 }

@@ -156,10 +156,10 @@ func TestTree(t *testing.T) {
 	if len(got) != 8 || tree.Truncated {
 		t.Fatalf("got %v", &tree)
 	}
-	if e := got["README.md"]; e.Type != "blob" || e.Mode != "100644" || e.Oid != b.readme || e.Size != strconv.Itoa(len(readme)) {
+	if e := got["README.md"]; e.Type != "blob" || e.Mode != "100644" || e.Oid != b.readme || e.Size != int64(len(readme)) {
 		t.Errorf("README.md = %v", e)
 	}
-	if e := got["docs"]; e.Type != "tree" || e.Oid != b.docs || e.Size != "0" {
+	if e := got["docs"]; e.Type != "tree" || e.Oid != b.docs || e.Size != 0 {
 		t.Errorf("docs = %v", e)
 	}
 	if e := got["sub"]; e.Type != "commit" || e.Mode != "160000" || e.Oid != sub {

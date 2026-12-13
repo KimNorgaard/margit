@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"time"
 
@@ -18,26 +19,19 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request, c *call) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	// A malformed ttl is refused first, as protojson refused it while it
-	// decoded the body.
-	var ttl time.Duration
-	if req.Ttl != nil {
-		var ok bool
-		if ttl, ok = parseTTL(*req.Ttl); !ok {
-			h.error(w, r, http.StatusBadRequest, "invalid JSON: ttl must be a duration such as 3600s")
-			return
-		}
-	}
 	for _, s := range req.Scopes {
 		if s == hostAdminScope {
 			h.error(w, r, http.StatusUnprocessableEntity, "the API doesn't issue host:admin")
 			return
 		}
 	}
-	if req.Ttl == nil {
-		h.error(w, r, http.StatusUnprocessableEntity, "ttl must be a duration")
+	// A larger value would overflow time.Duration. The issuer checks the
+	// range.
+	if req.TtlSeconds < 1 || req.TtlSeconds > int64(math.MaxInt64/time.Second) {
+		h.error(w, r, http.StatusUnprocessableEntity, "ttl_seconds must be positive and at most 366 days")
 		return
 	}
+	ttl := time.Duration(req.TtlSeconds) * time.Second
 	tok, id, expires, err := h.Tokens.Issue(r.Context(), c.actor(r), req.Name, req.Scopes, ttl)
 	switch {
 	case errors.Is(err, ErrNoIssueKey):
@@ -47,7 +41,7 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request, c *call) {
 	case err != nil:
 		h.fail(w, r, err)
 	default:
-		h.write(w, r, http.StatusCreated, &storageapiv1.IssuedToken{Token: tok, Id: id, Expires: timeString(expires)})
+		h.write(w, r, http.StatusCreated, &storageapiv1.IssuedToken{Token: tok, Id: id, Expires: utc(expires)})
 	}
 }
 
@@ -85,7 +79,7 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request, c *call) {
 	default:
 		out := &storageapiv1.Revocation{TokenId: id, Subject: subject}
 		if subject != "" {
-			out.Before = timeString(before)
+			out.Before = utc(before)
 		}
 		h.write(w, r, http.StatusOK, out)
 	}

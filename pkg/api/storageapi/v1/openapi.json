@@ -1555,9 +1555,9 @@
             "description": "Object ID in lowercase hex."
           },
           "size": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Bytes, for a blob only, and 0 otherwise. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes, for a blob only, and 0 otherwise."
           }
         },
         "required": [
@@ -1607,9 +1607,9 @@
             "description": "The email, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
           },
           "time": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Unix seconds, as git stores them. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, as git stores them."
           },
           "tz_offset": {
             "type": "string",
@@ -1707,14 +1707,14 @@
             "description": "How the file changed."
           },
           "additions": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Lines added, or -1 for a binary file. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "int64",
+            "description": "Lines added, or -1 for a binary file."
           },
           "deletions": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Lines deleted, or -1 for a binary file. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "int64",
+            "description": "Lines deleted, or -1 for a binary file."
           }
         },
         "required": [
@@ -1736,14 +1736,14 @@
             "description": "Object ID in lowercase hex."
           },
           "ahead_by": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Commits in head that aren't in base. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "int64",
+            "description": "Commits in head that aren't in base."
           },
           "behind_by": {
-            "type": "string",
-            "pattern": "^-?[0-9]+$",
-            "description": "Commits in base that aren't in head. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "int64",
+            "description": "Commits in base that aren't in head."
           },
           "commits": {
             "type": "array",
@@ -1778,16 +1778,18 @@
         "description": "One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a body this server doesn't know.",
         "properties": {
           "seq": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The sequence number. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The sequence number.",
+            "minimum": 0
           },
           "time": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The clock of the pod that wrote the entry. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "The clock of the pod that wrote the entry. RFC 3339 in UTC, or null."
           },
           "actor": {
             "type": "string",
@@ -1952,7 +1954,8 @@
               "string",
               "null"
             ],
-            "description": "The clock of the pod that wrote the event. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "The clock of the pod that wrote the event. RFC 3339 in UTC, or null."
           },
           "actor": {
             "type": "string",
@@ -2022,7 +2025,8 @@
               "string",
               "null"
             ],
-            "description": "When the token expires. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "When the token expires. RFC 3339 in UTC, or null."
           }
         },
         "required": [
@@ -2047,7 +2051,8 @@
               "string",
               "null"
             ],
-            "description": "Set for a subject. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "Set for a subject. RFC 3339 in UTC, or null."
           }
         },
         "required": [
@@ -2103,7 +2108,8 @@
               "string",
               "null"
             ],
-            "description": "The time before which the keys' messages are endorsed. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "The time before which the keys' messages are endorsed. RFC 3339 in UTC, or null."
           }
         },
         "required": [
@@ -2141,14 +2147,16 @@
             },
             "description": "Repository scopes. host:admin is refused."
           },
-          "ttl": {
-            "type": "string",
-            "description": "The lifetime, a duration in seconds with up to nine fraction digits and an s suffix, such as 3600s. Positive and at most 366 days. An absent ttl is 422."
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lifetime in seconds. Positive and at most 366 days."
           }
         },
         "required": [
           "name",
-          "scopes"
+          "scopes",
+          "ttl_seconds"
         ]
       },
       "IssuedToken": {
@@ -2166,7 +2174,8 @@
               "string",
               "null"
             ],
-            "description": "When the token expires. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "When the token expires. RFC 3339 in UTC, or null."
           }
         },
         "required": [
@@ -2205,7 +2214,8 @@
               "string",
               "null"
             ],
-            "description": "Set for a subject, whose tokens issued before it are revoked, and null for a single token. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+            "format": "date-time",
+            "description": "Set for a subject, whose tokens issued before it are revoked, and null for a single token. RFC 3339 in UTC, or null."
           }
         },
         "required": [
@@ -2235,29 +2245,34 @@
         "description": "The result of checking every object a repository's manifest names.",
         "properties": {
           "seq": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The manifest's sequence number. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The manifest's sequence number.",
+            "minimum": 0
           },
           "entries": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "WAL entries read. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "WAL entries read.",
+            "minimum": 0
           },
           "checkpoints": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "Checkpoints read. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "Checkpoints read.",
+            "minimum": 0
           },
           "packs": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "Packs read. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "Packs read.",
+            "minimum": 0
           },
           "bytes": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "Bytes read from packs and indexes. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "Bytes read from packs and indexes.",
+            "minimum": 0
           },
           "problems": {
             "type": "array",
@@ -2280,34 +2295,40 @@
         "description": "What a repository's manifest records about its size.",
         "properties": {
           "seq": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The manifest's sequence number. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The manifest's sequence number.",
+            "minimum": 0
           },
           "refs": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The number of refs. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The number of refs.",
+            "minimum": 0
           },
           "packs": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The number of live packs. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The number of live packs.",
+            "minimum": 0
           },
           "pack_bytes": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The recorded size of the live packs' data. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The recorded size of the live packs' data.",
+            "minimum": 0
           },
           "index_bytes": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "The recorded size of the live packs' indexes. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "The recorded size of the live packs' indexes.",
+            "minimum": 0
           },
           "pending_entries": {
-            "type": "string",
-            "pattern": "^[0-9]+$",
-            "description": "WAL entries above the latest checkpoint. A decimal string, as protojson encodes 64-bit integers."
+            "type": "integer",
+            "format": "uint64",
+            "description": "WAL entries above the latest checkpoint.",
+            "minimum": 0
           },
           "checkpointed": {
             "type": "boolean",

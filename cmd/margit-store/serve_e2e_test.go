@@ -574,7 +574,7 @@ func TestServeAPI(t *testing.T) {
 	admin := issue("admin", "host:admin")
 	// The admin issues the organization's token through the API.
 	var issued storageapiv1.IssuedToken
-	if err := json.Unmarshal(call("POST", "/-/api/v1/tokens", admin, `{"name": "acme", "scopes": ["acme/*:admin"], "ttl": "3600s"}`, http.StatusCreated), &issued); err != nil {
+	if err := json.Unmarshal(call("POST", "/-/api/v1/tokens", admin, `{"name": "acme", "scopes": ["acme/*:admin"], "ttl_seconds": 3600}`, http.StatusCreated), &issued); err != nil {
 		t.Fatal(err)
 	}
 	acme := issued.Token

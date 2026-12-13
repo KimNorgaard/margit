@@ -54,11 +54,6 @@ func (f *fakeTokens) Revoke(_ context.Context, a wal.Actor, id, subject string) 
 	return tokenTime, nil
 }
 
-// sameElements reports whether a and b hold the same strings in any order.
-func sameElements(a, b []string) bool {
-	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
-}
-
 func newTokenEnv(t *testing.T, f *fakeTokens) *env {
 	t.Helper()
 	return newEnvWith(t, builtin.New(), func(c *storageapi.Config) { c.Tokens = f })
@@ -68,7 +63,7 @@ func TestIssueToken(t *testing.T) {
 	f := &fakeTokens{}
 	e := newTokenEnv(t, f)
 	var got storageapiv1.IssuedToken
-	e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "scopes": ["acme/*:read", "acme/app:write"], "ttl": "3600s"}`).decode(t, http.StatusCreated, &got)
+	e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "scopes": ["acme/*:read", "acme/app:write"], "ttl_seconds": 3600}`).decode(t, http.StatusCreated, &got)
 	if got.Token != "tok-ci" || got.Id != "01JF0000000000000000000005" || !apiTime(t, got.Expires).Equal(tokenTime.Add(time.Hour)) {
 		t.Errorf("issued %v", &got)
 	}
@@ -81,35 +76,35 @@ func TestIssueToken(t *testing.T) {
 
 	f.calls = nil
 	for body, want := range map[string]int{
-		`{"name": "ci", "scopes": ["host:admin"], "ttl": "60s"}`:                http.StatusUnprocessableEntity,
-		`{"name": "ci", "scopes": ["acme/*:read", "host:admin"], "ttl": "60s"}`: http.StatusUnprocessableEntity,
-		`{"name": "ci", "scopes": ["acme/*:read"]}`:                             http.StatusUnprocessableEntity,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "-1s"}`:               http.StatusCreated,
-		`{"name": "Bad", "scopes": ["acme/*:read"], "ttl": "60s"}`:              http.StatusUnprocessableEntity,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "60s", "x": 1}`:       http.StatusBadRequest,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "1.5s"}`:              http.StatusCreated,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "1h"}`:                http.StatusBadRequest,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "60"}`:                http.StatusBadRequest,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": ""}`:                  http.StatusBadRequest,
-		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": null}`:                http.StatusUnprocessableEntity,
-		`{"name": "ci", "scopes": ["host:admin"], "ttl": "1h"}`:                 http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["host:admin"], "ttl_seconds": 60}`:                   http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read", "host:admin"], "ttl_seconds": 60}`:    http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read"]}`:                                     http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": null}`:                http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": 0}`:                   http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": -1}`:                  http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": 9223372036854775807}`: http.StatusUnprocessableEntity,
+		`{"name": "Bad", "scopes": ["acme/*:read"], "ttl_seconds": 60}`:                 http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": 60, "x": 1}`:          http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": "60"}`:                http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl_seconds": 1.5}`:                 http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "60s"}`:                       http.StatusBadRequest,
 	} {
 		if r := e.do("POST", "/-/api/v1/tokens", "admin", body); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", body, r.status, want, r.body)
 		}
 	}
-	// host:admin and a missing or malformed ttl never reach the issuer. A
-	// negative one does, because the issuer checks the range.
-	if want := []string{"issue ci [acme/*:read] -1s", "issue Bad [acme/*:read] 1m0s", "issue ci [acme/*:read] 1.5s"}; !sameElements(f.calls, want) {
+	// host:admin and a missing or out-of-range ttl_seconds never reach the
+	// issuer, which checks the upper bound of the range itself.
+	if want := []string{"issue Bad [acme/*:read] 1m0s"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls %q, want %q", f.calls, want)
 	}
 
 	f.noKey = true
-	if r := e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "ttl": "60s"}`); r.status != http.StatusNotImplemented {
+	if r := e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "ttl_seconds": 60}`); r.status != http.StatusNotImplemented {
 		t.Errorf("no issue key: status %d, want 501", r.status)
 	}
 	f.noKey, f.err = false, errors.New("boom")
-	if r := e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "ttl": "60s"}`); r.status != http.StatusInternalServerError || strings.Contains(string(r.body), "tok-") {
+	if r := e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "ttl_seconds": 60}`); r.status != http.StatusInternalServerError || strings.Contains(string(r.body), "tok-") {
 		t.Errorf("failed issue: status %d, want 500 without a token: %s", r.status, r.body)
 	}
 }
@@ -164,7 +159,7 @@ func TestTokensRefused(t *testing.T) {
 	e := newTokenEnv(t, f)
 	for _, path := range []string{"/-/api/v1/tokens", "/-/api/v1/revocations"} {
 		for who, want := range map[string]int{"": http.StatusUnauthorized, "acmeadmin": http.StatusForbidden} {
-			if r := e.do("POST", path, who, `{"name": "ci", "ttl": "60s"}`); r.status != want {
+			if r := e.do("POST", path, who, `{"name": "ci", "ttl_seconds": 60}`); r.status != want {
 				t.Errorf("%q on %s: status %d, want %d", who, path, r.status, want)
 			}
 		}

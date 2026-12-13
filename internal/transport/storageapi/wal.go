@@ -38,8 +38,8 @@ func (h *handler) listWAL(w http.ResponseWriter, r *http.Request, c *call) {
 		h.fail(w, r, err)
 		return
 	}
-	if n := len(entries); n == limit && entries[n-1].Seq != "1" {
-		setNext(w, r, limit, entries[n-1].Seq, nil)
+	if n := len(entries); n == limit && entries[n-1].Seq > 1 {
+		setNext(w, r, limit, strconv.FormatUint(entries[n-1].Seq, 10), nil)
 	}
 	h.write(w, r, http.StatusOK, &storageapiv1.WALEntryList{Entries: entries})
 }
@@ -119,7 +119,7 @@ func entrySeq(repoID string, ref *margitv1.ObjectRef) (uint64, error) {
 
 func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEntry {
 	out := storageapiv1.WALEntry{
-		Seq: decimal(e.GetSeq()), Actor: e.GetActor(), ActorTokenId: e.GetActorTokenId(), RequestId: e.GetRequestId(),
+		Seq: e.GetSeq(), Actor: e.GetActor(), ActorTokenId: e.GetActorTokenId(), RequestId: e.GetRequestId(),
 		Time: timestamp(e.GetTime()), KeyIds: make([]string, 0, len(se.GetSignatures())),
 	}
 	for _, s := range se.GetSignatures() {

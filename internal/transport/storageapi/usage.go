@@ -25,8 +25,8 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request, c *call) {
 		indexBytes += p.GetIndex().GetSize()
 	}
 	h.write(w, r, http.StatusOK, &storageapiv1.Usage{
-		Seq: decimal(m.GetSeq()), Refs: decimal(uint64(len(m.GetRefs()))), Packs: decimal(uint64(len(m.GetPacks()))),
-		PackBytes: decimal(packBytes), IndexBytes: decimal(indexBytes),
-		PendingEntries: decimal(uint64(len(m.GetEntries()))), Checkpointed: m.GetCheckpoint() != nil,
+		Seq: m.GetSeq(), Refs: uint64(len(m.GetRefs())), Packs: uint64(len(m.GetPacks())),
+		PackBytes: packBytes, IndexBytes: indexBytes,
+		PendingEntries: uint64(len(m.GetEntries())), Checkpointed: m.GetCheckpoint() != nil,
 	})
 }
