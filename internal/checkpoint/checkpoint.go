@@ -57,7 +57,7 @@ func Encode(c *margitv1.Checkpoint) ([]byte, error) {
 func Decode(b []byte) (*margitv1.Checkpoint, error) {
 	c := &margitv1.Checkpoint{}
 	if err := proto.Unmarshal(b, c); err != nil {
-		return nil, fmt.Errorf("checkpoint: decode: %w", err)
+		return nil, fmt.Errorf("%w: decode: %w", ErrCorrupt, err)
 	}
 	if err := validate(c); err != nil {
 		return nil, err

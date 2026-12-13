@@ -20,7 +20,7 @@ A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
 This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log and the audit log.
-Token issuance and revocation are in section 11, and the rest of administration is added by a later revision (section 14).
+Token issuance and revocation are in section 11 and repository verification in section 12, and usage is added by a later revision (section 15).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -104,7 +104,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Organization create and get, audit log, tokens |
+| The host | Organization create and get, audit log, tokens, verify |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, refs, browse, write-ahead log |
 
@@ -409,7 +409,39 @@ Each pod refuses a revoked token once it next revalidates its copy of the revoca
 
 The audit events of both routes name the caller's subject, token ID and request ID as the actor.
 
-## 12. Status codes
+## 12. Verify
+
+A repository's stored objects are read in full only when someone needs them, so damage to an old pack or WAL entry can sit unnoticed for years.
+Verify reads everything a repository's manifest names, now, and reports what fails a check.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/verify` | `HostAdmin` on the host | 200 and a `VerifyReport` |
+
+The check comes before the lookup, as for every host route, so a repository without a name claim is 404 only for a host admin.
+Verify uses POST because one call can read gigabytes.
+The server sets no time bound on it, and the client sets its own timeout.
+
+1. Verify reads the manifest once.
+   A manifest that is missing, isn't a manifest, or has invalid refs or an invalid default branch is the only problem, and verify stops there.
+1. It walks the WAL from the manifest's `seq` down to 1, through the checkpoint chain, as WAL read does (section 9).
+   It reads each entry with every check of [Spec 5, The write-ahead log and commit protocol](05-wal.md), and each checkpoint with its size and hash.
+   Every sequence number from `seq` down to 1 MUST appear exactly once.
+   A number in the wrong place, or a chain that ends above 1, is a problem keyed by the manifest or checkpoint that holds the break, and the walk goes on from the entry it found.
+   A checkpoint that fails ends the walk, because the entries below it can't be found.
+1. It reads each pack's data and index and compares the size and SHA-384 with the manifest.
+   It reads at most one byte past the recorded size.
+   If an object is missing, verify reads the manifest again and skips the object when the current manifest no longer names it, because GC deletes packs that the manifest no longer names, once they are older than its retention window ([Spec 3, Bucket layout](03-bucket-layout.md), section 7).
+   If the manifest is damaged by then, that is a problem too, and every missing object counts.
+
+An object that is missing, fails a size, hash or signature check, or doesn't decode is a `Problem` with its `key` and a `message`, and verify goes on with the next object.
+Any other failure, such as a store error, fails the request with 500.
+A server MUST NOT report a store failure as a problem, because an operator would then look for damage that isn't there.
+Verify writes nothing.
+
+`VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and indexes, and `problems`, which is empty for a repository without damage.
+
+## 13. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -429,16 +461,16 @@ The audit events of both routes name the caller's subject, token ID and request 
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 13. Security considerations
+## 14. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 14. Not specified yet
+## 15. Not specified yet
 
-- Repository verification and usage over the API are not specified yet.
+- Usage over the API is not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References
@@ -448,6 +480,7 @@ The API accepts only bearer tokens and Basic credentials, never cookies, so a cr
 - M. Nottingham, "Web Linking", RFC 8288, October 2017.
 - Protocol Buffers, "ProtoJSON Format", <https://protobuf.dev/programming-guides/json/>.
 - [Spec 2, The object store contract](02-object-store.md).
+- [Spec 3, Bucket layout](03-bucket-layout.md).
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 6, Names and repository creation](06-names.md).

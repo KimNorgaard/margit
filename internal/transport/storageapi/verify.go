@@ -1,0 +1,192 @@
+package storageapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/wal"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// verify reads every object the repository's manifest names and reports the
+// ones that fail a check. It has no time bound, because a check of a large
+// repository reads all of its packs. A store error fails the request, so an
+// outage is never reported as damage.
+func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
+	ctx := r.Context()
+	claim, err := names.Read(ctx, h.Store, c.org, r.PathValue("repo"))
+	if errors.Is(err, objectstore.ErrNotFound) {
+		h.error(w, r, http.StatusNotFound, "repository not found")
+		return
+	} else if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	v := &check{h: h, repoID: claim.GetRepoId(), rep: &storageapiv1.VerifyReport{Problems: []*storageapiv1.Problem{}}}
+	if err := v.run(ctx); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.write(w, r, http.StatusOK, v.rep)
+}
+
+type check struct {
+	h      *handler
+	repoID string
+	rep    *storageapiv1.VerifyReport
+}
+
+// damage reports whether err means the object is damaged, as opposed to a
+// failure to read it.
+func damage(err error) bool {
+	for _, target := range []error{
+		objectstore.ErrNotFound, wal.ErrCorrupt, checkpoint.ErrCorrupt, checkpoint.ErrRepoID,
+		manifest.ErrCorrupt, manifest.ErrRefs, manifest.ErrDefaultBranch, signing.ErrSignature,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *check) problem(key, format string, a ...any) {
+	v.rep.Problems = append(v.rep.Problems, &storageapiv1.Problem{Key: key, Message: fmt.Sprintf(format, a...)})
+}
+
+func (v *check) run(ctx context.Context) error {
+	snap, err := manifest.Read(ctx, v.h.Store, v.repoID)
+	if damage(err) {
+		v.problem(manifest.Key(v.repoID), "%v", err)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	v.rep.Seq = snap.Manifest.GetSeq()
+	if err := v.chain(ctx, snap.Manifest); err != nil {
+		return err
+	}
+	return v.packs(ctx, snap.Manifest)
+}
+
+// chain reads every WAL entry from the manifest's seq down to 1, through the
+// checkpoint chain, as WAL read does. After a sequence break it goes on from
+// the entry it found, so one break doesn't hide the entries below it.
+func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
+	want := m.GetSeq()
+	holder := manifest.Key(v.repoID)
+	descs, older := m.GetEntries(), m.GetCheckpoint()
+	for {
+		for i := len(descs) - 1; i >= 0; i-- {
+			seq, err := entrySeq(v.repoID, descs[i])
+			if err != nil {
+				v.problem(holder, "%v", err)
+				continue
+			}
+			if seq != want {
+				v.problem(holder, "entry %d where %d belongs", seq, want)
+			}
+			want = seq - 1
+			_, _, err = wal.Read(ctx, v.h.Store, v.h.Verifier, v.repoID, descs[i])
+			if damage(err) {
+				v.problem(descs[i].GetKey(), "%v", err)
+			} else if err != nil {
+				return err
+			}
+			v.rep.Entries++
+		}
+		if older == nil {
+			break
+		}
+		cp, err := checkpoint.Read(ctx, v.h.Store, v.repoID, older)
+		if damage(err) {
+			// The entries below a damaged checkpoint can't be found.
+			v.problem(older.GetKey(), "%v", err)
+			return nil
+		} else if err != nil {
+			return err
+		}
+		v.rep.Checkpoints++
+		holder = older.GetKey()
+		descs, older = cp.GetEntries(), cp.GetPrevious()
+	}
+	if want != 0 {
+		v.problem(holder, "the chain ends above entry %d", want)
+	}
+	return nil
+}
+
+// packs reads each pack's data and index and compares them with the
+// manifest. GC deletes packs the manifest no longer names, so a missing
+// object the current manifest no longer names is skipped.
+func (v *check) packs(ctx context.Context, m *margitv1.Manifest) error {
+	var missing []*margitv1.ObjectRef
+	for _, p := range m.GetPacks() {
+		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
+			msg, err := v.object(ctx, ref)
+			switch {
+			case errors.Is(err, objectstore.ErrNotFound):
+				missing = append(missing, ref)
+			case err != nil:
+				return err
+			case msg != "":
+				v.problem(ref.GetKey(), "%s", msg)
+			}
+		}
+		v.rep.Packs++
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	snap, err := manifest.Read(ctx, v.h.Store, v.repoID)
+	if damage(err) {
+		// Without a current manifest, every missing object counts.
+		v.problem(manifest.Key(v.repoID), "%v", err)
+	} else if err != nil {
+		return err
+	}
+	current := map[string]bool{}
+	for _, p := range snap.Manifest.GetPacks() {
+		current[p.GetData().GetKey()], current[p.GetIndex().GetKey()] = true, true
+	}
+	for _, ref := range missing {
+		if current[ref.GetKey()] || snap.Manifest == nil {
+			v.problem(ref.GetKey(), "missing")
+		}
+	}
+	return nil
+}
+
+// object reads ref's object and returns what is wrong with it, or "".
+func (v *check) object(ctx context.Context, ref *margitv1.ObjectRef) (string, error) {
+	o, err := v.h.Store.Get(ctx, ref.GetKey(), "")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = o.Body.Close() }()
+	sum := sha512.New384()
+	// One byte past the size is enough to tell that the object is too long.
+	n, err := io.Copy(sum, io.LimitReader(o.Body, int64(ref.GetSize())+1)) //nolint:gosec // A size above MaxInt64 can't match anyway.
+	v.rep.Bytes += uint64(n)                                               //nolint:gosec // n is never negative.
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case uint64(n) != ref.GetSize(): //nolint:gosec // n is never negative.
+		return fmt.Sprintf("has %d bytes, want %d", n, ref.GetSize()), nil
+	case !bytes.Equal(sum.Sum(nil), ref.GetSha384()):
+		return "has the wrong SHA-384", nil
+	}
+	return "", nil
+}

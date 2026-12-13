@@ -14,7 +14,8 @@ import (
 )
 
 // ErrCorrupt means a WAL object doesn't match the size or hash its descriptor
-// records, or holds an entry of another repository or sequence number.
+// records, doesn't decode, or holds an entry of another repository or
+// sequence number.
 var ErrCorrupt = errors.New("wal: object doesn't match its descriptor")
 
 // Read reads the WAL entry of repoID that ref describes. It checks the size

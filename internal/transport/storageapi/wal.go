@@ -112,7 +112,8 @@ func entrySeq(repoID string, ref *margitv1.ObjectRef) (uint64, error) {
 	rest, ok := strings.CutPrefix(ref.GetKey(), "repos/"+repoID+"/wal/")
 	digits, _, ok2 := strings.Cut(rest, "-")
 	seq, err := strconv.ParseUint(digits, 10, 64)
-	if !ok || !ok2 || err != nil {
+	// Sequence numbers start at 1.
+	if !ok || !ok2 || err != nil || seq == 0 {
 		return 0, fmt.Errorf("storageapi: entry key %q has no sequence number", ref.GetKey())
 	}
 	return seq, nil
