@@ -27,7 +27,7 @@ func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
 	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
-	if err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	id, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "app", nil)
@@ -62,12 +62,16 @@ func keys(t *testing.T, s *fake.Store) []string {
 
 func TestSet(t *testing.T) {
 	s, w, id := newRepo(t)
-	if err := setdefaultbranch.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", []byte("refs/heads/trunk")); err != nil {
+	got, err := setdefaultbranch.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", []byte("refs/heads/trunk"))
+	if err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	snap, err := manifest.Read(t.Context(), s, id)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if b := got.Manifest.GetDefaultBranch(); got.Version != snap.Version || string(b) != "refs/heads/trunk" {
+		t.Errorf("Set returned version %v, branch %q, want %v, refs/heads/trunk", got.Version, b, snap.Version)
 	}
 	if b := snap.Manifest.GetDefaultBranch(); string(b) != "refs/heads/trunk" {
 		t.Fatalf("default branch = %q", b)
@@ -98,7 +102,7 @@ func TestSetRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, w, _ := newRepo(t)
 			before := keys(t, s)
-			if err := setdefaultbranch.Set(t.Context(), s, w, wal.Actor{}, tt.org, tt.repo, []byte(tt.branch)); !errors.Is(err, tt.want) {
+			if _, err := setdefaultbranch.Set(t.Context(), s, w, wal.Actor{}, tt.org, tt.repo, []byte(tt.branch)); !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
 			if after := keys(t, s); !slices.Equal(before, after) {
@@ -112,7 +116,7 @@ func TestSetClaimUnreadable(t *testing.T) {
 	s, w, _ := newRepo(t)
 	errRead := errors.New("read failed")
 	s.Add(fake.Rule{Op: fake.OpGet, Key: "names/*/*", Fault: fake.Fail(errRead)})
-	if err := setdefaultbranch.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", []byte("refs/heads/trunk")); !errors.Is(err, errRead) {
+	if _, err := setdefaultbranch.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", []byte("refs/heads/trunk")); !errors.Is(err, errRead) {
 		t.Fatalf("got %v, want the read error", err)
 	}
 }

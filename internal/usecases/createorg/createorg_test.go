@@ -21,7 +21,8 @@ var alice = wal.Actor{Subject: "serviceaccount:alice", TokenID: "01JF00000000000
 
 func create(t *testing.T, s *fake.Store, name string) error {
 	t.Helper()
-	return createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), alice, name)
+	_, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), alice, name)
+	return err
 }
 
 // events returns the audit events in s.
@@ -44,7 +45,8 @@ func events(t *testing.T, s *fake.Store) []*margitv1.AuditEvent {
 
 func TestCreate(t *testing.T) {
 	s := fake.New(nil)
-	if err := create(t, s, "acme"); err != nil {
+	id, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), alice, "acme")
+	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	o, err := org.Read(t.Context(), s, "acme")
@@ -53,6 +55,9 @@ func TestCreate(t *testing.T) {
 	}
 	if !ulid.Valid(o.GetId()) || len(o.GetWriterToken()) != 16 {
 		t.Fatalf("organization = %v", o)
+	}
+	if id != o.GetId() {
+		t.Errorf("Create returned %q, stored ID is %q", id, o.GetId())
 	}
 	es := events(t, s)
 	if len(es) != 1 {
