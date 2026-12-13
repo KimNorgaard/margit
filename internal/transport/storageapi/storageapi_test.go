@@ -155,17 +155,13 @@ func (e *env) send(req *http.Request) response {
 	return response{res.StatusCode, res.Header, b}
 }
 
-// apiTime parses a time from a response, and fails the test for null.
-func apiTime(t *testing.T, s *string) time.Time {
+// apiTime returns a time from a response, and fails the test for null.
+func apiTime(t *testing.T, v *time.Time) time.Time {
 	t.Helper()
-	if s == nil {
+	if v == nil {
 		t.Fatal("time is null")
 	}
-	v, err := time.Parse(time.RFC3339Nano, *s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
+	return *v
 }
 
 // decode decodes r's body into v and fails the test if the status isn't want.

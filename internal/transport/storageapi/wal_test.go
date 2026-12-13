@@ -87,11 +87,11 @@ func TestListWAL(t *testing.T) {
 		sizes = append(sizes, len(list.Entries))
 		path = nextLink(t, r)
 	}
-	seqs := make([]string, 0, len(got))
+	seqs := make([]uint64, 0, len(got))
 	for _, en := range got {
 		seqs = append(seqs, en.Seq)
 	}
-	if !slices.Equal(seqs, []string{"6", "5", "4", "3", "2", "1"}) || !slices.Equal(sizes, []int{2, 2, 2}) {
+	if !slices.Equal(seqs, []uint64{6, 5, 4, 3, 2, 1}) || !slices.Equal(sizes, []int{2, 2, 2}) {
 		t.Fatalf("seqs %v in pages %v, want 6 to 1 in pages of 2", seqs, sizes)
 	}
 
@@ -112,13 +112,13 @@ func TestListWAL(t *testing.T) {
 	}
 	for _, en := range got {
 		if len(en.KeyIds) != 2 || en.Time == nil || apiTime(t, en.Time).IsZero() {
-			t.Errorf("entry %s has keys %v and time %v", en.Seq, en.KeyIds, en.Time)
+			t.Errorf("entry %d has keys %v and time %v", en.Seq, en.KeyIds, en.Time)
 		}
 	}
 
 	var one storageapiv1.WALEntry
 	e.do("GET", "/-/api/v1/repos/acme/app/wal/3", "appreader", "").decode(t, http.StatusOK, &one)
-	if one.Seq != "3" || one.Push == nil {
+	if one.Seq != 3 || one.Push == nil {
 		t.Errorf("entry 3 = %v", &one)
 	}
 }

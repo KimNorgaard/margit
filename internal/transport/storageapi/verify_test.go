@@ -108,7 +108,7 @@ func TestVerifyClean(t *testing.T) {
 		size += p.GetData().GetSize() + p.GetIndex().GetSize()
 	}
 	rep := v.report(t)
-	want := &storageapiv1.VerifyReport{Seq: "8", Entries: "8", Checkpoints: "2", Packs: "2", Bytes: fmt.Sprint(size), Problems: []storageapiv1.Problem{}}
+	want := &storageapiv1.VerifyReport{Seq: 8, Entries: 8, Checkpoints: 2, Packs: 2, Bytes: size, Problems: []storageapiv1.Problem{}}
 	if len(m.GetPacks()) != 2 || !reflect.DeepEqual(rep, want) {
 		t.Errorf("report %v, want %v", rep, want)
 	}
@@ -147,7 +147,7 @@ func TestVerifyDamage(t *testing.T) {
 	}
 	// Entries 8, 7, 5, 4 and 3 are read, and the damaged checkpoint hides 2
 	// and 1.
-	if rep.Entries != "5" || rep.Checkpoints != "1" || rep.Packs != "2" {
+	if rep.Entries != 5 || rep.Checkpoints != 1 || rep.Packs != 2 {
 		t.Errorf("report %v", rep)
 	}
 	for _, p := range rep.Problems {
@@ -241,7 +241,7 @@ func TestVerifyReplacedPack(t *testing.T) {
 			}
 		}
 	}
-	if rep := v.report(t); len(rep.Problems) != 0 || rep.Packs != "2" {
+	if rep := v.report(t); len(rep.Problems) != 0 || rep.Packs != 2 {
 		t.Errorf("report %v, want no problems", rep)
 	}
 }

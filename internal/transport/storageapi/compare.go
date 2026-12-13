@@ -132,7 +132,7 @@ func (g *git) comparison(ctx context.Context, base, head, mb string) (*storageap
 	if errB != nil || errA != nil {
 		return nil, fmt.Errorf("storageapi: rev-list printed %q", out)
 	}
-	cmp.BehindBy, cmp.AheadBy = decimal(b), decimal(a)
+	cmp.BehindBy, cmp.AheadBy = b, a
 	list, err := g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count="+strconv.Itoa(maxCompareCommits+1), "--end-of-options", base+".."+head)
 	if err != nil {
 		return nil, err
@@ -186,7 +186,7 @@ func join(files []storageapiv1.FileChange, counts []lineCount, cut bool) ([]stor
 		if !bytes.Equal(c.path, f.PathRaw) {
 			return nil, false, fmt.Errorf("storageapi: git diff listed %q and %q at %d", f.PathRaw, c.path, i)
 		}
-		f.Additions, f.Deletions = decimal(c.additions), decimal(c.deletions)
+		f.Additions, f.Deletions = c.additions, c.deletions
 	}
 	return files, truncated, nil
 }

@@ -1,9 +1,9 @@
 {
   "checkpointed": false,
-  "index_bytes": "2648",
-  "pack_bytes": "<size>",
-  "packs": "2",
-  "pending_entries": "5",
-  "refs": "2",
-  "seq": "5"
+  "index_bytes": 2648,
+  "pack_bytes": -1,
+  "packs": 2,
+  "pending_entries": 5,
+  "refs": 2,
+  "seq": 5
 }

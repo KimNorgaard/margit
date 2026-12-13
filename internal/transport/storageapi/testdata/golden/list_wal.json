@@ -8,12 +8,12 @@
         "<key-id>"
       ],
       "request_id": "<ulid>",
-      "seq": "5",
+      "seq": 5,
       "set_visibility": {
         "new": "public",
         "old": "private"
       },
-      "time": "2026-01-02T03:04:05.120Z"
+      "time": "2026-01-02T03:04:05.12Z"
     },
     {
       "actor": "serviceaccount:acmeadmin",
@@ -23,12 +23,12 @@
         "<key-id>"
       ],
       "request_id": "<ulid>",
-      "seq": "4",
+      "seq": 4,
       "set_default_branch": {
         "new": "refs/heads/dev",
         "old": "refs/heads/main"
       },
-      "time": "2026-01-02T03:04:05.120Z"
+      "time": "2026-01-02T03:04:05.12Z"
     },
     {
       "actor": "",
@@ -48,8 +48,8 @@
         ]
       },
       "request_id": "",
-      "seq": "3",
-      "time": "2026-01-02T03:04:05.120Z"
+      "seq": 3,
+      "time": "2026-01-02T03:04:05.12Z"
     },
     {
       "actor": "",
@@ -69,8 +69,8 @@
         ]
       },
       "request_id": "",
-      "seq": "2",
-      "time": "2026-01-02T03:04:05.120Z"
+      "seq": 2,
+      "time": "2026-01-02T03:04:05.12Z"
     },
     {
       "actor": "serviceaccount:acmeadmin",
@@ -85,8 +85,8 @@
         "<key-id>"
       ],
       "request_id": "<ulid>",
-      "seq": "1",
-      "time": "2026-01-02T03:04:05.120Z"
+      "seq": 1,
+      "time": "2026-01-02T03:04:05.12Z"
     }
   ]
 }

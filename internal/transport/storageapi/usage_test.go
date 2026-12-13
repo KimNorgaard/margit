@@ -2,7 +2,6 @@ package storageapi_test
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"testing"
 
@@ -20,8 +19,7 @@ func TestUsage(t *testing.T) {
 		indexBytes += p.GetIndex().GetSize()
 	}
 	want := storageapiv1.Usage{
-		Seq: "8", Refs: "4", Packs: "2", PackBytes: fmt.Sprint(packBytes), IndexBytes: fmt.Sprint(indexBytes),
-		PendingEntries: "4", Checkpointed: true,
+		Seq: 8, Refs: 4, Packs: 2, PackBytes: packBytes, IndexBytes: indexBytes, PendingEntries: 4, Checkpointed: true,
 	}
 	var got storageapiv1.Usage
 	v.do("GET", "/-/api/v1/repos/acme/app/usage", "admin", "").decode(t, http.StatusOK, &got)
@@ -33,7 +31,7 @@ func TestUsage(t *testing.T) {
 	v.repo("acme", "empty", false)
 	got = storageapiv1.Usage{}
 	v.do("GET", "/-/api/v1/repos/acme/empty/usage", "admin", "").decode(t, http.StatusOK, &got)
-	if got != (storageapiv1.Usage{Seq: "1", Refs: "0", Packs: "0", PackBytes: "0", IndexBytes: "0", PendingEntries: "1"}) {
+	if got != (storageapiv1.Usage{Seq: 1, PendingEntries: 1}) {
 		t.Errorf("empty repository: usage %v", &got)
 	}
 }

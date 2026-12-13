@@ -4,13 +4,13 @@
       "author": {
         "email": "t@example.com",
         "name": "t",
-        "time": "1700000000",
+        "time": 1700000000,
         "tz_offset": "+0200"
       },
       "committer": {
         "email": "t@example.com",
         "name": "t",
-        "time": "1700000100",
+        "time": 1700000100,
         "tz_offset": "+0200"
       },
       "message": "c\n",
@@ -23,13 +23,13 @@
       "author": {
         "email": "t@example.com",
         "name": "t",
-        "time": "1700000000",
+        "time": 1700000000,
         "tz_offset": "+0200"
       },
       "committer": {
         "email": "t@example.com",
         "name": "t",
-        "time": "1700000100",
+        "time": 1700000100,
         "tz_offset": "+0200"
       },
       "message": "c\n",

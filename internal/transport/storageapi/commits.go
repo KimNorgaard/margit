@@ -174,7 +174,7 @@ func signature(name, email, date []byte) (storageapiv1.Signature, error) {
 	if err != nil {
 		return storageapiv1.Signature{}, fmt.Errorf("storageapi: git log printed the date %q", date)
 	}
-	return storageapiv1.Signature{Name: validUTF8(name), Email: validUTF8(email), Time: decimal(t), TzOffset: tz}, nil
+	return storageapiv1.Signature{Name: validUTF8(name), Email: validUTF8(email), Time: t, TzOffset: tz}, nil
 }
 
 func validUTF8(b []byte) string { return strings.ToValidUTF8(string(b), "�") }

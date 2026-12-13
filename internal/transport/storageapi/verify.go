@@ -35,8 +35,8 @@ func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	h.write(w, r, http.StatusOK, &storageapiv1.VerifyReport{
-		Seq: decimal(v.seq), Entries: decimal(v.entries), Checkpoints: decimal(v.checkpoints),
-		Packs: decimal(v.packsRead), Bytes: decimal(v.bytes), Problems: v.problems,
+		Seq: v.seq, Entries: v.entries, Checkpoints: v.checkpoints,
+		Packs: v.packsRead, Bytes: v.bytes, Problems: v.problems,
 	})
 }
 

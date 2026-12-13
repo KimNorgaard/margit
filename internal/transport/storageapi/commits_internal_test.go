@@ -15,7 +15,7 @@ func TestParseLogRefused(t *testing.T) {
 		}
 	}
 	list, err := parseLog([]byte("a\x00\x00n\x00e\x001 +0000\x00c\x00e\x002 -0100\x00m\n\x00"))
-	if err != nil || len(list.Commits) != 1 || list.Commits[0].Committer.Time != "2" {
+	if err != nil || len(list.Commits) != 1 || list.Commits[0].Committer.Time != 2 {
 		t.Errorf("got %v, %v", list, err)
 	}
 }

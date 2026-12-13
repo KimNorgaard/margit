@@ -67,7 +67,7 @@ func (h *handler) getTree(w http.ResponseWriter, r *http.Request, c *call) {
 			if err != nil {
 				return err
 			}
-			tree.Entries = append(tree.Entries, e.TreeEntry)
+			tree.Entries = append(tree.Entries, *e)
 		}
 		return nil
 	})
@@ -105,7 +105,7 @@ func (h *handler) getBlob(w http.ResponseWriter, r *http.Request, c *call) {
 // never takes a short body for the whole file. Writes stop at ctx's
 // deadline, because the stream runs under the cache lock and a client that
 // stops reading would hold it.
-func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *entry) error {
+func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *storageapiv1.TreeEntry) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := g.command(ctx, "cat-file", "blob", e.Oid)
@@ -116,19 +116,19 @@ func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *entry) er
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	head := make([]byte, min(e.size, sniffLen))
+	head := make([]byte, min(e.Size, sniffLen))
 	if _, err := io.ReadFull(out, head); err != nil {
 		cancel()
 		_ = cmd.Wait()
 		return err
 	}
-	if isText(head, e.size > sniffLen) {
+	if isText(head, e.Size > sniffLen) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment")
 	}
-	w.Header().Set("Content-Length", strconv.FormatInt(e.size, 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(e.Size, 10))
 	if d, ok := ctx.Deadline(); ok {
 		if err := http.NewResponseController(w).SetWriteDeadline(d); err != nil {
 			cancel()
@@ -190,7 +190,7 @@ func (h *handler) checkBrowse(w http.ResponseWriter, r *http.Request, rev, p str
 // entry returns the entry at path in commit, or nil if there is none. With
 // literal pathspecs and a path without a trailing slash, ls-tree prints at
 // most that one entry.
-func (g *git) entry(ctx context.Context, commit, path string) (*entry, error) {
+func (g *git) entry(ctx context.Context, commit, path string) (*storageapiv1.TreeEntry, error) {
 	out, err := g.output(ctx, "ls-tree", "-z", "-l", "--end-of-options", commit, "--", path)
 	if err != nil || len(out) == 0 {
 		return nil, err
@@ -198,29 +198,23 @@ func (g *git) entry(ctx context.Context, commit, path string) (*entry, error) {
 	return parseEntry(bytes.TrimSuffix(out, []byte{0}))
 }
 
-// entry is a tree entry with its size as a number.
-type entry struct {
-	storageapiv1.TreeEntry
-	size int64
-}
-
 // parseEntry parses one record of ls-tree -l: mode, type, OID and size, then
 // a tab and the name.
-func parseEntry(rec []byte) (*entry, error) {
+func parseEntry(rec []byte) (*storageapiv1.TreeEntry, error) {
 	meta, name, ok := bytes.Cut(rec, []byte{'\t'})
 	f := strings.Fields(string(meta))
 	if !ok || len(f) != 4 {
 		return nil, fmt.Errorf("storageapi: unexpected ls-tree output %q", rec)
 	}
-	e := &entry{TreeEntry: storageapiv1.TreeEntry{
-		Name: strings.ToValidUTF8(string(name), "�"), NameRaw: name, Mode: f[0], Type: storageapiv1.TreeEntryType(f[1]), Oid: f[2], Size: "0",
-	}}
+	e := &storageapiv1.TreeEntry{
+		Name: strings.ToValidUTF8(string(name), "�"), NameRaw: name, Mode: f[0], Type: storageapiv1.TreeEntryType(f[1]), Oid: f[2],
+	}
 	if f[1] == "blob" {
 		size, err := strconv.ParseInt(f[3], 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("storageapi: unexpected ls-tree output %q", rec)
 		}
-		e.size, e.Size = size, decimal(size)
+		e.Size = size
 	}
 	return e, nil
 }

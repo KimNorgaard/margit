@@ -1,8 +1,8 @@
 {
-  "bytes": "<size>",
-  "checkpoints": "0",
-  "entries": "5",
-  "packs": "2",
+  "bytes": -1,
+  "checkpoints": 0,
+  "entries": 5,
+  "packs": 2,
   "problems": [],
-  "seq": "5"
+  "seq": 5
 }

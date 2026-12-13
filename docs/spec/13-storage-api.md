@@ -40,7 +40,10 @@ Until margit `v0.1.0`, any release MAY change the API without changing the segme
 
 Request and response bodies are JSON objects with `snake_case` fields, each described by a schema in `openapi.json`.
 A server MUST emit every field a schema marks required, including empty strings and empty lists, so a client never has to tell an absent list from an empty one.
-A 64-bit integer is a decimal string, and a time is RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or `null` where the time may be unset.
+Integers are JSON numbers.
+Counts and sizes stay below 2^53 in practice, so a JavaScript client reads them exactly.
+A commit's `time` is the exception, because git stores any 64-bit value there, and a client that needs exact values beyond 2^53 parses the number itself.
+A time is RFC 3339 in UTC, ending in `Z`, with trailing zeros of the fraction left out, or `null` where the time may be unset.
 These schemas are separate from the bucket formats in `margit.v1` ([Spec 4, Data formats](04-formats.md)), so a change to either never changes the other.
 A visibility is the string `public` or `private`, and a default branch is the full ref name as a string, such as `refs/heads/main`.
 
@@ -388,14 +391,13 @@ Both routes check `HostAdmin` on the host.
 | `POST /-/api/v1/tokens` | `IssueTokenRequest` | 201 and an `IssuedToken` |
 | `POST /-/api/v1/revocations` | `RevokeRequest` | 200 and a `Revocation` |
 
-`IssueTokenRequest` has `name`, `scopes` and `ttl`, a duration in seconds with up to nine fraction digits and an `s` suffix, such as `"3600s"` or `"1.5s"`.
-A `ttl` that doesn't have that form is malformed, and is 400.
+`IssueTokenRequest` has `name`, `scopes` and `ttl_seconds`, the token's lifetime in whole seconds.
 The token's subject is `serviceaccount:<name>`, and `name` follows the organization name rules ([Spec 6, Names and repository creation](06-names.md)).
 Each scope MUST be a repository scope ([Spec 9, Authentication and authorization](09-auth.md), section 8.2).
 A server MUST refuse `host:admin` in `scopes`, because a leaked admin token could otherwise mint its own replacement, and revoking the leaked token's subject wouldn't end the access.
 Only the offline tool issues `host:admin`.
-`ttl` MUST be positive and at most 366 days.
-A bad name, scope or `ttl`, or a token whose encoding would be over 4 KiB, is 422.
+`ttl_seconds` MUST be positive and at most 366 days.
+A bad name, scope or `ttl_seconds`, or a token whose encoding would be over 4 KiB, is 422.
 
 The server records the `TokenIssued` audit event before it answers, and if that write fails, the request fails and returns no token ([Spec 11, Audit log](11-audit-log.md)).
 `IssuedToken` has `token`, `id` and `expires`.
