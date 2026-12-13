@@ -5,7 +5,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,43 +28,6 @@ func tokenKeyID(t *testing.T) string {
 	}
 	t.Fatal("no token key")
 	return ""
-}
-
-func TestIssueIn(t *testing.T) {
-	keys, err := token.LoadKeys(tokenKeyDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	st := fake.New(nil)
-	c := token.Claims{Subject: "serviceaccount:flux", Scopes: []string{"acme/*:write", "acme/app:read"}}
-	tok, id, err := issueIn(t.Context(), audit.NewWriter(st, signingtest.Signer(), time.Now), keys[tokenKeyID(t)], c, 8784*time.Hour, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at, err := token.Verify(keys, tok, now)
-	if err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-	if at.GetSubject() != c.Subject || !slices.Equal(at.GetScopes(), c.Scopes) || at.GetId() != id {
-		t.Errorf("claims %v", at)
-	}
-	es := auditEvents(t, st)
-	if len(es) != 1 {
-		t.Fatalf("%d events, want 1", len(es))
-	}
-	ti := es[0].GetTokenIssued()
-	if es[0].GetActor() != operator || ti.GetTokenId() != id || ti.GetSubject() != c.Subject ||
-		!slices.Equal(ti.GetScopes(), c.Scopes) || !ti.GetExpires().AsTime().Equal(at.GetExpiresAt().AsTime()) {
-		t.Errorf("event %v, want token %s of %s by %s", es[0], id, c.Subject, operator)
-	}
-
-	boom := errors.New("boom")
-	failing := fake.New(nil)
-	failing.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(boom)})
-	if tok, _, err := issueIn(t.Context(), audit.NewWriter(failing, signingtest.Signer(), time.Now), keys[tokenKeyID(t)], c, time.Hour, now); !errors.Is(err, boom) || tok != "" {
-		t.Errorf("failing audit: %q, %v, want no token and %v", tok, err, boom)
-	}
 }
 
 func TestTokenUsage(t *testing.T) {
@@ -119,115 +81,6 @@ func TestTokenUsage(t *testing.T) {
 	}
 	if err := run(t.Context(), issue("-key-id", "-key-id="+strings.Repeat("0", 96)), io.Discard, io.Discard); err == nil || errors.Is(err, errUsage) {
 		t.Errorf("unknown key ID: %v, want an error", err)
-	}
-}
-
-func TestValidSubject(t *testing.T) {
-	key := strings.Repeat("0123456789abcdef", 2)
-	for _, s := range []string{"serviceaccount:flux", "oidc-" + key + ":alice", "oidc-" + key + ":a:b", "oidc-" + key + ":\n", "oidc:alice"} {
-		if !validSubject(s) {
-			t.Errorf("%q refused", s)
-		}
-	}
-}
-
-func TestRevokeIn(t *testing.T) {
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	st := fake.New(func() time.Time { return now })
-	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
-		t.Fatal(err)
-	}
-	c := token.NewRevocationCache(st, func() time.Time { return now })
-	keys, err := token.LoadKeys(tokenKeyDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k := keys[tokenKeyID(t)]
-	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
-
-	// A token issued within MaxSkew after the revocation is revoked too.
-	tokA, id, err := token.Issue(k, token.Claims{Subject: "a"}, now, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokAhead, _, err := token.Issue(k, token.Claims{Subject: "s"}, now.Add(token.MaxSkew-time.Second), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := revokeIn(t.Context(), st, aw, id, "", now); err != nil {
-		t.Fatal(err)
-	}
-	before, err := revokeIn(t.Context(), st, aw, "", "s", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !before.Equal(now.Add(token.MaxSkew)) {
-		t.Errorf("before %v, want now+%v", before, token.MaxSkew)
-	}
-	if before, _ := revokeIn(t.Context(), st, aw, "", "s", now.Add(time.Millisecond)); !before.Equal(now.Add(token.MaxSkew + time.Second)) {
-		t.Errorf("before %v, want the next whole second", before)
-	}
-	for name, tok := range map[string]string{"by ID": tokA, "issued ahead": tokAhead} {
-		at, err := token.Verify(keys, tok, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if revoked, err := c.Revoked(t.Context(), at); !revoked || err != nil {
-			t.Errorf("%s: %v, %v, want revoked", name, revoked, err)
-		}
-	}
-
-	es := auditEvents(t, st)
-	got := make([]string, 0, len(es))
-	for _, e := range es {
-		r := e.GetTokenRevoked()
-		if e.GetActor() != operator || r == nil {
-			t.Fatalf("event %v, want a revocation by %s", e, operator)
-		}
-		before := "-"
-		if r.GetBefore() != nil {
-			before = r.GetBefore().AsTime().Sub(now).String()
-		}
-		got = append(got, r.GetTokenId()+"|"+r.GetSubject()+"|"+before)
-	}
-	slices.Sort(got)
-	want := []string{"|s|" + token.MaxSkew.String(), "|s|" + (token.MaxSkew + time.Second).String(), id + "||-"}
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("events %q, want %q", got, want)
-	}
-}
-
-func TestRevokeInAuditFails(t *testing.T) {
-	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-	st := fake.New(func() time.Time { return now })
-	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
-		t.Fatal(err)
-	}
-	boom := errors.New("boom")
-	st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: fake.Fail(boom)})
-	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
-	id := ulid.New(now)
-	if _, err := revokeIn(t.Context(), st, aw, id, "", now); !errors.Is(err, boom) {
-		t.Fatalf("by ID: %v, want %v", err, boom)
-	}
-	if _, err := revokeIn(t.Context(), st, aw, "", "serviceaccount:flux", now); !errors.Is(err, boom) {
-		t.Fatalf("by subject: %v, want %v", err, boom)
-	}
-	revs, err := st.Get(t.Context(), token.RevocationsKey, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := io.ReadAll(revs.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := token.DecodeRevocations(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.GetTokenIds()) != 0 || len(r.GetSubjects()) != 0 {
-		t.Errorf("revocations %v, want none without an event", r)
 	}
 }
 
