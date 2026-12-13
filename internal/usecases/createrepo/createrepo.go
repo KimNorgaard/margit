@@ -89,11 +89,16 @@ func Create(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, r
 		return "", err
 	}
 	// The claim is the commit point, and GC may already have judged an
-	// unnamed repository older than MaxCommitDelay.
-	if w.Now().Sub(start) >= wal.MaxCommitDelay {
+	// unnamed repository older than MaxCommitDelay. The deadline ends at the
+	// bound, so no send or resend goes out after it. now is read before the
+	// writer's clock, so a stall between the two readings only shortens the
+	// deadline.
+	now := time.Now()
+	left := wal.MaxCommitDelay - w.Now().Sub(start)
+	if left <= 0 {
 		return "", fmt.Errorf("createrepo: %s/%s: %w", orgName, repoName, wal.ErrCommitDelay)
 	}
-	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
+	ctx, cancel := context.WithDeadline(ctx, now.Add(min(wal.CommitTimeout, left)))
 	defer cancel()
 	err = createonly.Put(ctx, s, names.Key(orgName, repoName), b, func(stored []byte) (bool, error) {
 		c, err := names.Decode(stored)
