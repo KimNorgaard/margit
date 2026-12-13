@@ -71,11 +71,13 @@ type Plan struct {
 // entries of every named repository, the audit events, and the endorsements of
 // earlier revocations. It also checks the endorsements that already exist for
 // c.KeyIDs. A message or an endorsement that fails to read fails Find, because
-// the cut-off can't be judged without it.
-func Find(ctx context.Context, st store, c Config) (*Plan, error) {
+// the cut-off can't be judged without it. A read that returns another
+// version than the LIST that dated the object fails Find with ErrChanged.
+func Find(ctx context.Context, bucket store, c Config) (*Plan, error) {
 	c.KeyIDs = slices.Compact(slices.Sorted(slices.Values(c.KeyIDs)))
 	c.Revoked = slices.Compact(slices.Sorted(slices.Values(c.Revoked)))
-	p := &Plan{Config: c, Endorse: map[string][][]byte{}, Done: map[string]bool{}, st: st}
+	p := &Plan{Config: c, Endorse: map[string][][]byte{}, Done: map[string]bool{}, st: bucket}
+	st := &pinned{store: bucket, listed: map[string]objectstore.Version{}, moved: map[string]bool{}}
 	v := pairOnly{signing.NewVerifier(st, c.Trusted, c.Revoked), c.KeyIDs}
 
 	ids, err := repoIDs(ctx, st)
@@ -94,6 +96,9 @@ func Find(ctx context.Context, st store, c Config) (*Plan, error) {
 		if err := p.findEndorsements(ctx, st, v, id); err != nil {
 			return nil, err
 		}
+	}
+	if len(st.moved) > 0 {
+		return nil, fmt.Errorf("%w: %s, run key revoke again", ErrChanged, strings.Join(slices.Sorted(maps.Keys(st.moved)), ", "))
 	}
 	for _, d := range p.Endorse {
 		slices.SortFunc(d, bytes.Compare)
@@ -114,6 +119,31 @@ func Find(ctx context.Context, st store, c Config) (*Plan, error) {
 		}
 	}
 	return p, nil
+}
+
+// ErrChanged means an object was written between the LIST that dated it and a
+// read of it, so its LastModified may not date the bytes Find read.
+var ErrChanged = errors.New("revokekey: object changed while it was read")
+
+// pinned is the store Find reads through. It records each listed key that a
+// Get returned another version of, because the LIST's LastModified dates only
+// the version listed. Versions are content hashes or generations, so a Get
+// that returns the listed version returns the listed bytes.
+type pinned struct {
+	store
+	listed map[string]objectstore.Version
+	moved  map[string]bool
+}
+
+func (s *pinned) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	o, err := s.store.Get(ctx, key, ifNoneMatch)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // The store's error, passed through unchanged.
+	}
+	if v, ok := s.listed[key]; ok && o.Version != v {
+		s.moved[key] = true
+	}
+	return o, nil
 }
 
 // pairOnly verifies only messages a key in ids signed. Only those need an
@@ -152,20 +182,22 @@ func repoIDs(ctx context.Context, st store) ([]string, error) {
 	return slices.Sorted(maps.Keys(seen)), nil
 }
 
-// lastModified lists prefix and returns each key's LastModified. Callers find
-// objects through the manifest and its chain, and use this only for times.
-func lastModified(ctx context.Context, st store, prefix string) (map[string]time.Time, error) {
+// lastModified lists prefix and returns each key's LastModified, and pins the
+// version listed. Callers find objects through the manifest and its chain, and
+// use this only for times.
+func lastModified(ctx context.Context, st *pinned, prefix string) (map[string]time.Time, error) {
 	lm := map[string]time.Time{}
 	for e, err := range st.List(ctx, prefix, "") {
 		if err != nil {
 			return nil, fmt.Errorf("revokekey: list %s: %w", prefix, err)
 		}
 		lm[e.Key] = e.LastModified
+		st.listed[e.Key] = e.Version
 	}
 	return lm, nil
 }
 
-func (p *Plan) findRepo(ctx context.Context, st store, v pairOnly, repoID string) error {
+func (p *Plan) findRepo(ctx context.Context, st *pinned, v pairOnly, repoID string) error {
 	lm, err := lastModified(ctx, st, "repos/"+repoID+"/wal/")
 	if err != nil {
 		return err
@@ -193,7 +225,7 @@ func (p *Plan) findRepo(ctx context.Context, st store, v pairOnly, repoID string
 	return nil
 }
 
-func (p *Plan) findAudit(ctx context.Context, st store, v pairOnly) error {
+func (p *Plan) findAudit(ctx context.Context, st *pinned, v pairOnly) error {
 	lm, err := lastModified(ctx, st, audit.Prefix)
 	if err != nil {
 		return err
@@ -210,7 +242,7 @@ func (p *Plan) findAudit(ctx context.Context, st store, v pairOnly) error {
 
 // findEndorsements reads the endorsements of an earlier revocation of key ID
 // revoked. An endorsement this pair signed needs its own endorsement.
-func (p *Plan) findEndorsements(ctx context.Context, st store, v pairOnly, revoked string) error {
+func (p *Plan) findEndorsements(ctx context.Context, st *pinned, v pairOnly, revoked string) error {
 	lm, err := lastModified(ctx, st, signing.EndorsementKey(revoked, ""))
 	if err != nil {
 		return err
@@ -224,11 +256,13 @@ func (p *Plan) findEndorsements(ctx context.Context, st store, v pairOnly, revok
 		if !v.signed(se.GetSignatures()) {
 			continue
 		}
-		if _, _, err := v.v.ReadEndorsement(ctx, revoked, strings.TrimPrefix(key, prefix)); err != nil {
+		// The first read only picks the endorsements to verify. What is
+		// endorsed is the copy that verified.
+		se, _, err = v.v.ReadEndorsement(ctx, revoked, strings.TrimPrefix(key, prefix))
+		if err != nil {
 			return fmt.Errorf("revokekey: %w", err)
 		}
-		msg := signing.EndorsementMessage(se.GetEndorsement())
-		p.add(signing.ScopeEndorsements, key, lm, msg, se.GetSignatures())
+		p.add(signing.ScopeEndorsements, key, lm, signing.EndorsementMessage(se.GetEndorsement()), se.GetSignatures())
 	}
 	return nil
 }

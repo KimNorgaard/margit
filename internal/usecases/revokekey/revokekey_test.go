@@ -2,10 +2,13 @@ package revokekey_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"errors"
 	"io"
+	"path"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -401,5 +404,166 @@ func TestFindMisplacedEndorsement(t *testing.T) {
 	})
 	if !errors.Is(err, signing.ErrSignature) {
 		t.Fatalf("Find = %v, want ErrSignature", err)
+	}
+}
+
+// onFirstGet is a store that calls hook before the first Get of each key that
+// matches pattern. When hook returns bytes, that Get returns them instead of
+// the stored object's, with the stored object's version, as no real store can.
+type onFirstGet struct {
+	*fake.Store
+	pattern string
+	hook    func(key string) []byte
+	seen    map[string]bool
+}
+
+func (s *onFirstGet) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	if ok, _ := path.Match(s.pattern, key); ok && !s.seen[key] {
+		s.seen[key] = true
+		if b := s.hook(key); b != nil {
+			o, err := s.Store.Get(ctx, key, ifNoneMatch)
+			if err != nil {
+				return nil, err
+			}
+			_ = o.Body.Close()
+			return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(b)), Size: int64(len(b)), Version: o.Version}, nil
+		}
+	}
+	return s.Store.Get(ctx, key, ifNoneMatch)
+}
+
+func get(t *testing.T, st *fake.Store, key string) ([]byte, objectstore.Version) {
+	t.Helper()
+	o, err := st.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, o.Version
+}
+
+// A message replaced between the LIST that dates it and its read fails Find,
+// because the LIST's LastModified belongs to the old bytes. Each replacement
+// is the same message, signed again by the pair, so it verifies.
+func TestFindChanged(t *testing.T) {
+	tests := map[string]func(t *testing.T, e *env, key string){
+		// The entry and the unsigned manifest that describes it change before
+		// Find reads the manifest.
+		manifest.Key("*"): func(t *testing.T, e *env, _ string) {
+			t.Helper()
+			key := e.rotated.GetKey()
+			b, v := get(t, e.st, key)
+			se := &margitv1.SignedEntry{}
+			if err := proto.Unmarshal(b, se); err != nil {
+				t.Fatal(err)
+			}
+			se.Signatures = e.resign(t, wal.Message(se.GetEntry()))
+			b = marshal(t, se)
+			put(t, e.st, key, b, objectstore.IfMatch(v))
+			snap := e.manifest(t)
+			m := proto.CloneOf(snap.Manifest)
+			sum := sha512.Sum384(b)
+			for _, ref := range m.GetEntries() {
+				if ref.GetKey() == key {
+					ref.Size, ref.Sha384 = uint64(len(b)), sum[:]
+				}
+			}
+			mb, err := manifest.Encode(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, e.st, manifest.Key(e.repoID), mb, objectstore.IfMatch(snap.Version))
+		},
+		"audit/*": func(t *testing.T, e *env, key string) {
+			t.Helper()
+			b, v := get(t, e.st, key)
+			se := &margitv1.SignedAuditEvent{}
+			if err := proto.Unmarshal(b, se); err != nil {
+				t.Fatal(err)
+			}
+			se.Signatures = e.resign(t, audit.Message(se.GetEvent()))
+			put(t, e.st, key, marshal(t, se), objectstore.IfMatch(v))
+		},
+		"auth/endorsements/*/*": func(t *testing.T, e *env, key string) {
+			t.Helper()
+			b, v := get(t, e.st, key)
+			se := &margitv1.SignedEndorsement{}
+			if err := proto.Unmarshal(b, se); err != nil {
+				t.Fatal(err)
+			}
+			se.Signatures = e.resign(t, signing.EndorsementMessage(se.GetEndorsement()))
+			put(t, e.st, key, marshal(t, se), objectstore.IfMatch(v))
+		},
+	}
+	for pattern, replace := range tests {
+		t.Run(pattern, func(t *testing.T) {
+			e := newEnv(t)
+			if err := e.write(t, e.find(t, e.config()), e.cur); err != nil {
+				t.Fatal(err)
+			}
+			e.now = t0.Add(5 * time.Hour)
+			st := &onFirstGet{Store: e.st, pattern: pattern, seen: map[string]bool{}, hook: func(key string) []byte {
+				replace(t, e, key)
+				return nil
+			}}
+			_, err := revokekey.Find(t.Context(), st, revokekey.Config{
+				KeyIDs: ids(e.cur), Before: e.now, Trusted: ids(e.cur), Revoked: ids(e.old),
+			})
+			if !errors.Is(err, revokekey.ErrChanged) {
+				t.Fatalf("Find = %v, want ErrChanged", err)
+			}
+		})
+	}
+}
+
+// resign signs msg again with cur. The signatures are randomized, so they
+// differ from the stored ones.
+func (e *env) resign(t *testing.T, msg []byte) []*margitv1.Signature {
+	t.Helper()
+	sigs, err := e.cur.Sign(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sigs
+}
+
+func marshal(t *testing.T, m proto.Message) []byte {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Find endorses the copy of an earlier endorsement that it verified, not the
+// copy it read first to see who signed it, even if both reads returned the
+// listed version.
+func TestFindEndorsesVerifiedCopy(t *testing.T) {
+	e := newEnv(t)
+	if err := e.write(t, e.find(t, e.config()), e.cur); err != nil {
+		t.Fatal(err)
+	}
+	c := revokekey.Config{KeyIDs: ids(e.cur), Before: e.now.Add(time.Hour), Trusted: ids(e.cur), Revoked: ids(e.old)}
+	want := e.find(t, c).Endorse[signing.ScopeEndorsements]
+
+	st := &onFirstGet{Store: e.st, pattern: "auth/endorsements/*/*", seen: map[string]bool{}, hook: func(key string) []byte {
+		id, scope := path.Split(strings.TrimPrefix(key, "auth/endorsements/"))
+		b, err := signing.Endorse(e.cur, strings.TrimSuffix(id, "/"), scope, [][]byte{signing.Digest([]byte("forged"))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}}
+	p, err := revokekey.Find(t.Context(), st, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Endorse[signing.ScopeEndorsements]; !slices.EqualFunc(got, want, bytes.Equal) {
+		t.Errorf("endorsed %d endorsements other than the %d stored", len(got), len(want))
 	}
 }
