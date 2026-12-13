@@ -1,0 +1,382 @@
+package gc_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"iter"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/gc"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// hidden is a store whose List leaves out some keys.
+type hidden struct {
+	*fake.Store
+	hide   map[string]bool
+	onList func(prefix string)
+}
+
+func (h *hidden) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
+	return func(yield func(objectstore.Entry, error) bool) {
+		if h.onList != nil {
+			h.onList(prefix)
+		}
+		for e, err := range h.Store.List(ctx, prefix, delimiter) {
+			if h.hide[e.Key] {
+				continue
+			}
+			if !yield(e, err) {
+				return
+			}
+		}
+	}
+}
+
+type env struct {
+	t     *testing.T
+	clock *clock
+	s     *hidden
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	c := &clock{t: time.Now()}
+	return &env{t: t, clock: c, s: &hidden{Store: fake.New(c.now), hide: map[string]bool{}}}
+}
+
+// put writes b at key and returns its ObjectRef.
+func (e *env) put(key string, b []byte) *margitv1.ObjectRef {
+	e.t.Helper()
+	if _, err := e.s.Put(e.t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+	sum := sha512.Sum384(b)
+	return &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+}
+
+func (e *env) id() string { return ulid.New(e.clock.now()) }
+
+func (e *env) pack(repo string) *margitv1.Pack {
+	id := e.id()
+	return &margitv1.Pack{
+		Data:  e.put("repos/"+repo+"/packs/"+id+".pack", []byte("pack")),
+		Index: e.put("repos/"+repo+"/packs/"+id+".idx", []byte("idx")),
+	}
+}
+
+func (e *env) entry(repo string, seq int) *margitv1.ObjectRef {
+	return e.put("repos/"+repo+"/wal/"+strings.Repeat("0", 19)+string(rune('0'+seq))+"-"+e.id(), []byte("entry"))
+}
+
+func (e *env) checkpoint(repo string, entries []*margitv1.ObjectRef, replaced []*margitv1.Pack, previous *margitv1.ObjectRef) *margitv1.ObjectRef {
+	e.t.Helper()
+	b, err := checkpoint.Encode(&margitv1.Checkpoint{SchemaVersion: checkpoint.SchemaVersion, RepoId: repo, Entries: entries, Replaced: replaced, Previous: previous})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return e.put(checkpoint.Key(repo, e.id()), b)
+}
+
+func (e *env) manifest(repo string, m *margitv1.Manifest) {
+	e.t.Helper()
+	m.SchemaVersion, m.DefaultBranch = manifest.SchemaVersion, []byte("refs/heads/main")
+	b, err := manifest.Encode(m)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.put(manifest.Key(repo), b)
+}
+
+func (e *env) claim(repo, id string) {
+	e.t.Helper()
+	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: id})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.put(names.Key("acme", repo), b)
+}
+
+func (e *env) keys() map[string]bool {
+	e.t.Helper()
+	keys := map[string]bool{}
+	for o, err := range e.s.Store.List(e.t.Context(), "", "") {
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		keys[o.Key] = true
+	}
+	return keys
+}
+
+func (e *env) run() error {
+	return gc.New(e.s, e.clock.now, slog.New(slog.DiscardHandler)).Run(e.t.Context())
+}
+
+// check runs GC and compares the deleted keys with want.
+func (e *env) check(want ...string) {
+	e.t.Helper()
+	before := e.keys()
+	if err := e.run(); err != nil {
+		e.t.Fatalf("Run: %v", err)
+	}
+	after := e.keys()
+	var got []string
+	for k := range before {
+		if !after[k] {
+			got = append(got, k)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		e.t.Fatalf("deleted %q\nwant %q", got, want)
+	}
+}
+
+// TestRun checks each row of the deletion table, and that GC leaves alone
+// what it doesn't recognize or must never delete.
+func TestRun(t *testing.T) {
+	e := newEnv(t)
+	named, noSchema, broken, unnamed, youngUnnamed := e.id(), e.id(), e.id(), e.id(), e.id()
+
+	// Everything below until the clock moves is older than the window.
+	livePack := e.pack(named)
+	replacedOld := e.pack(named)
+	replacedYoung := e.pack(named)
+	orphanPack := e.pack(named)
+	liveEntry := e.entry(named, 3)
+	folded := e.entry(named, 1)
+	orphanEntry := e.entry(named, 2)
+	offChain := e.checkpoint(named, nil, nil, nil)
+	first := e.checkpoint(named, []*margitv1.ObjectRef{folded}, []*margitv1.Pack{replacedOld}, nil)
+	e.put("repos/"+named+"/unknown", []byte("x"))
+	e.put("repos/"+named+"/packs/not-a-ulid.pack", []byte("x"))
+	e.put("repos/"+named+"/wal/1-"+e.id(), []byte("x"))
+	e.put("repos/"+named+"/wal/"+strings.Repeat("x", 20)+"-"+e.id(), []byte("x"))
+	e.put("repos/"+named+"/wal/"+strings.Repeat("0", 20)+"-not-a-ulid", []byte("x"))
+
+	b, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.SchemaVersion + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(manifest.Key(noSchema), b)
+	noSchemaOrphan := e.pack(noSchema)
+	brokenOrphan := e.pack(broken)
+	ref := e.checkpoint(broken, nil, nil, nil)
+	ref.Sha384 = make([]byte, 48)
+	e.manifest(broken, &margitv1.Manifest{Seq: 1, Checkpoint: ref})
+
+	e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+	unnamedPack := e.pack(unnamed)
+	e.put("repos/"+unnamed+"/unknown", []byte("x"))
+	e.manifest(youngUnnamed, &margitv1.Manifest{Seq: 1})
+
+	oldProbe := "probe/" + strings.Repeat("ab", 16)
+	e.put(oldProbe, []byte("x"))
+	e.put("probe/xyz", []byte("x"))
+	for _, k := range []string{"audit/" + e.id(), "orgs/acme/org", "auth/signing-keys", "auth/revocations", "events/lease", "events/cursors/" + named, "maintenance/lease", "repos/not-a-ulid/manifest"} {
+		e.put(k, []byte("x"))
+	}
+	e.claim("named", named)
+	e.claim("noschema", noSchema)
+	e.claim("broken", broken)
+
+	e.clock.add(gc.Retention + time.Second)
+	e.put("repos/"+youngUnnamed+"/packs/"+e.id()+".pack", []byte("young"))
+	e.pack(named)
+	e.put("probe/"+strings.Repeat("cd", 16), []byte("x"))
+	second := e.checkpoint(named, nil, []*margitv1.Pack{replacedYoung}, first)
+	e.manifest(named, &margitv1.Manifest{Seq: 3, Packs: []*margitv1.Pack{livePack}, Entries: []*margitv1.ObjectRef{liveEntry}, Checkpoint: second})
+
+	e.check(
+		replacedOld.GetData().GetKey(), replacedOld.GetIndex().GetKey(),
+		orphanPack.GetData().GetKey(), orphanPack.GetIndex().GetKey(),
+		orphanEntry.GetKey(),
+		offChain.GetKey(),
+		manifest.Key(unnamed), unnamedPack.GetData().GetKey(), unnamedPack.GetIndex().GetKey(),
+		oldProbe,
+	)
+	if !e.keys()[noSchemaOrphan.GetData().GetKey()] || !e.keys()[brokenOrphan.GetData().GetKey()] {
+		t.Fatal("GC deleted from a repository whose manifest or chain it couldn't read")
+	}
+}
+
+// TestUnreadableClaim checks that a claim that fails to read stops every
+// unnamed deletion, but not the work on named repositories.
+func TestUnreadableClaim(t *testing.T) {
+	e := newEnv(t)
+	named, unnamed := e.id(), e.id()
+	orphan := e.pack(named)
+	e.manifest(named, &margitv1.Manifest{Seq: 1})
+	e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+	e.claim("named", named)
+	e.put(names.Key("acme", "bad"), []byte("not a claim"))
+	e.clock.add(gc.Retention + time.Second)
+
+	e.check(orphan.GetData().GetKey(), orphan.GetIndex().GetKey())
+}
+
+// TestNamesListFails checks that a failed listing of names/ stops every
+// unnamed deletion and is reported.
+func TestNamesListFails(t *testing.T) {
+	e := newEnv(t)
+	unnamed := e.id()
+	e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+	e.clock.add(gc.Retention + time.Second)
+	e.s.Add(fake.Rule{Op: fake.OpList, Key: "names/", Fault: fake.Fail(errors.New("boom"))})
+	if err := e.run(); err == nil {
+		t.Fatal("Run succeeded with names/ unlisted")
+	}
+	if !e.keys()[manifest.Key(unnamed)] {
+		t.Fatal("GC deleted an unnamed repository without a full list of claims")
+	}
+}
+
+// TestCheckpointMissingFromListing checks that packs replaced by a chain
+// checkpoint that the listing leaves out stay, because the checkpoint counts
+// as younger than the window.
+func TestCheckpointMissingFromListing(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	replaced := e.pack(named)
+	ck := e.checkpoint(named, nil, []*margitv1.Pack{replaced}, nil)
+	e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+
+	e.s.hide[ck.GetKey()] = true
+	e.check()
+	delete(e.s.hide, ck.GetKey())
+	e.check(replaced.GetData().GetKey(), replaced.GetIndex().GetKey())
+}
+
+// TestRetentionEdge checks that an object exactly Retention old stays.
+func TestRetentionEdge(t *testing.T) {
+	e := newEnv(t)
+	k := "probe/" + strings.Repeat("ab", 16)
+	e.put(k, []byte("x"))
+	e.clock.add(gc.Retention)
+	e.check()
+	e.clock.add(time.Nanosecond)
+	e.check(k)
+}
+
+// TestDeleteFails checks that a failed delete is reported and the rest of
+// the run goes on.
+func TestDeleteFails(t *testing.T) {
+	e := newEnv(t)
+	a, b := "probe/"+strings.Repeat("ab", 16), "probe/"+strings.Repeat("cd", 16)
+	e.put(a, []byte("x"))
+	e.put(b, []byte("x"))
+	e.clock.add(gc.Retention + time.Second)
+	e.s.Add(fake.Rule{Op: fake.OpDelete, Key: a, Fault: fake.Fail(errors.New("boom"))})
+	if err := e.run(); err == nil {
+		t.Fatal("Run succeeded with a failed delete")
+	}
+	if keys := e.keys(); !keys[a] || keys[b] {
+		t.Fatalf("keys after Run = %v, want %s kept and %s deleted", slices.Collect(maps.Keys(keys)), a, b)
+	}
+}
+
+// TestCachedCheckpoints checks that a later run reads no checkpoint it has
+// read before.
+func TestCachedCheckpoints(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	ck := e.checkpoint(named, nil, nil, nil)
+	e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	e.claim("named", named)
+	g := gc.New(e.s, e.clock.now, slog.New(slog.DiscardHandler))
+	if err := g.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	orphan := e.pack(named)
+	e.clock.add(gc.Retention + time.Second)
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: ck.GetKey(), Fault: fake.Fail(errors.New("boom"))})
+	if err := g.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if e.keys()[orphan.GetData().GetKey()] {
+		t.Fatal("the second run read the checkpoint again")
+	}
+}
+
+// TestCachedCheckpointOtherRef checks that a cached checkpoint stands only
+// for the ObjectRef it was read through, so a manifest of another repository
+// that names it is refused.
+func TestCachedCheckpointOtherRef(t *testing.T) {
+	e := newEnv(t)
+
+	// GC must reach a first, so its checkpoint is cached when b names it.
+	a := e.id()
+	e.clock.add(time.Millisecond)
+	b := e.id()
+	ck := e.checkpoint(a, nil, nil, nil)
+	e.manifest(a, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	e.manifest(b, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	folded := e.entry(b, 1)
+	e.claim("a", a)
+	e.claim("b", b)
+	e.clock.add(gc.Retention + time.Second)
+
+	e.check()
+	if !e.keys()[folded.GetKey()] {
+		t.Fatal("GC walked another repository's checkpoint")
+	}
+}
+
+// TestCutoffAtStart checks that ages are judged against the time the run
+// started, so an object committed during a slow run isn't taken for old.
+func TestCutoffAtStart(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	e.manifest(named, &margitv1.Manifest{Seq: 1})
+	e.claim("named", named)
+	pack := e.pack(named)
+	e.clock.add(gc.Retention)
+
+	// The listing of names/ takes a second on the run's clock.
+	e.s.onList = func(prefix string) {
+		if prefix == "names/" {
+			e.clock.add(time.Second)
+		}
+	}
+	e.check()
+	if !e.keys()[pack.GetData().GetKey()] {
+		t.Fatal("GC judged age by a clock read after the run started")
+	}
+}

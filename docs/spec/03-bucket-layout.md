@@ -1,13 +1,13 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
 This document specifies every object key that margit writes to its bucket, the write precondition each key requires, and whether an object can change after creation.
 All durable state for a deployment lives in one bucket under a small set of top-level prefixes.
-Every repository upload receives a fresh key and is never overwritten, while every contended object changes only through conditional writes and is never deleted.
+Every repository upload receives a fresh key and is never overwritten, while every contended object changes only through conditional writes and is never deleted, apart from the manifest of an unnamed repository (Section 7).
 Readers locate repository objects by following references from a name claim to a manifest, never by listing keys under a repository prefix.
 
 ## 1. Introduction
@@ -41,7 +41,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | --- | --- | --- | --- | --- |
 | `orgs/<org>/org` | `Organization` protobuf | Create-only | Contended (immutable today, never deleted) | [Spec 6, Names and repository creation](06-names.md) |
 | `names/<org>/<repo>` | `NameClaim` protobuf | Create-only | Contended (immutable today, never deleted) | [Spec 6, Names and repository creation](06-names.md) |
-| `repos/<id>/manifest` | `Manifest` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `repos/<id>/manifest` | `Manifest` protobuf | Create-only, then `If-Match` | Mutable, contended (deleted only with an unnamed repository) | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/wal/<seq>-<ulid>` | `SignedEntry` protobuf | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
@@ -148,6 +148,7 @@ Writers MUST obey four rules for every contended object:
    Deleting a manifest, name claim, organization, signing key set, or revocations object allows a concurrent create-only write to recreate the key from scratch, which resets sequence numbers, hands a claimed name to another repository, or destroys version history.
    Deleting `auth/revocations` makes every revoked token valid again, because the next pod start recreates it empty.
    A lease is released by a conditional write that marks it free, so no store needs a conditional delete.
+   The one exception is the manifest of an unnamed repository, which garbage collection deletes with the rest of the repository (Section 7).
 1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
@@ -205,7 +206,7 @@ No current reader lists the bucket.
 
 - Enumerating repositories (not specified yet) by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
-- Garbage collection (not specified yet), which will list prefixes to locate unreferenced objects older than the retention window.
+- Garbage collection, which lists `names/`, `repos/` and `probe/` to find unreferenced objects older than the retention window (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
 - Revoking a signing key, which lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
@@ -234,8 +235,53 @@ Readers resolve repositories exclusively through `names/` and resolve packs and 
 Every upload uses a fresh ULID and every probe uses a fresh 128-bit random suffix, so unreferenced objects never collide with future writes.
 Their only cost is storage space until removal.
 
-Garbage collection is not specified yet.
-It will define the retention window and the procedure for removing unreferenced packs, WAL entries, checkpoints, unnamed `repos/<id>/` prefixes, and old `probe/<hex>` objects once they are older than that window.
+Garbage collection removes them once they are older than the retention window (Section 7).
+
+## 7. Garbage collection
+
+Garbage collection deletes an object only when no current state references it and it is older than the retention window, 7 days.
+Inside the window, nothing that a manifest or the checkpoint chain ever named goes away, so a repository can be read back at any `seq` of the last week.
+The window also has to outlast every writer that might still commit an object it uploaded.
+No writer sends a commit point later than 1 day after its first upload ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), so an object 7 days old that nothing references never becomes live again.
+
+Age comes from the store's `LastModified` in LIST results, compared with the pod's clock.
+A pod clock that runs ahead by minutes shortens the window by minutes, which the 6-day margin absorbs.
+One pod runs garbage collection once an hour, under the maintenance lease ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+Correctness does not depend on the lease, because two runs at once delete only what each would delete alone.
+
+| Key | Deleted when |
+| --- | --- |
+| `repos/<id>/packs/<ulid>.pack` or `.idx`, not in `Manifest.packs`, named in the `replaced` packs of a checkpoint on the chain | That checkpoint is older than the window |
+| The same keys, not in `Manifest.packs` and named by no checkpoint on the chain | The object is older than the window |
+| `repos/<id>/wal/<seq>-<ulid>` or `repos/<id>/checkpoints/<ulid>`, not in the manifest and not on the chain | The object is older than the window |
+| `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
+| `probe/<hex>` | The object is older than the window |
+
+A replaced pack counts its age from the checkpoint that replaced it, because that is when it stopped being live.
+A pod that read the previous manifest just before the compaction may still download it.
+
+Garbage collection MUST follow these rules:
+
+1. It MUST read the clock it judges ages by once, before it reads any claim or manifest.
+   The 1-day bound on writers protects only an object compared with a time taken before the run saw the state that omits it.
+   A clock read later, after a slow listing or a paused pod, could make an object that a writer committed during the run look old.
+1. It MUST list `names/` and read every claim before it treats any repository as unnamed.
+   If the listing or any claim fails to read, or a claim has a `schema_version` it does not know, it MUST NOT delete any unnamed repository in that run.
+1. For a named repository, it MUST read the manifest and walk the whole checkpoint chain before it lists `repos/<id>/`.
+   An object that a newer manifest references was then either live in the manifest it read or created after it, and so is younger than the window.
+   If the manifest or any checkpoint fails to read or has an unknown `schema_version`, it MUST skip the repository.
+1. A checkpoint on the chain that is missing from the listing counts as younger than the window, so the packs it replaced stay.
+1. It MUST NOT delete a key that does not match a form in this specification, and it judges each key on its own.
+   A `.pack` whose `.idx` is gone is still found, and a failed delete is retried on the next run.
+1. It MUST NOT delete under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`.
+1. It MUST NOT read the manifest of an unnamed repository, which a crashed creation may never have written.
+
+The manifest of an unnamed repository is the one contended object garbage collection deletes.
+That is safe because no writer reaches a repository except through a `NameClaim`, and creation sends its claim within 1 day of its first upload ([Spec 6, Names and repository creation](06-names.md)).
+A future rename or transfer MUST keep every repository named by a claim or a redirect at every step.
+
+Unreachable objects inside a live pack are not garbage.
+They stay until a purge, which is not specified yet.
 
 ## References
 

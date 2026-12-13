@@ -1,7 +1,7 @@
 # 2. The object store contract
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -37,7 +37,7 @@ Making every write conditional catches accidental key reuse on write-once object
 | Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys` and revalidating `auth/revocations` |
 | PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing packs, indexes, WAL entries, name claims, organizations, and the first revision of manifests, leases, and cursors |
 | PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest`, updating `auth/signing-keys` and `auth/revocations`, and rewriting `events/lease` and `events/cursors/<repo-id>` |
-| LIST | `GET /?list-type=2` (`ListObjectsV2`) | Enumerating repositories through `names/`, and scanning prefixes during GC (not specified yet) |
+| LIST | `GET /?list-type=2` (`ListObjectsV2`) | Enumerating repositories through `names/`, and scanning prefixes during GC |
 | DELETE | `DELETE /<key>` | Removing unreferenced objects and old probe objects during GC |
 
 ### 2.1. GET
@@ -81,7 +81,7 @@ An `If-Match` write MUST NOT create an object when the target key is absent.
 
 LIST enumerates objects whose keys start with a given prefix, optionally grouping keys after the prefix up to a delimiter such as `/`, using `ListObjectsV2` on S3.
 The webhook sweep lists `names/` to enumerate repositories ([Spec 10, Webhooks](10-webhooks.md)).
-LIST is also reserved for scanning prefixes during garbage collection (not specified yet).
+Garbage collection also lists prefixes to find unreferenced objects ([Spec 3, Bucket layout](03-bucket-layout.md)).
 Organizations are not enumerated by listing.
 Readers MUST NOT use LIST to discover packs, WAL entries, or checkpoints ([Spec 1, Overview and terminology](01-overview.md)).
 
@@ -93,8 +93,8 @@ When a listing spans multiple pages, the client MUST follow continuation tokens 
 ### 2.6. DELETE
 
 DELETE unconditionally removes the object at a given key.
-Only garbage collection (not specified yet) calls DELETE, after objects become unreferenced and pass the retention window.
-Contended objects are never deleted ([Spec 1, Overview and terminology](01-overview.md)).
+Only garbage collection calls DELETE, after objects become unreferenced and pass the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
+Contended objects are never deleted, apart from the manifest of an unnamed repository ([Spec 1, Overview and terminology](01-overview.md)).
 
 Deleting a key that does not exist MUST succeed, so a retried delete after a network drop is safe.
 margit does not require conditional deletes (`If-Match` on `DeleteObject`), because not every S3-compatible store implements them and contended objects are mutated in place rather than deleted.
@@ -119,7 +119,7 @@ Once a PUT creates a key, any subsequent LIST covering that prefix MUST include 
 Once a DELETE removes a key, any subsequent LIST MUST omit it.
 
 The webhook sweep depends on observing newly created `names/<org>/<repo>` objects without delay, or a new repository's first pushes wait for a later sweep.
-Garbage collection (not specified yet) will rely on accurate prefix listings when diffing bucket keys against live manifests, and will judge object age from the store's `LastModified` clock because pod clocks can drift.
+Garbage collection relies on accurate prefix listings when it compares bucket keys with live manifests, and judges object age from the store's `LastModified` because pod clocks drift.
 
 ### 3.3. Atomic conditional writes
 
@@ -270,7 +270,7 @@ When a transient store outage fails the probe, the pod exits, the orchestrator r
 
 The probe MUST NOT delete `probe/<hex>`.
 Step 4 overwrites `probe/<hex>`, making it the only non-contended object in the bucket that is ever overwritten.
-Garbage collection (not specified yet) deletes old `probe/` objects after the retention window using the store's `LastModified` timestamp.
+Garbage collection deletes old `probe/` objects after the retention window using the store's `LastModified` timestamp.
 
 ### 6.2. Probe steps
 

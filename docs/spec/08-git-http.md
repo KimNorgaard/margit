@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 
 ## Abstract
 
@@ -363,7 +363,7 @@ When two pods push to the same repository at the same time, each reconciles its 
 The object store allows at most one compare-and-swap to succeed.
 The winning pod advances the manifest to `seq + 1`, exits 0 from `pre-receive`, and reports success to its client.
 The losing pod receives precondition failed, reads the manifest back ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), finds the winner's entry at `seq + 1`, and fails its hook with `margit: the repository changed, so fetch and push again`.
-The loser deletes nothing from the bucket (Invariant 4 of [Spec 1, Overview and terminology](01-overview.md)), and its unreferenced pack and entry stay invisible to readers until future garbage collection (not specified yet) removes them.
+The loser deletes nothing from the bucket (Invariant 4 of [Spec 1, Overview and terminology](01-overview.md)), and its unreferenced pack and entry stay invisible to readers until garbage collection removes them after the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 On a single pod, the per-repository reader-writer lock serializes pushes and reconciles while letting fetches run in parallel under the shared lock.
 Two pushes arriving at the same pod spool their request bodies concurrently before touching the lock.

@@ -102,7 +102,7 @@ func TestLinearizableS3(t *testing.T) {
 }
 
 // TestLinearizableCompactS3 is TestLinearizableS3 with a compactor folding
-// entries while the writers push.
+// entries and GC deleting while the writers push.
 func TestLinearizableCompactS3(t *testing.T) {
 	p, s := newBucket(t)
 
@@ -134,8 +134,8 @@ func TestLinearizableCompactS3(t *testing.T) {
 	}
 
 	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 {
-		t.Fatalf("results %v, want commits, conflicts, unknown outcomes and compactions", counts)
+	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 {
+		t.Fatalf("results %v, want commits, conflicts, unknown outcomes, compactions and deletes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)
