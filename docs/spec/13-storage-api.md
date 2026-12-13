@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees, files and history.
-Compare, WAL read, audit read and administration are added by later revisions (section 11).
+This version covers organizations, repositories, refs, trees, files, history and compare.
+WAL read, audit read and administration are added by later revisions (section 11).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -187,6 +187,7 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/blob/{path}` | `Read` on the repository | 200 and the file's bytes |
 | `GET /-/api/v1/repos/{org}/{repo}/commits` | `Read` on the repository | 200 and a `CommitList` |
 | `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
+| `GET /-/api/v1/repos/{org}/{repo}/compare` | `Read` on the repository | 200 and a `Comparison`, or a patch |
 
 Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
 
@@ -256,7 +257,28 @@ A page's `Link` names the commit the walk started at, so a ref that moves betwee
 `{oid}` MUST be a 40-character lowercase hex object ID, and is otherwise 422.
 An object that isn't a commit, an annotated tag included, is 404.
 
-### 8.6. Limits
+### 8.6. Compare
+
+Compare takes `base` and `head`, each a revision as in section 8.1, and shows what `head` adds to `base` since their merge base.
+Commits with no common ancestor are 404.
+
+`Comparison` has `merge_base`, `ahead_by`, `behind_by`, `commits`, `files` and `truncated`.
+`ahead_by` counts the commits in `head` that aren't in `base`, and `behind_by` the commits in `base` that aren't in `head`.
+`commits` holds the commits ahead, newest first, at most 250.
+`files` holds the files that differ between the merge base and `head`, in path order, at most 300, with renames found.
+`truncated` is true when either list holds fewer than there are.
+
+Each `FileChange` has `path`, `path_raw`, `old_path`, `old_path_raw`, `status`, `additions` and `deletions`.
+`status` is `added`, `modified`, `deleted`, `renamed` or `type_changed`.
+`old_path` is the path before a rename, and empty otherwise.
+`additions` and `deletions` count lines, and are -1 for a binary file.
+The paths follow the rules for ref names in section 7.
+
+A request whose `Accept` header lists `text/plain` gets the patch from the merge base to `head` instead, as `text/plain; charset=utf-8`, in git's patch format with renames found.
+A patch over 10 MiB is 422.
+The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
+
+### 8.7. Limits
 
 A server MAY bound the time a browse request spends reading objects and sending a file.
 Past the bound, a request whose headers aren't sent yet is 503, and a file response that is still sending is cut off as in section 8.4.
@@ -270,6 +292,7 @@ Past the bound, a request whose headers aren't sent yet is 503, and a file respo
 | The manifest changed between the read and the write | 409 |
 | The organization or repository doesn't exist, for a caller who may know | 404 |
 | A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
+| A compare patch is over 10 MiB | 422 |
 | A browse request runs past the server's bound | 503 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
 | Any other failure | 500 |
@@ -286,7 +309,6 @@ The API accepts only bearer tokens and Basic credentials, never cookies, so a cr
 
 ## 11. Not specified yet
 
-- Compare is not specified yet.
 - WAL read and audit read are not specified yet.
 - Token issuance and revocation, repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
