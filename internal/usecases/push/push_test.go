@@ -88,7 +88,7 @@ func newEnv(t *testing.T) *env {
 	src := t.TempDir()
 	git(t, src, "", "init", "-q", "-b", "main")
 	admitAll := func(context.Context, *margitv1.AdmissionRequest) error { return nil }
-	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s), id: id, src: src, admit: admitAll, ctx: t.Context()}
+	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s, cache.Options{}), id: id, src: src, admit: admitAll, ctx: t.Context()}
 }
 
 func (e *env) commit() string {

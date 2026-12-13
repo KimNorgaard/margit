@@ -209,8 +209,8 @@ margit runs `git receive-pack` with configuration that makes this hold:
 - Each pod keeps a bare repository per repository at `/var/lib/margit/repos/<id>.git` ([ADR 0016](adr/0016-local-cache.md)).
   It is a cache, and git's own housekeeping is disabled on it.
 - Before a git process starts, margit reconciles the cache against the manifest.
-  It downloads missing packs, verifies their size and hash, and rewrites `packed-refs` and `HEAD`.
-  It deletes every other file, including packs the manifest no longer names, loose refs, and what a killed `receive-pack` leaves.
+  It first deletes every file outside the layout, including packs the manifest no longer names, loose refs, and what a killed `receive-pack` leaves.
+  It then downloads missing packs, verifies their size and hash, and rewrites `packed-refs` and `HEAD`.
   A cold pod builds a repository from the manifest alone, which names every ref and live pack.
 - A local pack is named `pack-<ulid>`, after the ULID in its bucket key.
 - A pod deletes its cached repositories at startup, because a crash can leave one half written.
@@ -222,9 +222,11 @@ margit runs `git receive-pack` with configuration that makes this hold:
   A push and a reconcile hold the exclusive lock.
   This keeps refs and `HEAD` stable for the lifetime of each git process.
   Because pushes to one repository on one pod are serialized, the local refs a push updates always match the manifest snapshot it was checked against.
-- Nothing is evicted yet.
-  An `emptyDir` with a `sizeLimit` bounds the cache, and Kubernetes evicts a pod that fills it.
-  Eviction, when it comes, removes a repository only when no git process holds its lock.
+- A size budget bounds the cached repositories, and eviction removes whole repositories to stay under it ([ADR 0037](adr/0037-cache-eviction.md)).
+  Each repository's size comes from a walk of its directory when its exclusive lock is released, and a reconcile reserves the bytes it is about to download.
+  Eviction picks a repository larger than the budget first, then the least recently used.
+  It never picks a repository with a call in progress, and it removes one only under its exclusive lock, so no git process loses a file.
+  A request that finds its repository evicted reconciles it again.
 
 The per-pod lock means a long clone delays pushes to the same repository on the same pod.
 That is acceptable at the target scale.

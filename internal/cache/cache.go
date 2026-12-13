@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,13 +44,27 @@ const config = `[core]
 	auto = false
 `
 
+// Options sets the cache's size budget. See docs/adr/0037-cache-eviction.md.
+type Options struct {
+	// MaxBytes is the budget for the repositories on disk. 0 turns eviction
+	// off.
+	MaxBytes int64
+
+	// OnEvict, when set, is called with the bytes of each evicted repository.
+	OnEvict func(bytes int64)
+}
+
 // Cache holds the repositories under one directory.
 type Cache struct {
 	dir string
 	g   objectstore.Getter
+	o   Options
 
-	mu    sync.Mutex
-	repos map[string]*repo
+	mu      sync.Mutex
+	repos   map[string]*repo
+	total   int64
+	uses    uint64
+	evicted []int64
 }
 
 type repo struct {
@@ -57,21 +72,29 @@ type repo struct {
 
 	// snap is the snapshot the files on disk match, or nil.
 	snap *manifest.Snapshot
+
+	// Guarded by Cache.mu. size is the last walk plus any reservation for
+	// downloads in progress, lastUse orders calls, and pins counts calls in
+	// progress.
+	size    int64
+	lastUse uint64
+	pins    int
 }
 
 // New returns a cache that keeps repositories under dir and reads the bucket
 // through g.
-func New(dir string, g objectstore.Getter) *Cache {
-	return &Cache{dir: dir, g: g, repos: map[string]*repo{}}
+func New(dir string, g objectstore.Getter, o Options) *Cache {
+	return &Cache{dir: dir, g: g, o: o, repos: map[string]*repo{}}
 }
 
 // Read runs fn under the repository's shared lock, once the files match a
 // manifest at least as new as the one current when Read was called.
 func (c *Cache) Read(ctx context.Context, repoID string, fn func(gitDir string, snap manifest.Snapshot) error) error {
-	r, err := c.repo(repoID)
+	r, err := c.acquire(repoID)
 	if err != nil {
 		return err
 	}
+	defer c.release(r)
 	target, err := manifest.Read(ctx, c.g, repoID)
 	if err != nil {
 		return err
@@ -104,10 +127,11 @@ func (r *repo) readIfCurrent(target manifest.Snapshot, gitDir string, fn func(st
 // Write reconciles the repository and runs fn under its exclusive lock. fn
 // must not return before every git process it started has exited.
 func (c *Cache) Write(ctx context.Context, repoID string, fn func(gitDir string, snap manifest.Snapshot) error) error {
-	r, err := c.repo(repoID)
+	r, err := c.acquire(repoID)
 	if err != nil {
 		return err
 	}
+	defer c.release(r)
 	r.Lock()
 	defer r.Unlock()
 	snap, err := c.reconcile(ctx, repoID, r)
@@ -117,10 +141,13 @@ func (c *Cache) Write(ctx context.Context, repoID string, fn func(gitDir string,
 
 	// receive-pack may have changed the files.
 	defer func() { r.snap = nil }()
+	defer c.measure(repoID, r)
 	return fn(c.gitDir(repoID), snap)
 }
 
-func (c *Cache) repo(id string) (*repo, error) {
+// acquire pins the repository, so eviction skips it until release, including
+// the gap in Read between its reconcile and its shared lock.
+func (c *Cache) acquire(id string) (*repo, error) {
 	if !ulid.Valid(id) {
 		return nil, fmt.Errorf("%w: %q", ErrRepoID, id)
 	}
@@ -131,7 +158,126 @@ func (c *Cache) repo(id string) (*repo, error) {
 		r = &repo{}
 		c.repos[id] = r
 	}
+	r.pins++
+	c.uses++
+	r.lastUse = c.uses
 	return r, nil
+}
+
+func (c *Cache) release(r *repo) {
+	c.mu.Lock()
+	r.pins--
+	c.mu.Unlock()
+	c.evict()
+
+	// An eviction inside a reconcile ran under that repository's lock, so
+	// every eviction is reported here, with no lock held.
+	c.mu.Lock()
+	evicted := c.evicted
+	c.evicted = nil
+	c.mu.Unlock()
+	if c.o.OnEvict != nil {
+		for _, n := range evicted {
+			c.o.OnEvict(n)
+		}
+	}
+}
+
+// measure walks the repository and stores its size, replacing any
+// reservation. The caller holds r exclusive.
+func (c *Cache) measure(id string, r *repo) {
+	n := dirSize(c.gitDir(id))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.total += n - r.size
+	r.size = n
+}
+
+// reserve adds n bytes about to be downloaded to the repository's size, so
+// concurrent reconciles count each other's downloads. The caller holds r
+// exclusive.
+func (c *Cache) reserve(r *repo, n int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r.size += n
+	c.total += n
+}
+
+// evict removes unpinned repositories until the total fits the budget, or no
+// candidate is left. It tries each repository once, so a removal that keeps
+// failing can't make it loop.
+func (c *Cache) evict() {
+	if c.o.MaxBytes <= 0 {
+		return
+	}
+	tried := map[*repo]bool{}
+	for {
+		id, r, n := c.pick(tried)
+		if r == nil {
+			return
+		}
+		r.snap = nil
+		if err := os.RemoveAll(c.gitDir(id)); err != nil {
+			c.reserve(r, dirSize(c.gitDir(id)))
+		} else {
+			c.mu.Lock()
+			c.evicted = append(c.evicted, n)
+			c.mu.Unlock()
+		}
+		r.Unlock()
+	}
+}
+
+// pick returns the next repository to evict, locked exclusive and already
+// subtracted from the total, or nil.
+func (c *Cache) pick(tried map[*repo]bool) (string, *repo, int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.total > c.o.MaxBytes {
+		var id string
+		var best *repo
+		for k, r := range c.repos {
+			if r.pins == 0 && r.size > 0 && !tried[r] && (best == nil || c.before(r, best)) {
+				id, best = k, r
+			}
+		}
+		if best == nil {
+			return "", nil, 0
+		}
+		tried[best] = true
+		if !best.TryLock() {
+			continue
+		}
+		n := best.size
+		c.total -= n
+		best.size = 0
+		return id, best, n
+	}
+	return "", nil, 0
+}
+
+// before orders eviction candidates: a repository larger than the budget
+// first, then the least recently used.
+func (c *Cache) before(a, b *repo) bool {
+	if aBig, bBig := a.size > c.o.MaxBytes, b.size > c.o.MaxBytes; aBig != bBig {
+		return aBig
+	}
+	return a.lastUse < b.lastUse
+}
+
+// dirSize sums the regular files under dir, ignoring files that vanish during
+// the walk.
+func dirSize(dir string) int64 {
+	var n int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	return n
 }
 
 func (c *Cache) gitDir(id string) string {
@@ -157,18 +303,33 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	}
 	dir := c.gitDir(id)
 	packDir := filepath.Join(dir, "objects", "pack")
+
+	// The walk counts what a failed reconcile leaves on disk too.
+	defer c.measure(id, r)
 	for _, d := range []string{packDir, filepath.Join(dir, "refs")} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return manifest.Snapshot{}, fmt.Errorf("cache: %w", err)
 		}
 	}
+
+	// Pruning first means a repository never holds the packs a compaction
+	// replaced next to their replacement.
+	if err := prune(dir, packs); err != nil {
+		return manifest.Snapshot{}, err
+	}
+	c.measure(id, r)
+	var need int64
+	for name, p := range packs {
+		if !onDisk(packDir, name) {
+			need += int64(p.GetData().GetSize() + p.GetIndex().GetSize()) //nolint:gosec // sizes come from a decoded manifest and fit in int64
+		}
+	}
+	c.reserve(r, need)
+	c.evict()
 	for name, p := range packs {
 		if err := c.downloadPack(ctx, packDir, name, p); err != nil {
 			return manifest.Snapshot{}, err
 		}
-	}
-	if err := prune(dir, packs); err != nil {
-		return manifest.Snapshot{}, err
 	}
 
 	var refs bytes.Buffer
@@ -208,19 +369,23 @@ func packNames(id string, m *margitv1.Manifest) (map[string]*margitv1.Pack, erro
 // downloadPack downloads a pack unless both its files are on disk. The index
 // lands last, because git ignores a pack without one.
 func (c *Cache) downloadPack(ctx context.Context, packDir, name string, p *margitv1.Pack) error {
-	pack, idx := filepath.Join(packDir, name+".pack"), filepath.Join(packDir, name+".idx")
-	if exists(pack) && exists(idx) {
+	if onDisk(packDir, name) {
 		return nil
 	}
-	if err := c.download(ctx, p.GetData(), pack); err != nil {
+	if err := c.download(ctx, p.GetData(), filepath.Join(packDir, name+".pack")); err != nil {
 		return err
 	}
-	return c.download(ctx, p.GetIndex(), idx)
+	return c.download(ctx, p.GetIndex(), filepath.Join(packDir, name+".idx"))
 }
 
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+// onDisk reports whether both files of a pack exist.
+func onDisk(packDir, name string) bool {
+	for _, ext := range []string{".pack", ".idx"} {
+		if _, err := os.Stat(filepath.Join(packDir, name+ext)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Cache) download(ctx context.Context, ref *margitv1.ObjectRef, dst string) error {

@@ -68,7 +68,7 @@ func newEnv(t *testing.T) *env {
 	src := t.TempDir()
 	git(t, src, nil, "init", "-q", "-b", "main")
 	dir := t.TempDir()
-	return &env{t: t, s: s, w: w, snap: snap, src: src, dir: dir, c: cache.New(dir, s)}
+	return &env{t: t, s: s, w: w, snap: snap, src: src, dir: dir, c: cache.New(dir, s, cache.Options{})}
 }
 
 func (e *env) commit() string {
@@ -446,7 +446,7 @@ func newStaleEnv(t *testing.T) (*env, *staleGetter) {
 	t.Helper()
 	e := newEnv(t)
 	g := &staleGetter{Getter: e.s}
-	e.c = cache.New(e.dir, g)
+	e.c = cache.New(e.dir, g, cache.Options{})
 	return e, g
 }
 
@@ -571,7 +571,16 @@ func packedRefs(m *margitv1.Manifest) string {
 // Readers and writers run while pushes land. Every fn must see files that
 // match its snapshot.
 func TestConcurrent(t *testing.T) {
+	// A budget of one byte evicts the repository whenever no call pins it.
+	for _, maxBytes := range []int64{0, 1} {
+		t.Run(fmt.Sprint("budget ", maxBytes), func(t *testing.T) { runConcurrent(t, maxBytes) })
+	}
+}
+
+func runConcurrent(t *testing.T, maxBytes int64) {
+	t.Helper()
 	e := newEnv(t)
+	e.c = cache.New(e.dir, e.s, cache.Options{MaxBytes: maxBytes})
 	c1 := e.commit()
 	e.push("refs/heads/main", "", c1, c1)
 	type push struct {
@@ -655,11 +664,17 @@ func TestConcurrent(t *testing.T) {
 		t.Error(err)
 	}
 
-	e.read()
-	if got := git(t, e.gitDir(), nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != prev {
-		t.Fatalf("main = %s, want %s", got, prev)
+	// Inside fn, because with a budget the repository is evicted after it.
+	err := e.c.Read(t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		if got := git(t, gitDir, nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != prev {
+			return fmt.Errorf("main = %s, want %s", got, prev)
+		}
+		git(t, gitDir, nil, "--git-dir=.", "fsck", "--full", "--strict")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full", "--strict")
 }
 
 func TestClean(t *testing.T) {
