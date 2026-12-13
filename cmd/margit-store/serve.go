@@ -236,7 +236,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
-	defer startMaintenance(ctx, st, run, log)()
+	defer startMaintenance(ctx, st, run, reg, log)()
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
 		Cache:     cache.New(cacheDir, st),
@@ -334,13 +334,16 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 // startMaintenance compacts repositories and runs GC while this pod holds the
 // maintenance lease. Compactions build packs under run. The returned stop
 // returns once the lease is written free.
-func startMaintenance(ctx context.Context, st store, run string, log *slog.Logger) (stop func()) {
+func startMaintenance(ctx context.Context, st store, run string, reg *metrics.Registry, log *slog.Logger) (stop func()) {
 	m := maintenance.New(maintenance.Config{
 		Store:     st,
 		Compactor: compact.New(st, run, time.Now),
 		GC:        gc.New(st, time.Now, log),
 		Log:       log,
 		Now:       time.Now,
+		CompactSeconds: reg.Histogram("margit_compaction_duration_seconds",
+			"Duration of each repository compaction that committed.",
+			[]float64{1, 2.5, 5, 10, 25, 60, 120, 300, 600}),
 	})
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})

@@ -475,7 +475,8 @@ func checkAudit(t *testing.T, store *s3.Store, signer *signing.Signer, tokenID s
 // waits for the maintenance sweep to repack them, and checks that a clone
 // matches what was pushed.
 func TestServeCompacts(t *testing.T) {
-	addr, bucket, store, _, _ := startServe(t)
+	admin := freeAddr(t)
+	addr, bucket, store, _, _ := startServe(t, "-admin-listen="+admin)
 	signer, err := signing.LoadSigner(keyDir)
 	if err != nil {
 		t.Fatal(err)
@@ -512,11 +513,13 @@ func TestServeCompacts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(snap.Manifest.GetPacks()) == 1 && snap.Manifest.GetCheckpoint() != nil {
+		compacted := len(snap.Manifest.GetPacks()) == 1 && snap.Manifest.GetCheckpoint() != nil
+		recorded := strings.Contains(adminGet(t, admin, "/metrics"), "margit_compaction_duration_seconds_count 1\n")
+		if compacted && recorded {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("not compacted: %d packs", len(snap.Manifest.GetPacks()))
+			t.Fatalf("not compacted (%d packs) or not recorded (%v)", len(snap.Manifest.GetPacks()), recorded)
 		}
 	}
 

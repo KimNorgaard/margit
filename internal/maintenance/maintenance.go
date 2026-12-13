@@ -16,6 +16,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -54,6 +55,9 @@ type Config struct {
 	Compactor *compact.Compactor
 	GC        *gc.GC
 	Log       *slog.Logger
+
+	// CompactSeconds records each compaction that committed.
+	CompactSeconds *metrics.Histogram
 
 	// Now must carry a monotonic reading, as time.Now does. The fold age and
 	// the lease use only differences between its readings.
@@ -222,9 +226,11 @@ func (m *Maintainer) maintain(ctx context.Context, name, id string) {
 	if !due(snap.Manifest, foldTo) {
 		return
 	}
+	start := m.cfg.Now()
 	_, err = m.cfg.Compactor.Compact(ctx, id, foldTo)
 	switch {
 	case err == nil:
+		m.cfg.CompactSeconds.Observe(m.cfg.Now().Sub(start).Seconds())
 		m.cfg.Log.InfoContext(ctx, "compacted", "repo", name)
 	case errors.Is(err, compact.ErrConflict):
 		m.cfg.Log.InfoContext(ctx, "compaction lost to another write", "repo", name, "error", err)

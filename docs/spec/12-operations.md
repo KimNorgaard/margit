@@ -94,6 +94,7 @@ A counter's series for a fixed label value SHOULD exist with the value 0 before 
 | `margit_cache_size_bytes` | gauge | none |
 | `margit_webhook_backlog_entries` | gauge | `webhook` |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | none |
+| `margit_compaction_duration_seconds` | histogram | none |
 
 ### 5.3. Store requests
 
@@ -143,9 +144,12 @@ A sweep cut short by a lost lease or by shutdown is not recorded.
 The buckets are 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25 and 60 seconds.
 A sweep that takes longer than the 10-second interval delays delivery, so the upper buckets are the ones to alert on.
 
-## 6. Not specified yet
+### 5.7. Compaction
 
-- A metric for the duration of compaction is not specified yet.
+The holder of `maintenance/lease` compacts repositories ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 8).
+`margit_compaction_duration_seconds` records how long each repository compaction that committed took.
+A compaction that failed or lost to another write is not recorded.
+The buckets are 1, 2.5, 5, 10, 25, 60, 120, 300 and 600 seconds.
 
 ## References
 
