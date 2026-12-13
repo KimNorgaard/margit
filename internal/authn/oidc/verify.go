@@ -200,10 +200,21 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 	if err := idt.Claims(&c); err != nil {
 		return Identity{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
+	// encoding/json reads a null as absent, so a null claim that Spec 9
+	// requires to be a string, a number or absent is refused here.
+	var all map[string]json.RawMessage
+	if err := idt.Claims(&all); err != nil {
+		return Identity{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	for _, k := range []string{"sub", "azp", "email", "events", "scope", "scp", "nbf"} {
+		if string(all[k]) == "null" {
+			return Identity{}, fmt.Errorf("%w: %s is null", ErrInvalid, k)
+		}
+	}
 	if err := c.check(idt, clientID, nonce, now); err != nil {
 		return Identity{}, err
 	}
-	groups, err := p.groups(idt)
+	groups, err := p.groups(all)
 	if err != nil {
 		return Identity{}, err
 	}
@@ -232,14 +243,19 @@ func checkType(raw string) error {
 	if err != nil {
 		return fmt.Errorf("%w: header: %w", ErrInvalid, err)
 	}
-	var h struct {
-		Typ *string `json:"typ"`
-	}
+	var h map[string]json.RawMessage
 	if err := json.Unmarshal(b, &h); err != nil {
 		return fmt.Errorf("%w: header: %w", ErrInvalid, err)
 	}
-	if h.Typ != nil && !strings.EqualFold(*h.Typ, "JWT") && !strings.EqualFold(*h.Typ, "application/jwt") {
-		return fmt.Errorf("%w: typ %q", ErrInvalid, *h.Typ)
+	v, ok := h["typ"]
+	if !ok {
+		return nil
+	}
+
+	// A null typ decodes to "" and fails the comparison.
+	var typ string
+	if err := json.Unmarshal(v, &typ); err != nil || !strings.EqualFold(typ, "JWT") && !strings.EqualFold(typ, "application/jwt") {
+		return fmt.Errorf("%w: typ %s", ErrInvalid, v)
 	}
 	return nil
 }
@@ -277,13 +293,9 @@ func (c claims) check(idt *gooidc.IDToken, clientID, nonce string, now time.Time
 	return nil
 }
 
-// groups returns the groups claim, which is absent or an array of non-empty
-// strings. encoding/json would turn null into nil and a null element into "".
-func (p *Provider) groups(idt *gooidc.IDToken) ([]string, error) {
-	var all map[string]json.RawMessage
-	if err := idt.Claims(&all); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
+// groups returns the groups claim from all, which is absent or an array of
+// non-empty strings. encoding/json would turn null into nil and a null element into "".
+func (p *Provider) groups(all map[string]json.RawMessage) ([]string, error) {
 	raw, ok := all[p.cfg.GroupsClaim]
 	if !ok {
 		return nil, nil
