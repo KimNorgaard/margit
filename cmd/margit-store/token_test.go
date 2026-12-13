@@ -165,8 +165,9 @@ func TestAPITokens(t *testing.T) {
 	if revoked, err := token.NewRevocationCache(st, time.Now).Revoked(t.Context(), at); !revoked || err != nil {
 		t.Errorf("issued token after its revocation: %v, %v, want revoked", revoked, err)
 	}
-	var got []string
-	for _, e := range auditEvents(t, st) {
+	events := auditEvents(t, st)
+	got := make([]string, 0, len(events))
+	for _, e := range events {
 		if e.GetActor() != actor.Subject || e.GetActorTokenId() != actor.TokenID || e.GetRequestId() != actor.RequestID {
 			t.Errorf("event %v, want the caller as actor", e)
 		}
