@@ -1,10 +1,12 @@
 package smarthttp_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -232,6 +234,41 @@ func TestPushShallowRoot(t *testing.T) {
 	git(t, clone, "fsck", "--full", "--strict")
 }
 
+// git applies an atomic push in one ref transaction, which refuses a ref and
+// a ref under it together, after pre-receive. Without --atomic, git updates
+// refs one at a time, so the swap works when the delete comes first.
+func TestPushAtomicSwap(t *testing.T) {
+	e := newEnv(t, allow)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	c := commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main", "main:refs/heads/a")
+	before := e.refs()
+
+	out, err := gitErr(t, w, "push", "--atomic", "origin", ":refs/heads/a", "main:refs/heads/a/b")
+	if err == nil || !strings.Contains(out, "margit: push refused") {
+		t.Fatalf("atomic swap = %v, %s, want a refusal from margit", err, out)
+	}
+	if got := e.refs(); !equal(got, before) {
+		t.Fatalf("refs after atomic swap = %v, want %v", got, before)
+	}
+
+	git(t, w, "push", "-q", "origin", ":refs/heads/a", "main:refs/heads/a/b")
+	want := map[string]string{"refs/heads/main": c, "refs/heads/a/b": c}
+	if got := e.refs(); !equal(got, want) {
+		t.Fatalf("refs after swap = %v, want %v", got, want)
+	}
+
+	// The swap back is refused too.
+	out, err = gitErr(t, w, "push", "--atomic", "origin", ":refs/heads/a/b", "main:refs/heads/a")
+	if err == nil || !strings.Contains(out, "margit: push refused") {
+		t.Fatalf("atomic swap back = %v, %s, want a refusal from margit", err, out)
+	}
+	if got := e.refs(); !equal(got, want) {
+		t.Fatalf("refs after atomic swap back = %v, want %v", got, want)
+	}
+}
+
 func TestPushNonUTF8Ref(t *testing.T) {
 	// APFS refuses file names that aren't UTF-8, so receive-pack can't write
 	// the loose ref on macOS after pre-receive committed it.
@@ -446,4 +483,56 @@ func TestPushResults(t *testing.T) {
 			t.Errorf("pushes{result=%q} = %v, want %v", r, got, n)
 		}
 	}
+}
+
+// pkt frames s as a pkt-line.
+func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+
+func atomicSeeds() map[string]string {
+	zero := strings.Repeat("0", 40)
+	cmd := zero + " " + zero + " refs/heads/a"
+	return map[string]string{
+		"no caps":           pkt(cmd+"\n") + "0000",
+		"caps":              pkt(cmd+"\x00report-status side-band-64k\n") + "0000",
+		"atomic":            pkt(cmd+"\x00report-status atomic\n") + "0000",
+		"atomic with value": pkt(cmd+"\x00atomic=1 agent=git/2.54\n") + "0000",
+		"atomic after tab":  pkt(cmd+"\x00report-status\tatomic") + "0000",
+		"atomic substring":  pkt(cmd+"\x00atomicx xatomic\n") + "0000",
+		"after second NUL":  pkt(cmd+"\x00report-status\x00atomic\n") + "0000",
+		"on a later line":   pkt(cmd+"\n") + pkt(cmd+"\x00atomic\n") + "0000",
+		"after the flush":   pkt(cmd+"\n") + "0000" + pkt(cmd+"\x00atomic\n"),
+		"push-cert":         pkt("push-cert\x00report-status atomic\n") + pkt("certificate version 0.1\n") + pkt("push-cert-end\n") + "0000",
+		"flush only":        "0000",
+		"empty":             "",
+		"truncated":         pkt(cmd + "\n")[:10],
+		"no flush":          pkt(cmd + "\n"),
+		"bad length":        "zzzz",
+		"short length":      "0003",
+	}
+}
+
+func TestAtomicPush(t *testing.T) {
+	want := map[string]bool{
+		"atomic": true, "atomic with value": true, "atomic after tab": true, "on a later line": true, "push-cert": true,
+		"empty": true, "truncated": true, "no flush": true, "bad length": true, "short length": true,
+	}
+	for name, body := range atomicSeeds() {
+		if got := smarthttp.AtomicPush(strings.NewReader(body)); got != want[name] {
+			t.Errorf("%s: atomic = %v, want %v", name, got, want[name])
+		}
+	}
+}
+
+func FuzzAtomicPush(f *testing.F) {
+	for _, body := range atomicSeeds() {
+		f.Add([]byte(body))
+	}
+	f.Fuzz(func(t *testing.T, body []byte) {
+		// A body read to its flush ignores what follows.
+		if !smarthttp.AtomicPush(bytes.NewReader(body)) {
+			if smarthttp.AtomicPush(io.MultiReader(bytes.NewReader(body), strings.NewReader(pkt("x\x00atomic")))) {
+				t.Fatalf("bytes after the flush changed the result for %q", body)
+			}
+		}
+	})
 }

@@ -4,6 +4,7 @@
 package smarthttp
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,7 @@ import (
 
 const (
 	maxBody         = 10 << 20
+	maxPktLine      = 65520
 	v2Advertisement = "000eversion 2\n"
 	uploadPack      = "upload-pack"
 	receivePack     = "receive-pack"
@@ -324,6 +327,11 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		h.fail(w, r, err)
 		return
 	}
+	atomic := atomicPush(spool)
+	if _, err := spool.Seek(0, io.SeekStart); err != nil {
+		h.fail(w, r, err)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	out := &flushWriter{w: w}
@@ -333,12 +341,51 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 				WAL: h.WAL, Admit: h.Admit, Principal: p,
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
+				Atomic: atomic,
 			})
 		})
 		defer done()
 		return h.git(r, gitDir, spool, out, receivePack, false, env)
 	})
 	h.finish(w, r, out, err)
+}
+
+// atomicPush reports whether a receive-pack request body asks for the atomic
+// capability. receive-pack reads capabilities after the NUL of every command
+// line before the flush, and so does this. A body it can't read within
+// maxBody counts as atomic, which only refuses more.
+func atomicPush(r io.Reader) bool {
+	br := bufio.NewReader(io.LimitReader(r, maxBody))
+	buf := make([]byte, maxPktLine)
+	for {
+		var head [4]byte
+		if _, err := io.ReadFull(br, head[:]); err != nil {
+			return true
+		}
+		n, err := strconv.ParseUint(string(head[:]), 16, 16)
+		switch {
+		case err != nil || (n > 0 && n < 4) || n > maxPktLine:
+			return true
+		case n == 0:
+			return false
+		}
+		line := buf[:n-4]
+		if _, err := io.ReadFull(br, line); err != nil {
+			return true
+		}
+		_, caps, ok := bytes.Cut(line, []byte{0})
+		if !ok {
+			continue
+		}
+
+		// git reads the capabilities as a C string, split on its isspace.
+		caps, _, _ = bytes.Cut(caps, []byte{0})
+		for _, c := range bytes.FieldsFunc(caps, func(r rune) bool { return strings.ContainsRune(" \t\n\r", r) }) {
+			if string(c) == "atomic" || bytes.HasPrefix(c, []byte("atomic=")) {
+				return true
+			}
+		}
+	}
 }
 
 // acquire waits up to pushWait for repoID's turn and then for a slot. Holding

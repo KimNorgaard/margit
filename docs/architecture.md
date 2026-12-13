@@ -171,6 +171,7 @@ All of the push logic runs in `pre-receive`, while the pushed objects are still 
    It runs before any check that reads the manifest or the objects, so a refused client learns nothing about which refs exist ([ADR 0020](adr/0020-authn-authz-admission.md)).
 1. Refuse every update that git would refuse after `pre-receive`, because by then the push is durable ([ADR 0019](adr/0019-push.md)).
    That covers names git can't store as loose refs, non-commit objects on branches, pushes from shallow clones and directory/file conflicts in the order git applies them.
+   An `--atomic` push is one ref transaction in git, so it can't name both a ref and a ref under it.
 1. Read the manifest and check that every pushed ref's old OID matches it.
    A push that updates several refs becomes one WAL entry and one CAS, so it succeeds or fails as a whole, with or without `--atomic`.
 1. Upload the pack data, then its index, then the signed WAL entry.
