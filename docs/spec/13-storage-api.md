@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log and the audit log.
-Token issuance and revocation are in section 11 and repository verification in section 12, and usage is added by a later revision (section 15).
+This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify and usage.
+Section 16 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -104,7 +104,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Organization create and get, audit log, tokens, verify |
+| The host | Organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, refs, browse, write-ahead log |
 
@@ -441,7 +441,30 @@ Verify writes nothing.
 
 `VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and indexes, and `problems`, which is empty for a repository without damage.
 
-## 13. Status codes
+## 13. Usage
+
+Usage tells a host admin how much a repository stores, without reading anything but its manifest.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/repos/{org}/{repo}/usage` | `HostAdmin` on the host | 200 and a `Usage` |
+
+As for verify, the check comes before the lookup, and a repository without a name claim is 404.
+The server reads the manifest once, and a manifest it can't read is 500.
+
+| Field | Content |
+| --- | --- |
+| `seq` | The manifest's sequence number |
+| `refs` | The number of refs |
+| `packs` | The number of live packs |
+| `pack_bytes`, `index_bytes` | The sizes the manifest records for the live packs' data and indexes |
+| `pending_entries` | The WAL entries above the latest checkpoint, which compaction will fold |
+| `checkpointed` | Whether the manifest names a checkpoint |
+
+The sizes are what the manifest records, not what the store holds.
+Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries and checkpoints, are not counted.
+
+## 14. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -461,16 +484,15 @@ Verify writes nothing.
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 14. Security considerations
+## 15. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 15. Not specified yet
+## 16. Not specified yet
 
-- Usage over the API is not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References

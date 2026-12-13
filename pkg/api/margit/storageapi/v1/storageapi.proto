@@ -339,6 +339,20 @@ message VerifyReport {
   repeated Problem problems = 6;
 }
 
+// Usage is what a repository's manifest records about its size.
+message Usage {
+  // The manifest's sequence number.
+  uint64 seq = 1;
+  uint64 refs = 2;
+  uint64 packs = 3;
+  uint64 pack_bytes = 4;
+  uint64 index_bytes = 5;
+  // WAL entries above the latest checkpoint.
+  uint64 pending_entries = 6;
+  // Set when the manifest names a checkpoint.
+  bool checkpointed = 7;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;

@@ -25,20 +25,32 @@ import (
 // outage is never reported as damage.
 func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
-	claim, err := names.Read(ctx, h.Store, c.org, r.PathValue("repo"))
-	if errors.Is(err, objectstore.ErrNotFound) {
-		h.error(w, r, http.StatusNotFound, "repository not found")
-		return
-	} else if err != nil {
-		h.fail(w, r, err)
+	repoID, ok := h.claimed(w, r, c)
+	if !ok {
 		return
 	}
-	v := &check{h: h, repoID: claim.GetRepoId(), rep: &storageapiv1.VerifyReport{Problems: []*storageapiv1.Problem{}}}
+	v := &check{h: h, repoID: repoID, rep: &storageapiv1.VerifyReport{Problems: []*storageapiv1.Problem{}}}
 	if err := v.run(ctx); err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	h.write(w, r, http.StatusOK, v.rep)
+}
+
+// claimed returns the ID of the repository in the path. It answers the
+// request and returns false when there is none or the claim can't be read.
+// Host routes check before this lookup, so only a host admin learns which
+// repositories exist.
+func (h *handler) claimed(w http.ResponseWriter, r *http.Request, c *call) (string, bool) {
+	claim, err := names.Read(r.Context(), h.Store, c.org, r.PathValue("repo"))
+	if errors.Is(err, objectstore.ErrNotFound) {
+		h.error(w, r, http.StatusNotFound, "repository not found")
+		return "", false
+	} else if err != nil {
+		h.fail(w, r, err)
+		return "", false
+	}
+	return claim.GetRepoId(), true
 }
 
 type check struct {
