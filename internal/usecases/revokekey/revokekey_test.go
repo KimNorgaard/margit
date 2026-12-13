@@ -61,7 +61,7 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 	}
-	if err := createorg.Create(t.Context(), e.st, audit.NewWriter(e.st, e.old, clock), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), e.st, audit.NewWriter(e.st, e.old, clock), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -80,7 +80,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) setVisibility(t *testing.T, s *signing.Signer, v margitv1.Visibility) *margitv1.ObjectRef {
 	t.Helper()
 	w := wal.NewWriter(e.st, s, func() time.Time { return e.now })
-	if err := setvisibility.Set(t.Context(), e.st, w, wal.Actor{}, "acme", "app", v); err != nil {
+	if _, err := setvisibility.Set(t.Context(), e.st, w, wal.Actor{}, "acme", "app", v); err != nil {
 		t.Fatal(err)
 	}
 	entries := e.manifest(t).Manifest.GetEntries()

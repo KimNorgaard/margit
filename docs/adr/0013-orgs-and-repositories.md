@@ -1,6 +1,6 @@
 # 0013. Organizations, repository create and default branch
 
-- Status: accepted
+- Status: accepted, the return values of `createorg.Create` and `setdefaultbranch.Set` superseded by [0033](0033-storage-api-foundation.md)
 - Date: 2026-12-11
 - Feature: Organizations (phase 1), [#24](https://github.com/KimNorgaard/margit/issues/24), Repository create (phase 1), [#25](https://github.com/KimNorgaard/margit/issues/25), and Default branch and HEAD (phase 1), [#22](https://github.com/KimNorgaard/margit/issues/22)
 

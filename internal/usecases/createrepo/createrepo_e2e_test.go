@@ -67,7 +67,7 @@ func newBucket(t *testing.T) (*faultproxy.Proxy, *s3.Store) {
 // winner.
 func TestCreateConcurrentS3(t *testing.T) {
 	p, s := newBucket(t)
-	if err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []faultproxy.Fault{

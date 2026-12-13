@@ -26,7 +26,7 @@ func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
 	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
-	if err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	id, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "app", nil)
@@ -50,12 +50,16 @@ func keys(t *testing.T, s *fake.Store) []string {
 
 func TestSet(t *testing.T) {
 	s, w, id := newRepo(t)
-	if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public); err != nil {
+	got, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public)
+	if err != nil {
 		t.Fatalf("Set: %v", err)
 	}
 	snap, err := manifest.Read(t.Context(), s, id)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got.Version != snap.Version || got.Manifest.GetVisibility() != public {
+		t.Errorf("Set returned version %v, visibility %v, want %v, %v", got.Version, got.Manifest.GetVisibility(), snap.Version, public)
 	}
 	if v := snap.Manifest.GetVisibility(); v != public {
 		t.Fatalf("visibility = %v", v)
@@ -86,7 +90,7 @@ func TestSetRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, w, _ := newRepo(t)
 			before := keys(t, s)
-			if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
+			if _, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
 			if after := keys(t, s); !slices.Equal(before, after) {
@@ -97,10 +101,14 @@ func TestSetRefused(t *testing.T) {
 }
 
 func TestSetUnchanged(t *testing.T) {
-	s, w, _ := newRepo(t)
+	s, w, id := newRepo(t)
 	before := keys(t, s)
-	if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE); err != nil {
+	got, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE)
+	if err != nil {
 		t.Fatalf("Set: %v", err)
+	}
+	if snap, err := manifest.Read(t.Context(), s, id); err != nil || got.Version != snap.Version {
+		t.Errorf("Set returned version %v, stored %v, %v", got.Version, snap.Version, err)
 	}
 	if after := keys(t, s); !slices.Equal(before, after) {
 		t.Fatalf("Set wrote %v", after)
@@ -111,7 +119,7 @@ func TestSetManifestUnreadable(t *testing.T) {
 	s, w, _ := newRepo(t)
 	errRead := errors.New("read failed")
 	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errRead)})
-	if err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public); !errors.Is(err, errRead) {
+	if _, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public); !errors.Is(err, errRead) {
 		t.Fatalf("got %v, want the read error", err)
 	}
 }

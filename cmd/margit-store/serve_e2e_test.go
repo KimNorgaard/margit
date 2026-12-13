@@ -247,7 +247,7 @@ func TestServeToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
@@ -339,7 +339,7 @@ func TestServeWebhooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil); err != nil {
@@ -481,7 +481,7 @@ func TestServeCompacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
+	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)

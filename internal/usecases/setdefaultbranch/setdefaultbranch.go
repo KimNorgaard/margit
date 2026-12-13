@@ -19,22 +19,23 @@ type store interface {
 }
 
 // Set makes branch the default branch of orgName/repoName. branch must be a
-// ref in the repository, or Set returns wal.ErrStale. A missing repository
+// ref in the repository, or Set returns wal.ErrStale. It returns the snapshot
+// it committed, or the one it read when nothing changed. A missing repository
 // wraps objectstore.ErrNotFound. It doesn't authorize the caller.
-func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, branch []byte) error { //nolint:revive // argument-limit: ADR 0013 sets this signature, and ADR 0026 adds the actor.
+func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, branch []byte) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0013 sets this signature, and ADR 0026 adds the actor.
 	if err := refname.CheckBranch(branch); err != nil {
-		return fmt.Errorf("setdefaultbranch: %w", err)
+		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %w", err)
 	}
 	c, err := names.Read(ctx, s, orgName, repoName)
 	if err != nil {
-		return fmt.Errorf("setdefaultbranch: %w", err)
+		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %w", err)
 	}
 	snap, err := manifest.Read(ctx, s, c.GetRepoId())
 	if err != nil {
-		return fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
+		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
 	}
-	if _, err := w.SetDefaultBranch(ctx, a, c.GetRepoId(), snap, branch); err != nil {
-		return fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
+	if snap, err = w.SetDefaultBranch(ctx, a, c.GetRepoId(), snap, branch); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
 	}
-	return nil
+	return snap, nil
 }

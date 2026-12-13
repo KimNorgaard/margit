@@ -33,11 +33,11 @@ type store interface {
 	objectstore.Putter
 }
 
-// Create creates the organization name and records a by aw first. It
-// doesn't authorize the caller.
-func Create(ctx context.Context, s store, aw *audit.Writer, a wal.Actor, name string) error {
+// Create creates the organization name, records a by aw first, and returns
+// the organization's ID. It doesn't authorize the caller.
+func Create(ctx context.Context, s store, aw *audit.Writer, a wal.Actor, name string) (string, error) {
 	if err := names.CheckOrg(name); err != nil {
-		return err
+		return "", err
 	}
 	// The check keeps a request for an existing name from leaving an event. A
 	// create that races it still writes one, for an organization another
@@ -45,9 +45,9 @@ func Create(ctx context.Context, s store, aw *audit.Writer, a wal.Actor, name st
 	switch o, err := s.Get(ctx, org.Key(name), ""); {
 	case err == nil:
 		_ = o.Body.Close()
-		return fmt.Errorf("%w: %s", ErrExists, name)
+		return "", fmt.Errorf("%w: %s", ErrExists, name)
 	case !errors.Is(err, objectstore.ErrNotFound):
-		return fmt.Errorf("createorg: %s: %w", name, err)
+		return "", fmt.Errorf("createorg: %s: %w", name, err)
 	}
 
 	token := make([]byte, 16)
@@ -56,14 +56,14 @@ func Create(ctx context.Context, s store, aw *audit.Writer, a wal.Actor, name st
 	id := ulid.New(time.Now())
 	b, err := org.Encode(&margitv1.Organization{SchemaVersion: org.SchemaVersion, WriterToken: token, Id: id})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if err := aw.Write(ctx, &margitv1.AuditEvent{
 		Actor: a.Subject, ActorTokenId: a.TokenID, RequestId: a.RequestID,
 		Body: &margitv1.AuditEvent_OrganizationCreated{OrganizationCreated: &margitv1.OrganizationCreated{OrgId: id, Name: name}},
 	}); err != nil {
-		return fmt.Errorf("createorg: %s: %w", name, err)
+		return "", fmt.Errorf("createorg: %s: %w", name, err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
@@ -74,11 +74,11 @@ func Create(ctx context.Context, s store, aw *audit.Writer, a wal.Actor, name st
 	})
 	switch {
 	case errors.Is(err, createonly.ErrExists):
-		return fmt.Errorf("%w: %s", ErrExists, name)
+		return "", fmt.Errorf("%w: %s", ErrExists, name)
 	case errors.Is(err, createonly.ErrUnknownOutcome):
-		return fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+		return "", fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
 	case err != nil:
-		return fmt.Errorf("createorg: %s: %w", name, err)
+		return "", fmt.Errorf("createorg: %s: %w", name, err)
 	}
-	return nil
+	return id, nil
 }

@@ -20,21 +20,22 @@ type store interface {
 
 // Set makes orgName/repoName private or public. Any other v wraps
 // manifest.ErrVisibility, and a missing repository wraps
-// objectstore.ErrNotFound. It doesn't authorize the caller.
-func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, v margitv1.Visibility) error { //nolint:revive // argument-limit: ADR 0021 sets this signature, and ADR 0026 adds the actor.
+// objectstore.ErrNotFound. It doesn't authorize the caller. It returns the snapshot it
+// committed, or the one it read when nothing changed.
+func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, v margitv1.Visibility) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0021 sets this signature, and ADR 0026 adds the actor.
 	if err := manifest.CheckVisibility(v); err != nil {
-		return fmt.Errorf("setvisibility: %w", err)
+		return manifest.Snapshot{}, fmt.Errorf("setvisibility: %w", err)
 	}
 	c, err := names.Read(ctx, s, orgName, repoName)
 	if err != nil {
-		return fmt.Errorf("setvisibility: %w", err)
+		return manifest.Snapshot{}, fmt.Errorf("setvisibility: %w", err)
 	}
 	snap, err := manifest.Read(ctx, s, c.GetRepoId())
 	if err != nil {
-		return fmt.Errorf("setvisibility: %s/%s: %w", orgName, repoName, err)
+		return manifest.Snapshot{}, fmt.Errorf("setvisibility: %s/%s: %w", orgName, repoName, err)
 	}
-	if _, err := w.SetVisibility(ctx, a, c.GetRepoId(), snap, v); err != nil {
-		return fmt.Errorf("setvisibility: %s/%s: %w", orgName, repoName, err)
+	if snap, err = w.SetVisibility(ctx, a, c.GetRepoId(), snap, v); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("setvisibility: %s/%s: %w", orgName, repoName, err)
 	}
-	return nil
+	return snap, nil
 }
