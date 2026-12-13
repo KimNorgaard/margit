@@ -29,13 +29,13 @@ func TestTimeString(t *testing.T) {
 func TestParseTTL(t *testing.T) {
 	for s, want := range map[string]time.Duration{
 		"3600s": time.Hour, "1.5s": 1500 * time.Millisecond, "-1s": -time.Second, "+2s": 2 * time.Second, "0s": 0,
-		"": 0, "99999999999s": 0, ".s": 0,
+		"99999999999s": 0, "315576000000s": 0, ".s": 0,
 	} {
 		if got, ok := parseTTL(s); !ok || got != want {
 			t.Errorf("%q: %v, %v, want %v", s, got, ok, want)
 		}
 	}
-	for _, s := range []string{"1h", "60", "s", "-s", "01s", "1.0000000001s", " 1s", "1e3s"} {
+	for _, s := range []string{"", "1h", "60", "s", "-s", "01s", "315576000001s", "-315576000001s", "99999999999999999999s", "1.0000000001s", " 1s", "1e3s"} {
 		if _, ok := parseTTL(s); ok {
 			t.Errorf("%q: ok", s)
 		}

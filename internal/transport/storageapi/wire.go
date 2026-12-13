@@ -43,15 +43,22 @@ func timestamp(t *timestamppb.Timestamp) *string {
 // "1.5s".
 var durationPattern = regexp.MustCompile(`^[+-]?((0|[1-9][0-9]*)(\.[0-9]{0,9})?|\.[0-9]{0,9})s$`)
 
-// parseTTL parses a protojson duration. ok is false for one that doesn't
-// match the grammar, which protojson refused as malformed JSON. An empty
-// string or one out of range parses as 0, which the token check refuses.
+// maxDurationSeconds is the range of a protobuf Duration, 10,000 years.
+const maxDurationSeconds = 315_576_000_000
+
+// parseTTL parses a protojson duration. ok is false for one that protojson
+// refused as malformed JSON: outside the grammar or the range of a Duration.
+// One that time.Duration can't hold parses as 0, which the token check
+// refuses, as it refused the saturated value protojson gave.
 func parseTTL(s string) (d time.Duration, ok bool) {
-	if s == "" {
-		return 0, true
-	}
 	if !durationPattern.MatchString(s) {
 		return 0, false
+	}
+	secs, _, _ := strings.Cut(strings.TrimLeft(strings.TrimSuffix(s, "s"), "+-"), ".")
+	if secs != "" {
+		if n, err := strconv.ParseInt(secs, 10, 64); err != nil || n > maxDurationSeconds {
+			return 0, false
+		}
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil {

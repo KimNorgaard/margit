@@ -90,6 +90,9 @@ func TestIssueToken(t *testing.T) {
 		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "1.5s"}`:              http.StatusCreated,
 		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "1h"}`:                http.StatusBadRequest,
 		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "60"}`:                http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": ""}`:                  http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": null}`:                http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["host:admin"], "ttl": "1h"}`:                 http.StatusBadRequest,
 	} {
 		if r := e.do("POST", "/-/api/v1/tokens", "admin", body); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", body, r.status, want, r.body)

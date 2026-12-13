@@ -3,6 +3,7 @@ package storageapi
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/ulid"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -17,18 +18,23 @@ func (h *handler) issueToken(w http.ResponseWriter, r *http.Request, c *call) {
 	if !h.decode(w, r, &req) {
 		return
 	}
+	// A malformed ttl is refused first, as protojson refused it while it
+	// decoded the body.
+	var ttl time.Duration
+	if req.Ttl != nil {
+		var ok bool
+		if ttl, ok = parseTTL(*req.Ttl); !ok {
+			h.error(w, r, http.StatusBadRequest, "invalid JSON: ttl must be a duration such as 3600s")
+			return
+		}
+	}
 	for _, s := range req.Scopes {
 		if s == hostAdminScope {
 			h.error(w, r, http.StatusUnprocessableEntity, "the API doesn't issue host:admin")
 			return
 		}
 	}
-	ttl, ok := parseTTL(req.Ttl)
-	if !ok {
-		h.error(w, r, http.StatusBadRequest, "invalid JSON: ttl must be a duration such as 3600s")
-		return
-	}
-	if req.Ttl == "" {
+	if req.Ttl == nil {
 		h.error(w, r, http.StatusUnprocessableEntity, "ttl must be a duration")
 		return
 	}
