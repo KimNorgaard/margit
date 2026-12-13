@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -89,6 +90,8 @@ var routes = []route{
 	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo},
 	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo},
 	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo},
+	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs},
+	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef},
 }
 
 type handler struct {
@@ -108,10 +111,17 @@ func New(c Config) http.Handler {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	// ServeMux answers a path that isn't clean with a redirect that skips
 	// wrap, and anything it doesn't match with a text error.
 	if _, pattern := h.mux.Handler(r); pattern == "" || path.Clean(r.URL.Path) != r.URL.Path {
 		h.error(w, r, http.StatusNotFound, "not found")
+		return
+	}
+	// URL.Query drops what it can't parse, which would turn a bad limit or
+	// cursor into the default.
+	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
+		h.error(w, r, http.StatusBadRequest, "malformed query")
 		return
 	}
 	h.mux.ServeHTTP(w, r)

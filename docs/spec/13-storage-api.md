@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations and repositories.
-Browse, compare, WAL read, audit read and administration are added by later revisions (section 9).
+This version covers organizations, repositories and refs.
+Browse, compare, WAL read, audit read and administration are added by later revisions (section 10).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -64,7 +64,8 @@ A 500 response carries no detail, and the server logs the cause with the request
 
 ### 3.3. Headers
 
-A server MUST set `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on every API response, including errors.
+A server MUST set `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Content-Security-Policy: sandbox` on every API response, including errors.
+A browser that opens a response directly then runs no script from it.
 A server MUST NOT send `Access-Control-*` headers and MUST NOT reflect `Origin`.
 A 401 response carries `WWW-Authenticate: Bearer realm="margit"`.
 
@@ -72,6 +73,7 @@ A 401 response carries `WWW-Authenticate: Bearer realm="margit"`.
 
 A list takes `limit`, from 1 to 100 with a default of 30, and an opaque `cursor`.
 Any other `limit` is 422.
+A query string that doesn't parse as `application/x-www-form-urlencoded`, including one with `;` separators, is 400 on every route.
 When more items follow, the response carries a `Link` header with `rel="next"` and a path-absolute URI for the next page.
 A client MUST follow that URI and MUST NOT build a cursor itself.
 There are no page numbers and no totals, because counting the items would mean reading all of them.
@@ -103,9 +105,9 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Organization create and get |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update |
+| The repository in the path | Repository get and update, refs |
 
-A list route checks `Read` on each item instead (section 6.1).
+The repository list checks `Read` on each item instead (section 6.1).
 
 ## 5. Organizations
 
@@ -156,7 +158,27 @@ The list of an organization that doesn't exist is empty, so the answer doesn't t
 A page carries `Link` only when the server has found another repository the caller may read.
 Otherwise the header itself would say that unreadable repositories follow.
 
-## 7. Status codes
+## 7. Refs
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/repos/{org}/{repo}/refs` | `Read` on the repository | 200 and a `RefList` |
+| `GET /-/api/v1/repos/{org}/{repo}/refs/{ref}` | `Read` on the repository | 200 and a `Ref` |
+
+`Ref` has the fields `name`, `name_raw` and `oid`.
+A ref name is bytes and need not be UTF-8 ([Spec 4, Data formats](04-formats.md)).
+`name` is the name with each run of bytes that aren't valid UTF-8 replaced by one U+FFFD, and `name_raw` is the exact name, base64 as protojson encodes `bytes`.
+A client MUST use `name_raw` to address a ref, because two names can have the same `name`.
+`oid` is the object ID in lowercase hex, which for an annotated tag is the tag object.
+
+The list returns the refs of the current manifest in byte order of their names, and takes `prefix`, which keeps only the names that start with it, as well as `limit` and `cursor`.
+`HEAD` is not a ref in the list, and `default_branch` of the repository names its target.
+
+In the single-ref path, `{ref}` is the full name without its leading `refs/`, and may hold `/`.
+A client percent-encodes every byte of the name that isn't an unreserved URI character, `/` excepted.
+A name that isn't a ref of the current manifest is 404.
+
+## 8. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -170,15 +192,15 @@ Otherwise the header itself would say that unreadable repositories follow.
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 8. Security considerations
+## 9. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 9. Not specified yet
+## 10. Not specified yet
 
-- Refs, browse (tree, blob, log, commit) and compare are not specified yet.
+- Browse (tree, blob, log, commit) and compare are not specified yet.
 - WAL read and audit read are not specified yet.
 - Token issuance and revocation, repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.

@@ -51,6 +51,22 @@ message RepositoryList {
   repeated Repository repositories = 1;
 }
 
+// Ref is a ref as the API returns it.
+message Ref {
+  // The full name, such as refs/heads/main, with each run of bytes that
+  // aren't UTF-8 replaced by one U+FFFD.
+  string name = 1;
+  // The exact name.
+  bytes name_raw = 2;
+  // Hex object ID.
+  string oid = 3;
+}
+
+// RefList is one page of a repository's refs, in name order.
+message RefList {
+  repeated Ref refs = 1;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;

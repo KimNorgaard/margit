@@ -297,6 +297,7 @@ func TestHeaders(t *testing.T) {
 		req.Header.Set("Origin", "https://evil.example")
 		r := e.send(req)
 		if r.header.Get("X-Content-Type-Options") != "nosniff" || r.header.Get("Cache-Control") != "no-store" ||
+			r.header.Get("Content-Security-Policy") != "sandbox" ||
 			r.header.Get("X-Request-Id") == "" || r.header.Get("Content-Type") != "application/json" {
 			t.Errorf("%s (%d): headers %v", path, r.status, r.header)
 		}
