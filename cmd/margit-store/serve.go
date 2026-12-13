@@ -240,9 +240,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, st, run, reg, log)()
+	repos := cache.New(cacheDir, st)
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
-		Cache:     cache.New(cacheDir, st),
+		Cache:     repos,
 		WAL:       walWriter,
 		Hooks:     hooks,
 		SpoolDir:  run,
@@ -256,7 +257,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			"Pushes that reached the commit or were refused a slot, by result.", "result"),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Cache: repos, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
 }
 

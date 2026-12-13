@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -62,6 +63,7 @@ type env struct {
 	t   *testing.T
 	s   *fake.Store
 	w   *wal.Writer
+	c   *cache.Cache
 	srv *httptest.Server
 }
 
@@ -69,13 +71,14 @@ func newEnv(t *testing.T, az authz.Authorizer) *env {
 	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	c := cache.New(t.TempDir(), s)
 	h := storageapi.New(storageapi.Config{
-		Store: s, WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
+		Store: s, Cache: c, WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
 	})
 	srv := httptest.NewServer(requestid.Middleware(h))
 	t.Cleanup(srv.Close)
-	return &env{t: t, s: s, w: w, srv: srv}
+	return &env{t: t, s: s, w: w, c: c, srv: srv}
 }
 
 // org creates an organization without the API.

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -42,14 +43,22 @@ func (h *handler) listRefs(w http.ResponseWriter, r *http.Request, c *call) {
 
 // getRef answers one ref. The path holds its name without refs/.
 func (h *handler) getRef(w http.ResponseWriter, r *http.Request, c *call) {
-	name := []byte("refs/" + r.PathValue("ref"))
-	refs := c.snap.Manifest.GetRefs()
-	i, ok := slices.BinarySearchFunc(refs, name, func(ref *margitv1.Ref, n []byte) int { return bytes.Compare(ref.GetName(), n) })
-	if !ok {
+	ref := findRef(c.snap, []byte("refs/"+r.PathValue("ref")))
+	if ref == nil {
 		h.error(w, r, http.StatusNotFound, "ref not found")
 		return
 	}
-	h.write(w, r, http.StatusOK, toRef(refs[i]))
+	h.write(w, r, http.StatusOK, toRef(ref))
+}
+
+// findRef returns the ref named name in snap, or nil.
+func findRef(snap manifest.Snapshot, name []byte) *margitv1.Ref {
+	refs := snap.Manifest.GetRefs()
+	i, ok := slices.BinarySearchFunc(refs, name, func(ref *margitv1.Ref, n []byte) int { return bytes.Compare(ref.GetName(), n) })
+	if !ok {
+		return nil
+	}
+	return refs[i]
 }
 
 func toRef(ref *margitv1.Ref) *storageapiv1.Ref {

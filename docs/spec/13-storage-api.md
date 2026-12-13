@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories and refs.
-Browse, compare, WAL read, audit read and administration are added by later revisions (section 10).
+This version covers organizations, repositories, refs, trees and files.
+History, compare, WAL read, audit read and administration are added by later revisions (section 11).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -105,7 +105,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Organization create and get |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, refs |
+| The repository in the path | Repository get and update, refs, browse |
 
 The repository list checks `Read` on each item instead (section 6.1).
 
@@ -178,7 +178,72 @@ In the single-ref path, `{ref}` is the full name without its leading `refs/`, an
 A client percent-encodes every byte of the name that isn't an unreserved URI character, `/` excepted.
 A name that isn't a ref of the current manifest is 404.
 
-## 8. Status codes
+## 8. Browse
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/repos/{org}/{repo}/tree` | `Read` on the repository | 200 and a `Tree` |
+| `GET /-/api/v1/repos/{org}/{repo}/tree/{path}` | `Read` on the repository | 200 and a `Tree` |
+| `GET /-/api/v1/repos/{org}/{repo}/blob/{path}` | `Read` on the repository | 200 and the file's bytes |
+
+Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
+
+### 8.1. Revisions
+
+A browse request names its commit with the `ref` parameter.
+
+- An absent or empty `ref` means the default branch.
+- A full ref name, such as `refs/heads/main` or `refs/tags/v1`, means that ref in the manifest the server reads the objects at.
+- A 40-character lowercase hex object ID means that object.
+
+A server MUST refuse any other value with 422 before it reads any object.
+That includes abbreviated object IDs, short names such as `main`, `HEAD`, and git's revision syntax, such as `main~1`, `main@{1}` and `:/text`.
+The object is then peeled to a commit, so an annotated tag means the commit it tags.
+A ref that isn't in the manifest, an unborn default branch, an object that doesn't exist and an object that doesn't peel to a commit are 404.
+
+### 8.2. Paths
+
+`{path}` is the path from the root tree, with `/` between names, and a client percent-encodes every byte of a name that isn't an unreserved URI character.
+A name may hold any byte but NUL and `/`.
+A path is always literal, so `*` names the file `*`.
+A server MUST answer 404 for a path that holds NUL, an empty, `.` or `..` name, or a trailing `/`, and MUST NOT redirect it.
+
+### 8.3. Trees
+
+`Tree` has `oid`, `entries` and `truncated`.
+Each `TreeEntry` has `name`, `name_raw`, `type`, `mode`, `oid` and `size`.
+`name` and `name_raw` follow the rules for ref names in section 7.
+`type` is `blob`, `tree` or `commit`, which is a submodule.
+`mode` is the octal mode git stores, such as `100644`, `100755`, `120000` for a symbolic link, `040000` or `160000`.
+`size` is the blob's length in bytes, and 0 for other types.
+
+Entries are in the order git stores them.
+A response holds at most 10,000 entries, and `truncated` is true when the tree has more.
+A tree path that names anything but a tree is 404.
+
+### 8.4. Files
+
+A file response is the blob's bytes, with `Content-Length`.
+`HEAD` answers the same headers without the body.
+A path that names a tree or a submodule is 404.
+A symbolic link is answered as the blob git stores for it, which holds the link's target.
+
+The server picks the content type from the first 8,000 bytes, and never from the name, a sniffer or a request header.
+
+| First 8,000 bytes | Headers |
+| --- | --- |
+| No NUL, and valid UTF-8 apart from a sequence that the 8,000th byte cuts off in a longer file | `Content-Type: text/plain; charset=utf-8` |
+| Anything else | `Content-Type: application/octet-stream` and `Content-Disposition: attachment` |
+
+A file that names itself `index.html` is still text, so a browser that opens it neither renders nor runs it, together with the headers of section 3.3.
+If reading the file fails after the headers are sent, the server MUST close the connection without completing the body, so a client never takes part of a file for all of it.
+
+### 8.5. Limits
+
+A server MAY bound the time a browse request spends reading objects and sending a file.
+Past the bound, a request whose headers aren't sent yet is 503, and a file response that is still sending is cut off as in section 8.4.
+
+## 9. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -186,21 +251,24 @@ A name that isn't a ref of the current manifest is 404.
 | The organization or repository already exists | 409 |
 | The manifest changed between the read and the write | 409 |
 | The organization or repository doesn't exist, for a caller who may know | 404 |
+| A browse revision fails the check of section 8.1 | 422 |
+| A browse request runs past the server's bound | 503 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
 | Any other failure | 500 |
 
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 9. Security considerations
+## 10. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
+A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 10. Not specified yet
+## 11. Not specified yet
 
-- Browse (tree, blob, log, commit) and compare are not specified yet.
+- History (log and commit) and compare are not specified yet.
 - WAL read and audit read are not specified yet.
 - Token issuance and revocation, repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
