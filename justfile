@@ -61,7 +61,7 @@ cover:
 
     untested="$(go tool cover -func=coverage/cover.out | awk -v mod="$(go list -m)" '
         index($1, mod "/internal/") == 1 || index($1, mod "/pkg/") == 1 {
-            if ($1 !~ /\.pb\.go:/ && $2 ~ /^[A-Z]/ && $3 == "0.0%") print $1 " " $2
+            if ($1 !~ /\.(pb|gen)\.go:/ && $2 ~ /^[A-Z]/ && $3 == "0.0%") print $1 " " $2
         }')"
     if [[ -n "$untested" ]]; then
         printf '\nexported functions with no coverage:\n%s\n' "$untested" >&2
@@ -96,15 +96,19 @@ up:
 down:
     docker compose down
 
-# Generate Go code from the protobuf files in pkg/api.
+oapi := "go tool oapi-codegen -generate types -package storageapiv1 pkg/api/storageapi/v1/openapi.json"
+
+# Generate Go code from the protobuf files and the OpenAPI document in pkg/api.
 generate:
     {{ buf }} generate
+    {{ oapi }} > pkg/api/storageapi/v1/storageapi.gen.go
 
 # Lint Go and protobuf, and check that generated code is up to date.
 lint:
     golangci-lint run
     {{ buf }} lint
-    tmp="$(mktemp -d)" && trap 'rm -rf "$tmp"' EXIT && {{ buf }} generate -o "$tmp" && diff -r -x '*.proto' "$tmp/pkg/api" pkg/api
+    tmp="$(mktemp -d)" && trap 'rm -rf "$tmp"' EXIT && {{ buf }} generate -o "$tmp" && diff -r -x '*.proto' "$tmp/pkg/api/margit" pkg/api/margit
+    {{ oapi }} | diff - pkg/api/storageapi/v1/storageapi.gen.go
 
 # Lint Markdown with the rules in .markdownlint.yaml.
 mdlint:

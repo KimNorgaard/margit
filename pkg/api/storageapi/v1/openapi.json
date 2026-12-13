@@ -1,0 +1,2543 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "margit Storage API",
+    "version": "v1",
+    "description": "The Storage API serves organizations, repositories, refs, browse, compare, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "security": [
+    {},
+    {
+      "bearerAuth": []
+    },
+    {
+      "basicAuth": []
+    }
+  ],
+  "paths": {
+    "/-/api/v1/audit": {
+      "get": {
+        "operationId": "listAudit",
+        "summary": "List audit events, oldest first. Needs HostAdmin.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "An RFC 3339 time. The list starts at the first event in the same millisecond or later. A cursor takes precedence."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/audit/{id}": {
+      "get": {
+        "operationId": "getAudit",
+        "summary": "Get an audit event. Needs HostAdmin.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A ULID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event, with corrupt set for an object that fails its checks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/orgs": {
+      "post": {
+        "operationId": "createOrganization",
+        "summary": "Create an organization. Needs HostAdmin.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrganizationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new organization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/orgs/{org}": {
+      "get": {
+        "operationId": "getOrganization",
+        "summary": "Get an organization. Needs HostAdmin.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The organization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/orgs/{org}/repos": {
+      "get": {
+        "operationId": "listRepositories",
+        "summary": "List the repositories the caller may read. An organization that doesn't exist has none.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of repositories.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createRepository",
+        "summary": "Create a private repository. Needs Admin on the organization.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRepositoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}": {
+      "get": {
+        "operationId": "getRepository",
+        "summary": "Get a repository.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateRepository",
+        "summary": "Set the default branch, then the visibility, each as its own WAL entry.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRepositoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The repository after the update.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repository"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/blob/{path}": {
+      "get": {
+        "operationId": "getBlob",
+        "summary": "Get a file's bytes.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/path"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The blob's bytes. Text is text/plain with UTF-8, and anything else is an attachment.",
+            "headers": {
+              "Content-Length": {
+                "description": "The blob's length in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment, for a file that isn't text.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "head": {
+        "operationId": "headBlob",
+        "summary": "Get a file's headers without its bytes.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/path"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The headers of the file response.",
+            "headers": {
+              "Content-Length": {
+                "description": "The blob's length in bytes.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "Content-Disposition": {
+                "description": "attachment, for a file that isn't text.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/commits": {
+      "get": {
+        "operationId": "listCommits",
+        "summary": "Walk the history of a revision, newest first.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "A literal relative path. Only commits that change it are returned."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of commits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/commits/{oid}": {
+      "get": {
+        "operationId": "getCommit",
+        "summary": "Get a commit.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "oid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A 40-character lowercase hex object ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commit"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/compare": {
+      "get": {
+        "operationId": "compare",
+        "summary": "Show what head adds to base since their merge base.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A revision, as the ref parameter."
+          },
+          {
+            "name": "head",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A revision, as the ref parameter."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The comparison, or the patch when Accept lists text/plain.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comparison"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "description": "The patch from the merge base to head in git's format."
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/refs": {
+      "get": {
+        "operationId": "listRefs",
+        "summary": "List the refs of the current manifest.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Keep only the names that start with it."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of refs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/refs/{ref}": {
+      "get": {
+        "operationId": "getRef",
+        "summary": "Get a ref of the current manifest.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The full name without its leading refs/. It may hold /, and every other byte that isn't an unreserved URI character is percent-encoded."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ref.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ref"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/tree": {
+      "get": {
+        "operationId": "getRootTree",
+        "summary": "Get the root tree of a revision.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tree.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tree"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/tree/{path}": {
+      "get": {
+        "operationId": "getTree",
+        "summary": "Get a tree of a revision.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/path"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tree.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tree"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "summary": "Report what the manifest records about a repository's size. Needs HostAdmin.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The usage.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/verify": {
+      "post": {
+        "operationId": "verifyRepository",
+        "summary": "Read and check every object the manifest names. Needs HostAdmin.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/wal": {
+      "get": {
+        "operationId": "listWAL",
+        "summary": "List write-ahead log entries, newest first. Needs a signed-in caller.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WALEntryList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/wal/{seq}": {
+      "get": {
+        "operationId": "getWAL",
+        "summary": "Get a write-ahead log entry. Needs a signed-in caller.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "seq",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A decimal from 1 to the manifest's seq."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WALEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/revocations": {
+      "post": {
+        "operationId": "revoke",
+        "summary": "Revoke a token, or every token of a subject issued before now. Needs HostAdmin.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The revocation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revocation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/tokens": {
+      "post": {
+        "operationId": "issueToken",
+        "summary": "Issue a service-account token. Needs HostAdmin.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Organization": {
+        "type": "object",
+        "description": "An organization.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ULID set at create."
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "Repository": {
+        "type": "object",
+        "description": "A repository.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ULID set at create."
+          },
+          "org": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ],
+            "description": "public or private."
+          },
+          "default_branch": {
+            "type": "string",
+            "description": "The full ref name, such as refs/heads/main."
+          }
+        },
+        "required": [
+          "id",
+          "org",
+          "name",
+          "visibility",
+          "default_branch"
+        ]
+      },
+      "CreateOrganizationRequest": {
+        "type": "object",
+        "description": "The body of an organization create.",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "CreateRepositoryRequest": {
+        "type": "object",
+        "description": "The body of a repository create.",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string",
+            "description": "Empty or absent means refs/heads/main."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "UpdateRepositoryRequest": {
+        "type": "object",
+        "description": "The body of a repository update. An absent field is left unchanged.",
+        "additionalProperties": false,
+        "properties": {
+          "default_branch": {
+            "type": "string",
+            "description": "A full branch name that exists."
+          },
+          "visibility": {
+            "type": "string",
+            "description": "public or private."
+          }
+        }
+      },
+      "RepositoryList": {
+        "type": "object",
+        "description": "One page of an organization's repositories, in name order.",
+        "properties": {
+          "repositories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Repository"
+            }
+          }
+        },
+        "required": [
+          "repositories"
+        ]
+      },
+      "Ref": {
+        "type": "object",
+        "description": "A ref.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "name_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          }
+        },
+        "required": [
+          "name",
+          "name_raw",
+          "oid"
+        ]
+      },
+      "RefList": {
+        "type": "object",
+        "description": "One page of a repository's refs, in byte order of their names.",
+        "properties": {
+          "refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ref"
+            }
+          }
+        },
+        "required": [
+          "refs"
+        ]
+      },
+      "TreeEntry": {
+        "type": "object",
+        "description": "One entry of a tree.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "name_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "blob",
+              "tree",
+              "commit"
+            ],
+            "description": "blob, tree or commit, a submodule."
+          },
+          "mode": {
+            "type": "string",
+            "description": "Octal, such as 100644."
+          },
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "size": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Bytes, for a blob only, and 0 otherwise. A decimal string, as protojson encodes 64-bit integers."
+          }
+        },
+        "required": [
+          "name",
+          "name_raw",
+          "type",
+          "mode",
+          "oid",
+          "size"
+        ]
+      },
+      "Tree": {
+        "type": "object",
+        "description": "A tree's entries, in git's order.",
+        "properties": {
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Set when the tree has more entries than the response holds."
+          }
+        },
+        "required": [
+          "oid",
+          "entries",
+          "truncated"
+        ]
+      },
+      "Signature": {
+        "type": "object",
+        "description": "A commit's author or committer.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "email": {
+            "type": "string",
+            "description": "The email, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "time": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Unix seconds, as git stores them. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "tz_offset": {
+            "type": "string",
+            "description": "The offset from UTC the commit was made in, such as +0200."
+          }
+        },
+        "required": [
+          "name",
+          "email",
+          "time",
+          "tz_offset"
+        ]
+      },
+      "Commit": {
+        "type": "object",
+        "description": "A commit.",
+        "properties": {
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "Object ID in lowercase hex."
+            },
+            "description": "In the order git stores them."
+          },
+          "author": {
+            "$ref": "#/components/schemas/Signature"
+          },
+          "committer": {
+            "$ref": "#/components/schemas/Signature"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          }
+        },
+        "required": [
+          "oid",
+          "parents",
+          "author",
+          "committer",
+          "message"
+        ]
+      },
+      "CommitList": {
+        "type": "object",
+        "description": "One page of history, newest first.",
+        "properties": {
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Commit"
+            }
+          }
+        },
+        "required": [
+          "commits"
+        ]
+      },
+      "FileChange": {
+        "type": "object",
+        "description": "One file that differs between a comparison's merge base and head.",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The path, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "path_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact path. Standard base64."
+          },
+          "old_path": {
+            "type": "string",
+            "description": "The path before a rename, and empty otherwise."
+          },
+          "old_path_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact path before a rename. Standard base64."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "added",
+              "modified",
+              "deleted",
+              "renamed",
+              "type_changed"
+            ],
+            "description": "How the file changed."
+          },
+          "additions": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Lines added, or -1 for a binary file. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "deletions": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Lines deleted, or -1 for a binary file. A decimal string, as protojson encodes 64-bit integers."
+          }
+        },
+        "required": [
+          "path",
+          "path_raw",
+          "old_path",
+          "old_path_raw",
+          "status",
+          "additions",
+          "deletions"
+        ]
+      },
+      "Comparison": {
+        "type": "object",
+        "description": "What head adds to base since their merge base.",
+        "properties": {
+          "merge_base": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "ahead_by": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Commits in head that aren't in base. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "behind_by": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Commits in base that aren't in head. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Commit"
+            },
+            "description": "The commits ahead, newest first, at most 250."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileChange"
+            },
+            "description": "The files that differ, in path order, at most 300."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Set when commits or files hold fewer than there are."
+          }
+        },
+        "required": [
+          "merge_base",
+          "ahead_by",
+          "behind_by",
+          "commits",
+          "files",
+          "truncated"
+        ]
+      },
+      "WALEntry": {
+        "type": "object",
+        "description": "One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a body this server doesn't know.",
+        "properties": {
+          "seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The sequence number. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The clock of the pod that wrote the entry. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          },
+          "actor": {
+            "type": "string",
+            "description": "The subject of the principal that caused the entry, empty in entries written before margit recorded it."
+          },
+          "actor_token_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "key_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys that signed the entry."
+          },
+          "push": {
+            "$ref": "#/components/schemas/WALPush"
+          },
+          "create_repository": {
+            "$ref": "#/components/schemas/WALCreateRepository"
+          },
+          "set_default_branch": {
+            "$ref": "#/components/schemas/WALSetDefaultBranch"
+          },
+          "set_visibility": {
+            "$ref": "#/components/schemas/WALSetVisibility"
+          }
+        },
+        "required": [
+          "seq",
+          "time",
+          "actor",
+          "actor_token_id",
+          "request_id",
+          "key_ids"
+        ]
+      },
+      "WALRefUpdate": {
+        "type": "object",
+        "description": "One ref a push changed.",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "The name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "old_oid": {
+            "type": "string",
+            "description": "Empty for a new ref."
+          },
+          "new_oid": {
+            "type": "string",
+            "description": "Empty for a deleted ref."
+          }
+        },
+        "required": [
+          "ref",
+          "ref_raw",
+          "old_oid",
+          "new_oid"
+        ]
+      },
+      "WALPush": {
+        "type": "object",
+        "description": "A push.",
+        "properties": {
+          "updates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WALRefUpdate"
+            }
+          }
+        },
+        "required": [
+          "updates"
+        ]
+      },
+      "WALCreateRepository": {
+        "type": "object",
+        "description": "A repository create.",
+        "properties": {
+          "org": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "org",
+          "name",
+          "default_branch"
+        ]
+      },
+      "WALSetDefaultBranch": {
+        "type": "object",
+        "description": "A default branch change.",
+        "properties": {
+          "old": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old",
+          "new"
+        ]
+      },
+      "WALSetVisibility": {
+        "type": "object",
+        "description": "A visibility change, each public or private.",
+        "properties": {
+          "old": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old",
+          "new"
+        ]
+      },
+      "WALEntryList": {
+        "type": "object",
+        "description": "One page of a write-ahead log, newest first.",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WALEntry"
+            }
+          }
+        },
+        "required": [
+          "entries"
+        ]
+      },
+      "AuditEvent": {
+        "type": "object",
+        "description": "One host-level event of the audit log, after its signatures were verified, or an object under audit/ that isn't a valid event. At most one body is present, and none for a corrupt object or a body this server doesn't know.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ULID of the event, or for a corrupt object its key without audit/."
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The clock of the pod that wrote the event. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          },
+          "actor": {
+            "type": "string",
+            "description": "The subject of the principal that acted, operator for a margit-store command, or pod:<hostname> for an action a pod takes on its own."
+          },
+          "actor_token_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "key_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys that signed the event."
+          },
+          "corrupt": {
+            "type": "boolean",
+            "description": "Set for an object that fails its checks, and then no other field but id is set."
+          },
+          "token_issued": {
+            "$ref": "#/components/schemas/AuditTokenIssued"
+          },
+          "token_revoked": {
+            "$ref": "#/components/schemas/AuditTokenRevoked"
+          },
+          "signing_key_added": {
+            "$ref": "#/components/schemas/AuditSigningKeyAdded"
+          },
+          "organization_created": {
+            "$ref": "#/components/schemas/AuditOrganizationCreated"
+          },
+          "signing_key_revoked": {
+            "$ref": "#/components/schemas/AuditSigningKeyRevoked"
+          }
+        },
+        "required": [
+          "id",
+          "time",
+          "actor",
+          "actor_token_id",
+          "request_id",
+          "key_ids",
+          "corrupt"
+        ]
+      },
+      "AuditTokenIssued": {
+        "type": "object",
+        "description": "A new access token, never the token itself.",
+        "properties": {
+          "token_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the token expires. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          }
+        },
+        "required": [
+          "token_id",
+          "subject",
+          "scopes",
+          "expires"
+        ]
+      },
+      "AuditTokenRevoked": {
+        "type": "object",
+        "description": "A revocation of one token, with token_id, or of every token of a subject issued before a time, with subject and before.",
+        "properties": {
+          "token_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set for a subject. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          }
+        },
+        "required": [
+          "token_id",
+          "subject",
+          "before"
+        ]
+      },
+      "AuditSigningKeyAdded": {
+        "type": "object",
+        "description": "A new signing key.",
+        "properties": {
+          "key_id": {
+            "type": "string"
+          },
+          "algorithm": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key_id",
+          "algorithm"
+        ]
+      },
+      "AuditOrganizationCreated": {
+        "type": "object",
+        "description": "A new organization.",
+        "properties": {
+          "org_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "org_id",
+          "name"
+        ]
+      },
+      "AuditSigningKeyRevoked": {
+        "type": "object",
+        "description": "An operator endorsed the messages the revoked keys signed before a time.",
+        "properties": {
+          "key_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The time before which the keys' messages are endorsed. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          }
+        },
+        "required": [
+          "key_ids",
+          "before"
+        ]
+      },
+      "AuditEventList": {
+        "type": "object",
+        "description": "One page of the audit log, oldest first.",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            }
+          }
+        },
+        "required": [
+          "events"
+        ]
+      },
+      "IssueTokenRequest": {
+        "type": "object",
+        "description": "Issues a token for the service account serviceaccount:<name>.",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repository scopes. host:admin is refused."
+          },
+          "ttl": {
+            "type": "string",
+            "description": "The lifetime, a protojson duration such as 3600s. Positive and at most 366 days."
+          }
+        },
+        "required": [
+          "name",
+          "scopes",
+          "ttl"
+        ]
+      },
+      "IssuedToken": {
+        "type": "object",
+        "description": "The only copy of a new token.",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the token expires. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          }
+        },
+        "required": [
+          "token",
+          "id",
+          "expires"
+        ]
+      },
+      "RevokeRequest": {
+        "type": "object",
+        "description": "Revokes one token, or every token of a subject issued before now. Exactly one field is present.",
+        "additionalProperties": false,
+        "properties": {
+          "token_id": {
+            "type": "string",
+            "description": "A token ID, a ULID."
+          },
+          "subject": {
+            "type": "string",
+            "description": "A subject, such as serviceaccount:<name>."
+          }
+        }
+      },
+      "Revocation": {
+        "type": "object",
+        "description": "A revocation that took effect.",
+        "properties": {
+          "token_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set for a subject, whose tokens issued before it are revoked, and null for a single token. RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or null."
+          }
+        },
+        "required": [
+          "token_id",
+          "subject",
+          "before"
+        ]
+      },
+      "Problem": {
+        "type": "object",
+        "description": "One object that failed a check.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "message"
+        ]
+      },
+      "VerifyReport": {
+        "type": "object",
+        "description": "The result of checking every object a repository's manifest names.",
+        "properties": {
+          "seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The manifest's sequence number. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "entries": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "WAL entries read. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "checkpoints": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Checkpoints read. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "packs": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Packs read. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "bytes": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Bytes read from packs and indexes. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "required": [
+          "seq",
+          "entries",
+          "checkpoints",
+          "packs",
+          "bytes",
+          "problems"
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "description": "What a repository's manifest records about its size.",
+        "properties": {
+          "seq": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The manifest's sequence number. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "refs": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The number of refs. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "packs": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The number of live packs. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "pack_bytes": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The recorded size of the live packs' data. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "index_bytes": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "The recorded size of the live packs' indexes. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "pending_entries": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "WAL entries above the latest checkpoint. A decimal string, as protojson encodes 64-bit integers."
+          },
+          "checkpointed": {
+            "type": "boolean",
+            "description": "Set when the manifest names a checkpoint."
+          }
+        },
+        "required": [
+          "seq",
+          "refs",
+          "packs",
+          "pack_bytes",
+          "index_bytes",
+          "pending_entries",
+          "checkpointed"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "description": "The body of every error response.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The ID the server assigned to the request, also in X-Request-Id."
+          }
+        },
+        "required": [
+          "message",
+          "request_id"
+        ]
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "The query string or the body is malformed, or the body has an unknown field.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "The credential failed verification, or an anonymous caller was denied.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "WWW-Authenticate": {
+            "description": "Bearer realm=\"margit\"",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The caller was denied.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No such route, name or object, for a caller who may know.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The name exists, or the manifest changed during the request.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "The body is over 64 KiB.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "The body isn't application/json.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnprocessableEntity": {
+        "description": "A value failed its check.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "The server failed. The cause is logged with the request ID.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotImplemented": {
+        "description": "The server has no token issue key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "The outcome of a write is unknown, or a browse request ran past the server's bound.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "org": {
+        "name": "org",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "The organization name."
+      },
+      "repo": {
+        "name": "repo",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "The repository name."
+      },
+      "limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 30
+        },
+        "description": "Items per page."
+      },
+      "cursor": {
+        "name": "cursor",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Opaque. Take it from the Link header, never build it."
+      },
+      "revision": {
+        "name": "ref",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch."
+      },
+      "path": {
+        "name": "path",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "The path from the root tree. It may hold /, and every other byte that isn't an unreserved URI character is percent-encoded."
+      }
+    },
+    "headers": {
+      "Link": {
+        "description": "rel=\"next\" with a path-absolute URI for the next page, sent only when more items follow.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "A margit access token or an OIDC ID token."
+      },
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "A token as the password."
+      }
+    }
+  }
+}
