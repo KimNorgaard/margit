@@ -326,7 +326,9 @@ A pod that has just started therefore folds nothing for its first two minutes.
 ### 8.3. Resolving the compare-and-swap
 
 Compaction commits like a push.
-The compare-and-swap, its read-back and any merge share the 60-second deadline and the 10-second request timeouts of Section 4.
+The checkpoint upload, the compare-and-swap, its read-back and any merge share the 60-second deadline and the 10-second request timeouts of Section 4.
+The checkpoint upload is inside the deadline because garbage collection counts a replaced pack's age from the checkpoint's `LastModified` ([Spec 3, Bucket layout](03-bucket-layout.md)).
+A checkpoint uploaded long before the compare-and-swap would start that count while the pack is still in the manifest.
 The one-day bound of Section 4 counts from the compaction's first upload.
 
 After a `412` or a lost reply, the compactor reads the manifest back.

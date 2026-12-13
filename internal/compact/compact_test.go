@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/cache"
@@ -520,6 +521,50 @@ func TestRepackUsesCacheSnapshot(t *testing.T) {
 	}
 	if got := git(t, e.clone(), nil, "rev-parse", "refs/heads/main"); got != e.head {
 		t.Fatalf("main at %s, want %s", got, e.head)
+	}
+}
+
+// TestCheckpointCommitTimeout checks that CommitTimeout covers the checkpoint
+// upload as well as the CAS, so the checkpoint lands at most CommitTimeout
+// before the CAS. A slow checkpoint upload and a stall before the CAS add up
+// to more than CommitTimeout, and no CAS is sent.
+func TestCheckpointCommitTimeout(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	e.push()
+	before := e.snap()
+	synctest.Test(t, func(t *testing.T) {
+		uploaded := false
+		e.h.before = func(key string) {
+			if strings.Contains(key, "/checkpoints/") {
+				time.Sleep(9 * time.Second)
+				uploaded = true
+			}
+		}
+		clock := func() time.Time {
+			if uploaded {
+				uploaded = false
+				time.Sleep(wal.CommitTimeout - 5*time.Second)
+			}
+			return e.now
+		}
+		_, err := compact.New(e.h, t.TempDir(), clock).Compact(t.Context(), repoID, 2)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, compact.ErrUnknownOutcome) {
+			t.Fatalf("Compact = %v, want a definite DeadlineExceeded", err)
+		}
+	})
+	if e.snap().Version != before.Version {
+		t.Fatal("the manifest changed")
+	}
+	n := 0
+	for _, err := range e.s.List(t.Context(), "repos/"+repoID+"/checkpoints/", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if n != 1 {
+		t.Fatalf("%d checkpoints uploaded, want 1", n)
 	}
 }
 

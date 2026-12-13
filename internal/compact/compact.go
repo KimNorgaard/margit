@@ -127,12 +127,14 @@ func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (
 		}
 	}
 	p.folded, p.previous = folded, snap.Manifest.GetCheckpoint()
+
+	// GC counts a replaced pack's age from the checkpoint's LastModified, so
+	// the checkpoint must land close to the CAS that retires the pack.
+	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
+	defer cancel()
 	if err := c.putCheckpoint(ctx, p); err != nil {
 		return manifest.Snapshot{}, err
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
-	defer cancel()
 	return c.commit(ctx, p, snap)
 }
 
