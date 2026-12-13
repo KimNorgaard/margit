@@ -204,6 +204,34 @@ func TestPushRefused(t *testing.T) {
 	}
 }
 
+// A client whose own history is shallow names a new commit as a shallow root
+// when that commit's parent is already on the server. Git refuses such a ref
+// update after pre-receive unless receive.shallowUpdate is on.
+func TestPushShallowRoot(t *testing.T) {
+	e := newEnv(t, allow)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+	c2 := commitFile(t, w, "b", []byte("b"))
+	c3 := commitFile(t, w, "c", []byte("c"))
+	if err := os.WriteFile(filepath.Join(w, ".git", "shallow"), []byte(c2+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, w, "push", "-q", "--force", "origin", "main")
+	if got := e.refs()["refs/heads/main"]; got != c3 {
+		t.Fatalf("main = %s, want %s", got, c3)
+	}
+
+	// The cache doesn't keep the shallow file receive-pack wrote, so a clone
+	// from the same pod gets the whole history.
+	clone := work(t, e.url+"/acme/widgets")
+	if got := git(t, clone, "rev-list", "--count", "HEAD"); got != "3" {
+		t.Fatalf("clone has %s commits, want 3", got)
+	}
+	git(t, clone, "fsck", "--full", "--strict")
+}
+
 func TestPushNonUTF8Ref(t *testing.T) {
 	// APFS refuses file names that aren't UTF-8, so receive-pack can't write
 	// the loose ref on macOS after pre-receive committed it.

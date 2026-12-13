@@ -264,6 +264,10 @@ The pod MUST start `git receive-pack` with the following configuration:
 - `receive.denyDeleteCurrent=ignore`, so Git does not reject a delete of the default branch after `pre-receive` has already made it durable.
   Deleting the default branch is allowed today and leaves `HEAD` naming an unborn branch, until ref policy specifies otherwise.
   Every other `receive.deny*` setting MUST remain off, and system and global Git configuration remain disabled.
+- `receive.shallowUpdate=true`, so Git does not reject a ref update after `pre-receive` because the client named one of its new commits as a shallow root.
+  A client whose own history is shallow sends such a root even when the commit's real parent is already in the repository.
+  The connectivity check in Section 6.2 runs without Git's shallow roots, so it still refuses every push whose objects are incomplete.
+  The `shallow` file Git then writes in the cache is outside the layout, so the next reconcile deletes it before any fetch reads the repository.
 
 ### 6.2. The pre-receive callback and pre-commit checks
 

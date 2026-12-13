@@ -23,6 +23,7 @@ func (h *handler) git(r *http.Request, gitDir string, stdin io.Reader, stdout io
 			"-c", "receive.unpackLimit=1",
 			"-c", "receive.fsckObjects=true",
 			"-c", "receive.denyDeleteCurrent=ignore",
+			"-c", "receive.shallowUpdate=true",
 		}
 	}
 	args = append(args, service, "--stateless-rpc")
