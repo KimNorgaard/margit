@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,8 +18,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // compacting is a store where reading one key first runs replace, as if
@@ -91,9 +92,9 @@ func (v *verifyEnv) putManifest(t *testing.T, m *margitv1.Manifest) {
 }
 
 func problems(rep *storageapiv1.VerifyReport) []string {
-	out := make([]string, 0, len(rep.GetProblems()))
-	for _, p := range rep.GetProblems() {
-		out = append(out, p.GetKey())
+	out := make([]string, 0, len(rep.Problems))
+	for _, p := range rep.Problems {
+		out = append(out, p.Key)
 	}
 	slices.Sort(out)
 	return out
@@ -107,8 +108,8 @@ func TestVerifyClean(t *testing.T) {
 		size += p.GetData().GetSize() + p.GetIndex().GetSize()
 	}
 	rep := v.report(t)
-	want := &storageapiv1.VerifyReport{Seq: 8, Entries: 8, Checkpoints: 2, Packs: 2, Bytes: size, Problems: []*storageapiv1.Problem{}}
-	if len(m.GetPacks()) != 2 || !proto.Equal(rep, want) {
+	want := &storageapiv1.VerifyReport{Seq: "8", Entries: "8", Checkpoints: "2", Packs: "2", Bytes: fmt.Sprint(size), Problems: []storageapiv1.Problem{}}
+	if len(m.GetPacks()) != 2 || !reflect.DeepEqual(rep, want) {
 		t.Errorf("report %v, want %v", rep, want)
 	}
 }
@@ -146,12 +147,12 @@ func TestVerifyDamage(t *testing.T) {
 	}
 	// Entries 8, 7, 5, 4 and 3 are read, and the damaged checkpoint hides 2
 	// and 1.
-	if rep.GetEntries() != 5 || rep.GetCheckpoints() != 1 || rep.GetPacks() != 2 {
+	if rep.Entries != "5" || rep.Checkpoints != "1" || rep.Packs != "2" {
 		t.Errorf("report %v", rep)
 	}
-	for _, p := range rep.GetProblems() {
-		if p.GetKey() == long.GetKey() && p.GetMessage() != fmt.Sprintf("has %d bytes, want %d", long.GetSize()+1, long.GetSize()) {
-			t.Errorf("long pack: %q", p.GetMessage())
+	for _, p := range rep.Problems {
+		if p.Key == long.GetKey() && p.Message != fmt.Sprintf("has %d bytes, want %d", long.GetSize()+1, long.GetSize()) {
+			t.Errorf("long pack: %q", p.Message)
 		}
 	}
 }
@@ -166,13 +167,13 @@ func TestVerifyZeroSeq(t *testing.T) {
 	m.Entries = append([]*margitv1.ObjectRef{zero}, m.GetEntries()...)
 	v.putManifest(t, m)
 	rep := v.report(t)
-	for _, p := range rep.GetProblems() {
-		if strings.Contains(p.GetMessage(), "18446744073709551615") {
+	for _, p := range rep.Problems {
+		if strings.Contains(p.Message, "18446744073709551615") {
 			t.Errorf("problem %v", p)
 		}
 	}
-	if len(rep.GetProblems()) != 2 {
-		t.Errorf("problems %v, want the zero entry and the chain ending above entry 4", rep.GetProblems())
+	if len(rep.Problems) != 2 {
+		t.Errorf("problems %v, want the zero entry and the chain ending above entry 4", rep.Problems)
 	}
 }
 
@@ -204,8 +205,8 @@ func TestVerifyChainEnds(t *testing.T) {
 	m.Checkpoint = nil
 	v.putManifest(t, m)
 	rep := v.report(t)
-	if got := problems(rep); !slices.Equal(got, []string{manifest.Key(v.id)}) || !strings.Contains(rep.GetProblems()[0].GetMessage(), "entry 4") {
-		t.Errorf("problems %v, want the manifest's chain ending above entry 4", rep.GetProblems())
+	if got := problems(rep); !slices.Equal(got, []string{manifest.Key(v.id)}) || !strings.Contains(rep.Problems[0].Message, "entry 4") {
+		t.Errorf("problems %v, want the manifest's chain ending above entry 4", rep.Problems)
 	}
 }
 
@@ -240,7 +241,7 @@ func TestVerifyReplacedPack(t *testing.T) {
 			}
 		}
 	}
-	if rep := v.report(t); len(rep.GetProblems()) != 0 || rep.GetPacks() != 2 {
+	if rep := v.report(t); len(rep.Problems) != 0 || rep.Packs != "2" {
 		t.Errorf("report %v, want no problems", rep)
 	}
 }

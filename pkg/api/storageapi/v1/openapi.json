@@ -2143,13 +2143,12 @@
           },
           "ttl": {
             "type": "string",
-            "description": "The lifetime, a protojson duration such as 3600s. Positive and at most 366 days."
+            "description": "The lifetime, a duration in seconds with up to nine fraction digits and an s suffix, such as 3600s. Positive and at most 366 days. An absent ttl is 422."
           }
         },
         "required": [
           "name",
-          "scopes",
-          "ttl"
+          "scopes"
         ]
       },
       "IssuedToken": {

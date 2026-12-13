@@ -1,6 +1,6 @@
 # 0034. Storage API refs, browse and compare
 
-- Status: accepted
+- Status: accepted, the `storageapi.proto` messages superseded by [0038](0038-storage-api-openapi.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // logFormat prints a commit as logFields NUL-terminated fields, with -z
@@ -65,8 +65,8 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 	if !ok {
 		return
 	}
-	if len(list.GetCommits()) > limit {
-		list.Commits = list.GetCommits()[:limit]
+	if len(list.Commits) > limit {
+		list.Commits = list.Commits[:limit]
 		q := url.Values{}
 		if p != "" {
 			q.Set("path", p)
@@ -99,11 +99,11 @@ func (h *handler) getCommit(w http.ResponseWriter, r *http.Request, c *call) {
 	if !ok {
 		return
 	}
-	if len(list.GetCommits()) != 1 {
-		h.fail(w, r, fmt.Errorf("storageapi: git log of %s printed %d commits", oid, len(list.GetCommits())))
+	if len(list.Commits) != 1 {
+		h.fail(w, r, fmt.Errorf("storageapi: git log of %s printed %d commits", oid, len(list.Commits)))
 		return
 	}
-	h.write(w, r, http.StatusOK, list.GetCommits()[0])
+	h.write(w, r, http.StatusOK, &list.Commits[0])
 }
 
 // parseLogCursor parses a cursor of the form <oid>.<skip>. An empty cursor
@@ -143,7 +143,7 @@ func (g *git) log(ctx context.Context, args ...string) (*storageapiv1.CommitList
 // parseLog parses the output of git log with logFormat, -z and --date=raw.
 func parseLog(out []byte) (*storageapiv1.CommitList, error) {
 	f := bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0})
-	list := &storageapiv1.CommitList{Commits: make([]*storageapiv1.Commit, 0, len(f)/logFields)}
+	list := &storageapiv1.CommitList{Commits: make([]storageapiv1.Commit, 0, len(f)/logFields)}
 	if len(out) == 0 {
 		return list, nil
 	}
@@ -159,7 +159,7 @@ func parseLog(out []byte) (*storageapiv1.CommitList, error) {
 		if err != nil {
 			return nil, err
 		}
-		list.Commits = append(list.Commits, &storageapiv1.Commit{
+		list.Commits = append(list.Commits, storageapiv1.Commit{
 			Oid: string(f[0]), Parents: strings.Fields(string(f[1])), Author: author, Committer: committer, Message: validUTF8(f[8]),
 		})
 	}
@@ -168,13 +168,13 @@ func parseLog(out []byte) (*storageapiv1.CommitList, error) {
 
 // signature builds a Signature from a name, an email and a raw date, which
 // is Unix seconds and an offset.
-func signature(name, email, date []byte) (*storageapiv1.Signature, error) {
+func signature(name, email, date []byte) (storageapiv1.Signature, error) {
 	secs, tz, _ := strings.Cut(string(date), " ")
 	t, err := strconv.ParseInt(secs, 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("storageapi: git log printed the date %q", date)
+		return storageapiv1.Signature{}, fmt.Errorf("storageapi: git log printed the date %q", date)
 	}
-	return &storageapiv1.Signature{Name: validUTF8(name), Email: validUTF8(email), Time: t, TzOffset: tz}, nil
+	return storageapiv1.Signature{Name: validUTF8(name), Email: validUTF8(email), Time: decimal(t), TzOffset: tz}, nil
 }
 
 func validUTF8(b []byte) string { return strings.ToValidUTF8(string(b), "�") }

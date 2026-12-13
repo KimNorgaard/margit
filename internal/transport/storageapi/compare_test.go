@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // comparison is acme/app where head is two commits past the merge base mb,
@@ -54,19 +55,19 @@ func TestCompare(t *testing.T) {
 	c := newComparison(t)
 	var cmp storageapiv1.Comparison
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?base=refs/heads/main&head=refs/heads/topic", "appreader", "").decode(t, http.StatusOK, &cmp)
-	if cmp.GetMergeBase() != c.mb || cmp.GetAheadBy() != 2 || cmp.GetBehindBy() != 1 || cmp.GetTruncated() {
-		t.Errorf("got merge base %s, ahead %d, behind %d, truncated %v", cmp.GetMergeBase(), cmp.GetAheadBy(), cmp.GetBehindBy(), cmp.GetTruncated())
+	if cmp.MergeBase != c.mb || cmp.AheadBy != "2" || cmp.BehindBy != "1" || cmp.Truncated {
+		t.Errorf("got merge base %s, ahead %s, behind %s, truncated %v", cmp.MergeBase, cmp.AheadBy, cmp.BehindBy, cmp.Truncated)
 	}
-	commits := make([]string, 0, len(cmp.GetCommits()))
-	for _, cm := range cmp.GetCommits() {
-		commits = append(commits, cm.GetOid())
+	commits := make([]string, 0, len(cmp.Commits))
+	for _, cm := range cmp.Commits {
+		commits = append(commits, cm.Oid)
 	}
 	if !slices.Equal(commits, []string{c.h2, c.h1}) {
 		t.Errorf("commits %v, want [%s %s]", commits, c.h2, c.h1)
 	}
-	files := make([]string, 0, len(cmp.GetFiles()))
-	for _, f := range cmp.GetFiles() {
-		files = append(files, fmt.Sprintf("%s %s<%s %d %d", f.GetStatus(), f.GetPath(), f.GetOldPath(), f.GetAdditions(), f.GetDeletions()))
+	files := make([]string, 0, len(cmp.Files))
+	for _, f := range cmp.Files {
+		files = append(files, fmt.Sprintf("%s %s<%s %s %s", f.Status, f.Path, f.OldPath, f.Additions, f.Deletions))
 	}
 	want := []string{"added added< 1 0", "modified bin< -1 -1", "deleted del< 0 1", "modified mod< 1 0", "renamed new<old 0 0"}
 	if !slices.Equal(files, want) {
@@ -75,8 +76,8 @@ func TestCompare(t *testing.T) {
 
 	// An absent base is the default branch.
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?head="+c.h2, "appreader", "").decode(t, http.StatusOK, &cmp)
-	if cmp.GetMergeBase() != c.mb || cmp.GetBehindBy() != 1 {
-		t.Errorf("absent base: merge base %s, behind %d", cmp.GetMergeBase(), cmp.GetBehindBy())
+	if cmp.MergeBase != c.mb || cmp.BehindBy != "1" {
+		t.Errorf("absent base: merge base %s, behind %s", cmp.MergeBase, cmp.BehindBy)
 	}
 }
 
@@ -115,8 +116,8 @@ func TestComparePatch(t *testing.T) {
 	// JSON has no such bound.
 	var cmp storageapiv1.Comparison
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?head=refs/heads/big", "appreader", "").decode(t, http.StatusOK, &cmp)
-	if len(cmp.GetFiles()) != 1 || cmp.GetFiles()[0].GetAdditions() != 11<<20/17 {
-		t.Errorf("files %v", cmp.GetFiles())
+	if len(cmp.Files) != 1 || cmp.Files[0].Additions != strconv.Itoa(11<<20/17) {
+		t.Errorf("files %v", cmp.Files)
 	}
 }
 
@@ -149,20 +150,20 @@ func TestCompareTruncated(t *testing.T) {
 	c.src.push("refs/heads/fit", head)
 	var cmp storageapiv1.Comparison
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?head=refs/heads/fit", "appreader", "").decode(t, http.StatusOK, &cmp)
-	if len(cmp.GetCommits()) != 250 || len(cmp.GetFiles()) != 300 || cmp.GetTruncated() {
-		t.Errorf("%d commits, %d files, truncated %v, want 250, 300 and false", len(cmp.GetCommits()), len(cmp.GetFiles()), cmp.GetTruncated())
+	if len(cmp.Commits) != 250 || len(cmp.Files) != 300 || cmp.Truncated {
+		t.Errorf("%d commits, %d files, truncated %v, want 250, 300 and false", len(cmp.Commits), len(cmp.Files), cmp.Truncated)
 	}
 
 	c.src.push("refs/heads/commits", c.src.commit(fit, head))
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?head=refs/heads/commits", "appreader", "").decode(t, http.StatusOK, &cmp)
-	if len(cmp.GetCommits()) != 250 || cmp.GetAheadBy() != 251 || !cmp.GetTruncated() || cmp.GetCommits()[0].GetOid() == head {
-		t.Errorf("%d commits, ahead %d, truncated %v, want 250 of 251 newest first", len(cmp.GetCommits()), cmp.GetAheadBy(), cmp.GetTruncated())
+	if len(cmp.Commits) != 250 || cmp.AheadBy != "251" || !cmp.Truncated || cmp.Commits[0].Oid == head {
+		t.Errorf("%d commits, ahead %s, truncated %v, want 250 of 251 newest first", len(cmp.Commits), cmp.AheadBy, cmp.Truncated)
 	}
 
 	c.src.push("refs/heads/files", c.src.commit(c.src.tree(entries...), c.b1))
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?head=refs/heads/files", "appreader", "").decode(t, http.StatusOK, &cmp)
-	if len(cmp.GetFiles()) != 300 || !cmp.GetTruncated() || cmp.GetFiles()[299].GetPath() != "f298" {
-		t.Errorf("%d files, truncated %v, want 300 of 302", len(cmp.GetFiles()), cmp.GetTruncated())
+	if len(cmp.Files) != 300 || !cmp.Truncated || cmp.Files[299].Path != "f298" {
+		t.Errorf("%d files, truncated %v, want 300 of 302", len(cmp.Files), cmp.Truncated)
 	}
 }
 

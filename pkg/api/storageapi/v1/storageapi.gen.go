@@ -243,8 +243,8 @@ type IssueTokenRequest struct {
 	// Scopes Repository scopes. host:admin is refused.
 	Scopes []string `json:"scopes"`
 
-	// Ttl The lifetime, a protojson duration such as 3600s. Positive and at most 366 days.
-	Ttl string `json:"ttl"`
+	// Ttl The lifetime, a duration in seconds with up to nine fraction digits and an s suffix, such as 3600s. Positive and at most 366 days. An absent ttl is 422.
+	Ttl *string `json:"ttl,omitempty"`
 }
 
 // IssuedToken The only copy of a new token.

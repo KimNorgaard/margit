@@ -21,9 +21,9 @@ So the API has one authorization path, every route declares what it checks, and 
 
 This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify and usage.
 Section 16 lists what later revisions add.
-The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
-That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
-The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
+The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
+The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route and the schema of every body, and the Go types are generated from it.
+This spec gives the rules a schema can't express, such as the order of the checks and what a response may reveal.
 
 ## 2. Requirements language
 
@@ -38,14 +38,16 @@ Until margit `v0.1.0`, any release MAY change the API without changing the segme
 
 ### 3.1. Encoding
 
-Request and response bodies are JSON.
-Each body is the protojson encoding of a message in the protobuf package `margit.storageapi.v1`, with the proto field names, so fields are `snake_case`.
-A server MUST emit every field, including empty strings and empty lists, so a client never has to tell an absent list from an empty one.
-These messages are separate from the bucket formats in `margit.v1` ([Spec 4, Data formats](04-formats.md)).
+Request and response bodies are JSON objects with `snake_case` fields, each described by a schema in `openapi.json`.
+A server MUST emit every field a schema marks required, including empty strings and empty lists, so a client never has to tell an absent list from an empty one.
+A 64-bit integer is a decimal string, and a time is RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits, or `null` where the time may be unset.
+These schemas are separate from the bucket formats in `margit.v1` ([Spec 4, Data formats](04-formats.md)), so a change to either never changes the other.
 A visibility is the string `public` or `private`, and a default branch is the full ref name as a string, such as `refs/heads/main`.
 
 A request with a body MUST carry `Content-Type: application/json`, parameters allowed.
-A server MUST refuse any other content type with 415, a body over 64 KiB with 413, and malformed JSON or an unknown field with 400.
+A server MUST refuse any other content type with 415, and a body over 64 KiB with 413.
+It MUST refuse with 400 malformed JSON, a body that isn't an object, an unknown or repeated field, and data after the object.
+Field names match exactly, so `defaultBranch` and `Name` are unknown fields.
 Refusing unknown fields means a misspelled field fails loudly instead of doing nothing.
 The JSON content type also keeps HTML forms out, because a browser can't send it across origins without a preflight that the API never answers.
 
@@ -168,7 +170,7 @@ Otherwise the header itself would say that unreadable repositories follow.
 
 `Ref` has the fields `name`, `name_raw` and `oid`.
 A ref name is bytes and need not be UTF-8 ([Spec 4, Data formats](04-formats.md)).
-`name` is the name with each run of bytes that aren't valid UTF-8 replaced by one U+FFFD, and `name_raw` is the exact name, base64 as protojson encodes `bytes`.
+`name` is the name with each run of bytes that aren't valid UTF-8 replaced by one U+FFFD, and `name_raw` is the exact name in standard base64 with padding.
 A client MUST use `name_raw` to address a ref, because two names can have the same `name`.
 `oid` is the object ID in lowercase hex, which for an annotated tag is the tag object.
 
@@ -386,7 +388,8 @@ Both routes check `HostAdmin` on the host.
 | `POST /-/api/v1/tokens` | `IssueTokenRequest` | 201 and an `IssuedToken` |
 | `POST /-/api/v1/revocations` | `RevokeRequest` | 200 and a `Revocation` |
 
-`IssueTokenRequest` has `name`, `scopes` and `ttl`, a protojson duration such as `"3600s"`.
+`IssueTokenRequest` has `name`, `scopes` and `ttl`, a duration in seconds with up to nine fraction digits and an `s` suffix, such as `"3600s"` or `"1.5s"`.
+A `ttl` that doesn't have that form is malformed, and is 400.
 The token's subject is `serviceaccount:<name>`, and `name` follows the organization name rules ([Spec 6, Names and repository creation](06-names.md)).
 Each scope MUST be a repository scope ([Spec 9, Authentication and authorization](09-auth.md), section 8.2).
 A server MUST refuse `host:admin` in `scopes`, because a leaked admin token could otherwise mint its own replacement, and revoking the leaked token's subject wouldn't end the access.
@@ -402,6 +405,7 @@ A server without an issuing key answers 501 ([Spec 9, Authentication and authori
 `RevokeRequest` holds exactly one of `token_id` and `subject`.
 `token_id` MUST be a ULID.
 `subject` MUST have the shape of a subject that the offline tool accepts, which is `serviceaccount:<name>`, `oidc-<issuer key>:<sub>` or `oidc:<sub>`.
+A request with both is malformed, and is 400.
 A request with neither, an invalid `token_id` or an invalid `subject` is 422.
 A subject revocation revokes every token of the subject issued before `before`, which the `Revocation` returns, and which lies a little in the future to cover clock skew ([Spec 9, Authentication and authorization](09-auth.md), section 6).
 For a single token, `before` is null.
@@ -499,8 +503,9 @@ The API accepts only bearer tokens and Basic credentials, never cookies, so a cr
 
 - S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
 - B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- G. Klyne, C. Newman, "Date and Time on the Internet: Timestamps", RFC 3339, July 2002.
 - M. Nottingham, "Web Linking", RFC 8288, October 2017.
-- Protocol Buffers, "ProtoJSON Format", <https://protobuf.dev/programming-guides/json/>.
+- OpenAPI Initiative, "OpenAPI Specification", version 3.1.0, <https://spec.openapis.org/oas/v3.1.0>.
 - [Spec 2, The object store contract](02-object-store.md).
 - [Spec 3, Bucket layout](03-bucket-layout.md).
 - [Spec 4, Data formats](04-formats.md).

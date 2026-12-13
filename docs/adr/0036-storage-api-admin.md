@@ -1,6 +1,6 @@
 # 0036. Storage API admin
 
-- Status: accepted
+- Status: accepted, the `storageapi.proto` messages, `ttl` as `google.protobuf.Duration` and the sentence on how GC measures retention under Verify superseded by [0038](0038-storage-api-openapi.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 

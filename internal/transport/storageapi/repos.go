@@ -18,8 +18,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/setdefaultbranch"
 	"github.com/KimNorgaard/margit/internal/usecases/setvisibility"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 const (
@@ -35,12 +35,12 @@ func (h *handler) createOrg(w http.ResponseWriter, r *http.Request, c *call) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	id, err := createorg.Create(r.Context(), h.Store, h.Audit, c.actor(r), req.GetName())
+	id, err := createorg.Create(r.Context(), h.Store, h.Audit, c.actor(r), req.Name)
 	if err != nil {
 		h.useCaseError(w, r, err)
 		return
 	}
-	h.write(w, r, http.StatusCreated, &storageapiv1.Organization{Id: id, Name: req.GetName()})
+	h.write(w, r, http.StatusCreated, &storageapiv1.Organization{Id: id, Name: req.Name})
 }
 
 func (h *handler) getOrg(w http.ResponseWriter, r *http.Request, c *call) {
@@ -61,10 +61,10 @@ func (h *handler) createRepo(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	var branch []byte
-	if req.GetDefaultBranch() != "" {
-		branch = []byte(req.GetDefaultBranch())
+	if req.DefaultBranch != nil && *req.DefaultBranch != "" {
+		branch = []byte(*req.DefaultBranch)
 	}
-	id, err := createrepo.Create(r.Context(), h.Store, h.WAL, c.actor(r), c.org, req.GetName(), branch)
+	id, err := createrepo.Create(r.Context(), h.Store, h.WAL, c.actor(r), c.org, req.Name, branch)
 	if err != nil {
 		h.useCaseError(w, r, err)
 		return
@@ -73,7 +73,7 @@ func (h *handler) createRepo(w http.ResponseWriter, r *http.Request, c *call) {
 		branch = []byte("refs/heads/main")
 	}
 	h.write(w, r, http.StatusCreated, &storageapiv1.Repository{
-		Id: id, Org: c.org, Name: req.GetName(), Visibility: private, DefaultBranch: string(branch),
+		Id: id, Org: c.org, Name: req.Name, Visibility: private, DefaultBranch: string(branch),
 	})
 }
 
@@ -92,14 +92,14 @@ func (h *handler) updateRepo(w http.ResponseWriter, r *http.Request, c *call) {
 	var v margitv1.Visibility
 	if req.Visibility != nil {
 		var ok bool
-		if v, ok = visibilities[req.GetVisibility()]; !ok {
+		if v, ok = visibilities[*req.Visibility]; !ok {
 			h.error(w, r, http.StatusUnprocessableEntity, `visibility must be "public" or "private"`)
 			return
 		}
 	}
 	snap, err := c.snap, error(nil)
 	if req.DefaultBranch != nil {
-		if snap, err = setdefaultbranch.Set(r.Context(), h.Store, h.WAL, c.actor(r), c.org, c.repo, []byte(req.GetDefaultBranch())); err != nil {
+		if snap, err = setdefaultbranch.Set(r.Context(), h.Store, h.WAL, c.actor(r), c.org, c.repo, []byte(*req.DefaultBranch)); err != nil {
 			h.useCaseError(w, r, err)
 			return
 		}
@@ -129,7 +129,7 @@ func (h *handler) listRepos(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	cursor := r.URL.Query().Get("cursor")
 	prefix := names.Key(c.org, "")
-	list := &storageapiv1.RepositoryList{Repositories: []*storageapiv1.Repository{}}
+	list := &storageapiv1.RepositoryList{}
 	more := false
 	// ponytail: lists the organization from the start on every page, add a
 	// start-after parameter to objectstore.Lister if organizations grow large.
@@ -150,14 +150,14 @@ func (h *handler) listRepos(w http.ResponseWriter, r *http.Request, c *call) {
 		if repo == nil {
 			continue
 		}
-		if len(list.GetRepositories()) == limit {
+		if len(list.Repositories) == limit {
 			more = true
 			break
 		}
-		list.Repositories = append(list.Repositories, repo)
+		list.Repositories = append(list.Repositories, *repo)
 	}
 	if more {
-		setNext(w, r, limit, list.GetRepositories()[len(list.GetRepositories())-1].GetName(), nil)
+		setNext(w, r, limit, list.Repositories[len(list.Repositories)-1].Name, nil)
 	}
 	h.write(w, r, http.StatusOK, list)
 }
@@ -201,7 +201,7 @@ func parseLimit(s string) (int, bool) {
 }
 
 func toRepository(id, orgName, repoName string, snap manifest.Snapshot) *storageapiv1.Repository {
-	v := private
+	v := storageapiv1.RepositoryVisibility(private)
 	if manifest.Public(snap.Manifest.GetVisibility()) {
 		v = public
 	}

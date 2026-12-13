@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	neturl "net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,8 +20,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 var auditBase = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -120,9 +121,9 @@ func (e *auditEnv) put(key string, b []byte) {
 }
 
 // list follows Link from path and returns every event and the page sizes.
-func (e *auditEnv) list(path string) ([]*storageapiv1.AuditEvent, []int) {
+func (e *auditEnv) list(path string) ([]storageapiv1.AuditEvent, []int) {
 	e.t.Helper()
-	var got []*storageapiv1.AuditEvent
+	var got []storageapiv1.AuditEvent
 	var sizes []int
 	for path != "" {
 		if len(sizes) == 10 {
@@ -131,8 +132,8 @@ func (e *auditEnv) list(path string) ([]*storageapiv1.AuditEvent, []int) {
 		r := e.do("GET", path, "admin", "")
 		var list storageapiv1.AuditEventList
 		r.decode(e.t, http.StatusOK, &list)
-		got = append(got, list.GetEvents()...)
-		sizes = append(sizes, len(list.GetEvents()))
+		got = append(got, list.Events...)
+		sizes = append(sizes, len(list.Events))
 		path = nextLink(e.t, r)
 		if u, _ := neturl.Parse(path); u != nil && u.Query().Has("since") {
 			e.t.Errorf("Link %q carries since", path)
@@ -141,10 +142,15 @@ func (e *auditEnv) list(path string) ([]*storageapiv1.AuditEvent, []int) {
 	return got, sizes
 }
 
-func ids(events []*storageapiv1.AuditEvent) []string {
+// corruptEvent is the event a corrupt object at id reads as.
+func corruptEvent(id string) storageapiv1.AuditEvent {
+	return storageapiv1.AuditEvent{Id: id, Corrupt: true, KeyIds: []string{}}
+}
+
+func ids(events []storageapiv1.AuditEvent) []string {
 	out := make([]string, 0, len(events))
 	for _, ev := range events {
-		out = append(out, ev.GetId())
+		out = append(out, ev.Id)
 	}
 	return out
 }
@@ -156,37 +162,37 @@ func TestListAudit(t *testing.T) {
 		t.Fatalf("ids %v in pages %v, want %v in pages of 4", ids(got), sizes, e.keys)
 	}
 
-	byID := map[string]*storageapiv1.AuditEvent{}
+	byID := map[string]storageapiv1.AuditEvent{}
 	for _, ev := range got {
-		byID[ev.GetId()] = ev
-		corrupt := slices.Contains(e.corrupt, ev.GetId())
-		if ev.GetCorrupt() != corrupt {
-			t.Errorf("%s: corrupt %v, want %v", ev.GetId(), ev.GetCorrupt(), corrupt)
+		byID[ev.Id] = ev
+		corrupt := slices.Contains(e.corrupt, ev.Id)
+		if ev.Corrupt != corrupt {
+			t.Errorf("%s: corrupt %v, want %v", ev.Id, ev.Corrupt, corrupt)
 		}
-		if corrupt && !proto.Equal(ev, &storageapiv1.AuditEvent{Id: ev.GetId(), Corrupt: true}) {
-			t.Errorf("corrupt %s has more than its ID: %v", ev.GetId(), ev)
+		if corrupt && !reflect.DeepEqual(ev, corruptEvent(ev.Id)) {
+			t.Errorf("corrupt %s has more than its ID: %v", ev.Id, ev)
 		}
-		if !corrupt && (len(ev.GetKeyIds()) != 2 || ev.GetTime() == nil) {
-			t.Errorf("%s has keys %v and time %v", ev.GetId(), ev.GetKeyIds(), ev.GetTime())
+		if !corrupt && (len(ev.KeyIds) != 2 || ev.Time == nil) {
+			t.Errorf("%s has keys %v and time %v", ev.Id, ev.KeyIds, ev.Time)
 		}
 	}
 	expires := auditBase.Add(time.Hour)
-	if b := byID[e.ids["token_issued"]].GetTokenIssued(); b.GetTokenId() != "01JF0000000000000000000003" || b.GetSubject() != "serviceaccount:ci" ||
-		!slices.Equal(b.GetScopes(), []string{"acme/*:read", "acme/app:write"}) || !b.GetExpires().AsTime().Equal(expires) {
+	if b := byID[e.ids["token_issued"]].TokenIssued; b.TokenId != "01JF0000000000000000000003" || b.Subject != "serviceaccount:ci" ||
+		!slices.Equal(b.Scopes, []string{"acme/*:read", "acme/app:write"}) || !apiTime(t, b.Expires).Equal(expires) {
 		t.Errorf("token_issued = %v", b)
 	}
-	if b := byID[e.ids["token_revoked"]].GetTokenRevoked(); b.GetSubject() != "serviceaccount:ci" || b.GetTokenId() != "" || !b.GetBefore().AsTime().Equal(expires) {
+	if b := byID[e.ids["token_revoked"]].TokenRevoked; b.Subject != "serviceaccount:ci" || b.TokenId != "" || !apiTime(t, b.Before).Equal(expires) {
 		t.Errorf("token_revoked = %v", b)
 	}
-	if b := byID[e.ids["signing_key_added"]].GetSigningKeyAdded(); b.GetKeyId() != "k1" || b.GetAlgorithm() != "ed25519" {
+	if b := byID[e.ids["signing_key_added"]].SigningKeyAdded; b.KeyId != "k1" || b.Algorithm != "ed25519" {
 		t.Errorf("signing_key_added = %v", b)
 	}
-	if ev := byID[e.ids["organization_created"]]; ev.GetOrganizationCreated().GetOrgId() != "01JF00000000000000000000AC" || ev.GetOrganizationCreated().GetName() != "acme" ||
-		ev.GetActor() != "serviceaccount:admin" || ev.GetActorTokenId() != "01JF0000000000000000000001" || ev.GetRequestId() != "01JF000000000000000000000R" ||
-		!ev.GetTime().AsTime().Equal(auditBase.Add(3*time.Second)) {
+	if ev := byID[e.ids["organization_created"]]; ev.OrganizationCreated.OrgId != "01JF00000000000000000000AC" || ev.OrganizationCreated.Name != "acme" ||
+		ev.Actor != "serviceaccount:admin" || ev.ActorTokenId != "01JF0000000000000000000001" || ev.RequestId != "01JF000000000000000000000R" ||
+		!apiTime(t, ev.Time).Equal(auditBase.Add(3*time.Second)) {
 		t.Errorf("organization_created = %v", ev)
 	}
-	if b := byID[e.ids["signing_key_revoked"]].GetSigningKeyRevoked(); !slices.Equal(b.GetKeyIds(), []string{"k0", "k1"}) || !b.GetBefore().AsTime().Equal(expires) {
+	if b := byID[e.ids["signing_key_revoked"]].SigningKeyRevoked; !slices.Equal(b.KeyIds, []string{"k0", "k1"}) || !apiTime(t, b.Before).Equal(expires) {
 		t.Errorf("signing_key_revoked = %v", b)
 	}
 }
@@ -235,7 +241,7 @@ func TestGetAudit(t *testing.T) {
 	e := newAuditEnv(t)
 	var ev storageapiv1.AuditEvent
 	e.do("GET", "/-/api/v1/audit/"+e.ids["signing_key_added"], "admin", "").decode(t, http.StatusOK, &ev)
-	if ev.GetSigningKeyAdded().GetKeyId() != "k1" || ev.GetCorrupt() {
+	if ev.SigningKeyAdded.KeyId != "k1" || ev.Corrupt {
 		t.Errorf("event = %v", &ev)
 	}
 	for _, id := range e.corrupt {
@@ -244,7 +250,7 @@ func TestGetAudit(t *testing.T) {
 		}
 		var ev storageapiv1.AuditEvent
 		e.do("GET", "/-/api/v1/audit/"+id, "admin", "").decode(t, http.StatusOK, &ev)
-		if !proto.Equal(&ev, &storageapiv1.AuditEvent{Id: id, Corrupt: true}) {
+		if !reflect.DeepEqual(ev, corruptEvent(id)) {
 			t.Errorf("corrupt %s = %v", id, &ev)
 		}
 	}

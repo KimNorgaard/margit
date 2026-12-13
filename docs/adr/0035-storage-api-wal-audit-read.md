@@ -1,6 +1,6 @@
 # 0035. Storage API WAL and audit read
 
-- Status: accepted
+- Status: accepted, the `storageapi.proto` messages and times as `google.protobuf.Timestamp` superseded by [0038](0038-storage-api-openapi.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 

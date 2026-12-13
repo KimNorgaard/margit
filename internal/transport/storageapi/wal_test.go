@@ -15,8 +15,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // walEnv is acme/app, public, with six entries: entries 1 and 2 in the first
@@ -73,7 +73,7 @@ func read(t *testing.T, e *env, id string) manifest.Snapshot {
 
 func TestListWAL(t *testing.T) {
 	e := newWALEnv(t)
-	var got []*storageapiv1.WALEntry
+	var got []storageapiv1.WALEntry
 	var sizes []int
 	path := "/-/api/v1/repos/acme/app/wal?limit=2"
 	for path != "" {
@@ -83,42 +83,42 @@ func TestListWAL(t *testing.T) {
 		r := e.do("GET", path, "appreader", "")
 		var list storageapiv1.WALEntryList
 		r.decode(t, http.StatusOK, &list)
-		got = append(got, list.GetEntries()...)
-		sizes = append(sizes, len(list.GetEntries()))
+		got = append(got, list.Entries...)
+		sizes = append(sizes, len(list.Entries))
 		path = nextLink(t, r)
 	}
-	seqs := make([]uint64, 0, len(got))
+	seqs := make([]string, 0, len(got))
 	for _, en := range got {
-		seqs = append(seqs, en.GetSeq())
+		seqs = append(seqs, en.Seq)
 	}
-	if !slices.Equal(seqs, []uint64{6, 5, 4, 3, 2, 1}) || !slices.Equal(sizes, []int{2, 2, 2}) {
+	if !slices.Equal(seqs, []string{"6", "5", "4", "3", "2", "1"}) || !slices.Equal(sizes, []int{2, 2, 2}) {
 		t.Fatalf("seqs %v in pages %v, want 6 to 1 in pages of 2", seqs, sizes)
 	}
 
-	if b := got[5].GetCreateRepository(); b.GetOrg() != "acme" || b.GetName() != "app" || b.GetDefaultBranch() != "refs/heads/main" {
+	if b := got[5].CreateRepository; b.Org != "acme" || b.Name != "app" || b.DefaultBranch != "refs/heads/main" {
 		t.Errorf("entry 1 = %v", got[5])
 	}
-	if b := got[4].GetSetVisibility(); b.GetOld() != "private" || b.GetNew() != "public" {
+	if b := got[4].SetVisibility; b.Old != "private" || b.New != "public" {
 		t.Errorf("entry 2 = %v", got[4])
 	}
-	u := got[3].GetPush().GetUpdates()
-	if len(u) != 2 || u[1].GetRef() != "refs/heads/x�" || string(u[1].GetRefRaw()) != "refs/heads/x\xff" || u[1].GetOldOid() != "" || u[1].GetNewOid() != strings.Repeat("b", 40) {
+	u := got[3].Push.Updates
+	if len(u) != 2 || u[1].Ref != "refs/heads/x�" || string(u[1].RefRaw) != "refs/heads/x\xff" || u[1].OldOid != "" || u[1].NewOid != strings.Repeat("b", 40) {
 		t.Errorf("entry 3 = %v", got[3])
 	}
 	en := got[2]
-	if b := en.GetSetDefaultBranch(); b.GetOld() != "refs/heads/main" || b.GetNew() != "refs/heads/x�" ||
-		en.GetActor() != "serviceaccount:ci" || en.GetActorTokenId() != "01JF0000000000000000000009" || en.GetRequestId() != "01JF000000000000000000000R" {
+	if b := en.SetDefaultBranch; b.Old != "refs/heads/main" || b.New != "refs/heads/x�" ||
+		en.Actor != "serviceaccount:ci" || en.ActorTokenId != "01JF0000000000000000000009" || en.RequestId != "01JF000000000000000000000R" {
 		t.Errorf("entry 4 = %v", en)
 	}
 	for _, en := range got {
-		if len(en.GetKeyIds()) != 2 || en.GetTime() == nil || en.GetTime().AsTime().IsZero() {
-			t.Errorf("entry %d has keys %v and time %v", en.GetSeq(), en.GetKeyIds(), en.GetTime())
+		if len(en.KeyIds) != 2 || en.Time == nil || apiTime(t, en.Time).IsZero() {
+			t.Errorf("entry %s has keys %v and time %v", en.Seq, en.KeyIds, en.Time)
 		}
 	}
 
 	var one storageapiv1.WALEntry
 	e.do("GET", "/-/api/v1/repos/acme/app/wal/3", "appreader", "").decode(t, http.StatusOK, &one)
-	if one.GetSeq() != 3 || one.GetPush() == nil {
+	if one.Seq != "3" || one.Push == nil {
 		t.Errorf("entry 3 = %v", &one)
 	}
 }

@@ -19,8 +19,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // source is a bare repository whose refs a test pushes to a repository in
@@ -149,34 +149,34 @@ func TestTree(t *testing.T) {
 	b := newBrowseEnv(t)
 	var tree storageapiv1.Tree
 	b.do("GET", "/-/api/v1/repos/acme/app/tree", "appreader", "").decode(t, http.StatusOK, &tree)
-	got := map[string]*storageapiv1.TreeEntry{}
-	for _, e := range tree.GetEntries() {
-		got[string(e.GetNameRaw())] = e
+	got := map[string]storageapiv1.TreeEntry{}
+	for _, e := range tree.Entries {
+		got[string(e.NameRaw)] = e
 	}
-	if len(got) != 8 || tree.GetTruncated() {
+	if len(got) != 8 || tree.Truncated {
 		t.Fatalf("got %v", &tree)
 	}
-	if e := got["README.md"]; e.GetType() != "blob" || e.GetMode() != "100644" || e.GetOid() != b.readme || e.GetSize() != int64(len(readme)) {
+	if e := got["README.md"]; e.Type != "blob" || e.Mode != "100644" || e.Oid != b.readme || e.Size != strconv.Itoa(len(readme)) {
 		t.Errorf("README.md = %v", e)
 	}
-	if e := got["docs"]; e.GetType() != "tree" || e.GetOid() != b.docs || e.GetSize() != 0 {
+	if e := got["docs"]; e.Type != "tree" || e.Oid != b.docs || e.Size != "0" {
 		t.Errorf("docs = %v", e)
 	}
-	if e := got["sub"]; e.GetType() != "commit" || e.GetMode() != "160000" || e.GetOid() != sub {
+	if e := got["sub"]; e.Type != "commit" || e.Mode != "160000" || e.Oid != sub {
 		t.Errorf("sub = %v", e)
 	}
-	if e := got["link"]; e.GetType() != "blob" || e.GetMode() != "120000" {
+	if e := got["link"]; e.Type != "blob" || e.Mode != "120000" {
 		t.Errorf("link = %v", e)
 	}
-	if e := got["a\xffb c\n%"]; e.GetName() != "a�b c\n%" {
+	if e := got["a\xffb c\n%"]; e.Name != "a�b c\n%" {
 		t.Errorf("odd name = %v", e)
 	}
-	if tree.GetOid() != b.src.git(nil, "rev-parse", b.main+"^{tree}") {
-		t.Errorf("oid = %s, want the root tree", tree.GetOid())
+	if tree.Oid != b.src.git(nil, "rev-parse", b.main+"^{tree}") {
+		t.Errorf("oid = %s, want the root tree", tree.Oid)
 	}
 
 	b.do("GET", "/-/api/v1/repos/acme/app/tree/docs", "appreader", "").decode(t, http.StatusOK, &tree)
-	if tree.GetOid() != b.docs || len(tree.GetEntries()) != 1 || tree.GetEntries()[0].GetName() != "guide.md" {
+	if tree.Oid != b.docs || len(tree.Entries) != 1 || tree.Entries[0].Name != "guide.md" {
 		t.Errorf("docs = %v", &tree)
 	}
 	for path, want := range map[string]int{
@@ -209,14 +209,14 @@ func TestTreeTruncated(t *testing.T) {
 	src.push("refs/heads/main", src.commit(src.tree(lines...)))
 	var tree storageapiv1.Tree
 	e.do("GET", "/-/api/v1/repos/acme/app/tree", "appreader", "").decode(t, http.StatusOK, &tree)
-	if n := len(tree.GetEntries()); n != 10000 || !tree.GetTruncated() || tree.GetEntries()[n-1].GetName() != "f09999" {
-		t.Errorf("%d entries, truncated %v", n, tree.GetTruncated())
+	if n := len(tree.Entries); n != 10000 || !tree.Truncated || tree.Entries[n-1].Name != "f09999" {
+		t.Errorf("%d entries, truncated %v", n, tree.Truncated)
 	}
 
 	src.push("refs/heads/main", src.commit(src.tree(lines[:10000]...)))
 	e.do("GET", "/-/api/v1/repos/acme/app/tree", "appreader", "").decode(t, http.StatusOK, &tree)
-	if n := len(tree.GetEntries()); n != 10000 || tree.GetTruncated() {
-		t.Errorf("%d entries, truncated %v, want all 10000", n, tree.GetTruncated())
+	if n := len(tree.Entries); n != 10000 || tree.Truncated {
+		t.Errorf("%d entries, truncated %v, want all 10000", n, tree.Truncated)
 	}
 }
 
@@ -238,8 +238,8 @@ func TestRevisions(t *testing.T) {
 	} {
 		var tree storageapiv1.Tree
 		b.do("GET", "/-/api/v1/repos/acme/app/tree?ref="+ref, "appreader", "").decode(t, http.StatusOK, &tree)
-		if !slices.ContainsFunc(tree.GetEntries(), func(e *storageapiv1.TreeEntry) bool { return e.GetName() == want }) {
-			t.Errorf("ref %q: entries %v, want %s among them", ref, tree.GetEntries(), want)
+		if !slices.ContainsFunc(tree.Entries, func(e storageapiv1.TreeEntry) bool { return e.Name == want }) {
+			t.Errorf("ref %q: entries %v, want %s among them", ref, tree.Entries, want)
 		}
 	}
 	for ref, want := range map[string]int{

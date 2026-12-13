@@ -6,14 +6,12 @@ import (
 	"net/http"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/ulid"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // listAudit answers a page of the audit log in key order, which for events
@@ -45,7 +43,7 @@ func (h *handler) listAudit(w http.ResponseWriter, r *http.Request, _ *call) {
 		after = audit.Prefix + c
 	}
 
-	list := &storageapiv1.AuditEventList{Events: []*storageapiv1.AuditEvent{}}
+	list := &storageapiv1.AuditEventList{}
 	last := ""
 	for e, err := range h.Store.ListAfter(r.Context(), audit.Prefix, after) {
 		if err != nil {
@@ -57,13 +55,13 @@ func (h *handler) listAudit(w http.ResponseWriter, r *http.Request, _ *call) {
 			h.fail(w, r, err)
 			return
 		}
-		list.Events = append(list.Events, ev)
+		list.Events = append(list.Events, *ev)
 		last = e.Key[len(audit.Prefix):]
-		if len(list.GetEvents()) == limit {
+		if len(list.Events) == limit {
 			break
 		}
 	}
-	if len(list.GetEvents()) == limit {
+	if len(list.Events) == limit {
 		setNext(w, r, limit, last, nil)
 	}
 	h.write(w, r, http.StatusOK, list)
@@ -113,34 +111,26 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 	}
 	switch b := e.GetBody().(type) {
 	case *margitv1.AuditEvent_TokenIssued:
-		out.Body = &storageapiv1.AuditEvent_TokenIssued{TokenIssued: &storageapiv1.AuditTokenIssued{
+		out.TokenIssued = &storageapiv1.AuditTokenIssued{
 			TokenId: b.TokenIssued.GetTokenId(), Subject: b.TokenIssued.GetSubject(),
 			Scopes: b.TokenIssued.GetScopes(), Expires: timestamp(b.TokenIssued.GetExpires()),
-		}}
+		}
 	case *margitv1.AuditEvent_TokenRevoked:
-		out.Body = &storageapiv1.AuditEvent_TokenRevoked{TokenRevoked: &storageapiv1.AuditTokenRevoked{
+		out.TokenRevoked = &storageapiv1.AuditTokenRevoked{
 			TokenId: b.TokenRevoked.GetTokenId(), Subject: b.TokenRevoked.GetSubject(), Before: timestamp(b.TokenRevoked.GetBefore()),
-		}}
+		}
 	case *margitv1.AuditEvent_SigningKeyAdded:
-		out.Body = &storageapiv1.AuditEvent_SigningKeyAdded{SigningKeyAdded: &storageapiv1.AuditSigningKeyAdded{
+		out.SigningKeyAdded = &storageapiv1.AuditSigningKeyAdded{
 			KeyId: b.SigningKeyAdded.GetKeyId(), Algorithm: b.SigningKeyAdded.GetAlgorithm(),
-		}}
+		}
 	case *margitv1.AuditEvent_OrganizationCreated:
-		out.Body = &storageapiv1.AuditEvent_OrganizationCreated{OrganizationCreated: &storageapiv1.AuditOrganizationCreated{
+		out.OrganizationCreated = &storageapiv1.AuditOrganizationCreated{
 			OrgId: b.OrganizationCreated.GetOrgId(), Name: b.OrganizationCreated.GetName(),
-		}}
+		}
 	case *margitv1.AuditEvent_SigningKeyRevoked:
-		out.Body = &storageapiv1.AuditEvent_SigningKeyRevoked{SigningKeyRevoked: &storageapiv1.AuditSigningKeyRevoked{
+		out.SigningKeyRevoked = &storageapiv1.AuditSigningKeyRevoked{
 			KeyIds: b.SigningKeyRevoked.GetKeyIds(), Before: timestamp(b.SigningKeyRevoked.GetBefore()),
-		}}
+		}
 	}
 	return out
-}
-
-// timestamp copies a bucket time, so the API message never shares it.
-func timestamp(t *timestamppb.Timestamp) *timestamppb.Timestamp {
-	if t == nil {
-		return nil
-	}
-	return timestamppb.New(t.AsTime())
 }

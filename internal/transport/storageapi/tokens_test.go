@@ -13,7 +13,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // fakeTokens issues tokens named after their subject and records what it
@@ -54,6 +54,11 @@ func (f *fakeTokens) Revoke(_ context.Context, a wal.Actor, id, subject string) 
 	return tokenTime, nil
 }
 
+// sameElements reports whether a and b hold the same strings in any order.
+func sameElements(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
 func newTokenEnv(t *testing.T, f *fakeTokens) *env {
 	t.Helper()
 	return newEnvWith(t, builtin.New(), func(c *storageapi.Config) { c.Tokens = f })
@@ -64,7 +69,7 @@ func TestIssueToken(t *testing.T) {
 	e := newTokenEnv(t, f)
 	var got storageapiv1.IssuedToken
 	e.do("POST", "/-/api/v1/tokens", "admin", `{"name": "ci", "scopes": ["acme/*:read", "acme/app:write"], "ttl": "3600s"}`).decode(t, http.StatusCreated, &got)
-	if got.GetToken() != "tok-ci" || got.GetId() != "01JF0000000000000000000005" || !got.GetExpires().AsTime().Equal(tokenTime.Add(time.Hour)) {
+	if got.Token != "tok-ci" || got.Id != "01JF0000000000000000000005" || !apiTime(t, got.Expires).Equal(tokenTime.Add(time.Hour)) {
 		t.Errorf("issued %v", &got)
 	}
 	if want := []string{"issue ci [acme/*:read acme/app:write] 1h0m0s"}; !slices.Equal(f.calls, want) {
@@ -82,15 +87,21 @@ func TestIssueToken(t *testing.T) {
 		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "-1s"}`:               http.StatusCreated,
 		`{"name": "Bad", "scopes": ["acme/*:read"], "ttl": "60s"}`:              http.StatusUnprocessableEntity,
 		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "60s", "x": 1}`:       http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "1.5s"}`:              http.StatusCreated,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "1h"}`:                http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": "60"}`:                http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": ""}`:                  http.StatusBadRequest,
+		`{"name": "ci", "scopes": ["acme/*:read"], "ttl": null}`:                http.StatusUnprocessableEntity,
+		`{"name": "ci", "scopes": ["host:admin"], "ttl": "1h"}`:                 http.StatusBadRequest,
 	} {
 		if r := e.do("POST", "/-/api/v1/tokens", "admin", body); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", body, r.status, want, r.body)
 		}
 	}
-	// host:admin and a missing ttl never reach the issuer. A negative one
-	// does, because the issuer checks the range.
-	if len(f.calls) != 2 {
-		t.Errorf("calls %q, want the negative ttl and the bad name", f.calls)
+	// host:admin and a missing or malformed ttl never reach the issuer. A
+	// negative one does, because the issuer checks the range.
+	if want := []string{"issue ci [acme/*:read] -1s", "issue Bad [acme/*:read] 1m0s", "issue ci [acme/*:read] 1.5s"}; !sameElements(f.calls, want) {
+		t.Errorf("calls %q, want %q", f.calls, want)
 	}
 
 	f.noKey = true
@@ -108,12 +119,12 @@ func TestRevokeToken(t *testing.T) {
 	e := newTokenEnv(t, f)
 	var got storageapiv1.Revocation
 	e.do("POST", "/-/api/v1/revocations", "admin", `{"token_id": "01JF0000000000000000000005"}`).decode(t, http.StatusOK, &got)
-	if got.GetTokenId() != "01JF0000000000000000000005" || got.GetSubject() != "" || got.GetBefore() != nil {
+	if got.TokenId != "01JF0000000000000000000005" || got.Subject != "" || got.Before != nil {
 		t.Errorf("revocation %v", &got)
 	}
-	got.Reset()
+	got = storageapiv1.Revocation{}
 	e.do("POST", "/-/api/v1/revocations", "admin", `{"subject": "serviceaccount:ci"}`).decode(t, http.StatusOK, &got)
-	if got.GetSubject() != "serviceaccount:ci" || !got.GetBefore().AsTime().Equal(tokenTime) {
+	if got.Subject != "serviceaccount:ci" || !apiTime(t, got.Before).Equal(tokenTime) {
 		t.Errorf("revocation %v", &got)
 	}
 	if want := []string{"revoke 01JF0000000000000000000005", "revoke serviceaccount:ci"}; !slices.Equal(f.calls, want) {
@@ -134,6 +145,10 @@ func TestRevokeToken(t *testing.T) {
 		if r := e.do("POST", "/-/api/v1/revocations", "admin", body); r.status != http.StatusUnprocessableEntity {
 			t.Errorf("%s: status %d, want 422", body, r.status)
 		}
+	}
+	// protojson refused both members of the oneof as malformed JSON.
+	if r := e.do("POST", "/-/api/v1/revocations", "admin", `{"token_id": "01JF0000000000000000000005", "subject": "serviceaccount:ci"}`); r.status != http.StatusBadRequest {
+		t.Errorf("both targets: status %d, want 400", r.status)
 	}
 	if want := []string{"revoke bad"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls %q, want only the subject the issuer checks", f.calls)

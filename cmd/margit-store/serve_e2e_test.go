@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +24,6 @@ import (
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -39,7 +39,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // s3Endpoint names the host, because the AWS SDK always uses path-style
@@ -574,10 +574,10 @@ func TestServeAPI(t *testing.T) {
 	admin := issue("admin", "host:admin")
 	// The admin issues the organization's token through the API.
 	var issued storageapiv1.IssuedToken
-	if err := protojson.Unmarshal(call("POST", "/-/api/v1/tokens", admin, `{"name": "acme", "scopes": ["acme/*:admin"], "ttl": "3600s"}`, http.StatusCreated), &issued); err != nil {
+	if err := json.Unmarshal(call("POST", "/-/api/v1/tokens", admin, `{"name": "acme", "scopes": ["acme/*:admin"], "ttl": "3600s"}`, http.StatusCreated), &issued); err != nil {
 		t.Fatal(err)
 	}
-	acme := issued.GetToken()
+	acme := issued.Token
 	call("POST", "/-/api/v1/orgs", admin, `{"name": "acme"}`, http.StatusCreated)
 	call("POST", "/-/api/v1/orgs/acme/repos", acme, `{"name": "widgets"}`, http.StatusCreated)
 	url := "http://" + addr + "/acme/widgets.git"

@@ -2,6 +2,7 @@ package storageapi_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,9 +11,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -30,8 +28,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // tokens maps a bearer token to its principal, so a test picks the principal
@@ -157,13 +155,26 @@ func (e *env) send(req *http.Request) response {
 	return response{res.StatusCode, res.Header, b}
 }
 
-// decode decodes r's body into m and fails the test if the status isn't want.
-func (r response) decode(t *testing.T, want int, m proto.Message) {
+// apiTime parses a time from a response, and fails the test for null.
+func apiTime(t *testing.T, s *string) time.Time {
+	t.Helper()
+	if s == nil {
+		t.Fatal("time is null")
+	}
+	v, err := time.Parse(time.RFC3339Nano, *s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// decode decodes r's body into v and fails the test if the status isn't want.
+func (r response) decode(t *testing.T, want int, v any) {
 	t.Helper()
 	if r.status != want {
 		t.Fatalf("status %d, want %d: %s", r.status, want, r.body)
 	}
-	if err := protojson.Unmarshal(r.body, m); err != nil {
+	if err := json.Unmarshal(r.body, v, json.RejectUnknownMembers(true)); err != nil {
 		t.Fatalf("decode %s: %v", r.body, err)
 	}
 }
@@ -174,14 +185,14 @@ func TestCreateOrg(t *testing.T) {
 	var o storageapiv1.Organization
 	r.decode(t, http.StatusCreated, &o)
 	stored, err := createdOrg(t, e.s, "acme")
-	if err != nil || o.GetId() != stored || o.GetName() != "acme" {
+	if err != nil || o.Id != stored || o.Name != "acme" {
 		t.Fatalf("got %v, stored ID %q, %v", &o, stored, err)
 	}
 
 	r = e.do("GET", "/-/api/v1/orgs/acme", "admin", "")
 	var got storageapiv1.Organization
 	r.decode(t, http.StatusOK, &got)
-	if !proto.Equal(&got, &o) {
+	if got != o {
 		t.Errorf("GET = %v, want %v", &got, &o)
 	}
 
@@ -252,7 +263,7 @@ func TestOrgRefused(t *testing.T) {
 			r := e.do(tc.method, tc.path, tc.token, tc.body)
 			var msg storageapiv1.Error
 			r.decode(t, tc.want, &msg)
-			if msg.GetMessage() == "" || msg.GetRequestId() != r.header.Get("X-Request-Id") {
+			if msg.Message == "" || msg.RequestId != r.header.Get("X-Request-Id") {
 				t.Errorf("error body %s, X-Request-Id %q", r.body, r.header.Get("X-Request-Id"))
 			}
 			if tc.want == http.StatusUnauthorized && r.header.Get("WWW-Authenticate") == "" {
@@ -276,6 +287,15 @@ func TestBodyRefused(t *testing.T) {
 		"text":              {"text/plain", `{"name": "x"}`, http.StatusUnsupportedMediaType},
 		"too large":         {"application/json", `{"name": "` + strings.Repeat("x", 64<<10) + `"}`, http.StatusRequestEntityTooLarge},
 		"json with charset": {"application/json; charset=utf-8", `{"name": "x"}`, http.StatusCreated},
+		"unknown field":     {"application/json", `{"name": "x", "x": 1}`, http.StatusBadRequest},
+		"duplicate field":   {"application/json", `{"name": "x", "name": "y"}`, http.StatusBadRequest},
+		"case variant":      {"application/json", `{"Name": "x"}`, http.StatusBadRequest},
+		"wrong type":        {"application/json", `{"name": 1}`, http.StatusBadRequest},
+		"data after":        {"application/json", `{"name": "x"} {}`, http.StatusBadRequest},
+		"malformed":         {"application/json", `{"name": `, http.StatusBadRequest},
+		"null":              {"application/json", `null`, http.StatusBadRequest},
+		"array":             {"application/json", ` [{"name": "x"}]`, http.StatusBadRequest},
+		"string":            {"application/json", `"x"`, http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			req, err := http.NewRequestWithContext(t.Context(), "POST", e.srv.URL+"/-/api/v1/orgs", strings.NewReader(tc.body))
@@ -293,6 +313,11 @@ func TestBodyRefused(t *testing.T) {
 	}
 	if n := len(auditEvents(t, e.s)); n != 1 {
 		t.Errorf("%d audit events, want 1, from the accepted request", n)
+	}
+	// Request fields have only their proto names, never protojson's
+	// lowerCamelCase JSON names.
+	if r := e.do("POST", "/-/api/v1/orgs/acme/repos", "acmeadmin", `{"name": "app", "defaultBranch": "refs/heads/x"}`); r.status != http.StatusBadRequest {
+		t.Errorf("camelCase field: status %d, want 400", r.status)
 	}
 }
 
@@ -325,22 +350,22 @@ func TestCreateRepo(t *testing.T) {
 	e.org("acme")
 	var repo storageapiv1.Repository
 	e.do("POST", "/-/api/v1/orgs/acme/repos", "acmeadmin", `{"name": "app"}`).decode(t, http.StatusCreated, &repo)
-	if repo.GetOrg() != "acme" || repo.GetName() != "app" || repo.GetVisibility() != "private" || repo.GetDefaultBranch() != "refs/heads/main" {
+	if repo.Org != "acme" || repo.Name != "app" || repo.Visibility != "private" || repo.DefaultBranch != "refs/heads/main" {
 		t.Fatalf("repository = %v", &repo)
 	}
 	claim, err := names.Read(t.Context(), e.s, "acme", "app")
-	if err != nil || claim.GetRepoId() != repo.GetId() {
-		t.Fatalf("claim %v, %v, want ID %s", claim, err, repo.GetId())
+	if err != nil || claim.GetRepoId() != repo.Id {
+		t.Fatalf("claim %v, %v, want ID %s", claim, err, repo.Id)
 	}
-	entry := lastEntry(t, e.s, repo.GetId())
+	entry := lastEntry(t, e.s, repo.Id)
 	if p := principals["acmeadmin"]; entry.GetActor() != p.Subject || entry.GetActorTokenId() != p.TokenID || entry.GetRequestId() == "" {
 		t.Errorf("entry = %v, want actor %s", entry, p.Subject)
 	}
 
 	var trunk storageapiv1.Repository
 	e.do("POST", "/-/api/v1/orgs/acme/repos", "acmeadmin", `{"name": "lib", "default_branch": "refs/heads/trunk"}`).decode(t, http.StatusCreated, &trunk)
-	if trunk.GetDefaultBranch() != "refs/heads/trunk" {
-		t.Errorf("default branch = %q", trunk.GetDefaultBranch())
+	if trunk.DefaultBranch != "refs/heads/trunk" {
+		t.Errorf("default branch = %q", trunk.DefaultBranch)
 	}
 }
 
@@ -403,11 +428,11 @@ func TestGetRepo(t *testing.T) {
 	var repo storageapiv1.Repository
 	e.do("GET", "/-/api/v1/repos/acme/app", "appreader", "").decode(t, http.StatusOK, &repo)
 	want := &storageapiv1.Repository{Id: id, Org: "acme", Name: "app", Visibility: "private", DefaultBranch: "refs/heads/main"}
-	if !proto.Equal(&repo, want) {
+	if repo != *want {
 		t.Errorf("got %v, want %v", &repo, want)
 	}
 	e.do("GET", "/-/api/v1/repos/acme/pub", "", "").decode(t, http.StatusOK, &repo)
-	if repo.GetId() != pub || repo.GetVisibility() != "public" {
+	if repo.Id != pub || repo.Visibility != "public" {
 		t.Errorf("public repository = %v", &repo)
 	}
 
@@ -451,7 +476,7 @@ func TestUpdateRepo(t *testing.T) {
 
 	var repo storageapiv1.Repository
 	e.do("PATCH", "/-/api/v1/repos/acme/app", "appadmin", `{"visibility": "public", "default_branch": "refs/heads/trunk"}`).decode(t, http.StatusOK, &repo)
-	if repo.GetVisibility() != "public" || repo.GetDefaultBranch() != "refs/heads/trunk" {
+	if repo.Visibility != "public" || repo.DefaultBranch != "refs/heads/trunk" {
 		t.Fatalf("repository = %v", &repo)
 	}
 	snap, err := manifest.Read(t.Context(), e.s, id)
@@ -466,7 +491,7 @@ func TestUpdateRepo(t *testing.T) {
 	before := len(snap.Manifest.GetEntries())
 	e.do("PATCH", "/-/api/v1/repos/acme/app", "appadmin", `{"visibility": "public"}`).decode(t, http.StatusOK, &repo)
 	e.do("PATCH", "/-/api/v1/repos/acme/app", "appadmin", `{}`).decode(t, http.StatusOK, &repo)
-	if snap, err = manifest.Read(t.Context(), e.s, id); err != nil || len(snap.Manifest.GetEntries()) != before || repo.GetVisibility() != "public" {
+	if snap, err = manifest.Read(t.Context(), e.s, id); err != nil || len(snap.Manifest.GetEntries()) != before || repo.Visibility != "public" {
 		t.Errorf("no-op PATCH: %d entries, want %d, repository %v, %v", len(snap.Manifest.GetEntries()), before, &repo, err)
 	}
 }
@@ -477,8 +502,8 @@ func TestUpdateRepoUnsetVisibility(t *testing.T) {
 	e.repo("acme", "app", false)
 	var repo storageapiv1.Repository
 	e.do("PATCH", "/-/api/v1/repos/acme/app", "appadmin", `{"visibility": "private"}`).decode(t, http.StatusOK, &repo)
-	if repo.GetVisibility() != "private" {
-		t.Errorf("visibility = %q, want private", repo.GetVisibility())
+	if repo.Visibility != "private" {
+		t.Errorf("visibility = %q, want private", repo.Visibility)
 	}
 }
 
@@ -552,9 +577,9 @@ func (e *env) list(path, token string) ([]string, string) {
 	if !strings.Contains(string(r.body), `"repositories"`) {
 		e.t.Errorf("body %s has no repositories field", r.body)
 	}
-	out := make([]string, 0, len(l.GetRepositories()))
-	for _, repo := range l.GetRepositories() {
-		out = append(out, repo.GetName())
+	out := make([]string, 0, len(l.Repositories))
+	for _, repo := range l.Repositories {
+		out = append(out, repo.Name)
 	}
 	return out, r.header.Get("Link")
 }

@@ -10,8 +10,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/wal"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // pushRefs adds refs at made-up commits to the manifest, as a push would.
@@ -48,10 +48,10 @@ func TestListRefs(t *testing.T) {
 		r := e.do("GET", path, "appreader", "")
 		var list storageapiv1.RefList
 		r.decode(t, http.StatusOK, &list)
-		sizes = append(sizes, len(list.GetRefs()))
-		for _, ref := range list.GetRefs() {
-			names = append(names, ref.GetName())
-			raw = append(raw, ref.GetNameRaw())
+		sizes = append(sizes, len(list.Refs))
+		for _, ref := range list.Refs {
+			names = append(names, ref.Name)
+			raw = append(raw, ref.NameRaw)
 		}
 		path = nextLink(t, r)
 	}
@@ -89,12 +89,12 @@ func TestGetRef(t *testing.T) {
 
 	var ref storageapiv1.Ref
 	e.do("GET", "/-/api/v1/repos/acme/app/refs/heads/feature/x", "appreader", "").decode(t, http.StatusOK, &ref)
-	if ref.GetName() != "refs/heads/feature/x" || ref.GetOid() != strings.Repeat("a", 40) {
+	if ref.Name != "refs/heads/feature/x" || ref.Oid != strings.Repeat("a", 40) {
 		t.Errorf("got %v", &ref)
 	}
 	// A client addresses a name that isn't UTF-8 by its percent-encoded bytes.
 	e.do("GET", "/-/api/v1/repos/acme/app/refs/heads/m%FF", "appreader", "").decode(t, http.StatusOK, &ref)
-	if !bytes.Equal(ref.GetNameRaw(), []byte("refs/heads/m\xff")) {
+	if !bytes.Equal(ref.NameRaw, []byte("refs/heads/m\xff")) {
 		t.Errorf("got %v", &ref)
 	}
 	for path, want := range map[string]int{
@@ -127,7 +127,7 @@ func TestListRefsLimit(t *testing.T) {
 	}
 	var list storageapiv1.RefList
 	e.do("GET", "/-/api/v1/repos/acme/app/refs", "", "").decode(t, http.StatusOK, &list)
-	if len(list.GetRefs()) != 0 {
-		t.Errorf("an empty repository has refs %v", list.GetRefs())
+	if len(list.Refs) != 0 {
+		t.Errorf("an empty repository has refs %v", list.Refs)
 	}
 }

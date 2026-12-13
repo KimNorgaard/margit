@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/margit/storageapi/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // history is acme/app with main at a merge, where c2 changes the file a and
@@ -50,8 +50,8 @@ func (h *history) walk(t *testing.T, path string, moved func()) (oids []string, 
 		r := h.do("GET", path, "appreader", "")
 		var list storageapiv1.CommitList
 		r.decode(t, http.StatusOK, &list)
-		for _, c := range list.GetCommits() {
-			oids = append(oids, c.GetOid())
+		for _, c := range list.Commits {
+			oids = append(oids, c.Oid)
 		}
 		path = nextLink(t, r)
 		if pages++; pages == 1 && moved != nil {
@@ -135,10 +135,10 @@ func TestGetCommit(t *testing.T) {
 
 	var c storageapiv1.Commit
 	h.do("GET", "/-/api/v1/repos/acme/app/commits/"+odd, "appreader", "").decode(t, http.StatusOK, &c)
-	a, cm := c.GetAuthor(), c.GetCommitter()
-	if c.GetOid() != odd || !slices.Equal(c.GetParents(), []string{h.m, h.c1}) || c.GetMessage() != "subject\n\nbody �\n" ||
-		a.GetName() != "n�" || a.GetEmail() != "a@example.com" || a.GetTime() != 300000000000 || a.GetTzOffset() != "+0530" ||
-		cm.GetName() != "c" || cm.GetTime() != 1700000000 || cm.GetTzOffset() != "-0700" {
+	a, cm := c.Author, c.Committer
+	if c.Oid != odd || !slices.Equal(c.Parents, []string{h.m, h.c1}) || c.Message != "subject\n\nbody �\n" ||
+		a.Name != "n�" || a.Email != "a@example.com" || a.Time != "300000000000" || a.TzOffset != "+0530" ||
+		cm.Name != "c" || cm.Time != "1700000000" || cm.TzOffset != "-0700" {
 		t.Errorf("got %v", &c)
 	}
 
