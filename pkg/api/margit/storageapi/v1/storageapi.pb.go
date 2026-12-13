@@ -618,6 +618,206 @@ func (x *Tree) GetTruncated() bool {
 	return false
 }
 
+// Signature is a commit's author or committer.
+type Signature struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Name and email, with each run of bytes that aren't UTF-8 replaced by one
+	// U+FFFD.
+	Name  string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Email string `protobuf:"bytes,2,opt,name=email,proto3" json:"email,omitempty"`
+	// Unix seconds, as git stores them. A string can't hold every time git
+	// accepts as an RFC 3339 timestamp.
+	Time int64 `protobuf:"varint,3,opt,name=time,proto3" json:"time,omitempty"`
+	// The offset from UTC the commit was made in, such as "+0200".
+	TzOffset      string `protobuf:"bytes,4,opt,name=tz_offset,json=tzOffset,proto3" json:"tz_offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Signature) Reset() {
+	*x = Signature{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Signature) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Signature) ProtoMessage() {}
+
+func (x *Signature) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Signature.ProtoReflect.Descriptor instead.
+func (*Signature) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *Signature) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Signature) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *Signature) GetTime() int64 {
+	if x != nil {
+		return x.Time
+	}
+	return 0
+}
+
+func (x *Signature) GetTzOffset() string {
+	if x != nil {
+		return x.TzOffset
+	}
+	return ""
+}
+
+// Commit is a commit as the API returns it.
+type Commit struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Hex object ID.
+	Oid string `protobuf:"bytes,1,opt,name=oid,proto3" json:"oid,omitempty"`
+	// Hex object IDs, in the order git stores them.
+	Parents   []string   `protobuf:"bytes,2,rep,name=parents,proto3" json:"parents,omitempty"`
+	Author    *Signature `protobuf:"bytes,3,opt,name=author,proto3" json:"author,omitempty"`
+	Committer *Signature `protobuf:"bytes,4,opt,name=committer,proto3" json:"committer,omitempty"`
+	// The message, with each run of bytes that aren't UTF-8 replaced by one
+	// U+FFFD.
+	Message       string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Commit) Reset() {
+	*x = Commit{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Commit) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Commit) ProtoMessage() {}
+
+func (x *Commit) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Commit.ProtoReflect.Descriptor instead.
+func (*Commit) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *Commit) GetOid() string {
+	if x != nil {
+		return x.Oid
+	}
+	return ""
+}
+
+func (x *Commit) GetParents() []string {
+	if x != nil {
+		return x.Parents
+	}
+	return nil
+}
+
+func (x *Commit) GetAuthor() *Signature {
+	if x != nil {
+		return x.Author
+	}
+	return nil
+}
+
+func (x *Commit) GetCommitter() *Signature {
+	if x != nil {
+		return x.Committer
+	}
+	return nil
+}
+
+func (x *Commit) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// CommitList is one page of history, newest first.
+type CommitList struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Commits       []*Commit              `protobuf:"bytes,1,rep,name=commits,proto3" json:"commits,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommitList) Reset() {
+	*x = CommitList{}
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommitList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommitList) ProtoMessage() {}
+
+func (x *CommitList) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommitList.ProtoReflect.Descriptor instead.
+func (*CommitList) Descriptor() ([]byte, []int) {
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *CommitList) GetCommits() []*Commit {
+	if x != nil {
+		return x.Commits
+	}
+	return nil
+}
+
 // Error is the body of every error response.
 type Error struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -630,7 +830,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[10]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -642,7 +842,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[10]
+	mi := &file_margit_storageapi_v1_storageapi_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -655,7 +855,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{10}
+	return file_margit_storageapi_v1_storageapi_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Error) GetMessage() string {
@@ -719,7 +919,21 @@ const file_margit_storageapi_v1_storageapi_proto_rawDesc = "" +
 	"\x04Tree\x12\x10\n" +
 	"\x03oid\x18\x01 \x01(\tR\x03oid\x129\n" +
 	"\aentries\x18\x02 \x03(\v2\x1f.margit.storageapi.v1.TreeEntryR\aentries\x12\x1c\n" +
-	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"@\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"f\n" +
+	"\tSignature\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05email\x18\x02 \x01(\tR\x05email\x12\x12\n" +
+	"\x04time\x18\x03 \x01(\x03R\x04time\x12\x1b\n" +
+	"\ttz_offset\x18\x04 \x01(\tR\btzOffset\"\xc6\x01\n" +
+	"\x06Commit\x12\x10\n" +
+	"\x03oid\x18\x01 \x01(\tR\x03oid\x12\x18\n" +
+	"\aparents\x18\x02 \x03(\tR\aparents\x127\n" +
+	"\x06author\x18\x03 \x01(\v2\x1f.margit.storageapi.v1.SignatureR\x06author\x12=\n" +
+	"\tcommitter\x18\x04 \x01(\v2\x1f.margit.storageapi.v1.SignatureR\tcommitter\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"D\n" +
+	"\n" +
+	"CommitList\x126\n" +
+	"\acommits\x18\x01 \x03(\v2\x1c.margit.storageapi.v1.CommitR\acommits\"@\n" +
 	"\x05Error\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1d\n" +
 	"\n" +
@@ -737,7 +951,7 @@ func file_margit_storageapi_v1_storageapi_proto_rawDescGZIP() []byte {
 	return file_margit_storageapi_v1_storageapi_proto_rawDescData
 }
 
-var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_margit_storageapi_v1_storageapi_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*Organization)(nil),              // 0: margit.storageapi.v1.Organization
 	(*Repository)(nil),                // 1: margit.storageapi.v1.Repository
@@ -749,17 +963,23 @@ var file_margit_storageapi_v1_storageapi_proto_goTypes = []any{
 	(*RefList)(nil),                   // 7: margit.storageapi.v1.RefList
 	(*TreeEntry)(nil),                 // 8: margit.storageapi.v1.TreeEntry
 	(*Tree)(nil),                      // 9: margit.storageapi.v1.Tree
-	(*Error)(nil),                     // 10: margit.storageapi.v1.Error
+	(*Signature)(nil),                 // 10: margit.storageapi.v1.Signature
+	(*Commit)(nil),                    // 11: margit.storageapi.v1.Commit
+	(*CommitList)(nil),                // 12: margit.storageapi.v1.CommitList
+	(*Error)(nil),                     // 13: margit.storageapi.v1.Error
 }
 var file_margit_storageapi_v1_storageapi_proto_depIdxs = []int32{
-	1, // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
-	6, // 1: margit.storageapi.v1.RefList.refs:type_name -> margit.storageapi.v1.Ref
-	8, // 2: margit.storageapi.v1.Tree.entries:type_name -> margit.storageapi.v1.TreeEntry
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	1,  // 0: margit.storageapi.v1.RepositoryList.repositories:type_name -> margit.storageapi.v1.Repository
+	6,  // 1: margit.storageapi.v1.RefList.refs:type_name -> margit.storageapi.v1.Ref
+	8,  // 2: margit.storageapi.v1.Tree.entries:type_name -> margit.storageapi.v1.TreeEntry
+	10, // 3: margit.storageapi.v1.Commit.author:type_name -> margit.storageapi.v1.Signature
+	10, // 4: margit.storageapi.v1.Commit.committer:type_name -> margit.storageapi.v1.Signature
+	11, // 5: margit.storageapi.v1.CommitList.commits:type_name -> margit.storageapi.v1.Commit
+	6,  // [6:6] is the sub-list for method output_type
+	6,  // [6:6] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_margit_storageapi_v1_storageapi_proto_init() }
@@ -774,7 +994,7 @@ func file_margit_storageapi_v1_storageapi_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_storageapi_v1_storageapi_proto_rawDesc), len(file_margit_storageapi_v1_storageapi_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

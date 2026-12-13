@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -29,11 +28,11 @@ func (h *handler) listRefs(w http.ResponseWriter, r *http.Request, c *call) {
 			continue
 		}
 		if len(list.GetRefs()) == limit {
-			next := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {string(list.GetRefs()[limit-1].GetNameRaw())}}
+			q := url.Values{}
 			if len(prefix) > 0 {
-				next.Set("prefix", string(prefix))
+				q.Set("prefix", string(prefix))
 			}
-			setNext(w, r, next)
+			setNext(w, r, limit, string(list.GetRefs()[limit-1].GetNameRaw()), q)
 			break
 		}
 		list.Refs = append(list.Refs, toRef(ref))

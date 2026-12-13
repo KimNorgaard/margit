@@ -64,8 +64,13 @@ func (s *source) tree(entries ...string) string {
 	return s.git(strings.NewReader(strings.Join(entries, "\x00")+"\x00"), "mktree", "-z", "--missing")
 }
 
-func (s *source) commit(tree string) string {
-	return s.git(nil, "commit-tree", tree, "-m", "c")
+func (s *source) commit(tree string, parents ...string) string {
+	args := make([]string, 0, 4+2*len(parents))
+	args = append(args, "commit-tree", tree, "-m", "c")
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	return s.git(nil, args...)
 }
 
 // push sets ref to oid in the store's manifest, with a pack of every object

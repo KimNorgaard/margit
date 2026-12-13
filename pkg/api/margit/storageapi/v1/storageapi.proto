@@ -93,6 +93,37 @@ message Tree {
   bool truncated = 3;
 }
 
+// Signature is a commit's author or committer.
+message Signature {
+  // Name and email, with each run of bytes that aren't UTF-8 replaced by one
+  // U+FFFD.
+  string name = 1;
+  string email = 2;
+  // Unix seconds, as git stores them. A string can't hold every time git
+  // accepts as an RFC 3339 timestamp.
+  int64 time = 3;
+  // The offset from UTC the commit was made in, such as "+0200".
+  string tz_offset = 4;
+}
+
+// Commit is a commit as the API returns it.
+message Commit {
+  // Hex object ID.
+  string oid = 1;
+  // Hex object IDs, in the order git stores them.
+  repeated string parents = 2;
+  Signature author = 3;
+  Signature committer = 4;
+  // The message, with each run of bytes that aren't UTF-8 replaced by one
+  // U+FFFD.
+  string message = 5;
+}
+
+// CommitList is one page of history, newest first.
+message CommitList {
+  repeated Commit commits = 1;
+}
+
 // Error is the body of every error response.
 message Error {
   string message = 1;

@@ -19,8 +19,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees and files.
-History, compare, WAL read, audit read and administration are added by later revisions (section 11).
+This version covers organizations, repositories, refs, trees, files and history.
+Compare, WAL read, audit read and administration are added by later revisions (section 11).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -185,6 +185,8 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/tree` | `Read` on the repository | 200 and a `Tree` |
 | `GET /-/api/v1/repos/{org}/{repo}/tree/{path}` | `Read` on the repository | 200 and a `Tree` |
 | `GET /-/api/v1/repos/{org}/{repo}/blob/{path}` | `Read` on the repository | 200 and the file's bytes |
+| `GET /-/api/v1/repos/{org}/{repo}/commits` | `Read` on the repository | 200 and a `CommitList` |
+| `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
 
 Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
 
@@ -238,7 +240,23 @@ The server picks the content type from the first 8,000 bytes, and never from the
 A file that names itself `index.html` is still text, so a browser that opens it neither renders nor runs it, together with the headers of section 3.3.
 If reading the file fails after the headers are sent, the server MUST close the connection without completing the body, so a client never takes part of a file for all of it.
 
-### 8.5. Limits
+### 8.5. History
+
+`Commit` has `oid`, `parents`, `author`, `committer` and `message`.
+`parents` holds object IDs in the order the commit stores them.
+`author` and `committer` are each a `Signature` with `name`, `email`, `time` and `tz_offset`.
+`time` is Unix seconds and `tz_offset` is the offset as git stores it, such as `+0200`, because git accepts times that an RFC 3339 timestamp can't hold.
+`name`, `email` and `message` have each run of bytes that aren't valid UTF-8 replaced by one U+FFFD.
+
+The list walks the history of `ref` (section 8.1) in git's default order, newest first, and takes `limit` and `cursor` (section 3.4).
+With `path`, it returns only the commits that change that path.
+`path` is a literal relative path, and a server MUST refuse with 422 a `path` that holds NUL, starts or ends with `/`, or has an empty, `.` or `..` name.
+A page's `Link` names the commit the walk started at, so a ref that moves between pages doesn't change the pages that follow.
+
+`{oid}` MUST be a 40-character lowercase hex object ID, and is otherwise 422.
+An object that isn't a commit, an annotated tag included, is 404.
+
+### 8.6. Limits
 
 A server MAY bound the time a browse request spends reading objects and sending a file.
 Past the bound, a request whose headers aren't sent yet is 503, and a file response that is still sending is cut off as in section 8.4.
@@ -251,7 +269,7 @@ Past the bound, a request whose headers aren't sent yet is 503, and a file respo
 | The organization or repository already exists | 409 |
 | The manifest changed between the read and the write | 409 |
 | The organization or repository doesn't exist, for a caller who may know | 404 |
-| A browse revision fails the check of section 8.1 | 422 |
+| A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
 | A browse request runs past the server's bound | 503 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
 | Any other failure | 500 |
@@ -268,7 +286,7 @@ The API accepts only bearer tokens and Basic credentials, never cookies, so a cr
 
 ## 11. Not specified yet
 
-- History (log and commit) and compare are not specified yet.
+- Compare is not specified yet.
 - WAL read and audit read are not specified yet.
 - Token issuance and revocation, repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
