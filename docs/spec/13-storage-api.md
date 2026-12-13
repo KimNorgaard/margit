@@ -20,7 +20,7 @@ A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
 This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log and the audit log.
-Administration is added by a later revision (section 13).
+Token issuance and revocation are in section 11, and the rest of administration is added by a later revision (section 14).
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
 That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
 The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
@@ -104,7 +104,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Organization create and get, audit log |
+| The host | Organization create and get, audit log, tokens |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, refs, browse, write-ahead log |
 
@@ -376,7 +376,40 @@ A corrupt object at a key that isn't a ULID shows only in the list.
 
 At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
 
-## 11. Status codes
+## 11. Tokens
+
+A host admin issues and revokes service-account tokens here, as the offline tool does ([Spec 9, Authentication and authorization](09-auth.md)).
+Both routes check `HostAdmin` on the host.
+
+| Method and path | Body | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/tokens` | `IssueTokenRequest` | 201 and an `IssuedToken` |
+| `POST /-/api/v1/revocations` | `RevokeRequest` | 200 and a `Revocation` |
+
+`IssueTokenRequest` has `name`, `scopes` and `ttl`, a protojson duration such as `"3600s"`.
+The token's subject is `serviceaccount:<name>`, and `name` follows the organization name rules ([Spec 6, Names and repository creation](06-names.md)).
+Each scope MUST be a repository scope ([Spec 9, Authentication and authorization](09-auth.md), section 8.2).
+A server MUST refuse `host:admin` in `scopes`, because a leaked admin token could otherwise mint its own replacement, and revoking the leaked token's subject wouldn't end the access.
+Only the offline tool issues `host:admin`.
+`ttl` MUST be positive and at most 366 days.
+A bad name, scope or `ttl`, or a token whose encoding would be over 4 KiB, is 422.
+
+The server records the `TokenIssued` audit event before it answers, and if that write fails, the request fails and returns no token ([Spec 11, Audit log](11-audit-log.md)).
+`IssuedToken` has `token`, `id` and `expires`.
+The response is the only copy of the token.
+A server without an issuing key answers 501 ([Spec 9, Authentication and authorization](09-auth.md), section 5).
+
+`RevokeRequest` holds exactly one of `token_id` and `subject`.
+`token_id` MUST be a ULID.
+`subject` MUST have the shape of a subject that the offline tool accepts, which is `serviceaccount:<name>`, `oidc-<issuer key>:<sub>` or `oidc:<sub>`.
+A request with neither, an invalid `token_id` or an invalid `subject` is 422.
+A subject revocation revokes every token of the subject issued before `before`, which the `Revocation` returns, and which lies a little in the future to cover clock skew ([Spec 9, Authentication and authorization](09-auth.md), section 6).
+For a single token, `before` is null.
+Each pod refuses a revoked token once it next revalidates its copy of the revocations, within 10 seconds.
+
+The audit events of both routes name the caller's subject, token ID and request ID as the actor.
+
+## 12. Status codes
 
 | Cause | Status |
 | --- | --- |
@@ -388,6 +421,7 @@ At most one of the bodies is set, and none is set for a corrupt object or a body
 | A compare patch is over 10 MiB | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | A browse request runs past the server's bound | 503 |
+| A token issue request reaches a server without an issuing key | 501 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
 | A WAL entry fails its checks, or the chain skips a sequence number | 500 |
 | Any other failure | 500 |
@@ -395,16 +429,16 @@ At most one of the bodies is set, and none is set for a corrupt object or a body
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 12. Security considerations
+## 13. Security considerations
 
 Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 
-## 13. Not specified yet
+## 14. Not specified yet
 
-- Token issuance and revocation, repository verification and usage over the API are not specified yet.
+- Repository verification and usage over the API are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References

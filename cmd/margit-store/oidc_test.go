@@ -85,6 +85,10 @@ func TestOIDCUsage(t *testing.T) {
 	if err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, only(noOIDC, "")...), io.Discard, io.Discard); errors.Is(err, errUsage) {
 		t.Fatalf("no OIDC flags: %v", err)
 	}
+	// The issue key also signs tokens issued through the Storage API.
+	if err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, only(noOIDC, "token-issue-key-id")...), io.Discard, io.Discard); errors.Is(err, errUsage) {
+		t.Fatalf("issue key without issuer: %v", err)
+	}
 	var msg strings.Builder
 	_ = run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0", "-oidc-issuer="}, only(noOIDC, "oidc-client-id")...), io.Discard, &msg)
 	if !strings.Contains(msg.String(), "-oidc-client-id needs -oidc-issuer") {
@@ -93,7 +97,6 @@ func TestOIDCUsage(t *testing.T) {
 	for name, args := range map[string][]string{
 		"public URL without issuer": only(noOIDC, "public-url"),
 		"scopes without issuer":     append(only(noOIDC, ""), "-oidc-scopes=openid"),
-		"key ID without issuer":     only(noOIDC, "token-issue-key-id"),
 		"empty issuer":              append(only(noOIDC, "public-url"), "-oidc-issuer="),
 		"no public URL":             set(base, "public-url", ""),
 		"no client ID":              set(base, "oidc-client-id", ""),
@@ -146,14 +149,15 @@ func TestOIDCFiles(t *testing.T) {
 		args []string
 		want string
 	}{
-		"unknown issue key":   {set(base, "token-issue-key-id", strings.Repeat("a", 96)), "isn't in -token-key-dir"},
-		"missing secret":      {set(base, "oidc-client-secret-file", filepath.Join(dir, "missing")), "secret"},
-		"blank secret":        {set(base, "oidc-client-secret-file", write("blank", " \n\t\n")), "empty"},
-		"missing scope map":   {set(base, "oidc-scope-map", filepath.Join(dir, "missing")), "scope map"},
-		"duplicate group":     {set(base, "oidc-scope-map", write("dup.json", `{"a": [], "a": []}`)), "scope map"},
-		"bad scope":           {set(base, "oidc-scope-map", write("bad.json", `{"a": ["acme:admin"]}`)), "scope map"},
-		"scope map not JSON":  {set(base, "oidc-scope-map", write("x.json", `x`)), "scope map"},
-		"scope map with null": {set(base, "oidc-scope-map", write("null.json", `{"a": null}`)), "scope map"},
+		"unknown issue key":                {set(base, "token-issue-key-id", strings.Repeat("a", 96)), "isn't in -token-key-dir"},
+		"unknown issue key without issuer": {only(set(set(base, "oidc-issuer", ""), "token-issue-key-id", strings.Repeat("a", 96)), "token-issue-key-id"), "isn't in -token-key-dir"},
+		"missing secret":                   {set(base, "oidc-client-secret-file", filepath.Join(dir, "missing")), "secret"},
+		"blank secret":                     {set(base, "oidc-client-secret-file", write("blank", " \n\t\n")), "empty"},
+		"missing scope map":                {set(base, "oidc-scope-map", filepath.Join(dir, "missing")), "scope map"},
+		"duplicate group":                  {set(base, "oidc-scope-map", write("dup.json", `{"a": [], "a": []}`)), "scope map"},
+		"bad scope":                        {set(base, "oidc-scope-map", write("bad.json", `{"a": ["acme:admin"]}`)), "scope map"},
+		"scope map not JSON":               {set(base, "oidc-scope-map", write("x.json", `x`)), "scope map"},
+		"scope map with null":              {set(base, "oidc-scope-map", write("null.json", `{"a": null}`)), "scope map"},
 	} {
 		err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, tc.args...), io.Discard, io.Discard)
 		if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), tc.want) {

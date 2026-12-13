@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
@@ -160,4 +162,42 @@ func revoke(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stderr, "tokens of %s issued after %s are valid\n", subject, before.UTC().Format(time.RFC3339))
 	return err
+}
+
+// apiTokens issues and revokes tokens for the Storage API, with the checks of
+// token issue and token revoke. It holds the issue key so the API doesn't
+// import an authn implementation.
+type apiTokens struct {
+	st    store
+	aw    *audit.Writer
+	keys  token.Keys
+	keyID string
+}
+
+func (t apiTokens) Issue(ctx context.Context, a wal.Actor, name string, scopes []string, ttl time.Duration) (tok, id string, expires time.Time, err error) {
+	k, ok := t.keys[t.keyID]
+	if t.keyID == "" || !ok {
+		return "", "", time.Time{}, storageapi.ErrNoIssueKey
+	}
+	if err := names.CheckOrg(name); err != nil {
+		return "", "", time.Time{}, fmt.Errorf("%w: name: %w", storageapi.ErrInvalid, err)
+	}
+	for _, s := range scopes {
+		if err := builtin.CheckScope(s); err != nil {
+			return "", "", time.Time{}, fmt.Errorf("%w: %w", storageapi.ErrInvalid, err)
+		}
+	}
+	// IssueAudited checks the lifetime and the token's size.
+	tok, id, expires, err = token.IssueAudited(ctx, t.aw, a, k, token.Claims{Subject: "serviceaccount:" + name, Scopes: scopes}, ttl, time.Now())
+	if errors.Is(err, token.ErrInvalid) {
+		err = fmt.Errorf("%w: %w", storageapi.ErrInvalid, err)
+	}
+	return tok, id, expires, err
+}
+
+func (t apiTokens) Revoke(ctx context.Context, a wal.Actor, id, subject string) (time.Time, error) {
+	if subject != "" && !token.ValidSubject(subject) {
+		return time.Time{}, fmt.Errorf("%w: subject %q isn't serviceaccount:<name>, oidc-<issuer key>:<sub> or oidc:<sub>", storageapi.ErrInvalid, subject)
+	}
+	return token.RevokeAudited(ctx, t.st, t.aw, a, id, subject, time.Now())
 }

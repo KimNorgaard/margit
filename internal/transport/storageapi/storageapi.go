@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -33,6 +34,30 @@ import (
 // maxBody bounds a request body.
 const maxBody = 64 << 10
 
+// tokens issues and revokes service-account tokens and records each in the
+// audit log. main implements it, because only main picks an authn
+// implementation.
+type tokens interface {
+	// Issue fails with ErrNoIssueKey when the server has no key to sign
+	// with, and with an error that wraps ErrInvalid for a name, scope or
+	// lifetime that fails its check.
+	Issue(ctx context.Context, a wal.Actor, name string, scopes []string, ttl time.Duration) (tok, id string, expires time.Time, err error)
+	// Revoke revokes the token id, or every token of subject, exactly one of
+	// which is set. It fails with an error that wraps ErrInvalid for a
+	// subject that fails its check. For a subject, it returns the time
+	// before which its tokens are revoked.
+	Revoke(ctx context.Context, a wal.Actor, id, subject string) (before time.Time, err error)
+}
+
+var (
+	// ErrInvalid is wrapped by the errors of a tokens implementation for
+	// input that fails a check.
+	ErrInvalid = errors.New("storageapi: invalid")
+
+	// ErrNoIssueKey means the server has no key to sign tokens with.
+	ErrNoIssueKey = errors.New("storageapi: no token issue key")
+)
+
 type verifier interface {
 	Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error
 }
@@ -50,11 +75,13 @@ type Config struct {
 	Cache *cache.Cache
 	// Verifier checks the signatures of WAL entries.
 	Verifier verifier
-	WAL      *wal.Writer
-	Audit    *audit.Writer
-	Authn    authn.Authenticator
-	Authz    authz.Authorizer
-	Log      *slog.Logger
+	// Tokens issues and revokes access tokens.
+	Tokens tokens
+	WAL    *wal.Writer
+	Audit  *audit.Writer
+	Authn  authn.Authenticator
+	Authz  authz.Authorizer
+	Log    *slog.Logger
 }
 
 // kind says which resource a route checks its action on.
@@ -108,6 +135,8 @@ func (c *call) actor(r *http.Request) wal.Actor {
 var routes = []route{
 	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg, anyone},
 	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg, anyone},
+	{"POST /-/api/v1/tokens", authz.HostAdmin, host, (*handler).issueToken, anyone},
+	{"POST /-/api/v1/revocations", authz.HostAdmin, host, (*handler).revoke, anyone},
 	{"GET /-/api/v1/audit", authz.HostAdmin, host, (*handler).listAudit, anyone},
 	{"GET /-/api/v1/audit/{id}", authz.HostAdmin, host, (*handler).getAudit, anyone},
 	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos, anyone},

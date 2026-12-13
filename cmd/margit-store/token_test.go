@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 func tokenKeyID(t *testing.T) string {
@@ -126,5 +129,79 @@ func TestPublishKeys(t *testing.T) {
 	failing.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: fake.Fail(boom)})
 	if err := publishKeys(t.Context(), failing, signer, audit.NewWriter(failing, signingtest.Signer(), time.Now)); !errors.Is(err, boom) {
 		t.Errorf("failing audit: %v, want %v", err, boom)
+	}
+}
+
+func TestAPITokens(t *testing.T) {
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fake.New(nil)
+	if err := token.EnsureRevocations(t.Context(), st, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	api := apiTokens{st, audit.NewWriter(st, signingtest.Signer(), time.Now), keys, tokenKeyID(t)}
+	actor := wal.Actor{Subject: "serviceaccount:admin", TokenID: "01JF0000000000000000000001", RequestID: "01JF000000000000000000000R"}
+
+	tok, id, expires, err := api.Issue(t.Context(), actor, "ci", []string{"acme/*:read"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := token.Verify(keys, tok, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at.GetSubject() != "serviceaccount:ci" || at.GetId() != id || !at.GetExpiresAt().AsTime().Equal(expires) {
+		t.Errorf("token %v", at)
+	}
+	if _, err := api.Revoke(t.Context(), actor, id, ""); err != nil {
+		t.Fatal(err)
+	}
+	before, err := api.Revoke(t.Context(), actor, "", "serviceaccount:other")
+	if err != nil || before.Before(time.Now()) {
+		t.Fatalf("subject revocation: %v, %v, want a time ahead", before, err)
+	}
+	if revoked, err := token.NewRevocationCache(st, time.Now).Revoked(t.Context(), at); !revoked || err != nil {
+		t.Errorf("issued token after its revocation: %v, %v, want revoked", revoked, err)
+	}
+	var got []string
+	for _, e := range auditEvents(t, st) {
+		if e.GetActor() != actor.Subject || e.GetActorTokenId() != actor.TokenID || e.GetRequestId() != actor.RequestID {
+			t.Errorf("event %v, want the caller as actor", e)
+		}
+		got = append(got, e.GetTokenIssued().GetTokenId()+"|"+e.GetTokenRevoked().GetTokenId()+"|"+e.GetTokenRevoked().GetSubject())
+	}
+	slices.Sort(got)
+	want := []string{"|" + id + "|", "||serviceaccount:other", id + "||"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+
+	for name, c := range map[string]struct {
+		name   string
+		scopes []string
+		ttl    time.Duration
+	}{
+		"bad name":        {"Ci", nil, time.Hour},
+		"bad scope":       {"ci", []string{"acme/app:owner"}, time.Hour},
+		"zero ttl":        {"ci", nil, 0},
+		"negative ttl":    {"ci", nil, -time.Hour},
+		"too long":        {"ci", nil, token.MaxLifetime + time.Second},
+		"token over 4KiB": {"ci", slices.Repeat([]string{"acme/" + strings.Repeat("r", 60) + ":read"}, 80), time.Hour},
+	} {
+		if _, _, _, err := api.Issue(t.Context(), actor, c.name, c.scopes, c.ttl); !errors.Is(err, storageapi.ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+	if _, err := api.Revoke(t.Context(), actor, "", "user:alice"); !errors.Is(err, storageapi.ErrInvalid) {
+		t.Errorf("bad subject: %v, want ErrInvalid", err)
+	}
+	for name, keyID := range map[string]string{"no key": "", "unknown key": strings.Repeat("0", 96)} {
+		api.keyID = keyID
+		if _, _, _, err := api.Issue(t.Context(), actor, "ci", nil, time.Hour); !errors.Is(err, storageapi.ErrNoIssueKey) {
+			t.Errorf("%s: %v, want ErrNoIssueKey", name, err)
+		}
 	}
 }

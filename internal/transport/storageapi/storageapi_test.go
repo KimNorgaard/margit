@@ -69,13 +69,21 @@ type env struct {
 
 func newEnv(t *testing.T, az authz.Authorizer) *env {
 	t.Helper()
+	return newEnvWith(t, az, func(*storageapi.Config) {})
+}
+
+// newEnvWith is newEnv with a change to the handler's configuration.
+func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Config)) *env {
+	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
 	c := cache.New(t.TempDir(), s, cache.Options{})
-	h := storageapi.New(storageapi.Config{
+	cfg := storageapi.Config{
 		Store: s, Cache: c, Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
-	})
+	}
+	change(&cfg)
+	h := storageapi.New(cfg)
 	srv := httptest.NewServer(requestid.Middleware(h))
 	t.Cleanup(srv.Close)
 	return &env{t: t, s: s, w: w, c: c, srv: srv}
