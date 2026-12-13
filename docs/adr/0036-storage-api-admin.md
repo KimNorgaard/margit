@@ -1,6 +1,6 @@
 # 0036. Storage API admin
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 
