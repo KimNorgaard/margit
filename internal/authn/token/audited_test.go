@@ -1,0 +1,197 @@
+package token_test
+
+import (
+	"crypto/rand"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+var actor = wal.Actor{Subject: "serviceaccount:admin", TokenID: "01JF0000000000000000000001", RequestID: "01JF000000000000000000000R"}
+
+func actedBy(e *margitv1.AuditEvent) bool {
+	return e.GetActor() == actor.Subject && e.GetActorTokenId() == actor.TokenID && e.GetRequestId() == actor.RequestID
+}
+
+func newKey(t *testing.T) (token.Key, token.Keys) {
+	t.Helper()
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	k, err := token.NewKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, token.Keys{k.ID: k}
+}
+
+func auditEvents(t *testing.T, st *fake.Store) []*margitv1.AuditEvent {
+	t.Helper()
+	v := signingtest.Verifier(t, fake.New(nil))
+	var out []*margitv1.AuditEvent
+	for o, err := range st.List(t.Context(), audit.Prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, e, err := audit.Read(t.Context(), st, v, o.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func TestIssueAudited(t *testing.T) {
+	k, keys := newKey(t)
+	now := time.Now()
+	st := fake.New(nil)
+	c := token.Claims{Subject: "serviceaccount:flux", Scopes: []string{"acme/*:write", "acme/app:read"}}
+	tok, id, expires, err := token.IssueAudited(t.Context(), audit.NewWriter(st, signingtest.Signer(), time.Now), actor, k, c, 8784*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := token.Verify(keys, tok, now)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if at.GetSubject() != c.Subject || !slices.Equal(at.GetScopes(), c.Scopes) || at.GetId() != id || !expires.Equal(at.GetExpiresAt().AsTime()) {
+		t.Errorf("claims %v", at)
+	}
+	es := auditEvents(t, st)
+	if len(es) != 1 {
+		t.Fatalf("%d events, want 1", len(es))
+	}
+	ti := es[0].GetTokenIssued()
+	if !actedBy(es[0]) || ti.GetTokenId() != id || ti.GetSubject() != c.Subject ||
+		!slices.Equal(ti.GetScopes(), c.Scopes) || !ti.GetExpires().AsTime().Equal(at.GetExpiresAt().AsTime()) {
+		t.Errorf("event %v, want token %s of %s by %s", es[0], id, c.Subject, actor)
+	}
+
+	boom := errors.New("boom")
+	failing := fake.New(nil)
+	failing.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(boom)})
+	if tok, _, _, err := token.IssueAudited(t.Context(), audit.NewWriter(failing, signingtest.Signer(), time.Now), actor, k, c, time.Hour, now); !errors.Is(err, boom) || tok != "" {
+		t.Errorf("failing audit: %q, %v, want no token and %v", tok, err, boom)
+	}
+}
+
+func TestValidSubject(t *testing.T) {
+	key := strings.Repeat("0123456789abcdef", 2)
+	for _, s := range []string{"serviceaccount:flux", "oidc-" + key + ":alice", "oidc-" + key + ":a:b", "oidc-" + key + ":\n", "oidc:alice"} {
+		if !token.ValidSubject(s) {
+			t.Errorf("%q refused", s)
+		}
+	}
+}
+
+func TestRevokeAudited(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st := fake.New(func() time.Time { return now })
+	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
+		t.Fatal(err)
+	}
+	c := token.NewRevocationCache(st, func() time.Time { return now })
+	k, keys := newKey(t)
+	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
+
+	// A token issued within MaxSkew after the revocation is revoked too.
+	tokA, id, err := token.Issue(k, token.Claims{Subject: "a"}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokAhead, _, err := token.Issue(k, token.Claims{Subject: "s"}, now.Add(token.MaxSkew-time.Second), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := token.RevokeAudited(t.Context(), st, aw, actor, id, "", now); err != nil {
+		t.Fatal(err)
+	}
+	before, err := token.RevokeAudited(t.Context(), st, aw, actor, "", "s", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.Equal(now.Add(token.MaxSkew)) {
+		t.Errorf("before %v, want now+%v", before, token.MaxSkew)
+	}
+	if before, _ := token.RevokeAudited(t.Context(), st, aw, actor, "", "s", now.Add(time.Millisecond)); !before.Equal(now.Add(token.MaxSkew + time.Second)) {
+		t.Errorf("before %v, want the next whole second", before)
+	}
+	for name, tok := range map[string]string{"by ID": tokA, "issued ahead": tokAhead} {
+		at, err := token.Verify(keys, tok, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if revoked, err := c.Revoked(t.Context(), at); !revoked || err != nil {
+			t.Errorf("%s: %v, %v, want revoked", name, revoked, err)
+		}
+	}
+
+	es := auditEvents(t, st)
+	got := make([]string, 0, len(es))
+	for _, e := range es {
+		r := e.GetTokenRevoked()
+		if !actedBy(e) || r == nil {
+			t.Fatalf("event %v, want a revocation by %v", e, actor)
+		}
+		before := "-"
+		if r.GetBefore() != nil {
+			before = r.GetBefore().AsTime().Sub(now).String()
+		}
+		got = append(got, r.GetTokenId()+"|"+r.GetSubject()+"|"+before)
+	}
+	slices.Sort(got)
+	want := []string{"|s|" + token.MaxSkew.String(), "|s|" + (token.MaxSkew + time.Second).String(), id + "||-"}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+}
+
+func TestRevokeAuditedAuditFails(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st := fake.New(func() time.Time { return now })
+	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: fake.Fail(boom)})
+	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
+	id := ulid.New(now)
+	if _, err := token.RevokeAudited(t.Context(), st, aw, actor, id, "", now); !errors.Is(err, boom) {
+		t.Fatalf("by ID: %v, want %v", err, boom)
+	}
+	if _, err := token.RevokeAudited(t.Context(), st, aw, actor, "", "serviceaccount:flux", now); !errors.Is(err, boom) {
+		t.Fatalf("by subject: %v, want %v", err, boom)
+	}
+	for _, args := range [][2]string{{"", ""}, {id, "serviceaccount:flux"}} {
+		if _, err := token.RevokeAudited(t.Context(), st, audit.NewWriter(st, signingtest.Signer(), time.Now), actor, args[0], args[1], now); !errors.Is(err, token.ErrInvalid) {
+			t.Errorf("RevokeAudited(%q, %q): %v, want ErrInvalid", args[0], args[1], err)
+		}
+	}
+	revs, err := st.Get(t.Context(), token.RevocationsKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(revs.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := token.DecodeRevocations(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.GetTokenIds()) != 0 || len(r.GetSubjects()) != 0 {
+		t.Errorf("revocations %v, want none without an event", r)
+	}
+}
