@@ -172,6 +172,36 @@ func TestRelease(t *testing.T) {
 	}
 }
 
+func TestReleaseAfterLostRenew(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+
+	// The renew lands, but neither its reply nor the read-back arrives, so A
+	// still has the version before it.
+	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.DropResponse()})
+	s.Add(fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Fail(errors.New("read failed"))})
+	if err := a.Renew(t.Context()); err == nil || errors.Is(err, ErrLost) {
+		t.Fatalf("Renew = %v, want a retryable error", err)
+	}
+	if err := a.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := stored(t, s); len(got.GetHolder()) != 0 {
+		t.Fatalf("holder = %x after Release, want free", got.GetHolder())
+	}
+}
+
+func TestReleaseNotLanded(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if err := a.Release(t.Context()); err == nil {
+		t.Fatal("Release = nil, want an error when the lease stays held")
+	}
+}
+
 func TestDroppedReplies(t *testing.T) {
 	s, c := fake.New(nil), newClock()
 	s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.DropResponse()})

@@ -156,12 +156,21 @@ func (l *Lease) Release(ctx context.Context) error {
 	if !l.held {
 		return nil
 	}
-	l.held = false
 	err := l.write(ctx, l.cur, nil, objectstore.IfMatch(l.version))
-	if errors.Is(err, ErrLost) || errors.Is(err, errNotRenewed) {
-		return nil
+	if errors.Is(err, errNotRenewed) {
+		// The lease still holds a write of this process, such as a renew
+		// whose reply was lost, so free the version read back.
+		err = l.write(ctx, l.cur, nil, objectstore.IfMatch(l.version))
 	}
-	return err
+	l.held = false
+	switch {
+	case errors.Is(err, ErrLost):
+		return nil
+	case errors.Is(err, errNotRenewed):
+		return fmt.Errorf("lease: release %s didn't land", l.key)
+	default:
+		return err
+	}
 }
 
 // write puts cur with holder and a new writer token under cond. On success it
@@ -198,14 +207,9 @@ func (l *Lease) write(ctx context.Context, cur *margitv1.Lease, holder []byte, c
 	case bytes.Equal(got.GetWriterToken(), next.GetWriterToken()):
 		l.hold(got, version, sent)
 		return nil
-	case len(holder) == 0:
-		// A release that didn't land. Whoever holds the lease now, it isn't
-		// this process.
-		l.held = false
-		return ErrLost
 	case l.held && bytes.Equal(got.GetHolder(), l.holder):
 		// An earlier write of this process, sent after the one the deadline
-		// counts from. Its version is the one to renew from.
+		// counts from. Its version is the one to renew or release from.
 		l.cur, l.version = got, version
 		return errNotRenewed
 	default:
