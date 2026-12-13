@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/eventbridge"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 )
 
@@ -85,7 +86,7 @@ func TestWebhooksBadFile(t *testing.T) {
 // server fails on its own.
 func TestStartBridgeStop(t *testing.T) {
 	c := config{webhooks: []eventbridge.Webhook{{Name: "tekton"}}}
-	_, stop := startBridge(t.Context(), fake.New(nil), c, slog.New(slog.DiscardHandler))
+	_, stop := startBridge(t.Context(), fake.New(nil), c, metrics.NewRegistry(), slog.New(slog.DiscardHandler))
 	done := make(chan struct{})
 	go func() {
 		stop()

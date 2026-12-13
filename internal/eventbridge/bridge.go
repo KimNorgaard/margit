@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -59,6 +60,13 @@ type Config struct {
 	PublicURL string
 	Log       *slog.Logger
 	Now       func() time.Time
+
+	// Backlog, if set, is the number of entries each webhook lacks, labeled
+	// by webhook, as of the last full sweep. Only the lease holder has it.
+	Backlog *metrics.Gauge
+
+	// SweepSeconds, if set, records the duration of each full sweep.
+	SweepSeconds *metrics.Histogram
 }
 
 // errStopped means a pass stopped because the pod no longer holds the lease
@@ -128,6 +136,12 @@ func (b *Bridge) Run(ctx context.Context) {
 		if due && b.hold(ctx) {
 			b.sweep(ctx)
 		}
+
+		// Only the holder reports the backlog, so a pod drops it as soon as
+		// it finds the lease gone, in a sweep, a nudge or a failed take.
+		if !b.lease.Held() {
+			b.cfg.Backlog.Reset()
+		}
 		select {
 		case <-ctx.Done():
 		case <-t.C:
@@ -142,6 +156,7 @@ func (b *Bridge) Run(ctx context.Context) {
 	if err := b.lease.Release(rctx); err != nil {
 		b.cfg.Log.WarnContext(rctx, "release event lease", "error", err)
 	}
+	b.cfg.Backlog.Reset()
 }
 
 // hold reports whether this pod may start a sweep, taking the lease if it
@@ -185,7 +200,10 @@ func (b *Bridge) keep(ctx context.Context) bool {
 }
 
 // sweep lists every repository and delivers what its webhooks haven't got.
+// A sweep that reaches the end sets the backlog and records its duration.
 func (b *Bridge) sweep(ctx context.Context) {
+	start := b.cfg.Now()
+	backlog := map[string]uint64{}
 	for e, err := range b.cfg.Store.List(ctx, "names/", "") {
 		if err != nil {
 			b.cfg.Log.ErrorContext(ctx, "list repositories", "error", err)
@@ -210,10 +228,20 @@ func (b *Bridge) sweep(ctx context.Context) {
 			id = c.GetRepoId()
 			b.ids[org+"/"+repo] = id
 		}
-		if !b.deliver(ctx, target{id: id, org: org, repo: repo, hooks: hooks}, func() bool { return b.keep(ctx) }) {
+		if !b.deliver(ctx, target{id: id, org: org, repo: repo, hooks: hooks, backlog: backlog}, func() bool { return b.keep(ctx) }) {
 			return
 		}
 	}
+
+	// A read that shutdown cut short, or a delivery that outlasted the lease,
+	// leaves the counts incomplete.
+	if ctx.Err() != nil || !b.lease.Held() {
+		return
+	}
+	for _, w := range b.cfg.Webhooks {
+		b.cfg.Backlog.Set(float64(backlog[w.Name]), w.Name)
+	}
+	b.cfg.SweepSeconds.Observe(b.cfg.Now().Sub(start).Seconds())
 }
 
 func (b *Bridge) matching(org, repo string) []Webhook {
@@ -259,6 +287,30 @@ type target struct {
 	// next limits delivery to a nudge's case, where the newest entry is the
 	// only one any matching webhook lacks.
 	next bool
+
+	// backlog, if set, gains the entries each webhook still lacks after the
+	// pass. A repository whose state can't be read adds nothing.
+	backlog map[string]uint64
+}
+
+// count adds the entries up to seq that a webhook lacks after done to the
+// backlog.
+func (t target) count(webhook string, seq, done uint64) {
+	if t.backlog != nil && seq > done {
+		t.backlog[webhook] += seq - done
+	}
+}
+
+// writeCursor raises webhook's cursor value on repoID to last and logs a
+// failure.
+func (b *Bridge) writeCursor(ctx context.Context, log *slog.Logger, repoID, webhook string, last uint64) error {
+	wctx, cancel := b.writeContext(ctx)
+	defer cancel()
+	_, err := advance(wctx, b.cfg.Store, repoID, map[string]uint64{webhook: last})
+	if err != nil {
+		log.ErrorContext(ctx, "write cursor", "webhook", webhook, "error", err)
+	}
+	return err
 }
 
 // deliver sends each webhook the events of t above its cursor value, in
@@ -316,23 +368,23 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 	now := b.cfg.Now()
 	for _, w := range hooks {
 		rk := retryKey{t.id, w.Name}
+		from := c.GetDelivered()[w.Name]
 		if rt, ok := b.retries[rk]; ok && now.Before(rt.next) {
+			t.count(w.Name, p.seq, from)
 			continue
 		}
-		from := c.GetDelivered()[w.Name]
 		last, err := p.safeSend(ctx, w, from)
+		done := from
 		if last > from {
 			delete(b.retries, rk)
-			wctx, cancel := b.writeContext(ctx)
-			_, werr := advance(wctx, b.cfg.Store, t.id, map[string]uint64{w.Name: last})
-			cancel()
-			if werr != nil {
-				log.ErrorContext(ctx, "write cursor", "webhook", w.Name, "error", werr)
-			}
-			if errors.Is(werr, ErrCursorSchemaVersion) {
+			switch werr := b.writeCursor(ctx, log, t.id, w.Name, last); {
+			case errors.Is(werr, ErrCursorSchemaVersion):
 				return true
+			case werr == nil:
+				done = last
 			}
 		}
+		t.count(w.Name, p.seq, done)
 		switch {
 		case errors.Is(err, errStopped) || ctx.Err() != nil:
 			// A send cut short by shutdown is no failure of the receiver.

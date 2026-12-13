@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -139,5 +141,27 @@ func TestServeProbesDuringStartup(t *testing.T) {
 	}
 	if code := get("/livez"); code != 0 {
 		t.Fatalf("/livez = %d after run returned, want no listener", code)
+	}
+}
+
+func TestDirSize(t *testing.T) {
+	dir := t.TempDir()
+	for name, size := range map[string]int{"a": 10, "sub/b": 32, "sub/deeper/c": 100} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "sub/deeper/c"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirSize(dir); got != 142 {
+		t.Fatalf("dirSize = %d, want 142", got)
+	}
+	if got := dirSize(filepath.Join(dir, "missing")); got != 0 {
+		t.Fatalf("dirSize of a missing directory = %d, want 0", got)
 	}
 }

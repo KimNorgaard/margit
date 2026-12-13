@@ -1,0 +1,159 @@
+# 12. Operations
+
+- Status: draft
+- Updated: 2026-12-13
+
+## Abstract
+
+This document specifies what a margit storage pod tells the system that runs it.
+Each pod serves two probes for Kubernetes and a Prometheus metrics endpoint on a listener of their own.
+The probes never ask the object store anything, because every pod shares the store and a shared failure must not empty a Service.
+The metrics carry no repository names and no secrets, so a monitoring system can hold them without learning anything about the data.
+
+## 1. Introduction
+
+A pod is useful to its operator in two ways.
+It must say whether it can take traffic, and it must say how its work is going.
+Kubernetes asks the first question through probes, and Prometheus asks the second by scraping metrics.
+
+Both answers are a contract.
+Operators write probe settings, dashboards and alerts against the paths, status codes, metric names and labels below.
+Renaming any of them breaks those, and is a breaking change.
+
+The design follows [ADR 0032](../adr/0032-health-endpoints-and-metrics.md).
+
+## 2. Requirements language
+
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this document are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals.
+
+## 3. The admin listener
+
+A pod serves the probes and metrics on a second HTTP listener, the admin listener, apart from the listener that serves Git.
+The Git listener sits behind the ingress and is reachable by clients.
+The admin listener is not meant to be, so it needs no authentication, and an operator restricts who reaches it, for example with a Kubernetes NetworkPolicy.
+
+The admin listener listens on `:8081` unless the operator configures another address.
+
+| Path | Methods | Answer |
+| --- | --- | --- |
+| `/livez` | `GET`, `HEAD` | Section 4. |
+| `/readyz` | `GET`, `HEAD` | Section 4. |
+| `/metrics` | `GET`, `HEAD` | Section 5. |
+
+Any other path MUST be answered with `404 Not Found`.
+Any other method on these paths MUST be answered with `405 Method Not Allowed`.
+The Git listener MUST NOT serve these paths.
+
+The admin listener MUST open before the pod starts its startup steps, and MUST stay open until the Git listener has shut down and its running requests have finished.
+A probe therefore always reaches a process that is starting, serving or draining, never a closed port.
+
+## 4. Probes
+
+Each probe answers with a status code and a one-word plain-text body.
+A client MUST rely on the status code only.
+
+| Path | `200 OK`, body `ok` | `503 Service Unavailable`, body `starting` |
+| --- | --- | --- |
+| `/livez` | Always. | Never. |
+| `/readyz` | Startup has finished and the Git listener is open. | Before that. |
+
+Startup is the sequence in which the pod checks its keys, probes the store for conditional writes, publishes its signing keys and creates the token revocations.
+A pod that fails startup exits, so `/readyz` never turns to `200` on a pod that cannot serve.
+
+A probe MUST NOT read from or write to the object store.
+Every pod uses the same bucket.
+If readiness depended on it, an outage of the store would make every pod unready at the same moment, Kubernetes would remove every endpoint from the Service, and clients would get connection errors instead of error responses.
+A pod that cannot reach the store stays ready and answers Git requests with errors, and the store metrics in section 5 show why.
+
+`/livez` reports that the process can answer, and nothing more.
+A failing liveness probe restarts the container, and a restart fixes only problems inside the process.
+Because the admin listener opens before startup, `/livez` passes while startup is still waiting on the store, and no startup probe is needed.
+
+`/readyz` does not change when the pod receives SIGTERM.
+Kubernetes stops routing to a terminating pod on its own, and the pod stops accepting Git connections at SIGTERM.
+An operator who needs the Git listener to stay open until every proxy has dropped the pod adds a `preStop` sleep.
+
+## 5. Metrics
+
+`/metrics` answers with the Prometheus text exposition format, version 0.0.4, and the header `Content-Type: text/plain; version=0.0.4; charset=utf-8`.
+
+### 5.1. Labels
+
+A label value MUST come from a fixed set named in this document or from the operator's configuration.
+A label MUST NOT carry a repository or organization name or ID, a principal, a token, a key, a secret or a URL.
+That keeps the number of series small and fixed, and it keeps the names of private repositories out of whatever system stores the metrics.
+
+A counter's series for a fixed label value SHOULD exist with the value 0 before its first event, so that rates over it are defined from the start.
+
+### 5.2. Metric list
+
+| Name | Type | Labels |
+| --- | --- | --- |
+| `margit_store_request_duration_seconds` | histogram | `method`, `code` |
+| `margit_pushes_total` | counter | `result` |
+| `margit_cache_size_bytes` | gauge | none |
+| `margit_webhook_backlog_entries` | gauge | `webhook` |
+| `margit_eventbridge_sweep_duration_seconds` | histogram | none |
+
+### 5.3. Store requests
+
+`margit_store_request_duration_seconds` records every HTTP request the pod sends to the object store, from the moment it is sent until its response headers arrive.
+Reading a large response body is not included.
+A retry is a separate request, and so is each page of a listing.
+
+`method` is the HTTP method.
+`code` is the HTTP status code in decimal, or `error` when no response arrived.
+A conditional write that loses its precondition shows up as `method="PUT"` with `code="412"` on S3.
+The buckets are 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5 and 10 seconds.
+
+### 5.4. Pushes
+
+`margit_pushes_total` counts pushes that reached the commit step of [Spec 8, Git over HTTP](08-git-http.md), plus pushes refused because no push slot was free.
+A push refused earlier, for example for authentication, is not counted.
+
+| `result` | The push |
+| --- | --- |
+| `committed` | committed. |
+| `conflict` | lost to another write, either because a ref's old value no longer matched or because the manifest compare-and-swap failed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)). |
+| `denied` | was refused by admission or by a rule on the ref updates. |
+| `busy` | waited for a push slot and got `429 Too Many Requests`. |
+| `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |
+| `error` | failed for any other reason. |
+
+### 5.5. Cache size
+
+`margit_cache_size_bytes` is the total size of the regular files under the pod's cache directory, read at each scrape.
+Push bodies spooled to disk are included, because they use the same volume.
+A file that is removed during the count adds nothing.
+
+### 5.6. Webhook backlog and sweeps
+
+The event bridge sweeps every repository from one pod, the holder of `events/lease` ([Spec 10, Webhooks](10-webhooks.md)).
+Only that pod knows the backlog, so only that pod reports it.
+
+`margit_webhook_backlog_entries` is, for each configured webhook, the number of WAL entries above its stored cursor, summed over every repository it matches, after the last sweep that reached the end while the pod held the lease.
+It counts entries, and an entry that produces no event, such as a repository's first entry, counts until the cursor passes it.
+A repository whose manifest or cursor could not be read during the sweep adds nothing.
+A webhook that matches no repository reports 0.
+A pod that does not hold the lease MUST NOT report the metric, and a pod that loses or releases the lease MUST drop the series it reported.
+A dashboard therefore takes the maximum over pods.
+
+`margit_eventbridge_sweep_duration_seconds` records the duration of each sweep that reached the end while the pod held the lease.
+A sweep cut short by a lost lease or by shutdown is not recorded.
+The buckets are 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25 and 60 seconds.
+A sweep that takes longer than the 10-second interval delays delivery, so the upper buckets are the ones to alert on.
+
+## 6. Not specified yet
+
+- A metric for the duration of compaction is not specified yet.
+
+## References
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- Prometheus, "Exposition formats", <https://prometheus.io/docs/instrumenting/exposition_formats/>.
+- Prometheus, "Metric and label naming", <https://prometheus.io/docs/practices/naming/>.
+- Kubernetes, "Liveness, Readiness, and Startup Probes", <https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/>.
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 10, Webhooks](10-webhooks.md).

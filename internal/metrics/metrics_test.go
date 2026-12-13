@@ -18,6 +18,8 @@ func TestWrite(t *testing.T) {
 	h := r.Histogram("test_duration_seconds", "Durations.", []float64{0.1, 1}, "op")
 	plain := r.Counter("test_plain_total", "No labels.")
 	r.Counter("test_unused_total", "Never incremented.", "kind")
+	g := r.Gauge("test_queue_entries", "Queue length.", "queue")
+	r.GaugeFunc("test_size_bytes", "Size.", func() float64 { return 1.5e9 })
 
 	c.Inc("b", "/x")
 	c.Add(2, "a", `q"u\o`+"\nte")
@@ -28,6 +30,9 @@ func TestWrite(t *testing.T) {
 	h.Observe(3, "get")
 	h.Observe(1, "put")
 	plain.Inc()
+	g.Set(3, "a")
+	g.Set(7, "b")
+	g.Set(5, "a")
 
 	want := `# HELP test_events_total Events.\nSecond line with a \\.
 # TYPE test_events_total counter
@@ -51,6 +56,13 @@ test_duration_seconds_count{op="put"} 1
 test_plain_total 1
 # HELP test_unused_total Never incremented.
 # TYPE test_unused_total counter
+# HELP test_queue_entries Queue length.
+# TYPE test_queue_entries gauge
+test_queue_entries{queue="a"} 5
+test_queue_entries{queue="b"} 7
+# HELP test_size_bytes Size.
+# TYPE test_size_bytes gauge
+test_size_bytes 1.5e+09
 `
 	var b strings.Builder
 	n, err := r.WriteTo(&b)
@@ -68,6 +80,22 @@ test_plain_total 1
 	}
 	if got := c.Value("z", ""); got != 0 {
 		t.Fatalf("Value of a missing series = %v, want 0", got)
+	}
+	if v, ok := g.Value("b"); v != 7 || !ok {
+		t.Fatalf("gauge Value = %v, %v, want 7, true", v, ok)
+	}
+
+	// Reset removes every series of the gauge and nothing else.
+	g.Reset()
+	if _, ok := g.Value("a"); ok {
+		t.Fatal("a series survived Reset")
+	}
+	b.Reset()
+	if _, err := r.WriteTo(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "test_queue_entries{") || !strings.Contains(b.String(), "test_plain_total 1") {
+		t.Fatalf("output after Reset:\n%s", b.String())
 	}
 }
 
@@ -87,10 +115,16 @@ func TestServeHTTP(t *testing.T) {
 func TestNil(t *testing.T) {
 	var c *metrics.Counter
 	var h *metrics.Histogram
+	var g *metrics.Gauge
 	c.Inc("x")
 	h.Observe(1, "x")
+	g.Set(1, "x")
+	g.Reset()
 	if c.Value("x") != 0 {
 		t.Fatal("nil counter has a value")
+	}
+	if _, ok := g.Value("x"); ok {
+		t.Fatal("nil gauge has a value")
 	}
 }
 

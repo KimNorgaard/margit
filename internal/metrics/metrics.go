@@ -1,7 +1,7 @@
-// Package metrics records counters and histograms and serves them in the
+// Package metrics records counters, gauges and histograms and serves them in the
 // Prometheus text format 0.0.4. See docs/adr/0032-health-endpoints-and-metrics.md.
 //
-// A nil *Counter or *Histogram records nothing, so code under test needs no
+// A nil *Counter, *Gauge or *Histogram records nothing, so code under test needs no
 // registry.
 package metrics
 
@@ -114,17 +114,47 @@ func format(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// Counter is a counter with fixed label names.
-type Counter struct {
+// scalar holds one value per series, for counters and gauges.
+type scalar struct {
 	f      family
 	series map[string]float64
 }
 
+func (r *Registry) scalar(name, help, typ string, labels []string) *scalar {
+	s := &scalar{f: family{name: name, help: help, typ: typ, labels: labels}, series: map[string]float64{}}
+	r.add(s)
+	return s
+}
+
+func (s *scalar) update(values []string, fn func(float64) float64) {
+	k := s.f.key(values)
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	s.series[k] = fn(s.series[k])
+}
+
+func (s *scalar) value(values []string) float64 {
+	k := s.f.key(values)
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	return s.series[k]
+}
+
+func (s *scalar) write(b *bytes.Buffer) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	s.f.header(b)
+	for _, k := range sortedKeys(s.series) {
+		s.f.sample(b, "", k, "", s.series[k])
+	}
+}
+
+// Counter is a counter with fixed label names.
+type Counter struct{ s *scalar }
+
 // Counter creates a counter in r. The name ends in _total.
 func (r *Registry) Counter(name, help string, labels ...string) *Counter {
-	c := &Counter{f: family{name: name, help: help, typ: "counter", labels: labels}, series: map[string]float64{}}
-	r.add(c)
-	return c
+	return &Counter{s: r.scalar(name, help, "counter", labels)}
 }
 
 // Add adds delta, which must not be negative, to the series with the label
@@ -136,10 +166,7 @@ func (c *Counter) Add(delta float64, values ...string) {
 	if delta < 0 {
 		panic("metrics: negative counter delta")
 	}
-	k := c.f.key(values)
-	c.f.mu.Lock()
-	defer c.f.mu.Unlock()
-	c.series[k] += delta
+	c.s.update(values, func(v float64) float64 { return v + delta })
 }
 
 // Inc adds 1 to the series with the label values.
@@ -150,19 +177,62 @@ func (c *Counter) Value(values ...string) float64 {
 	if c == nil {
 		return 0
 	}
-	k := c.f.key(values)
-	c.f.mu.Lock()
-	defer c.f.mu.Unlock()
-	return c.series[k]
+	return c.s.value(values)
 }
 
-func (c *Counter) write(b *bytes.Buffer) {
-	c.f.mu.Lock()
-	defer c.f.mu.Unlock()
-	c.f.header(b)
-	for _, k := range sortedKeys(c.series) {
-		c.f.sample(b, "", k, "", c.series[k])
+// Gauge is a gauge with fixed label names.
+type Gauge struct{ s *scalar }
+
+// Gauge creates a gauge in r.
+func (r *Registry) Gauge(name, help string, labels ...string) *Gauge {
+	return &Gauge{s: r.scalar(name, help, "gauge", labels)}
+}
+
+// Set sets the series with the label values to v.
+func (g *Gauge) Set(v float64, values ...string) {
+	if g == nil {
+		return
 	}
+	g.s.update(values, func(float64) float64 { return v })
+}
+
+// Reset removes every series.
+func (g *Gauge) Reset() {
+	if g == nil {
+		return
+	}
+	g.s.f.mu.Lock()
+	defer g.s.f.mu.Unlock()
+	clear(g.s.series)
+}
+
+// Value returns the series with the label values, and whether it exists.
+func (g *Gauge) Value(values ...string) (float64, bool) {
+	if g == nil {
+		return 0, false
+	}
+	k := g.s.f.key(values)
+	g.s.f.mu.Lock()
+	defer g.s.f.mu.Unlock()
+	v, ok := g.s.series[k]
+	return v, ok
+}
+
+// gaugeFunc is a gauge without labels that is read at scrape time.
+type gaugeFunc struct {
+	f  family
+	fn func() float64
+}
+
+// GaugeFunc creates a gauge in r whose value fn returns at each scrape. fn
+// runs during the scrape, so it must be fast and must not block.
+func (r *Registry) GaugeFunc(name, help string, fn func() float64) {
+	r.add(&gaugeFunc{f: family{name: name, help: help, typ: "gauge"}, fn: fn})
+}
+
+func (g *gaugeFunc) write(b *bytes.Buffer) {
+	g.f.header(b)
+	g.f.sample(b, "", "", "", g.fn())
 }
 
 // Histogram counts observations in buckets with fixed upper bounds.
