@@ -151,7 +151,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 
 ## 6. The series
 
-This specification is divided into twelve documents, ordered from the object-store primitive up to the Git HTTP protocol, the authentication and authorization that guard it, the webhooks that follow a push, the audit log, and what a pod reports to its operator.
+This specification is divided into thirteen documents, ordered from the object-store primitive up to the Git HTTP protocol, the authentication and authorization that guard it, the webhooks that follow a push, the audit log, what a pod reports to its operator, and the API that manages organizations and repositories.
 Each document builds on the vocabulary and invariants defined here and specifies one layer of the storage protocol.
 
 | Document | Scope |
@@ -168,6 +168,7 @@ Each document builds on the vocabulary and invariants defined here and specifies
 | [Spec 10, Webhooks](10-webhooks.md) | Push events for Tekton and Flux receivers, event IDs, payload, signature headers, at-least-once delivery, cursors, and retries. |
 | [Spec 11, Audit log](11-audit-log.md) | Actors in WAL entries, signed host-level audit events under `audit/<ulid>`, and what the log can and cannot prove. |
 | [Spec 12, Operations](12-operations.md) | The admin listener, liveness and readiness probes, and the Prometheus metrics with their labels. |
+| [Spec 13, Storage API](13-storage-api.md) | Paths, JSON encoding, errors, pagination, the per-route authorization check, and the organization and repository endpoints. |
 
 ## 7. Not specified yet
 
@@ -197,3 +198,4 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [Spec 10, Webhooks](10-webhooks.md).
 - [Spec 11, Audit log](11-audit-log.md).
 - [Spec 12, Operations](12-operations.md).
+- [Spec 13, Storage API](13-storage-api.md).

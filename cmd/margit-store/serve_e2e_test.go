@@ -535,3 +535,46 @@ func TestServeCompacts(t *testing.T) {
 		t.Fatalf("git fsck: %v\n%s", err, out)
 	}
 }
+
+// A host admin creates an organization over the Storage API, an organization
+// admin creates a repository and makes it public, and an anonymous client
+// clones it.
+func TestServeAPI(t *testing.T) {
+	addr, bucket, _, _, _ := startServe(t)
+	issue := func(name, scope string) string {
+		var tok strings.Builder
+		if err := run(t.Context(), tokenArgs(bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name="+name, "-scope="+scope, "-ttl=1h"), &tok, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(tok.String())
+	}
+	call := func(method, path, tok, body string, want int) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, "http://"+addr+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, path, resp.StatusCode, want, b)
+		}
+	}
+	admin, acme := issue("admin", "host:admin"), issue("acme", "acme/*:admin")
+	call("POST", "/-/api/v1/orgs", admin, `{"name": "acme"}`, http.StatusCreated)
+	call("POST", "/-/api/v1/orgs/acme/repos", acme, `{"name": "widgets"}`, http.StatusCreated)
+	url := "http://" + addr + "/acme/widgets.git"
+	if out, err := git(t, t.TempDir(), "ls-remote", url); err == nil {
+		t.Fatalf("anonymous ls-remote of a private repository succeeded:\n%s", out)
+	}
+	call("PATCH", "/-/api/v1/repos/acme/widgets", acme, `{"visibility": "public"}`, http.StatusOK)
+	if out, err := git(t, t.TempDir(), "clone", "-q", url, "clone"); err != nil {
+		t.Fatalf("anonymous clone: %v\n%s", err, out)
+	}
+}

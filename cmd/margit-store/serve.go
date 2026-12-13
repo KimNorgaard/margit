@@ -38,6 +38,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -232,6 +233,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
+	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Now: time.Now}
+	walWriter := wal.NewWriter(st, signer, time.Now)
 	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
@@ -240,10 +243,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
 		Cache:     cache.New(cacheDir, st),
-		WAL:       wal.NewWriter(st, signer, time.Now),
+		WAL:       walWriter,
 		Hooks:     hooks,
 		SpoolDir:  run,
-		Authn:     &token.Authenticator{Keys: tokenKeys, Revocations: revs, Now: time.Now},
+		Authn:     authenticator,
 		Authz:     authorizer,
 		Admit:     policy.New(authorizer),
 		Log:       log,
@@ -253,7 +256,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			"Pushes that reached the commit or were refused a slot, by result.", "result"),
 	})
 	ready.Store(true)
-	return serveHTTP(ctx, ln, requestid.Middleware(withAuth(h, auth)))
+	api := storageapi.New(storageapi.Config{Store: st, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
 }
 
 // loadLocal loads the keys and OIDC files and prepares the cache. None of it
@@ -419,6 +423,18 @@ func withAuth(git, auth http.Handler) http.Handler {
 			return
 		}
 		git.ServeHTTP(w, r)
+	})
+}
+
+// withAPI sends /-/api/ to api and the rest to next. No organization name
+// starts with "-", so /-/api/ shadows no repository.
+func withAPI(next, api http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/-/api/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

@@ -1,0 +1,197 @@
+# 13. Storage API
+
+- Status: draft
+- Updated: 2026-12-13
+
+## Abstract
+
+This document specifies the Storage API, the HTTP interface through which clients manage organizations and repositories on a margit storage pod.
+It defines the paths, the JSON encoding, errors, pagination, and the authorization check that every route passes before it does anything.
+The CLI and the forge use only this interface, so its shape is their contract.
+
+## 1. Introduction
+
+Git over HTTP moves objects and refs ([Spec 8, Git over HTTP](08-git-http.md)).
+Everything else a client wants from storage, such as creating a repository or making it public, goes through the Storage API.
+The API runs in the same pod and on the same listener as Git over HTTP, uses the same access tokens, and makes the same authorization decisions ([Spec 9, Authentication and authorization](09-auth.md)).
+
+Most of the security bugs we found in other Git servers' APIs follow one pattern.
+A route forgot the check that its sibling had.
+So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
+
+This version covers organizations and repositories.
+Browse, compare, WAL read, audit read and administration are added by later revisions (section 9).
+The design follows [ADR 0033](../adr/0033-storage-api-foundation.md).
+That ADR names the message file `pkg/api/margit/v1/storageapi.proto`.
+The messages live in their own protobuf package, `margit.storageapi.v1`, because `margit.v1` already defines an `Organization` message for the bucket.
+
+## 2. Requirements language
+
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this document are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals.
+
+## 3. Conventions
+
+Every path starts with `/-/api/v1/`.
+No organization name starts with `-`, so the prefix can never be the Git path of a repository, and the API needs no reserved organization name ([Spec 6, Names and repository creation](06-names.md)).
+The `v1` segment names the API version.
+Until margit `v0.1.0`, any release MAY change the API without changing the segment.
+
+### 3.1. Encoding
+
+Request and response bodies are JSON.
+Each body is the protojson encoding of a message in the protobuf package `margit.storageapi.v1`, with the proto field names, so fields are `snake_case`.
+A server MUST emit every field, including empty strings and empty lists, so a client never has to tell an absent list from an empty one.
+These messages are separate from the bucket formats in `margit.v1` ([Spec 4, Data formats](04-formats.md)).
+A visibility is the string `public` or `private`, and a default branch is the full ref name as a string, such as `refs/heads/main`.
+
+A request with a body MUST carry `Content-Type: application/json`, parameters allowed.
+A server MUST refuse any other content type with 415, a body over 64 KiB with 413, and malformed JSON or an unknown field with 400.
+Refusing unknown fields means a misspelled field fails loudly instead of doing nothing.
+The JSON content type also keeps HTML forms out, because a browser can't send it across origins without a preflight that the API never answers.
+
+### 3.2. Errors
+
+Every error response has this body:
+
+```json
+{"message": "...", "request_id": "01JF..."}
+```
+
+`request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
+A server MUST NOT copy a client's `X-Request-Id` into it.
+A failed check of a name or value in a body is 422.
+A 500 response carries no detail, and the server logs the cause with the request ID.
+
+### 3.3. Headers
+
+A server MUST set `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on every API response, including errors.
+A server MUST NOT send `Access-Control-*` headers and MUST NOT reflect `Origin`.
+A 401 response carries `WWW-Authenticate: Bearer realm="margit"`.
+
+### 3.4. Pagination
+
+A list takes `limit`, from 1 to 100 with a default of 30, and an opaque `cursor`.
+Any other `limit` is 422.
+When more items follow, the response carries a `Link` header with `rel="next"` and a path-absolute URI for the next page.
+A client MUST follow that URI and MUST NOT build a cursor itself.
+There are no page numbers and no totals, because counting the items would mean reading all of them.
+
+## 4. Authorization
+
+Every request passes these steps, in this order, before the route does anything.
+
+1. Match the route, and check the organization and repository names in the path with the rules of [Spec 6, Names and repository creation](06-names.md).
+   An unknown path, method or version, a path that isn't in clean form (with `//`, `.` or `..` segments, or a trailing `/`), or an invalid name, is 404.
+   A server MUST NOT redirect such a path, because a redirect would answer before the check.
+1. Authenticate the request ([Spec 9, Authentication and authorization](09-auth.md)).
+   A credential that fails verification is 401.
+1. For a repository route, read the name claim and the manifest to learn the visibility.
+   A repository whose claim or manifest can't be read is checked as private.
+1. Check the route's action on its target.
+   An error from the check is 500.
+   A denial is 401 for an anonymous caller and 403 for any other.
+   If the check allows and step 3 found no claim, the answer is 404, and if step 3 failed in another way, it is 500.
+1. Read and check the body, then act.
+
+Step 3 comes before step 4 so a public repository can be read without credentials.
+Step 4 comes before any 404, so a caller who may not read a name gets the same answer whether or not the repository exists.
+The body is read last, so a caller without access learns nothing from how its body would have been judged.
+
+Each route checks one of three targets ([Spec 9, Authentication and authorization](09-auth.md), section 8.2).
+
+| Target | Used by |
+| --- | --- |
+| The host | Organization create and get |
+| The organization in the path | Repository create |
+| The repository in the path | Repository get and update |
+
+A list route checks `Read` on each item instead (section 6.1).
+
+## 5. Organizations
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/orgs` | `HostAdmin` on the host | 201 and an `Organization` |
+| `GET /-/api/v1/orgs/{org}` | `HostAdmin` on the host | 200 and an `Organization` |
+
+`Organization` has the fields `id`, the organization's ULID, and `name`.
+`POST` takes a `CreateOrganizationRequest` with `name` and creates the organization as [Spec 6, Names and repository creation](06-names.md) describes, with an `OrganizationCreated` audit event that names the caller, its token ID and the request ID.
+
+Only `host:admin` can create organizations.
+An organization is never deleted, so a name taken by mistake stays taken.
+`GET` exists for a client that got 503 from a create and needs to learn whether the organization exists.
+
+## 6. Repositories
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/orgs/{org}/repos` | `Read` on each repository | 200 and a `RepositoryList` |
+| `POST /-/api/v1/orgs/{org}/repos` | `Admin` on the organization | 201 and a `Repository` |
+| `GET /-/api/v1/repos/{org}/{repo}` | `Read` on the repository | 200 and a `Repository` |
+| `PATCH /-/api/v1/repos/{org}/{repo}` | `Admin` on the repository | 200 and a `Repository` |
+
+`Repository` has the fields `id`, `org`, `name`, `visibility` and `default_branch`.
+A stored visibility other than public reads as `private` ([Spec 9, Authentication and authorization](09-auth.md), section 8.1).
+
+`POST` takes a `CreateRepositoryRequest` with `name` and an optional `default_branch`, empty meaning `refs/heads/main`.
+The new repository is private.
+Only `<org>/*:admin` grants `Admin` on an organization, so a token scoped to one repository can't create it.
+
+`PATCH` takes an `UpdateRepositoryRequest` whose fields `default_branch` and `visibility` are both optional.
+A server MUST check every field present before it writes anything.
+It then sets the default branch and the visibility, in that order, each as its own WAL entry ([Spec 6, Names and repository creation](06-names.md), [Spec 9, Authentication and authorization](09-auth.md)).
+The two entries are not atomic.
+If the second write fails, the first stays, and the client reads the repository to see where it ended up.
+A field equal to the stored value writes nothing, and a `PATCH` with no fields answers with the repository as it is.
+The WAL entries name the caller, its token ID and the request ID.
+
+### 6.1. Listing
+
+A list returns the organization's repositories in name order, and only those the caller may read.
+For each name, the server reads the claim and the manifest and checks `Read` as in section 4, steps 3 and 4.
+A repository the check denies is left out.
+A check error, or a failed read of a repository the check allows, fails the whole request with 500, so a store error never hides a repository from a caller who may see it.
+
+The list of an organization that doesn't exist is empty, so the answer doesn't tell which organizations exist.
+A page carries `Link` only when the server has found another repository the caller may read.
+Otherwise the header itself would say that unreadable repositories follow.
+
+## 7. Status codes
+
+| Cause | Status |
+| --- | --- |
+| A name, branch or visibility in the body fails its check, or the default branch isn't an existing branch | 422 |
+| The organization or repository already exists | 409 |
+| The manifest changed between the read and the write | 409 |
+| The organization or repository doesn't exist, for a caller who may know | 404 |
+| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
+| Any other failure | 500 |
+
+A client that gets 503 MUST read the organization or repository back before it retries a create.
+A retry after the first create succeeded gets 409, and the read tells the two cases apart.
+
+## 8. Security considerations
+
+Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
+Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
+The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
+
+## 9. Not specified yet
+
+- Refs, browse (tree, blob, log, commit) and compare are not specified yet.
+- WAL read and audit read are not specified yet.
+- Token issuance and revocation, repository verification and usage over the API are not specified yet.
+- Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
+
+## References
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- M. Nottingham, "Web Linking", RFC 8288, October 2017.
+- Protocol Buffers, "ProtoJSON Format", <https://protobuf.dev/programming-guides/json/>.
+- [Spec 4, Data formats](04-formats.md).
+- [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+- [Spec 6, Names and repository creation](06-names.md).
+- [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 11, Audit log](11-audit-log.md).
