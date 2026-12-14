@@ -219,6 +219,7 @@ margit runs `git receive-pack` with configuration that makes this hold:
   It also recreates `<cache-dir>/.run/`, with mode 0700, for the hook script, the hook socket and spooled push bodies.
 - `-cache-dir` is resolved to an absolute path without symlinks at startup.
   git resolves a relative `core.hooksPath` from the repository, and a missing hook counts as passing.
+- A pod refuses to start when it can't execute a script from its hooks directory, as on a `noexec` mount, because git skips a hook it can't execute and accepts the push.
 - A per-repository lock on each pod serializes cache changes.
   A fetch holds a shared lock while `upload-pack` runs.
   A push and a reconcile hold the exclusive lock.
