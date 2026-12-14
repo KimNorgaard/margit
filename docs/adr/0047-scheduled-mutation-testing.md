@@ -1,6 +1,6 @@
 # 0047. Scheduled mutation testing
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: Scheduled mutation testing (phase 2), [#72](https://github.com/KimNorgaard/margit/issues/72)
 
