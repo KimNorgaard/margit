@@ -1,7 +1,7 @@
 # 2. The object store contract
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -138,7 +138,7 @@ If two concurrent `If-Match` writers both succeed on the same manifest version, 
 
 A store MUST assign a non-empty version string to every stored object and MUST assign a different version when an object is replaced by different bytes of the same length.
 Clients MUST treat versions as opaque strings and pass them back verbatim in `If-Match` and `If-None-Match`.
-A client MUST NOT parse a version, strip quotation marks from an S3 ETag, or invent versions, except for the synthetic version sent in step 1 of the startup probe.
+A client MUST NOT parse a version, strip quotation marks from an S3 ETag, or invent versions, except for the synthetic version sent in step 1 of the startup probe and the GCS generation that Appendix A.2 parses.
 
 Some S3-compatible stores compare entity tags strictly, including surrounding quotes, so altering a returned ETag causes every compare-and-swap to fail.
 On S3, ETags are derived from object content and repeat when the same bytes are written again.
@@ -268,7 +268,8 @@ The probe uses four payloads, bodies A, B, C, and D, that MUST have equal byte l
 Equal-length bodies expose a store that derives object versions from size alone.
 
 The probe MUST enforce an overall deadline of 30 seconds across all eight steps.
-The probe MUST NOT retry any step, including steps that return unknown outcome.
+The probe MUST NOT retry a write, including one that returns unknown outcome.
+A `GET` changes nothing in the store, so a client's ordinary read retries MAY repeat one.
 Clients classify permanent 4xx rejections as unknown outcome alongside transient faults, so retrying cannot separate a brief outage from an unsupported store.
 When a transient store outage fails the probe, the pod exits, the orchestrator restarts it with backoff, and the next start probes a fresh key.
 

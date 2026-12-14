@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -129,7 +129,8 @@ It sets `token_id` for a single token, or `subject` and `before` for every token
 | 2 | `before` | `google.protobuf.Timestamp` | The cut-off. Messages stored before it are endorsed. |
 
 New kinds of host action add body cases.
-A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the event rather than fail.
+A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.
+The event's other fields still hold, so the Storage API lists such an event without a body ([Spec 13, Storage API](13-storage-api.md)).
 
 ## 4. Signatures
 

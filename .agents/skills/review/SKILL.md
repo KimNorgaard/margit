@@ -83,6 +83,7 @@ From `docs/architecture.md` and `docs/prior-art.md`:
 - SDK retries are off for conditional writes.
 - Object keys are ULIDs and are never reused.
 - Readers find packs, WAL entries and checkpoints through the manifest, never through LIST.
+- No new data goes under a reserved key in Spec 3 (`manifest`, `names/`, `orgs/`, `auth/`, `audit/`, `probe/` and the rest of its table) unless the spec says it belongs there.
 - A failed CAS deletes nothing.
 - Nothing is deleted inside the retention window.
 - No code checks a version and acts on it in a separate request.

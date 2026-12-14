@@ -26,6 +26,7 @@ Creating a repository refuses a missing organization rather than creating one on
 A repository exists only while a name claim points to it.
 Any server operation that enumerates repositories, such as listing an organization's repositories, MUST list keys under `names/` (for example, prefix `names/<org>/`) and MUST NOT list `repos/`.
 Listing `repos/` would expose unnamed prefixes left behind by failed or in-flight creations.
+Garbage collection is not such an operation, and it lists `repos/` to find those prefixes ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 ## 2. Name rules
 
