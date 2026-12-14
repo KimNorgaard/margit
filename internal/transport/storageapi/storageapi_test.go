@@ -730,14 +730,16 @@ func TestCredentialsNotLogged(t *testing.T) {
 		name  string
 		authn authn.Authenticator
 		authz authz.Authorizer
+		want  int
 	}{
-		{"credentials refused", expired, builtin.New()},
-		{"authentication fails", broken, builtin.New()},
-		{"check fails", alice, fails},
-		{"denied", alice, authz.DenyAll},
+		{"credentials refused", expired, builtin.New(), http.StatusUnauthorized},
+		{"authentication fails", broken, builtin.New(), http.StatusInternalServerError},
+		{"check fails", alice, fails, http.StatusInternalServerError},
+		{"denied", alice, authz.DenyAll, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log lockedBuffer
+			var bodies strings.Builder
 			e := newEnvWith(t, tc.authz, func(c *storageapi.Config) {
 				c.Authn = tc.authn
 				c.Log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -756,12 +758,23 @@ func TestCredentialsNotLogged(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				b, err := io.ReadAll(res.Body)
 				_ = res.Body.Close()
-				if res.StatusCode == http.StatusOK {
-					t.Fatalf("%s: status 200", auth)
+				if err != nil {
+					t.Fatal(err)
 				}
+				if res.StatusCode != tc.want {
+					t.Fatalf("%s: status %d, want %d", auth, res.StatusCode, tc.want)
+				}
+				bodies.Write(b)
 			}
+
+			// A 500 is logged, so a test that sees no log line proves nothing.
 			out := log.String()
+			if tc.want == http.StatusInternalServerError && out == "" {
+				t.Fatal("nothing logged")
+			}
+			out += bodies.String()
 			for _, secret := range []string{bearer, password, cookie, basic} {
 				if strings.Contains(out, secret) {
 					t.Errorf("log holds %q:\n%s", secret, out)
