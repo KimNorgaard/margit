@@ -1,6 +1,6 @@
 # 0040. CLI commands and client
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: CLI: auth, org, repo, admin (phase 1), [#30](https://github.com/KimNorgaard/margit/issues/30)
 - Supersedes: the part of [0026](0026-audit-log.md) that has operators issue and revoke tokens in a storage pod
