@@ -122,6 +122,8 @@ type access struct {
 
 	// git, if set, runs git in place of the sandbox.
 	git *gitexec.Runner
+	// wrap, if set, wraps the handler, as serve wraps it in main.
+	wrap func(http.Handler) http.Handler
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -204,11 +206,15 @@ func (e *env) serve(a access) string {
 	if a.store != nil {
 		store = a.store
 	}
-	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
+	h := smarthttp.New(smarthttp.Config{
 		Store: store, Names: names.NewCache(store), Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
-	}))
+	})
+	if a.wrap != nil {
+		h = a.wrap(h)
+	}
+	srv := httptest.NewServer(h)
 	e.t.Cleanup(srv.Close)
 	return srv.URL
 }

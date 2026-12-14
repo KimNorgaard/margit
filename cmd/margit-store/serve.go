@@ -43,6 +43,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/writedeadline"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -297,7 +298,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	})
 	ready.Store(true)
 	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
-	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
+	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withAuth(h, auth), api)), writeIdle))
 }
 
 // loadLocal loads the keys and OIDC files and prepares the cache. None of it
@@ -556,10 +557,19 @@ func newStore(ctx context.Context, c storeConfig, h *metrics.Histogram) (store, 
 	}), nil
 }
 
+// writeIdle bounds the time a client of the main listener may accept no
+// response bytes. See docs/adr/0050-read-and-request-limits.md.
+const writeIdle = 60 * time.Second
+
+// idleTimeout closes keep-alive connections that send no request. There is no
+// ReadTimeout or WriteTimeout, because they bound the whole request and would
+// cut long clones and pushes.
+var idleTimeout = 120 * time.Second
+
 // serveHTTP serves h on ln until ctx ends, then waits for running requests.
 // Kubernetes bounds the wait with the termination grace period.
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {

@@ -1,0 +1,173 @@
+package smarthttp_test
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/writedeadline"
+)
+
+const writeIdle = 200 * time.Millisecond
+
+// proxy forwards connections to target and passes the server's bytes to the
+// client through relay. It returns the proxy's URL in place of target's.
+func proxy(t *testing.T, target string, relay func(dst io.Writer, src io.Reader)) string {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := u.Host
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			s, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", host)
+			if err != nil {
+				_ = c.Close()
+				return
+			}
+			if tc, ok := s.(*net.TCPConn); ok {
+				_ = tc.SetReadBuffer(16 << 10)
+			}
+			mu.Lock()
+			conns = append(conns, c, s)
+			mu.Unlock()
+			go func() { _, _ = io.Copy(s, c) }()
+			go relay(c, s)
+		}
+	}()
+	u.Host = ln.Addr().String()
+	return u.String()
+}
+
+// bigRepo pushes main with a 16 MiB random file, more than the connection
+// buffers hold, and returns a working repository on it.
+func bigRepo(t *testing.T, e *env) string {
+	t.Helper()
+	w := newWork(t, e.url+"/acme/widgets")
+	big := make([]byte, 16<<20)
+	_, _ = rand.Read(big)
+	commitFile(t, w, "big", big)
+	git(t, w, "push", "-q", "origin", "main")
+	return w
+}
+
+// A client that stops reading a clone fails the server's write after the
+// deadline. git upload-pack exits and the shared lock is released, so a push
+// to the repository goes through.
+func TestStalledClone(t *testing.T) {
+	e := newEnv(t, access{
+		authn: allow.authn, authz: allow.authz, admit: allow.admit,
+		wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, writeIdle) },
+	})
+	w := bigRepo(t, e)
+
+	stalled := make(chan struct{})
+	var once sync.Once
+	u := proxy(t, e.url, func(dst io.Writer, src io.Reader) {
+		// Pass the advertisement and the start of the pack, then stop.
+		if _, err := io.CopyN(dst, src, 64<<10); err == nil {
+			once.Do(func() { close(stalled) })
+		}
+		<-t.Context().Done()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clone := exec.CommandContext(ctx, "git", "clone", "-q", u+"/acme/widgets", filepath.Join(t.TempDir(), "c"))
+	clone.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	if err := clone.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = clone.Wait() }()
+	select {
+	case <-stalled:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the clone never started")
+	}
+
+	commitFile(t, w, "b", []byte("b"))
+	done := make(chan error, 1)
+	go func() { _, err := gitErr(t, w, "push", "-q", "origin", "main"); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("push after a stalled clone: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a push waits behind a stalled clone")
+	}
+}
+
+// A slow client that keeps reading completes a clone that lasts longer than
+// the write deadline.
+func TestSlowClone(t *testing.T) {
+	e := newEnv(t, access{
+		authn: allow.authn, authz: allow.authz, admit: allow.admit,
+		wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, writeIdle) },
+	})
+	bigRepo(t, e)
+	u := proxy(t, e.url, func(dst io.Writer, src io.Reader) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if _, werr := dst.Write(buf[:n]); werr != nil || err != nil {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	start := time.Now()
+	if out, err := gitErr(t, "", "clone", "-q", u+"/acme/widgets", filepath.Join(t.TempDir(), "c")); err != nil {
+		t.Fatalf("slow clone: %v\n%s", err, out)
+	}
+	if took := time.Since(start); took < writeIdle {
+		t.Fatalf("clone took %v, no longer than the deadline", took)
+	}
+}
+
+// A GET with a body the handler never reads closes the connection at once,
+// so net/http doesn't wait for the body without a deadline.
+func TestUnreadGETBody(t *testing.T) {
+	e := newEnv(t, allow)
+	c := e.dial()
+	if _, err := io.WriteString(c, "GET /acme/widgets/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("response: %v", err)
+	}
+	_ = resp.Body.Close()
+	if _, err := io.Copy(io.Discard, br); err != nil {
+		t.Fatalf("connection not closed: %v", err)
+	}
+}

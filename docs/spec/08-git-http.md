@@ -431,6 +431,27 @@ It shows neither the response body nor `Retry-After`, and it does not retry the 
 Git's `http.maxRetries` and `http.retryAfter` settings apply only to `GET` requests, which take no slot.
 An HTTP 503 would look the same to Git, but a proxy in front of the pods may retry a 503 on another pod.
 
+### 8.2. Stalled clients
+
+A response holds resources while the pod writes it.
+A fetch holds a `git upload-pack` process and the repository's shared lock, and the lock keeps pushes to that repository on the pod waiting.
+A client that stops reading would hold all of it for as long as its connection stays open.
+
+The pod MUST fail a response on the Git and Storage API listener when the client accepts no response bytes for 60 seconds.
+The pod restarts this deadline before each write, before each 64 KiB of a larger write, and before each flush.
+A slow client that keeps reading never reaches it, and time that git spends building a pack without output doesn't count.
+When the handler finishes, the pod restarts the deadline once more, so the bytes written after it are bounded too, and the deadline is cleared before the next request on the connection.
+
+When a write of `git upload-pack` or `git receive-pack` output fails, the pod MUST stop the git process at once.
+git would notice the closed pipe only at its next write, and `pack-objects` can go a long time without one, holding the repository's lock.
+An advertisement is buffered until git exits (Section 5), so its git process is gone before the pod writes anything.
+
+When the pod answers a request without reading its whole body, such as a refused request or a `GET` that carries a body, it MUST close the connection after the response instead of reading the rest.
+Reading the rest to reuse the connection would hold it, with no deadline, for a client that stopped sending, and the response would wait behind that read.
+
+The pod MUST close a keep-alive connection that sends no new request for 120 seconds.
+It sets no bound on a whole request, because a clone of a large repository over a slow link may take hours and still keep moving.
+
 ## 9. Not specified yet
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:

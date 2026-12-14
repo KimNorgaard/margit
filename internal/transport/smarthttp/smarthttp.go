@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -115,7 +116,7 @@ func New(c Config) http.Handler {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
+	if r.ContentLength != 0 {
 		body := &eofBody{ReadCloser: r.Body}
 		r.Body = body
 		defer h.closeUnread(w, r, body)
@@ -360,12 +361,14 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
-	out := &flushWriter{w: w}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	out := &flushWriter{w: w, cancel: cancel}
 	err = h.Cache.Read(r.Context(), repoID, target, func(gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
-		return h.git(r, gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
+		return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 	})
 	if h.refused(w, r, err) {
 		return
@@ -426,7 +429,9 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 	}
 
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
-	out := &flushWriter{w: w}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	out := &flushWriter{w: w, cancel: cancel}
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
 			return h.commit(r, push.Request{
@@ -438,7 +443,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 			})
 		})
 		defer done()
-		return h.git(r, gitDir, spool, out, receivePack, false, env)
+		return h.git(r.WithContext(ctx), gitDir, spool, out, receivePack, false, env)
 	})
 	h.finish(w, r, out, err)
 }
@@ -633,9 +638,12 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // flushWriter sends each write to the client at once, so git's progress
-// messages arrive while the pack is built.
+// messages arrive while the pack is built. A failed write cancels git, which
+// would otherwise run on, holding the repository's lock, until its next write
+// fails.
 type flushWriter struct {
 	w       http.ResponseWriter
+	cancel  context.CancelFunc
 	started bool
 }
 
@@ -644,6 +652,9 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	n, err := f.w.Write(p)
 	if err == nil {
 		err = http.NewResponseController(f.w).Flush()
+	}
+	if err != nil {
+		f.cancel()
 	}
 	return n, err
 }
