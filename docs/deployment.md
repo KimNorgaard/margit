@@ -431,7 +431,7 @@ A request without credentials is anonymous and can read only public repositories
 ### Service-account tokens
 
 Flux, Tekton and other automation use service-account tokens, which live up to 366 days.
-Issue them with the Storage API (`POST /-/api/v1/tokens`), which needs a `host:admin` token, or with `margit-store token issue` in a pod.
+Issue them with `margit admin token issue`, which needs a `host:admin` token, or with `margit-store token issue` in a pod.
 
 ### Human login
 
@@ -444,7 +444,7 @@ Human tokens live 8 hours.
 | `-oidc-client-id` | empty | Confidential client for the browser flow |
 | `-oidc-client-secret-file` | empty | File with that client's secret |
 | `-oidc-cli-client-id` | empty | Public client for the CLI device flow, different from `-oidc-client-id` |
-| `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included |
+| `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included, and the IdP's refresh scope for CLI users |
 | `-oidc-groups-claim` | `groups` | ID token claim with the groups |
 | `-oidc-algorithms` | `RS256,RS384,RS512,PS256,PS384,PS512,ES384,ES512` | Accepted ID token signature algorithms |
 | `-oidc-scope-map` | empty | JSON file mapping group names to scopes |
@@ -452,7 +452,42 @@ Human tokens live 8 hours.
 
 With `-oidc-issuer`, every flag in the table except `-oidc-scopes`, `-oidc-groups-claim` and `-oidc-algorithms` is required, and so is `-public-url`.
 Register `<public-url>/-/auth/callback` as the browser client's redirect URI.
-The pods need HTTPS access to the issuer.
+Allow the device authorization grant on the CLI client.
+The pods need HTTPS access to the issuer, and CLI users do too.
+
+`margit auth login` runs the device flow against the IdP with exactly the scopes in `-oidc-scopes`, and adds none of its own ([ADR 0041](adr/0041-cli-login-and-git-credentials.md), [Spec 9 §7.5](spec/09-auth.md#75-cli-login-and-refresh)).
+The CLI keeps the IdP's refresh token and uses it to get a new margit token before the old one expires.
+Most IdPs return a refresh token only when the client asks for a refresh scope, so add it to `-oidc-scopes`.
+Without a refresh token, users run `margit auth login` again every 8 hours.
+
+| IdP | Refresh scope |
+|---|---|
+| Microsoft Entra ID | `offline_access` ([device code flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code)) |
+| Okta | `offline_access` ([device authorization grant](https://developer.okta.com/docs/guides/device-authorization-grant/main/)) |
+| Dex | `offline_access` ([scopes](https://dexidp.io/docs/configuration/custom-scopes-claims-clients/)), which some connectors, such as SAML, ignore |
+| Keycloak | `offline_access` (unverified) |
+| Google | None, because the device flow always returns a refresh token ([limited-input devices](https://developers.google.com/identity/protocols/oauth2/limited-input-device)) |
+
+A refresh needs a new ID token in the IdP's refresh response.
+Whether each IdP above returns one on a refresh is unverified, and without it the CLI asks for a new login.
+
+### Git credentials
+
+`margit auth setup-git` makes `margit` git's only credential helper for the host, in the user's global git config.
+git then gets the stored token, refreshed as needed, for every clone, fetch and push to that host.
+
+`margit auth login` stores the tokens in `hosts.json` under the user's config directory, with mode 0600.
+`--credential-store <name>` stores them in the Docker credential helper `docker-credential-<name>` instead ([ADR 0044](adr/0044-cli-credential-helper-key.md)).
+margit's entries never match Docker's entries for the same host, or another margit host on the same name with another port.
+
+| Helper | Isolation from other entries |
+|---|---|
+| `osxkeychain` | Verified on macOS with docker-credential-helpers v0.9.14 |
+| `secretservice` | From the v0.9.14 source, not run |
+| `pass` | From the v0.9.14 source, not run, and a host key of at most 162 bytes |
+| `wincred` | From the v0.9.14 source, not run |
+
+`margit auth status` shows the token's source, subject, scopes and expiry, and `margit auth logout` deletes the host's tokens.
 
 The scope map gives each group's members those scopes:
 
@@ -471,25 +506,62 @@ A holder can still issue itself any repository scope, so treat it as full access
 
 ## Operator tasks
 
+Operators use the `margit` CLI, which calls the Storage API ([ADR 0040](adr/0040-cli-commands-and-client.md)).
+Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS on `amd64` and `arm64`.
+
+| Command | Needs |
+|---|---|
+| `margit org create <org>`, `org view <org>` | `host:admin` |
+| `margit repo create <org>/<repo> [--default-branch <ref>]` | `<org>/*:admin` |
+| `margit repo list <org>`, `repo view <org>/<repo>` | Read on the repositories shown |
+| `margit repo edit <org>/<repo> [--visibility public\|private] [--default-branch <ref>]` | Admin on the repository |
+| `margit admin token issue --name <name> --scope <scope>... --ttl <duration>` | `host:admin` |
+| `margit admin token revoke --id <token ID> \| --subject <subject>` | `host:admin` |
+| `margit admin verify <org>/<repo>` | `host:admin` |
+| `margit admin usage <org>/<repo>` | `host:admin` |
+
+- `--host` names the server, then `MARGIT_HOST`, then the only host logged in with `margit auth login`.
+  A bare `host[:port]` means `https://host[:port]`.
+- `MARGIT_TOKEN` gives the token for the host in `MARGIT_HOST`, and there it wins over a stored token.
+  Set without `MARGIT_HOST`, it is a usage error.
+- `--json` writes the response body as JSON.
+- `--default-branch` takes a full ref name, and `repo create` defaults to `refs/heads/main`.
+- `admin token issue` prints the token alone to stdout, and its ID and expiry to stderr.
+  `--ttl` is at most `8784h`, and the server refuses `host:admin` in `--scope`.
+- `admin verify` exits 1 when the report lists a problem.
+
+The audit log has no CLI command yet.
+Read it with `GET /-/api/v1/audit`.
+
 ### First steps
 
 A new deployment has no organizations, and only `host:admin` can create one.
 
-1. Issue a `host:admin` token in a pod.
+1. Issue a `host:admin` token in a pod, as [Commands in a pod](#commands-in-a-pod) shows.
    The Storage API never issues `host:admin` ([ADR 0036](adr/0036-storage-api-admin.md)).
-1. Create an organization with `POST /-/api/v1/orgs`.
-1. Issue a token with `<org>/*:admin`, and create repositories with `POST /-/api/v1/orgs/<org>/repos`.
-   A new repository is private.
-1. Issue scoped service-account tokens for Flux and Tekton.
+1. Create an organization:
 
-The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
+   ```sh
+   export MARGIT_HOST=git.example.com MARGIT_TOKEN=<host:admin token>
+   margit org create acme
+   ```
+
+1. Issue a token with `acme/*:admin` and create repositories with it.
+   A new repository is private.
+
+   ```sh
+   MARGIT_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 720h) \
+     margit repo create acme/cluster-config
+   ```
+
+1. Issue scoped service-account tokens for Flux and Tekton with `margit admin token issue`.
 
 ### Commands in a pod
 
 `margit-store token issue`, `token revoke` and `key revoke` need the bucket and the signing private keys, so run them in a storage pod, which has both.
 They write audit events with the actor `operator` ([ADR 0026](adr/0026-audit-log.md)).
-Use them for the first `host:admin` token and when the Storage API is unavailable.
-Otherwise prefer the Storage API, whose audit events name the caller.
+Use them for the first `host:admin` token, for `key revoke`, and when the Storage API is unavailable.
+Otherwise use `margit admin`, whose audit events name the caller.
 
 ```sh
 kubectl exec deploy/margit -- margit-store token issue \
@@ -509,7 +581,9 @@ Pass the same store flags as the pod's `serve`.
 The token's subject is `serviceaccount:<name>`.
 A revocation reaches every pod within 10 seconds.
 
-The same tasks over HTTP, with a `host:admin` token:
+### Storage API routes
+
+Clients that don't use the CLI call the Storage API directly, with a `host:admin` token for these routes:
 
 | Task | Route |
 |---|---|
@@ -518,6 +592,8 @@ The same tasks over HTTP, with a `host:admin` token:
 | Read the audit log | `GET /-/api/v1/audit` |
 | Verify a repository's signatures and packs | `POST /-/api/v1/repos/<org>/<repo>/verify` |
 | Read a repository's storage use | `GET /-/api/v1/repos/<org>/<repo>/usage` |
+
+The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
 
 ## Webhooks
 
