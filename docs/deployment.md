@@ -52,6 +52,33 @@ gh attestation verify oci://ghcr.io/kimnorgaard/margit-store:<tag> -R KimNorgaar
 Pin the image by digest in the manifest.
 How releases are built and attested is in [ADR 0015](adr/0015-release-pipeline.md) and [ADR 0018](adr/0018-release-attestations.md).
 
+### Security context
+
+margit writes only under `-cache-dir`, so the pod runs with a read-only root filesystem, no capabilities and the runtime's default seccomp profile:
+
+```yaml
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: margit
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+```
+
+These settings were tested with their Docker equivalents (`--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, the default seccomp profile, `--user 65532:65532`).
+Pushes, clones and restarts work with them.
+They limit what a compromised `git` process can do to the node, not inside the pod.
+`git` runs as the same user as the server, so it can still read the key files and the cache ([#342](https://github.com/KimNorgaard/margit/issues/342)).
+
 ## Object store
 
 margit supports S3-compatible stores and Google Cloud Storage.
@@ -201,6 +228,9 @@ The cache is disposable: a pod deletes every cached repository at startup, becau
 - Use the same `-cache-dir` on every pod.
 - The directory must be writable by UID 65532.
   Set `fsGroup: 65532` for volumes that need it.
+- The volume must allow executing files, because git runs margit's `pre-receive` hook from it.
+  On a `noexec` mount git skips the hook, and a push is reported as accepted but never committed ([#370](https://github.com/KimNorgaard/margit/issues/370)).
+  A Kubernetes `emptyDir` allows it, but Docker's `--tmpfs` is `noexec` unless you add `exec`.
 
 ### Sizing
 
