@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -80,6 +81,30 @@ func TestAcquireMissing(t *testing.T) {
 	}
 	if acquire(t, b) {
 		t.Fatal("B acquired a lease A holds")
+	}
+}
+
+// TestTiming pins the durations ADR 0024 sets. Validity below TTL is what stops
+// a holder before another pod can take over.
+func TestTiming(t *testing.T) {
+	if TTL != 30*time.Second {
+		t.Errorf("TTL = %v, want 30s", TTL)
+	}
+	if Validity != 20*time.Second {
+		t.Errorf("Validity = %v, want 20s", Validity)
+	}
+}
+
+// TestNoExpiryField checks that the lease format has no field a pod could
+// read an expiry time from, because pod clocks disagree.
+func TestNoExpiryField(t *testing.T) {
+	fields := (&margitv1.Lease{}).ProtoReflect().Descriptor().Fields()
+	got := make([]string, 0, fields.Len())
+	for i := range fields.Len() {
+		got = append(got, string(fields.Get(i).Name()))
+	}
+	if want := []string{"schema_version", "writer_token", "holder"}; !slices.Equal(got, want) {
+		t.Fatalf("Lease fields = %v, want %v", got, want)
 	}
 }
 
@@ -417,6 +442,66 @@ func TestSlowReplyPastDeadline(t *testing.T) {
 	s.afterPut = func() { c.add(Validity) }
 	if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
 		t.Fatalf("Renew = %v, want ErrLost after a reply slower than Validity", err)
+	}
+}
+
+// raceGet runs a function once, after the next Get, to let another process
+// act between a TryAcquire's read and its write.
+type raceGet struct {
+	*fake.Store
+	afterGet func()
+}
+
+func (s *raceGet) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	o, err := s.Store.Get(ctx, key, ifNoneMatch)
+	f := s.afterGet
+	s.afterGet = func() {}
+	f()
+	return o, err
+}
+
+// TestAcquireRace checks that a TryAcquire whose read is overtaken by another
+// process's acquire doesn't also take the lease, so its write is conditional
+// on the version that read returned.
+func TestAcquireRace(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, s *fake.Store, c *clock, a, b *Lease)
+	}{
+		{name: "missing", setup: func(*testing.T, *fake.Store, *clock, *Lease, *Lease) {}},
+		{name: "free", setup: func(t *testing.T, s *fake.Store, c *clock, _, _ *Lease) {
+			t.Helper()
+			x := New(s, key, bytes.Repeat([]byte{'x'}, 16), c.now)
+			acquire(t, x)
+			if err := x.Release(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "expired", setup: func(t *testing.T, s *fake.Store, c *clock, a, b *Lease) {
+			t.Helper()
+			acquire(t, New(s, key, bytes.Repeat([]byte{'x'}, 16), c.now))
+			acquire(t, a)
+			acquire(t, b)
+			c.add(TTL)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClock()
+			s := &raceGet{Store: fake.New(nil), afterGet: func() {}}
+			a, b := New(s, key, holderA, c.now), New(s.Store, key, holderB, c.now)
+			tc.setup(t, s.Store, c, a, b)
+			s.afterGet = func() {
+				if !acquire(t, b) {
+					t.Fatal("B didn't acquire")
+				}
+			}
+			if acquire(t, a) {
+				t.Fatal("A acquired a lease B took between A's read and A's write")
+			}
+			if got, _ := stored(t, s); !bytes.Equal(got.GetHolder(), holderB) {
+				t.Fatalf("holder = %x, want B", got.GetHolder())
+			}
+		})
 	}
 }
 
