@@ -32,7 +32,7 @@ func TestEvictionRace(t *testing.T) {
 	c := cache.New(t.TempDir(), b.s, wal.NewGuard(b.s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{MaxBytes: 1})
 	srv := httptest.NewServer(storageapi.New(storageapi.Config{
 		Store: b.s, Guard: wal.NewGuard(b.s, signingtest.Verifier(t, fake.New(time.Now))), Names: names.NewCache(b.s), Cache: c, Git: gitexectest.Runner(), WAL: b.w, Audit: audit.NewWriter(b.s, signingtest.Signer(), time.Now),
-		Authn: principals, Authz: builtin.New(), Log: slog.New(slog.DiscardHandler),
+		Authn: principals, Authz: builtin.New(), Log: slog.New(slog.DiscardHandler), ReadSlots: make(chan struct{}, 16),
 	}))
 	t.Cleanup(srv.Close)
 

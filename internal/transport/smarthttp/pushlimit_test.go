@@ -274,3 +274,12 @@ func TestNewPanicsWithoutSlots(t *testing.T) {
 	}()
 	smarthttp.New(smarthttp.Config{})
 }
+
+func TestNewWithoutReadSlots(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("New without read slots didn't panic")
+		}
+	}()
+	smarthttp.New(smarthttp.Config{MaxPushes: 1})
+}

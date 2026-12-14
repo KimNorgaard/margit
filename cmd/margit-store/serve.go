@@ -74,6 +74,7 @@ type config struct {
 	cacheMax     int64
 	git          gitLimits
 	maxPushes    int
+	maxReads     int
 	sweepWorkers int
 	compactions  int
 	oidc         oidcConfig
@@ -101,6 +102,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.Int64Var(&c.cacheMax, "cache-max-bytes", 0, "`bytes` of cached repositories above which the least recently used are evicted, 0 for no limit")
 	addGitFlags(fs, &c.git)
 	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
+	fs.IntVar(&c.maxReads, "max-reads", 16, "`number` of git processes that fetches and Storage API reads may run at once on this pod")
 	fs.IntVar(&c.sweepWorkers, "sweep-workers", 16, "`number` of repositories each sweep handles at once")
 	fs.IntVar(&c.compactions, "max-compactions", 2, "`number` of compactions that may run at once on the maintenance lease holder")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
@@ -129,14 +131,13 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 			return fail("-%s is required", f.name)
 		}
 	}
-	if c.maxPushes < 1 {
-		return fail("-max-pushes must be at least 1")
-	}
-	if c.sweepWorkers < 1 {
-		return fail("-sweep-workers must be at least 1")
-	}
-	if c.compactions < 1 {
-		return fail("-max-compactions must be at least 1")
+	for _, f := range []struct {
+		name string
+		v    int
+	}{{"max-pushes", c.maxPushes}, {"max-reads", c.maxReads}, {"sweep-workers", c.sweepWorkers}, {"max-compactions", c.compactions}} {
+		if f.v < 1 {
+			return fail("-%s must be at least 1", f.name)
+		}
 	}
 	if c.cacheMax < 0 {
 		return fail("-cache-max-bytes must not be negative")
@@ -280,6 +281,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
 	repos, claims := newCache(cacheDir, st, guard, c.cacheMax, reg), names.NewCache(st)
+	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(smarthttp.Config{
 		Guard: guard, Names: claims,
 		Cache:     repos,
@@ -293,11 +295,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Log:       log,
 		Committed: nudge,
 		MaxPushes: c.maxPushes,
+		ReadSlots: reads,
 		Pushes:    reg.Counter("margit_pushes_total", "Pushes that reached the commit or were refused a slot, by result.", "result"),
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withAuth(h, auth), api)), writeIdle))
 }
 

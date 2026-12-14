@@ -3,6 +3,7 @@ package smarthttp_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
@@ -125,6 +126,9 @@ type access struct {
 	git *gitexec.Runner
 	// wrap, if set, wraps the handler, as serve wraps it in main.
 	wrap func(http.Handler) http.Handler
+
+	// reads, if set, is the handler's read slots in place of 16 new ones.
+	reads chan struct{}
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -211,6 +215,7 @@ func (e *env) serve(a access) string {
 		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
+		ReadSlots: cmp.Or(a.reads, make(chan struct{}, 16)),
 	})
 	if a.wrap != nil {
 		h = a.wrap(h)

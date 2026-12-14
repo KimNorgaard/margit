@@ -296,6 +296,10 @@ The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
 A server MAY bound the time a browse request spends reading objects and sending a file.
 Past the bound, a request whose headers aren't sent yet is 503, and a file response that is still sending is cut off as in section 8.4.
 
+Browse runs git against the pod's copy of the repository, as a fetch does, and shares the pod's read slots with fetches ([Spec 8, Git over HTTP](08-git-http.md), section 8.3).
+A browse request MUST take a read slot for its git commands, after it holds the repository's shared lock and the copy is reconciled, and MUST release it when they finish.
+A request that gets no slot within 30 seconds, or before the bound above ends, is 429 with `Retry-After: 10`, and the server MUST close the connection.
+
 ## 9. Write-ahead log
 
 A repository's write-ahead log is the signed record of every change to it ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
@@ -500,6 +504,7 @@ Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries an
 | A compare patch is over 10 MiB | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | A browse request runs past the server's bound | 503 |
+| A browse request gets no read slot in time (section 8.7) | 429 |
 | A token issue request reaches a server without an issuing key | 501 |
 | A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
 | A WAL entry fails its checks, or the chain skips a sequence number | 500 |

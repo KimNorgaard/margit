@@ -156,6 +156,32 @@ Pollers fetch in a loop without a pause.
   Pods, git processes and the store share one machine here.
 - A push makes the next fetch on each pod reconcile under the exclusive lock, so fetches queue behind it.
 
+#### Read slots
+
+`TestPerfFetch` with `MARGIT_PERF_FETCH_MIB` and `MARGIT_PERF_MAX_READS`, on commit `babd070` with the read slots of [ADR 0050](adr/0050-read-and-request-limits.md), in one session.
+1000 slots stand in for no limit.
+
+| Repository | `-max-reads` | Clients on 1 pod | Clone s, p50 | Clone s, p95 | All served s | Refused with 429 |
+|---|---|---|---|---|---|---|
+| 50 MiB | 16 | 10 | 1.1 | 1.1 | 1.1 | 0 |
+| 50 MiB | 1000 | 10 | 1.0 | 1.0 | 1.0 | 0 |
+| 50 MiB | 16 | 50 | 4.3 | 5.3 | 5.4 | 0 |
+| 50 MiB | 1000 | 50 | 4.5 | 4.7 | 4.7 | 0 |
+| 1 GiB | 16 | 10 | 13.0 | 13.2 | 13.2 | 0 |
+| 1 GiB | 1000 | 10 | 11.5 | 11.7 | 11.7 | 0 |
+| 1 GiB | 16 | 50 | 41.3 | 55.4 | 55.6 | 7 |
+| 1 GiB | 1000 | 50 | 59.0 | 59.8 | 59.9 | 0 |
+
+The percentiles count the clones that succeeded.
+
+- At 50 MiB the slots cost under a second for 50 clients, and none waits long enough to be refused.
+- At 1 GiB the pod is CPU-bound either way and serves about the same bytes per second.
+  Without a limit every clone shares the CPU and takes about 59 seconds.
+  With 16 slots, 43 clones finish sooner, and 7 wait past 30 seconds and get 429.
+  git fails a refused fetch `POST` with exit 128 and doesn't retry it.
+- The default stays 16, sized for the typical 50 MiB repository.
+  A deployment that expects bursts of concurrent clones of 1 GiB repositories on one pod raises `-max-reads` or adds pods.
+
 ### Compaction under load
 
 `TestPerfCompact`.

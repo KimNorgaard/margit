@@ -27,3 +27,11 @@ func SetReadIdle(d time.Duration) (restore func()) {
 
 // AtomicPush exposes atomicPush to the fuzz target.
 var AtomicPush = atomicPush
+
+// SetReadWait changes the wait for a read slot until the returned function
+// runs.
+func SetReadWait(d time.Duration) (restore func()) {
+	old := readWait
+	readWait = d
+	return func() { readWait = old }
+}
