@@ -1,6 +1,6 @@
 # 0010. WAL write path and manifest CAS
 
-- Status: accepted
+- Status: accepted, the "Retry a lost CAS on the newer manifest" alternative and the sentence "A push that loses the CAS isn't retried on the newer manifest" superseded by [0043](0043-disjoint-cas-retry.md)
 - Date: 2026-12-10
 - Feature: Object storage backend (phase 1), [#12](https://github.com/KimNorgaard/margit/issues/12)
 

@@ -1,6 +1,6 @@
 # 0043. Retry the manifest CAS when pushed refs don't overlap
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: Object storage backend (phase 1), upkeep in [#290](https://github.com/KimNorgaard/margit/issues/290)
 - Supersedes: the "Retry a lost CAS on the newer manifest" alternative and the sentence "A push that loses the CAS isn't retried on the newer manifest" in [0010](0010-wal-write-path.md)
