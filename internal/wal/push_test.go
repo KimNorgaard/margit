@@ -293,6 +293,23 @@ func TestPushUploadFails(t *testing.T) {
 	}
 }
 
+// TestPushIndexAfterData checks that a failed pack data upload leaves no
+// index, because the index goes up only after its pack data.
+func TestPushIndexAfterData(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/packs/*.pack", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB),
+		&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil); err == nil {
+		t.Fatal("Push succeeded with a failed pack data upload")
+	}
+	for _, k := range keys(t, s) {
+		if strings.HasSuffix(k, ".idx") {
+			t.Fatalf("index %s stored without its pack data", k)
+		}
+	}
+}
+
 type failingSigner struct{}
 
 func (failingSigner) Sign([]byte) ([]*margitv1.Signature, error) {
