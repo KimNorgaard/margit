@@ -479,8 +479,8 @@ func TestRetry(t *testing.T) {
 		},
 		"visibility": {
 			other: func(e *env, _ string) {
-				if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, e.manifest(), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
-					t.Fatal(err)
+				if _, err := e.w.SetVisibility(e.t.Context(), wal.Actor{}, e.id, e.manifest(), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+					e.t.Fatal(err)
 				}
 			},
 			lines: func(c string) string { return line(zero, c, "refs/heads/main") },

@@ -362,7 +362,8 @@ Git forwards stderr to the client as `remote:` lines and discards the quarantine
 
 Unknown outcome is reported only after a manifest compare-and-swap was actually sent and read-back could not determine whether it landed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 Every error before the compare-and-swap means the push definitely did not commit.
-A losing writer never retries a push on top of a newer manifest, because the client must inspect the new remote state and push again.
+A losing writer retries a push on top of a newer manifest only when the push means the same thing there (Section 6.1 of [Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+Otherwise the client must inspect the new remote state and push again.
 
 | Commit outcome | Hook exit | Message sent to client | Bucket state |
 | --- | --- | --- | --- |
@@ -385,7 +386,7 @@ When two pods push to the same repository at the same time, each reconciles its 
 The object store allows at most one compare-and-swap to succeed.
 The winning pod advances the manifest to `seq + 1`, exits 0 from `pre-receive`, and reports success to its client.
 The losing pod receives precondition failed, reads the manifest back ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), and finds the winner's entry at `seq + 1`.
-If the two pushes touched different refs, the loser commits again on top of the winner's manifest, within the bounds of Section 6.1 of Spec 5.
+If the two pushes touched different refs and the loser's push passes the rechecks of Section 6.1 of Spec 5 on the winner's manifest, the loser commits again on top of it, within that section's bounds.
 Otherwise it fails its hook with `margit: the repository changed, so fetch and push again`.
 The loser deletes nothing from the bucket (Invariant 4 of [Spec 1, Overview and terminology](01-overview.md)), and its unreferenced pack and entry stay invisible to readers until garbage collection removes them after the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
