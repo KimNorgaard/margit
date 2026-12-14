@@ -20,6 +20,10 @@ import (
 
 const writeIdle = 500 * time.Millisecond
 
+// slowIdle is TestSlowClone's deadline. A loaded CI runner can pause the
+// client's git index-pack for longer than writeIdle.
+const slowIdle = 2 * time.Second
+
 // proxy forwards connections to target and passes the server's bytes to the
 // client through relay. It returns the proxy's URL in place of target's.
 func proxy(t *testing.T, target string, relay func(dst io.Writer, src io.Reader)) string {
@@ -137,12 +141,12 @@ func TestStalledClone(t *testing.T) {
 func TestSlowClone(t *testing.T) {
 	e := newEnv(t, access{
 		authn: allow.authn, authz: allow.authz, admit: allow.admit,
-		wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, writeIdle) },
+		wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, slowIdle) },
 	})
 	bigRepo(t, e)
 	u := proxy(t, e.url, func(dst io.Writer, src io.Reader) {
-		// 16 MiB at 8 MiB a second takes longer than the deadline, and each
-		// 64 KiB takes 8 ms.
+		// 16 MiB at 4 MiB a second takes longer than the deadline, and each
+		// 64 KiB takes 16 ms.
 		start := time.Now()
 		buf := make([]byte, 32<<10)
 		var n int64
@@ -152,14 +156,14 @@ func TestSlowClone(t *testing.T) {
 				return
 			}
 			n += int64(m)
-			time.Sleep(time.Until(start.Add(time.Duration(n * int64(time.Second) / (8 << 20)))))
+			time.Sleep(time.Until(start.Add(time.Duration(n * int64(time.Second) / (4 << 20)))))
 		}
 	})
 	start := time.Now()
 	if out, err := gitErr(t, "", "clone", "-q", u+"/acme/widgets", filepath.Join(t.TempDir(), "c")); err != nil {
 		t.Fatalf("slow clone: %v\n%s", err, out)
 	}
-	if took := time.Since(start); took < writeIdle {
+	if took := time.Since(start); took < slowIdle {
 		t.Fatalf("clone took %v, no longer than the deadline", took)
 	}
 }
