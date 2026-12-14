@@ -96,14 +96,15 @@ func TestRevokeIDFaults(t *testing.T) {
 			}
 			s.Add(rule)
 			id := ulid.New(now)
-			if err := RevokeID(t.Context(), s, id, now); err != nil {
-				t.Fatal(err)
-			}
-			if err := RevokeID(t.Context(), s, id, now); err != nil {
-				t.Fatal(err)
-			}
-			if r, _, _ := stored(t, s); !slices.Equal(r.GetTokenIds(), []string{id}) {
-				t.Errorf("IDs %v, want %s once", r.GetTokenIds(), id)
+			for range 2 {
+				if err := RevokeID(t.Context(), s, id, now); err != nil {
+					t.Fatal(err)
+				}
+
+				// Checked after each call, so a lost write can't be repaired by the next one.
+				if r, _, _ := stored(t, s); !slices.Equal(r.GetTokenIds(), []string{id}) {
+					t.Fatalf("IDs %v, want %s once", r.GetTokenIds(), id)
+				}
 			}
 		})
 	}
