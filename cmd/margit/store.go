@@ -190,8 +190,11 @@ var helperName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
 // errNotFound is the error of a helper that holds no secret for the URL.
 var errNotFound = errors.New("credentials not found")
 
-// serverURL keeps margit's secrets apart from Docker's for the same host.
-func serverURL(host string) string { return host + "/-/margit-cli" }
+// serverURL keeps margit's secrets apart from Docker's for the same host
+// (docs/adr/0044-cli-credential-helper-key.md). osxkeychain matches a lookup
+// without a port or path against any port and path on that server, so the
+// git host never appears as the server.
+func serverURL(host string) string { return "https://margit-cli.invalid/" + host }
 
 func (d dockerHelper) run(ctx context.Context, op string, in []byte) ([]byte, error) {
 	if !helperName.MatchString(string(d)) {

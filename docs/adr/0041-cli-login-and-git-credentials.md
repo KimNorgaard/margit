@@ -1,6 +1,6 @@
 # 0041. CLI login and git credentials
 
-- Status: accepted
+- Status: accepted, the sentences "`ServerURL` is `<host key>/-/margit-cli`" and "The path keeps margit's entries apart from Docker's for the same host" superseded by [0044](0044-cli-credential-helper-key.md)
 - Date: 2026-12-14
 - Feature: CLI: auth, org, repo, admin (phase 1), [#30](https://github.com/KimNorgaard/margit/issues/30)
 - Supersedes: in [0040](0040-cli-commands-and-client.md), the imports its depguard rule allows in `cmd/margit`, and `MARGIT_TOKEN` for any chosen host

@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,36 +54,90 @@ func fakeHelper(stdin io.Reader, stdout io.Writer, args []string) int {
 	if err != nil {
 		return 3
 	}
-	switch op {
-	case "store":
-		var c map[string]string
-		if json.Unmarshal(in, &c) != nil {
+	query, stored := string(in), map[string]string{}
+	if op == "store" {
+		if json.Unmarshal(in, &stored) != nil {
 			return 3
 		}
-		secrets[c["ServerURL"]] = c
-	case "get", "erase":
-		c, ok := secrets[string(in)]
-		if !ok {
+		query = stored["ServerURL"]
+	}
+	var matches []string
+	for _, k := range slices.Sorted(maps.Keys(secrets)) {
+		if keychainMatch(query, k) {
+			matches = append(matches, k)
+		}
+	}
+	switch op {
+	case "get":
+		if len(matches) == 0 {
 			_, _ = fmt.Fprintln(stdout, "credentials not found in native keychain")
 			return 1
 		}
-		if op == "get" {
-			b, _ := json.Marshal(c)
-			_, _ = fmt.Fprintln(stdout, string(b))
-			if os.Getenv("FAKE_HELPER_FAIL_AFTER") == "get" {
-				return 1
-			}
-			return 0
+		b, _ := json.Marshal(secrets[matches[0]])
+		_, _ = fmt.Fprintln(stdout, string(b))
+		if os.Getenv("FAKE_HELPER_FAIL_AFTER") == "get" {
+			return 1
 		}
-		delete(secrets, string(in))
+		return 0
+	case "erase":
+		if len(matches) == 0 {
+			_, _ = fmt.Fprintln(stdout, "credentials not found in native keychain")
+			return 1
+		}
+	case "store":
 	default:
 		return 2
+	}
+	// Like osxkeychain, store erases what the new URL matches before it adds.
+	// Removing every match is the stricter reading, because osxkeychain may
+	// remove only the first (unverified).
+	for _, k := range matches {
+		delete(secrets, k)
+	}
+	if op == "store" {
+		secrets[query] = stored
 	}
 	b, _ := json.Marshal(secrets)
 	if os.WriteFile(path, b, 0o600) != nil {
 		return 3
 	}
 	return 0
+}
+
+// keychainMatch reports whether osxkeychain's lookup for query finds the item
+// stored under item: protocol and server must be equal, and port and path
+// only when query names them.
+func keychainMatch(query, item string) bool {
+	q, err1 := keychainURL(query)
+	i, err2 := keychainURL(item)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return q.Scheme == i.Scheme && q.Hostname() == i.Hostname() &&
+		(q.Port() == "" || q.Port() == i.Port()) && (q.Path == "" || q.Path == i.Path)
+}
+
+// keychainURL parses a ServerURL as registryurl.Parse in
+// docker-credential-helpers does, with https for a URL without a scheme.
+func keychainURL(s string) (*url.URL, error) {
+	if !strings.Contains(s, "://") && !strings.HasPrefix(s, "//") {
+		s = "//" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, err
+	}
+	switch u.Scheme {
+	case "":
+		u.Scheme = schemeHTTPS
+	case schemeHTTP, schemeHTTPS:
+	default:
+		return nil, fmt.Errorf("unsupported scheme: %s", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("no hostname in URL")
+	}
+	return u, nil
 }
 
 // useFakeHelper puts docker-credential-test on PATH and returns its secrets
@@ -437,11 +495,64 @@ func TestHelperErrorHidesSecret(t *testing.T) {
 
 func TestHelperSecretUnknownField(t *testing.T) {
 	secrets := useFakeHelper(t)
-	b, _ := json.Marshal(map[string]map[string]string{"https://a.example/-/margit-cli": {"Secret": `{"token":"t","refresh_token":"r","new":"x"}`}})
+	b, _ := json.Marshal(map[string]map[string]string{serverURL("https://a.example"): {"Secret": `{"token":"t","refresh_token":"r","new":"x"}`}})
 	if err := os.WriteFile(secrets, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dockerHelper("test").get(context.Background(), "https://a.example"); err == nil {
 		t.Error("a secret with an unknown field was read")
+	}
+}
+
+// TestHelperIsolation checks that Docker's get, store and erase for the git
+// host never reach margit's entry, and that two margit hosts on one name with
+// different ports stay apart (docs/adr/0044-cli-credential-helper-key.md).
+func TestHelperIsolation(t *testing.T) {
+	helpers := []string{"test"}
+	if _, err := exec.LookPath(helperPrefix + "osxkeychain"); err == nil {
+		helpers = append(helpers, "osxkeychain")
+	}
+	for _, name := range helpers {
+		t.Run(name, func(t *testing.T) {
+			if name == "test" {
+				useFakeHelper(t)
+			}
+			ctx, d := context.Background(), dockerHelper(name)
+			server := fmt.Sprintf("margit-test-%d.invalid", time.Now().UnixNano())
+			hosts := []string{"https://" + server, "https://" + server + ":8443"}
+			docker := []string{server, server + ":8443"}
+			t.Cleanup(func() {
+				for _, h := range hosts {
+					_ = d.erase(ctx, h)
+				}
+				for _, u := range docker {
+					_, _ = d.run(ctx, "erase", []byte(u))
+				}
+			})
+			// The host with the port goes first, so the portless store would
+			// erase it if their keys shared a server.
+			for i := len(hosts) - 1; i >= 0; i-- {
+				if err := d.store(ctx, hosts[i], secret{Token: fmt.Sprint("t", i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, u := range docker {
+				if out, err := d.run(ctx, "get", []byte(u)); !errors.Is(err, errNotFound) {
+					t.Errorf("Docker's get %s found %s, %v", u, out, err)
+				}
+				in := fmt.Sprintf(`{"ServerURL":%q,"Username":"docker","Secret":"d"}`, u)
+				if _, err := d.run(ctx, "store", []byte(in)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := d.run(ctx, "erase", []byte(server)); err != nil {
+				t.Fatal(err)
+			}
+			for i, h := range hosts {
+				if s, err := d.get(ctx, h); err != nil || s.Token != fmt.Sprint("t", i) {
+					t.Errorf("get %s: %+v, %v", h, s, err)
+				}
+			}
+		})
 	}
 }
