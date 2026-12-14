@@ -14,6 +14,7 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | [05-wal.md](05-wal.md) | [Spec 5, The write-ahead log and commit protocol](../spec/05-wal.md) | `WAL` |
 | [06-names.md](06-names.md) | [Spec 6, Names and repository creation](../spec/06-names.md) | `NAME` |
 | [07-signatures.md](07-signatures.md) | [Spec 7, Signatures](../spec/07-signatures.md) | `SIG` |
+| [08-git-http.md](08-git-http.md) | [Spec 8, Git over HTTP](../spec/08-git-http.md) | `HTTP` |
 | [13-storage-api.md](13-storage-api.md) | [Spec 13, Storage API](../spec/13-storage-api.md) | `API` |
 
 ## Rows
