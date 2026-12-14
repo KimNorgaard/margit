@@ -1,6 +1,6 @@
 # 0029. Compaction, retention and GC
 
-- Status: accepted
+- Status: accepted, compaction inside the sweep in "Maintenance" superseded by [0039](0039-concurrent-sweeps.md)
 - Date: 2026-12-12
 - Feature: Compaction, retention and GC (phase 1), [#21](https://github.com/KimNorgaard/margit/issues/21)
 

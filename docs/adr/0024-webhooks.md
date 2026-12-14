@@ -1,6 +1,6 @@
 # 0024. Webhooks from the WAL
 
-- Status: accepted
+- Status: accepted, the sequential sweep and the scale claim under "Shard repositories across pods" superseded by [0039](0039-concurrent-sweeps.md)
 - Date: 2026-12-12
 - Feature: Webhooks from WAL (phase 1), [#20](https://github.com/KimNorgaard/margit/issues/20)
 
