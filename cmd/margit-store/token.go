@@ -54,7 +54,7 @@ func issue(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&dir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&keyID, "key-id", "", "`ID` of the key that signs the token (required)")
 	fs.StringVar(&name, "name", "", "service account `name` (required)")
-	fs.Var(&scopes, "scope", "`scope` <org>/<repo|*>:read|write, repeatable")
+	fs.Var(&scopes, "scope", "`scope` <org>/<repo|*>:read|write|admin or host:admin, repeatable")
 	fs.DurationVar(&ttl, "ttl", 0, "lifetime, at most 8784h (required)")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
