@@ -1,6 +1,6 @@
 # 0046. Ephemeral git credential
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: CLI: auth, org, repo, admin (phase 1), [#30](https://github.com/KimNorgaard/margit/issues/30), fixes [#327](https://github.com/KimNorgaard/margit/issues/327)
 - Supersedes: in [0041](0041-cli-login-and-git-credentials.md):
