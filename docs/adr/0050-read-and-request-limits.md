@@ -1,6 +1,6 @@
 # 0050. Read slots, stall deadlines and a manifest size cap
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: none, a storage audit finding ([#344](https://github.com/KimNorgaard/margit/issues/344), T1.19 and T2.9 in [threat-model.md](../threat-model.md))
 
