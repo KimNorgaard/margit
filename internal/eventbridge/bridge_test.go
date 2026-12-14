@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -886,8 +887,8 @@ func TestStartSearchStopsAtDeadline(t *testing.T) {
 	})
 }
 
-// commitBare commits an entry without a body, as a reader sees a body type
-// it doesn't know, and returns its seq.
+// commitBare commits an entry whose body is a case no release defines, so a
+// reader decodes it without a body, and returns its seq.
 func (e *env) commitBare() uint64 {
 	e.t.Helper()
 	snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
@@ -896,7 +897,16 @@ func (e *env) commitBare() uint64 {
 	}
 	next := proto.CloneOf(snap.Manifest)
 	next.Seq++
-	eb, err := wal.Encode(&margitv1.Entry{Seq: next.GetSeq(), RepoId: e.repoID, Time: timestamppb.New(e.clock.now())}, signingtest.Signer())
+	raw, err := proto.Marshal(&margitv1.Entry{Seq: next.GetSeq(), RepoId: e.repoID, Time: timestamppb.New(e.clock.now())})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	raw = protowire.AppendBytes(protowire.AppendTag(raw, 97, protowire.BytesType), []byte("from a newer release"))
+	var bare margitv1.Entry
+	if err := proto.Unmarshal(raw, &bare); err != nil {
+		e.t.Fatal(err)
+	}
+	eb, err := wal.Encode(&bare, signingtest.Signer())
 	if err != nil {
 		e.t.Fatal(err)
 	}

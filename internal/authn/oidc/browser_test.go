@@ -35,6 +35,8 @@ type browserEnv struct {
 	posts     atomic.Int32
 	// issueErr, when set, is what Issue returns.
 	issueErr error
+	// sealErr, when set, is what SealLogin returns.
+	sealErr error
 }
 
 func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
@@ -71,7 +73,12 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 			}
 			return tok, id, nil
 		},
-		SealLogin: func(ls *margitv1.LoginState) (string, error) { return token.SealLogin(k, ls) },
+		SealLogin: func(ls *margitv1.LoginState) (string, error) {
+			if e.sealErr != nil {
+				return "", e.sealErr
+			}
+			return token.SealLogin(k, ls)
+		},
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(e.keys, s, *e.at.Load()) },
 		Now:       clock,
 		Log:       slog.New(slog.DiscardHandler),
@@ -136,6 +143,13 @@ func (e *browserEnv) callback(t *testing.T, c *http.Cookie, query string) *httpt
 	}
 	w := httptest.NewRecorder()
 	e.handler.ServeHTTP(w, r)
+	pageHeaders(t, w)
+	return w
+}
+
+// pageHeaders checks the six headers every HTML page sets.
+func pageHeaders(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
 	h := w.Header()
 	for k, v := range map[string]string{
 		"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -146,7 +160,6 @@ func (e *browserEnv) callback(t *testing.T, c *http.Cookie, query string) *httpt
 			t.Errorf("%s: %q, want %q", k, h.Get(k), v)
 		}
 	}
-	return w
 }
 
 func cleared(w *httptest.ResponseRecorder) bool {
@@ -317,4 +330,16 @@ func TestBrowserIssueFails(t *testing.T) {
 			t.Errorf("%s: %d, want %d and no token\n%s", name, w.Code, tt.status, w.Body)
 		}
 	}
+}
+
+// A login whose state can't be sealed gets the error page.
+func TestBrowserLoginSealFails(t *testing.T) {
+	e := newBrowser(t, nil)
+	e.sealErr = errors.New("seal failed")
+	w := httptest.NewRecorder()
+	e.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/auth/login", nil))
+	if w.Code != http.StatusInternalServerError || len(w.Result().Cookies()) != 0 {
+		t.Errorf("%d, cookies %v", w.Code, w.Result().Cookies())
+	}
+	pageHeaders(t, w)
 }

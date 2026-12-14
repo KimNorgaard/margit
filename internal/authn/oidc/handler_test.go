@@ -73,8 +73,8 @@ func (e *exchangeEnv) post(t *testing.T, target, contentType, body string) *http
 	r.Header.Set("Authorization", "Bearer mgt_expired")
 	w := httptest.NewRecorder()
 	e.handler.ServeHTTP(w, r)
-	if w.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("Cache-Control %q", w.Header().Get("Cache-Control"))
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("Cache-Control %q, Content-Type %q", w.Header().Get("Cache-Control"), w.Header().Get("Content-Type"))
 	}
 	return w
 }

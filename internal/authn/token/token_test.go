@@ -338,3 +338,52 @@ func TestNewKeyCopies(t *testing.T) {
 		t.Errorf("after clearing the buffer: %v", err)
 	}
 }
+
+// A canonical encoding whose length isn't a multiple of 4 leaves the last
+// character's low bit unused, and a lenient decoder ignores it when set.
+func TestStrictBase64(t *testing.T) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	k := key(t, 1)
+	keys := Keys{k.ID: k}
+	trailing := func(s string) string {
+		i := strings.IndexByte(alphabet, s[len(s)-1])
+		return s[:len(s)-1] + string(alphabet[i|1])
+	}
+
+	// padded adds the padding a padded decoder accepts.
+	padded := func(s string) string { return s + strings.Repeat("=", (4-len(s)%4)%4) }
+	var tok, state string
+	for pad := ""; tok == "" || state == ""; pad += "x" {
+		at := claims(now, time.Hour)
+		at.Subject += pad
+		if s := craft(t, k, at, Algorithm); tok == "" && len(s[len(Prefix):])%4 != 0 {
+			tok = s
+		}
+		ls := login(now.Add(LoginLifetime))
+		ls.State += pad
+		s, err := SealLogin(k, ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state == "" && len(s)%4 != 0 {
+			state = s
+		}
+	}
+	if _, err := Verify(keys, tok, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenLogin(keys, state, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tok := range map[string]string{"trailing bits": trailing(tok), "padding": Prefix + padded(tok[len(Prefix):])} {
+		if _, err := Verify(keys, tok, now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("Verify, %s: %v, want ErrInvalid", name, err)
+		}
+	}
+	for name, s := range map[string]string{"trailing bits": trailing(state), "padding": padded(state)} {
+		if _, err := OpenLogin(keys, s, now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("OpenLogin, %s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
