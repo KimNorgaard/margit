@@ -70,6 +70,7 @@ type config struct {
 	cacheMax     int64
 	maxPushes    int
 	sweepWorkers int
+	compactions  int
 	oidc         oidcConfig
 	webhooks     []eventbridge.Webhook
 }
@@ -95,6 +96,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.Int64Var(&c.cacheMax, "cache-max-bytes", 0, "`bytes` of cached repositories above which the least recently used are evicted, 0 for no limit")
 	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
 	fs.IntVar(&c.sweepWorkers, "sweep-workers", 16, "`number` of repositories each sweep handles at once")
+	fs.IntVar(&c.compactions, "max-compactions", 2, "`number` of compactions that may run at once on the maintenance lease holder")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
@@ -126,6 +128,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	}
 	if c.sweepWorkers < 1 {
 		return fail("-sweep-workers must be at least 1")
+	}
+	if c.compactions < 1 {
+		return fail("-max-compactions must be at least 1")
 	}
 	if c.cacheMax < 0 {
 		return fail("-cache-max-bytes must not be negative")
@@ -249,7 +254,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
-	defer startMaintenance(ctx, st, run, reg, log)()
+	defer startMaintenance(ctx, newMaintainer(st, c, run, reg, log))()
 	repos := newCache(cacheDir, st, c.cacheMax, reg)
 	h := smarthttp.New(smarthttp.Config{
 		Store:     st,
@@ -351,11 +356,10 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 	}
 }
 
-// startMaintenance compacts repositories and runs GC while this pod holds the
-// maintenance lease. Compactions build packs under run. The returned stop
-// returns once the lease is written free.
-func startMaintenance(ctx context.Context, st store, run string, reg *metrics.Registry, log *slog.Logger) (stop func()) {
-	m := maintenance.New(maintenance.Config{
+// newMaintainer returns the Maintainer that compacts repositories and runs GC.
+// Compactions build packs under run.
+func newMaintainer(st store, c config, run string, reg *metrics.Registry, log *slog.Logger) *maintenance.Maintainer {
+	return maintenance.New(maintenance.Config{
 		Store:     st,
 		Compactor: compact.New(st, run, time.Now),
 		GC:        gc.New(st, time.Now, log),
@@ -364,7 +368,14 @@ func startMaintenance(ctx context.Context, st store, run string, reg *metrics.Re
 		CompactSeconds: reg.Histogram("margit_compaction_duration_seconds",
 			"Duration of each repository compaction that committed.",
 			[]float64{1, 2.5, 5, 10, 25, 60, 120, 300, 600}),
+		Workers:        c.sweepWorkers,
+		MaxCompactions: c.compactions,
 	})
+}
+
+// startMaintenance runs m while this pod holds the maintenance lease. The
+// returned stop returns once the lease is written free.
+func startMaintenance(ctx context.Context, m *maintenance.Maintainer) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

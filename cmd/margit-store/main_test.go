@@ -123,6 +123,7 @@ func TestRunUsage(t *testing.T) {
 		"argument after flags":   serve(append(base, "-s3-path-style", "false")...),
 		"no push slots":          serve(append(base, "-max-pushes=0")...),
 		"no sweep workers":       serve(append(base, "-sweep-workers=0")...),
+		"no compactions":         serve(append(base, "-max-compactions=0")...),
 		"negative cache budget":  serve(append(base, "-cache-max-bytes=-1")...),
 		"key without command":    {"key"},
 		"key unknown command":    {"key", "rotate"},
@@ -194,6 +195,23 @@ func TestSweepWorkersFlag(t *testing.T) {
 		}
 		if c.sweepWorkers != tc.want {
 			t.Errorf("parseFlags(%q).sweepWorkers = %d, want %d", tc.args, c.sweepWorkers, tc.want)
+		}
+	}
+}
+
+func TestMaxCompactionsFlag(t *testing.T) {
+	isolate(t)
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + strings.Join(trustedIDs(t), ",")}
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{{base, 2}, {append(base, "-max-compactions=3"), 3}} {
+		c, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.compactions != tc.want {
+			t.Errorf("parseFlags(%q).compactions = %d, want %d", tc.args, c.compactions, tc.want)
 		}
 	}
 }

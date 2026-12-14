@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -359,6 +359,14 @@ When a renewal finds the lease lost, the holder cancels its work, including a co
 Every minute, the holder lists `names/` and reads each named repository's manifest with a plain `GET`.
 It compacts a repository whose manifest lists 16 packs or more, or 256 entries or more that are old enough to fold (Section 8.2).
 A push never starts a compaction itself.
+
+The holder reads several manifests at once, as many as `serve -sweep-workers` allows (16 by default), because one at a time takes about a minute at 1,000 repositories ([ADR 0039](../adr/0039-concurrent-sweeps.md)).
+It does not compact inside the sweep.
+A repack of a large repository takes seconds to minutes, and every repository behind it would wait.
+Instead, a due repository joins a first-in, first-out queue, unless it is already queued or compacting, and up to `serve -max-compactions` compactions (2 by default) take repositories from the queue.
+A repository joins the queue again only after its compaction ends, so a busy repository cannot keep the others waiting.
+The holder takes the fold bound when the compaction starts, from manifests it read at least the fold age earlier, so a compaction that waited in the queue folds nothing too young.
+A holder that loses the lease cancels its compactions and stops, and a new holder starts with an empty queue.
 
 Correctness does not depend on the lease.
 A paused holder can still send one more compare-and-swap after another pod has taken over, and the rules of Section 8.3 make that safe.

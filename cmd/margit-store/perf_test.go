@@ -675,7 +675,8 @@ func writeWebhooks(t *testing.T) string {
 }
 
 // Idle repositories cost store requests: maintenance reads every manifest each
-// sweep, and so does the event bridge. Both read one manifest at a time.
+// sweep, and so does the event bridge. Both read -sweep-workers manifests at
+// once.
 func TestPerfRepos(t *testing.T) {
 	e := newPerfEnv(t, 0)
 	e.proxy.keepTimes = true

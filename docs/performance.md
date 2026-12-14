@@ -168,18 +168,31 @@ A repository reaches 16 packs, and a bot pushes to it until a minute after maint
 The maintenance sweep is timed by the burst of manifest GETs that starts when the pod takes the lease.
 The event bridge sweep is the mean of `margit_eventbridge_sweep_duration_seconds` over its first three sweeps, with a webhook that matches every repository.
 
+Both sweeps handle 16 repositories at once, the default of `-sweep-workers` ([ADR 0039](adr/0039-concurrent-sweeps.md)).
+Measured with git 2.56.1, otherwise as in [Setup](#setup).
+
+| Repositories | Maintenance sweep s | Event bridge sweep s | Manifest GETs per minute, both |
+|---|---|---|---|
+| 1,000 | 3.6 | 7.4 | 9,976 |
+
+A first run gave 3.3 and 6.9 seconds.
+The run also aimed at 10,000 repositories, but about 3,700 creations failed and the pod's store requests failed to connect, because the test machine ran out of ephemeral ports.
+Docker on that machine reaches versitygw through an ssh port forward, and the busier sweeps open more connections through it.
+So the 10,000 row isn't reported.
+At the per-repository cost measured at 1,000, a sweep of 10,000 repositories would take about 36 seconds for maintenance and 74 for the event bridge (unverified).
+
+- Maintenance spends about 3.6 ms on each repository and the event bridge about 7.4 ms, 14 to 16 times less than sequential sweeps.
+- The event bridge sweep stays within its 10-second interval up to about 1,300 repositories, and the maintenance sweep within 1 minute up to about 16,000.
+- The GET rate is measured over the bridge's first three sweeps, which include one maintenance sweep, so it overstates the steady rate.
+  Six bridge sweeps and one maintenance sweep a minute read about 7,000 manifests at 1,000 repositories, and the bridge reads as many cursors as manifests.
+- Compaction runs outside the sweep, so a long one delays neither the sweep nor more than the queued repositories behind it.
+
+Before ADR 0039, the sweeps handled one repository at a time:
+
 | Repositories | Maintenance sweep s | Event bridge sweep s | Manifest GETs per minute, both |
 |---|---|---|---|
 | 1,000 | 56.4 | 106.1 | 1,319 |
 | 9,857 | 524.6 | 1,106.4 | 1,832 |
-
-The run aimed at 10,000 repositories, and 143 creations failed when the test machine ran out of ephemeral ports.
-
-Both sweeps handle one repository at a time, so their length grows linearly with the repository count.
-At 20 ms per store request, maintenance spends about 56 ms on each repository and the event bridge about 110 ms.
-The maintenance sweep passes its 1-minute interval at about 1,000 repositories, and the event bridge sweep passes its 10-second interval at about 100.
-Because the sweeps are sequential, the store traffic stays almost flat as repositories are added, and the cost shows up as longer sweeps.
-Maintenance also compacts inside the sweep, so a long compaction delays every other repository.
 
 ### Soak
 
@@ -226,10 +239,8 @@ These hold on the setup above and are lower bounds for a real store.
 - **A cold pod downloads the whole repository before its first answer.**
   Plan for the repository size divided by the store's throughput on each pod start, on each eviction, and on each compaction of a repository the pod serves.
 - **Repositories per deployment.**
-  Maintenance sweeps stretch beyond 1 minute above about 1,000 repositories, and webhook delivery that relies on the sweep is delayed by the sweep's length.
-  At 10,000 repositories a maintenance sweep takes about 9 minutes and an event bridge sweep about 18.
-  From 1,000 repositories on, idle repositories cost about 1,300 to 1,800 manifest GETs a minute per deployment, because the sequential sweeps cap the rate.
-  Below about 100 repositories, the rate grows with the count.
+  With the default 16 sweep workers, the event bridge sweep stays within its 10-second interval up to about 1,300 repositories, and webhook delivery that relies on the sweep is delayed by the sweep's length beyond that.
+  Idle repositories cost about 7 manifest GETs a minute each, and the event bridge reads as many cursors.
 
 ## Design changes
 
@@ -238,7 +249,7 @@ Each changes an accepted ADR, so each is likely to need a new one.
 - Retry the manifest write when pushed refs don't overlap ([#290](https://github.com/KimNorgaard/margit/issues/290)).
 - Repack busy repositories geometrically ([#291](https://github.com/KimNorgaard/margit/issues/291)).
 - Cut store reads on a fetch ([#292](https://github.com/KimNorgaard/margit/issues/292)).
-- Sweep repositories concurrently ([#293](https://github.com/KimNorgaard/margit/issues/293)).
+- Sweep repositories concurrently ([#293](https://github.com/KimNorgaard/margit/issues/293)), done in [ADR 0039](adr/0039-concurrent-sweeps.md).
 
 ## Open questions
 
