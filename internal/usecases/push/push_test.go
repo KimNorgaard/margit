@@ -352,6 +352,18 @@ func TestQuarantine(t *testing.T) {
 			}
 			return os.WriteFile(filepath.Join(q, "pack", "pack-junk.idx"), nil, 0o600)
 		}, false},
+		// The symlink's target stays in the quarantine, so only the final
+		// symlink is refused.
+		{"symlinked pack", func(q string) error {
+			packs, err := filepath.Glob(filepath.Join(q, "pack", "*.pack"))
+			if err != nil || len(packs) != 1 {
+				return fmt.Errorf("packs %v: %w", packs, err)
+			}
+			if err := os.Rename(packs[0], filepath.Join(q, "pack", "moved.keep")); err != nil {
+				return err
+			}
+			return os.Symlink("moved.keep", packs[0])
+		}, false},
 		// Last, because it commits.
 		{"keep and rev", func(q string) error {
 			for _, ext := range []string{".keep", ".rev"} {
@@ -383,6 +395,32 @@ func TestQuarantine(t *testing.T) {
 		case !tc.ok && (!errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "quarantine")):
 			t.Errorf("%s: Commit = %v, want a refusal for the quarantine", tc.name, err)
 		}
+	}
+}
+
+// TestQuarantineEscape checks that Commit doesn't read a pack outside the
+// repository through a symlinked quarantine directory.
+func TestQuarantineEscape(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	err := e.c.Write(t.Context(), e.id, func(gitDir string, snap manifest.Snapshot) error {
+		q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+		outside := t.TempDir()
+		git(t, e.src, c1+"\n", "pack-objects", "-q", "--revs", filepath.Join(outside, "pack"))
+		if err := os.Mkdir(q, 0o700); err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(q) }()
+		if err := os.Symlink(outside, filepath.Join(q, "pack")); err != nil {
+			return err
+		}
+		return push.Commit(t.Context(), push.Request{
+			WAL: e.w, Admit: e.admit, RepoID: e.id,
+			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
+		})
+	})
+	if err == nil {
+		t.Fatal("Commit read a pack outside the repository")
 	}
 }
 

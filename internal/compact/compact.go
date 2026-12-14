@@ -242,6 +242,9 @@ func pack(ctx context.Context, gitDir, out string) (data, index string, err erro
 		return "", "", err
 	}
 	hash := strings.TrimSpace(stdout.String())
+	if hash == "" || strings.Trim(hash, "0123456789abcdef") != "" {
+		return "", "", fmt.Errorf("compact: pack-objects printed hash %q", hash)
+	}
 	data, index = base+"-"+hash+".pack", base+"-"+hash+".idx"
 
 	got := map[string]bool{}
@@ -258,7 +261,7 @@ func pack(ctx context.Context, gitDir, out string) (data, index string, err erro
 
 // objectIDs adds the object IDs of a pack index to ids.
 func objectIDs(ctx context.Context, idx string, ids map[string]bool) error {
-	f, err := os.Open(idx)
+	f, err := gitexec.Open(filepath.Dir(idx), filepath.Base(idx))
 	if err != nil {
 		return err
 	}
@@ -284,7 +287,7 @@ func objectIDs(ctx context.Context, idx string, ids map[string]bool) error {
 // upload writes the file at path create-only under key. Packs can be large, so
 // it runs under the caller's context.
 func upload(ctx context.Context, s objectstore.Putter, key, path string) (*margitv1.ObjectRef, error) {
-	f, err := os.Open(path)
+	f, err := gitexec.Open(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return nil, err
 	}

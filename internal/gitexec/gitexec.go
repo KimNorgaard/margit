@@ -5,6 +5,7 @@ package gitexec
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,9 @@ import (
 )
 
 const maxStderr = 64 << 10
+
+// ErrNotRegular is returned by Open for a path that isn't a regular file.
+var ErrNotRegular = errors.New("gitexec: not a regular file")
 
 // waitDelay bounds how long Wait waits for git's pipes to close after git
 // exits or ctx ends. A process that escaped the group can hold them forever.
@@ -53,6 +57,42 @@ func Run(cmd *exec.Cmd) error {
 		return fmt.Errorf("gitexec: %v: %w: %s", cmd.Args[1:], err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return nil
+}
+
+// Open opens the file name under dir for reading. git wrote it and may be
+// compromised, so name may not leave dir through a symlink, and Open refuses
+// anything but a regular file with ErrNotRegular. dir itself is trusted.
+//
+// os.Root follows a final symlink that stays under dir, so Open also requires
+// the name, looked up without following, to be the file it opened. O_NONBLOCK
+// keeps a FIFO from blocking the open.
+func Open(dir, name string) (*os.File, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close() //nolint:errcheck // Read only.
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		// A socket fails to open with ENXIO on Linux and EOPNOTSUPP on
+		// macOS, and a path that leaves dir fails with a plain error.
+		if errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("%w: %s", ErrNotRegular, name)
+		}
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil {
+		var li os.FileInfo
+		if li, err = root.Lstat(name); err == nil && (!fi.Mode().IsRegular() || !os.SameFile(fi, li)) {
+			err = fmt.Errorf("%w: %s", ErrNotRegular, name)
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // capped keeps the first maxStderr bytes written to it.
