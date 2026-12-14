@@ -87,11 +87,43 @@ func TestAuthenticateRefused(t *testing.T) {
 		"unknown key":    request(t, "Bearer "+forged),
 		"GitHub token":   request(t, "Bearer ghp_0123456789"),
 		"legacy OIDC":    request(t, "Bearer "+legacy),
+		"bad MAC":        request(t, "Bearer "+flipLast(tok)),
+		"truncated":      request(t, "Bearer "+tok[:len(tok)-5]),
 	} {
-		if _, err := a.Authenticate(r); !errors.Is(err, authn.ErrUnauthenticated) {
+		_, err := a.Authenticate(r)
+		if !errors.Is(err, authn.ErrUnauthenticated) {
 			t.Errorf("%s: %v, want ErrUnauthenticated", name, err)
+			continue
+		}
+		_, cred, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		for _, secret := range []string{tok, forged, legacy, strings.TrimSpace(cred)} {
+			if leaks(err.Error(), secret) {
+				t.Errorf("%s: error %q holds part of a credential", name, err)
+			}
 		}
 	}
+}
+
+// flipLast changes the last character of tok, so its MAC no longer matches.
+func flipLast(tok string) string {
+	c := byte('A')
+	if tok[len(tok)-1] == c {
+		c = 'B'
+	}
+	return tok[:len(tok)-1] + string(c)
+}
+
+// leaks reports whether msg holds any 12 consecutive characters of secret.
+// Callers log authentication errors, so they must not carry a credential or
+// a piece of one.
+func leaks(msg, secret string) bool {
+	const window = 12
+	for i := 0; i+window <= len(secret); i++ {
+		if strings.Contains(msg, secret[i:i+window]) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAuthenticateRevoked(t *testing.T) {
@@ -117,8 +149,14 @@ func TestAuthenticateRevocationsUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Authenticate(request(t, "Bearer "+tok)); err == nil || errors.Is(err, authn.ErrUnauthenticated) {
-		t.Errorf("got %v, want a non-authentication error", err)
+	_, err = a.Authenticate(request(t, "Bearer "+tok))
+	if err == nil || errors.Is(err, authn.ErrUnauthenticated) {
+		t.Fatalf("got %v, want a non-authentication error", err)
+	}
+
+	// The Storage API logs this error.
+	if leaks(err.Error(), tok) {
+		t.Errorf("error %q holds part of the token", err)
 	}
 }
 

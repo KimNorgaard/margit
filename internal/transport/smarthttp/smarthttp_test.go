@@ -110,6 +110,7 @@ type access struct {
 	committed func(repoID, org, repo string)
 	maxPushes int
 	pushes    *metrics.Counter
+	retries   *metrics.Counter
 
 	// store, if set, is the handler's Store in place of the env's.
 	store objectstore.Getter
@@ -209,7 +210,7 @@ func (e *env) serve(a access) string {
 	h := smarthttp.New(smarthttp.Config{
 		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
-		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
+		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
 	})
 	if a.wrap != nil {
 		h = a.wrap(h)

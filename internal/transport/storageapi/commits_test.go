@@ -108,6 +108,8 @@ func TestListCommitsRefused(t *testing.T) {
 		"path=.":                                   http.StatusUnprocessableEntity,
 		"path=a%2F..%2Fb":                          http.StatusUnprocessableEntity,
 		"path=a%00":                                http.StatusUnprocessableEntity,
+		"ref=-x":                                   http.StatusUnprocessableEntity,
+		"ref=--output%3Dx":                         http.StatusUnprocessableEntity,
 	} {
 		if r := h.do("GET", "/-/api/v1/repos/acme/app/commits?"+query, "appreader", ""); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", query, r.status, want, r.body)
@@ -117,6 +119,16 @@ func TestListCommitsRefused(t *testing.T) {
 	got, _ := h.walk(t, "/-/api/v1/repos/acme/app/commits?path=%2A", nil)
 	if len(got) != 0 {
 		t.Errorf("path *: got %v", got)
+	}
+	// A path that looks like an option names a file.
+	dash := h.src.blob("d")
+	opt := h.src.commit(h.src.tree("100644 blob "+dash+"\t--output=x", "100644 blob "+dash+"\t-p"), h.m)
+	h.src.push("refs/heads/dash", opt)
+	for _, p := range []string{"-p", "--output%3Dx"} {
+		got, _ = h.walk(t, "/-/api/v1/repos/acme/app/commits?ref=refs/heads/dash&path="+p, nil)
+		if !slices.Equal(got, []string{opt}) {
+			t.Errorf("path %s: got %v, want [%s]", p, got, opt)
+		}
 	}
 	// A cursor past the end is an empty page.
 	got, _ = h.walk(t, "/-/api/v1/repos/acme/app/commits?cursor="+h.m+".2147483547", nil)

@@ -177,6 +177,8 @@ func TestCompareRefused(t *testing.T) {
 		"head=HEAD":                                   http.StatusUnprocessableEntity,
 		"base=main~1&head=" + c.h2:                    http.StatusUnprocessableEntity,
 		"head=-x":                                     http.StatusUnprocessableEntity,
+		"base=-x&head=" + c.h2:                        http.StatusUnprocessableEntity,
+		"head=--output%3Dx":                           http.StatusUnprocessableEntity,
 	} {
 		if r := c.do("GET", "/-/api/v1/repos/acme/app/compare?"+query, "appreader", ""); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", query, r.status, want, r.body)
