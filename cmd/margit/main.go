@@ -80,6 +80,7 @@ func newRoot(e env, ran *bool) *cobra.Command {
 		},
 		orgCmd(g),
 		repoCmd(g),
+		adminCmd(g),
 	)
 	return root
 }

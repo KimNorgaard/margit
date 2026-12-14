@@ -125,6 +125,9 @@ func (g *globals) client() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	tok := func(context.Context) (string, error) { return token, nil }
-	return client.New(host, tok, newHTTPClient(headerTimeout)), nil
+	return client.New(host, staticToken(token), newHTTPClient(headerTimeout)), nil
+}
+
+func staticToken(token string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) { return token, nil }
 }
