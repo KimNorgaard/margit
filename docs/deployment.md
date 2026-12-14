@@ -607,6 +607,7 @@ Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS
 - `admin token issue` prints the token alone to stdout, and its ID and expiry to stderr.
   `--ttl` is at most `8784h`, and the server refuses `host:admin` in `--scope`.
 - `admin verify` exits 1 when the report lists a problem.
+  It prints `replay stopped at` when the backward replay stopped at an entry of a type the server doesn't know, so only the entries above it were checked against the manifest.
 
 The audit log has no CLI command yet.
 Read it with `GET /-/api/v1/audit`.

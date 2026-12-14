@@ -40,6 +40,8 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"token_id":"01T","subject":"","before":null}`)
 	case r.URL.Path == "/-/api/v1/repos/acme/app/verify":
 		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[]}`)
+	case r.URL.Path == "/-/api/v1/repos/acme/old/verify":
+		_, _ = io.WriteString(w, `{"seq":7,"entries":7,"checkpoints":0,"packs":1,"bytes":100,"problems":[],"replay_stopped_at":5}`)
 	case r.URL.Path == "/-/api/v1/repos/acme/bad/verify":
 		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[{"key":"repos/x/packs/p","message":"hash \u001b[2Jmismatch"}]}`)
 	case r.URL.Path == "/-/api/v1/repos/acme/app/usage":
