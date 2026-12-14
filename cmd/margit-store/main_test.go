@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/signing"
 )
 
@@ -24,9 +25,10 @@ var (
 	tokenKeyDir = filepath.Join("testdata", "token-keys")
 )
 
-// TestMain lets serve run the test binary as its pre-receive hook.
+// TestMain lets serve run the test binary as its pre-receive hook and its
+// git-sandbox subcommand.
 func TestMain(m *testing.M) {
-	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
+	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" || len(os.Args) > 1 && os.Args[1] == "git-sandbox" {
 		main()
 	}
 	m.Run()
@@ -125,6 +127,8 @@ func TestRunUsage(t *testing.T) {
 		"no sweep workers":       serve(append(base, "-sweep-workers=0")...),
 		"no compactions":         serve(append(base, "-max-compactions=0")...),
 		"negative cache budget":  serve(append(base, "-cache-max-bytes=-1")...),
+		"git CPU below 1s":       serve(append(base, "-git-max-cpu=500ms")...),
+		"no git memory":          serve(append(base, "-git-max-memory=0")...),
 		"key without command":    {"key"},
 		"key unknown command":    {"key", "rotate"},
 		"key revoke no flags":    {"key", "revoke"},
@@ -230,6 +234,45 @@ func TestCacheMaxBytesFlag(t *testing.T) {
 		if c.cacheMax != tc.want {
 			t.Errorf("parseFlags(%q).cacheMax = %d, want %d", tc.args, c.cacheMax, tc.want)
 		}
+	}
+}
+
+func TestGitLimitFlags(t *testing.T) {
+	isolate(t)
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + strings.Join(trustedIDs(t), ",")}
+	for _, tc := range []struct {
+		args   []string
+		cpu    time.Duration
+		memory uint64
+	}{{base, time.Hour, 4 << 30}, {append(base, "-git-max-cpu=90s", "-git-max-memory=1073741824"), 90 * time.Second, 1 << 30}} {
+		c, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.git.maxCPU != tc.cpu || c.git.maxMemory != tc.memory {
+			t.Errorf("parseFlags(%q) git limits = %v, %d, want %v, %d", tc.args, c.git.maxCPU, c.git.maxMemory, tc.cpu, tc.memory)
+		}
+	}
+}
+
+// TestProbeSandbox checks that serve refuses to start when the sandbox fails,
+// and that the error names the failing step.
+func TestProbeSandbox(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := probeSandbox(t.Context(), &gitexec.Runner{Exe: exe, MaxCPU: time.Minute, MaxMemory: 1 << 30}); err != nil {
+		t.Fatalf("probe with the real sandbox: %v", err)
+	}
+
+	failing := filepath.Join(t.TempDir(), "margit-store")
+	if err := os.WriteFile(failing, []byte("#!/bin/sh\necho 'git-sandbox: landlock: unavailable' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = probeSandbox(t.Context(), &gitexec.Runner{Exe: failing, MaxCPU: time.Minute, MaxMemory: 1 << 30})
+	if err == nil || !strings.Contains(err.Error(), "landlock: unavailable") {
+		t.Fatalf("probe = %v, want the failing step", err)
 	}
 }
 

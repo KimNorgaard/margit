@@ -22,7 +22,11 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
+
+func TestMain(m *testing.M) { gitexectest.Main(m) }
 
 const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
 
@@ -166,7 +170,7 @@ func (e *env) sweep(m *Maintainer) {
 func (e *env) maintainer() *Maintainer {
 	m := New(Config{
 		Store:     e.s,
-		Compactor: compact.New(e.s, e.t.TempDir(), e.clock.now),
+		Compactor: compact.New(e.s, gitexectest.Runner(), e.t.TempDir(), e.clock.now),
 		GC:        gc.New(e.s, e.clock.now, slog.New(slog.NewTextHandler(e.log, nil))),
 		Log:       slog.New(slog.NewTextHandler(e.log, nil)),
 		Now:       e.clock.now,

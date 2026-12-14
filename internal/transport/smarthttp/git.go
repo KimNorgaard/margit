@@ -30,7 +30,7 @@ func (h *handler) git(r *http.Request, gitDir string, stdin io.Reader, stdout io
 	if advertise {
 		args = append(args, "--advertise-refs")
 	}
-	cmd := gitexec.Command(r.Context(), env, append(args, gitDir)...)
+	cmd := h.Git.Command(r.Context(), gitDir, gitexec.Write, env, append(args, gitDir)...)
 	cmd.Stdin, cmd.Stdout = stdin, stdout
 	return gitexec.Run(cmd)
 }

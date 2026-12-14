@@ -2,15 +2,18 @@ package gitexec_test
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
 )
@@ -134,5 +137,51 @@ func TestSandboxExitsOnError(t *testing.T) {
 	out, err := sandboxed(t, []string{"-read", t.TempDir(), "-write", t.TempDir()}, "rlimits")
 	if err == nil || !strings.Contains(out, "exclusive") {
 		t.Fatalf("sandbox = %v: %s, want an error", err, out)
+	}
+}
+
+func TestCommandArgs(t *testing.T) {
+	r := &gitexec.Runner{Exe: "/margit-store", Hooks: "/run/hooks", MaxCPU: 1500 * time.Millisecond, MaxMemory: 1 << 30}
+	for _, tc := range []struct {
+		access gitexec.Access
+		want   []string
+	}{
+		{gitexec.NoAccess, nil},
+		{gitexec.Read, []string{"-read", "/repo"}},
+		{gitexec.Write, []string{"-write", "/repo"}},
+	} {
+		got := r.Command(t.Context(), "/repo", tc.access, nil, "upload-pack", "/repo").Args
+		want := append(append([]string{"/margit-store", "git-sandbox", "-max-cpu", "2", "-max-memory", "1073741824", "-hooks", "/run/hooks"}, tc.want...), "--", "git", "upload-pack", "/repo")
+		if !slices.Equal(got, want) {
+			t.Errorf("access %d: args %q, want %q", tc.access, got, want)
+		}
+	}
+}
+
+func TestCommandMaxCPU(t *testing.T) {
+	for d, want := range map[time.Duration]string{time.Second: "1", 1500 * time.Millisecond: "2", math.MaxInt64: "9223372037"} {
+		args := (&gitexec.Runner{Exe: "/margit-store", MaxCPU: d, MaxMemory: 1}).Command(t.Context(), "", gitexec.NoAccess, nil).Args
+		if got := args[slices.Index(args, "-max-cpu")+1]; got != want {
+			t.Errorf("MaxCPU %v: -max-cpu %s, want %s", d, got, want)
+		}
+	}
+}
+
+// TestRunnerRunsGit runs the real git through the git-sandbox subcommand.
+func TestRunnerRunsGit(t *testing.T) {
+	dir := t.TempDir()
+	r := &gitexec.Runner{Exe: os.Args[0], MaxCPU: time.Minute, MaxMemory: 1 << 30}
+	if err := gitexec.Run(r.Command(t.Context(), dir, gitexec.Write, nil, "init", "-q", "--bare", dir)); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	cmd := r.Command(t.Context(), dir, gitexec.Read, []string{"GIT_DIR=" + dir}, "rev-parse", "--is-bare-repository")
+	cmd.Stdout = &out
+	if err := gitexec.Run(cmd); err != nil || strings.TrimSpace(out.String()) != "true" {
+		t.Fatalf("rev-parse = %q, %v", out.String(), err)
+	}
+	err := gitexec.Run(r.Command(t.Context(), dir, gitexec.Read, []string{"GIT_DIR=" + dir}, "cat-file", "-t", "HEAD"))
+	if err == nil || !strings.Contains(err.Error(), "[cat-file -t HEAD]") {
+		t.Fatalf("Run error = %v, want git's arguments only", err)
 	}
 }

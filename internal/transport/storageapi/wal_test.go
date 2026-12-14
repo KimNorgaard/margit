@@ -24,6 +24,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
 
 // walEnv is acme/app, public, with six entries: entries 1 and 2 in the first
@@ -43,7 +45,7 @@ func walOn(t *testing.T, e *env) *walEnv {
 	t.Helper()
 	e.org("acme")
 	id := e.repo("acme", "app", true) // 1 create, 2 visibility
-	c := compact.New(e.s, t.TempDir(), time.Now)
+	c := compact.New(e.s, gitexectest.Runner(), t.TempDir(), time.Now)
 	if _, err := c.Compact(t.Context(), id, 2); err != nil {
 		t.Fatal(err)
 	}

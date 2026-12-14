@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -29,6 +30,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/gc"
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -69,6 +71,7 @@ type config struct {
 	revoked      []string
 	cacheDir     string
 	cacheMax     int64
+	git          gitLimits
 	maxPushes    int
 	sweepWorkers int
 	compactions  int
@@ -95,6 +98,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.Int64Var(&c.cacheMax, "cache-max-bytes", 0, "`bytes` of cached repositories above which the least recently used are evicted, 0 for no limit")
+	addGitFlags(fs, &c.git)
 	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
 	fs.IntVar(&c.sweepWorkers, "sweep-workers", 16, "`number` of repositories each sweep handles at once")
 	fs.IntVar(&c.compactions, "max-compactions", 2, "`number` of compactions that may run at once on the maintenance lease holder")
@@ -114,7 +118,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return fail("unexpected argument %q", fs.Arg(0))
 	}
-	if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
+	if msg := cmp.Or(checkStoreFlags(fs, c.storeConfig), c.git.check()); msg != "" {
 		return fail("%s", msg)
 	}
 	for _, f := range []struct{ name, v string }{
@@ -163,6 +167,28 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	return c, nil
+}
+
+// gitLimits are the rlimits of each git process.
+type gitLimits struct {
+	maxCPU    time.Duration
+	maxMemory uint64
+}
+
+func addGitFlags(fs *flag.FlagSet, g *gitLimits) {
+	fs.DurationVar(&g.maxCPU, "git-max-cpu", time.Hour, "CPU `time` each git process may use")
+	fs.Uint64Var(&g.maxMemory, "git-max-memory", 4<<30, "`bytes` of private writable memory (RLIMIT_DATA) each git process may use")
+}
+
+// check returns what is wrong with the git limits, or "".
+func (g gitLimits) check() string {
+	switch {
+	case g.maxCPU < time.Second:
+		return "-git-max-cpu must be at least 1s"
+	case g.maxMemory == 0:
+		return "-git-max-memory must be at least 1"
+	}
+	return ""
 }
 
 func addStoreFlags(fs *flag.FlagSet, c *storeConfig) {
@@ -236,12 +262,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	run := filepath.Join(cacheDir, runDir)
-	hooks, err := hook.Listen(ctx, run, exe, log)
+	hooks, git, err := startGit(ctx, run, c.git, log)
 	if err != nil {
 		return err
 	}
@@ -255,13 +277,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
-	defer startMaintenance(ctx, newMaintainer(st, c, run, reg, log))()
+	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
 	repos, claims := newCache(cacheDir, st, c.cacheMax, reg), names.NewCache(st)
 	h := smarthttp.New(smarthttp.Config{
 		Store: st, Names: claims,
 		Cache:     repos,
 		WAL:       walWriter,
 		Hooks:     hooks,
+		Git:       git,
 		SpoolDir:  run,
 		Authn:     authenticator,
 		Authz:     authorizer,
@@ -273,7 +296,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
 }
 
@@ -357,12 +380,12 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 	}
 }
 
-// newMaintainer returns the Maintainer that compacts repositories and runs GC.
-// Compactions build packs under run.
-func newMaintainer(st store, c config, run string, reg *metrics.Registry, log *slog.Logger) *maintenance.Maintainer {
+// newMaintainer returns the Maintainer that compacts repositories with cp and
+// runs GC.
+func newMaintainer(st store, cp *compact.Compactor, c config, reg *metrics.Registry, log *slog.Logger) *maintenance.Maintainer {
 	return maintenance.New(maintenance.Config{
 		Store:     st,
-		Compactor: compact.New(st, run, time.Now),
+		Compactor: cp,
 		GC:        gc.New(st, time.Now, log),
 		Log:       log,
 		Now:       time.Now,
@@ -549,6 +572,34 @@ func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	return nil
+}
+
+// startGit serves the pre-receive hook under run and returns the Runner that
+// starts git with it. It fails when the sandbox can't run git.
+func startGit(ctx context.Context, run string, limits gitLimits, log *slog.Logger) (*hook.Server, *gitexec.Runner, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
+	}
+	hooks, err := hook.Listen(ctx, run, exe, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	git := &gitexec.Runner{Exe: exe, Hooks: hooks.HooksDir(), MaxCPU: limits.maxCPU, MaxMemory: limits.maxMemory}
+	if err := probeSandbox(ctx, git); err != nil {
+		_ = hooks.Close()
+		return nil, nil, err
+	}
+	return hooks, git, nil
+}
+
+// probeSandbox runs git --version through the sandbox, so a node that can't
+// apply every layer refuses to start and names the step that failed.
+func probeSandbox(ctx context.Context, git *gitexec.Runner) error {
+	if err := gitexec.Run(git.Command(ctx, "", gitexec.NoAccess, nil, "--version")); err != nil {
+		return fmt.Errorf("git sandbox probe: %w", err)
 	}
 	return nil
 }

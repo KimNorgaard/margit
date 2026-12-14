@@ -34,6 +34,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -75,12 +77,13 @@ func gitErr(t *testing.T, dir string, args ...string) (string, error) {
 
 // env is the repository acme/widgets in a fake store, served by the handler,
 // and a working repository that produces its commits.
-// TestMain makes the test binary the pre-receive hook command.
+// TestMain makes the test binary the pre-receive hook command and the
+// git-sandbox subcommand.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
 		os.Exit(hook.Run(context.Background(), os.Stdin, os.Stderr, os.Getenv)) //nolint:forbidigo // the test binary is the hook process here
 	}
-	m.Run()
+	gitexectest.Main(m)
 }
 
 type env struct {
@@ -116,6 +119,9 @@ type access struct {
 
 	// log, if set, is the handler's logger in place of a discarding one.
 	log *slog.Logger
+
+	// git, if set, runs git in place of the sandbox.
+	git *gitexec.Runner
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -185,6 +191,11 @@ func (e *env) serve(a access) string {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() { _ = hooks.Close() })
+	git := gitexectest.Runner()
+	if a.git != nil {
+		git = a.git
+	}
+	git.Hooks = hooks.HooksDir()
 	dir, err := filepath.EvalSymlinks(e.t.TempDir())
 	if err != nil {
 		e.t.Fatal(err)
@@ -194,7 +205,7 @@ func (e *env) serve(a access) string {
 		store = a.store
 	}
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
-		Store: store, Names: names.NewCache(store), Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks,
+		Store: store, Names: names.NewCache(store), Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
 	}))
@@ -784,8 +795,17 @@ func fakeGit(t *testing.T, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// fakeGitAccess is allow with git run outside the sandbox, so a fake git
+// from fakeGit can run.
+func fakeGitAccess(t *testing.T) access {
+	t.Helper()
+	a := allow
+	a.git = gitexectest.PassThrough(t)
+	return a
+}
+
 func TestGitFails(t *testing.T) {
-	e := newEnv(t, allow)
+	e := newEnv(t, fakeGitAccess(t))
 	e.commit()
 	fakeGit(t, "echo boom >&2\nexit 1\n")
 	resp, body := e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil, nil)
@@ -842,7 +862,7 @@ func TestGitFailsMidResponse(t *testing.T) {
 		{"git-receive-pack", pushType, "0000"},
 	} {
 		t.Run(tc.service, func(t *testing.T) {
-			e := newEnv(t, allow)
+			e := newEnv(t, fakeGitAccess(t))
 			e.commit()
 			fakeGit(t, "printf 0008NAK\\n\nexit 1\n")
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+"/acme/widgets/"+tc.service, strings.NewReader(tc.body))
@@ -863,7 +883,7 @@ func TestGitFailsMidResponse(t *testing.T) {
 }
 
 func TestCancelKillsGit(t *testing.T) {
-	e := newEnv(t, allow)
+	e := newEnv(t, fakeGitAccess(t))
 	e.commit()
 	pidFile := filepath.Join(t.TempDir(), "pid")
 

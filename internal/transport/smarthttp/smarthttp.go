@@ -23,6 +23,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -60,6 +61,8 @@ type Config struct {
 	Cache *cache.Cache
 	WAL   *wal.Writer
 	Hooks *hook.Server
+	// Git runs git with Hooks as its hooks directory.
+	Git *gitexec.Runner
 
 	// SpoolDir holds push bodies until receive-pack reads them.
 	SpoolDir string
@@ -427,6 +430,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
 			return h.commit(r, push.Request{
+				Git: h.Git,
 				WAL: h.WAL, Admit: h.Admit, Principal: p,
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,

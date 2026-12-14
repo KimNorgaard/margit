@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -57,7 +58,7 @@ func compactions(t *testing.T, r *metrics.Registry) (count, sum float64) {
 func TestCompactSeconds(t *testing.T) {
 	e := newEnv(t)
 	m := e.maintainer()
-	m.cfg.Compactor = compact.New(slowStore{e.s, e.clock}, t.TempDir(), e.clock.now)
+	m.cfg.Compactor = compact.New(slowStore{e.s, e.clock}, gitexectest.Runner(), t.TempDir(), e.clock.now)
 	reg := metrics.NewRegistry()
 	m.cfg.CompactSeconds = reg.Histogram("compact_seconds", "h", []float64{1, 600})
 

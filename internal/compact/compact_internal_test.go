@@ -7,12 +7,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
 
 // TestPackMissingObjects checks that pack refuses a new pack that lacks an
 // object an old index names.
 func TestPackMissingObjects(t *testing.T) {
-	gitDir := t.TempDir()
+	// As in repack, the repository is under the output directory, which is
+	// the one directory the sandbox lets pack-objects write.
+	out := t.TempDir()
+	gitDir := filepath.Join(out, "repo.git")
 	if out, err := exec.CommandContext(t.Context(), "git", "init", "-q", "--bare", gitDir).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
@@ -38,7 +43,7 @@ func TestPackMissingObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := pack(t.Context(), gitDir, t.TempDir()); !errors.Is(err, ErrMissingObjects) {
+	if _, _, err := pack(t.Context(), gitexectest.Runner(), gitDir, out); !errors.Is(err, ErrMissingObjects) {
 		t.Fatalf("pack = %v, want ErrMissingObjects", err)
 	}
 }
@@ -51,7 +56,7 @@ func TestPackBadHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, _, err := pack(t.Context(), t.TempDir(), t.TempDir())
+	_, _, err := pack(t.Context(), gitexectest.PassThrough(t), t.TempDir(), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "hash") {
 		t.Fatalf("pack = %v, want a hash error", err)
 	}

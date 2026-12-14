@@ -46,7 +46,7 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 		if err := h.recheck(ctx, c, snap); err != nil {
 			return err
 		}
-		return fn(ctx, &git{dir: gitDir, snap: snap})
+		return fn(ctx, &git{run: h.Git, dir: gitDir, snap: snap})
 	})
 	var se *statusError
 	switch {
@@ -91,13 +91,15 @@ func (h *handler) recheck(ctx context.Context, c *call, snap manifest.Snapshot) 
 // git runs git against one repository in the cache, at the snapshot the cache
 // holds it at.
 type git struct {
+	run  *gitexec.Runner
 	dir  string
 	snap manifest.Snapshot
 }
 
-// command returns git with args. Paths in args are never patterns.
+// command returns git with args, which may only read the repository. Paths in
+// args are never patterns.
 func (g *git) command(ctx context.Context, args ...string) *exec.Cmd {
-	return gitexec.Command(ctx, []string{"GIT_DIR=" + g.dir, "GIT_LITERAL_PATHSPECS=1"}, args...)
+	return g.run.Command(ctx, g.dir, gitexec.Read, []string{"GIT_DIR=" + g.dir, "GIT_LITERAL_PATHSPECS=1"}, args...)
 }
 
 // output runs git with args and returns its stdout.

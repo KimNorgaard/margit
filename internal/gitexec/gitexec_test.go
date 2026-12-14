@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
 
 // fakeGit puts a git script first on PATH.
@@ -32,7 +33,7 @@ func TestEnvironment(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 	envFile := filepath.Join(t.TempDir(), "env")
 	fakeGit(t, fmt.Sprintf("env > %s\n", envFile))
-	if err := gitexec.Run(gitexec.Command(t.Context(), []string{"EXTRA=1"}, "version")); err != nil {
+	if err := gitexec.Run(gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, []string{"EXTRA=1"}, "version")); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(envFile)
@@ -56,7 +57,7 @@ func TestEnvironment(t *testing.T) {
 
 func TestRunError(t *testing.T) {
 	fakeGit(t, "echo boom >&2\nexit 3\n")
-	err := gitexec.Run(gitexec.Command(t.Context(), nil, "status"))
+	err := gitexec.Run(gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "status"))
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("Run = %v, want exit 3 with stderr", err)
@@ -70,7 +71,8 @@ func TestCancelKillsGroup(t *testing.T) {
 	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\nwait\n", pidFile))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- gitexec.Run(gitexec.Command(ctx, nil, "upload-pack")) }()
+	cmd := gitexectest.PassThrough(t).Command(ctx, "", gitexec.NoAccess, nil, "upload-pack")
+	go func() { done <- gitexec.Run(cmd) }()
 
 	var pid int
 	waitFor(t, func() bool {
@@ -103,7 +105,7 @@ func TestExitKillsGroup(t *testing.T) {
 	// git exits while its child keeps running, as when the OOM killer takes
 	// upload-pack and leaves pack-objects behind.
 	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\n", pidFile))
-	if err := gitexec.Run(gitexec.Command(t.Context(), nil, "upload-pack")); err != nil {
+	if err := gitexec.Run(gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "upload-pack")); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(pidFile)
@@ -161,7 +163,7 @@ func TestInheritsOnlyStdio(t *testing.T) {
 		slices.Sort(fds)
 		return fds
 	}
-	got := list(gitexec.Run, gitexec.Command(t.Context(), nil, "version"))
+	got := list(gitexec.Run, gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "version"))
 
 	// ls opens descriptors of its own to read the listing, one on Linux and
 	// two on macOS, so a bare child with only stdio gives the baseline.

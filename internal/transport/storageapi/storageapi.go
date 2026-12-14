@@ -22,6 +22,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -75,6 +76,8 @@ type Config struct {
 	Names *names.Cache
 	// Cache holds the git repositories that browse runs git against.
 	Cache *cache.Cache
+	// Git runs git against Cache's repositories.
+	Git *gitexec.Runner
 	// Verifier checks the signatures of WAL entries.
 	Verifier verifier
 	// Tokens issues and revokes access tokens.

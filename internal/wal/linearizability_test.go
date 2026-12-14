@@ -24,7 +24,11 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
+
+func TestMain(m *testing.M) { gitexectest.Main(m) }
 
 // linIn is a manifest read, a compaction, or a push that moves main from old
 // to new.
@@ -292,7 +296,7 @@ func TestLinearizable(t *testing.T) {
 // entry. It returns the count of each result.
 func compactLoop(t *testing.T, s writerStore, h *history, client int, done <-chan struct{}) map[string]int {
 	t.Helper()
-	c := compact.New(s, t.TempDir(), time.Now)
+	c := compact.New(s, gitexectest.Runner(), t.TempDir(), time.Now)
 	type reading struct {
 		seq uint64
 		at  time.Time

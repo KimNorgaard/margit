@@ -16,6 +16,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -28,7 +29,7 @@ func TestEvictionRace(t *testing.T) {
 	b := newBrowseEnv(t)
 	c := cache.New(t.TempDir(), b.s, cache.Options{MaxBytes: 1})
 	srv := httptest.NewServer(storageapi.New(storageapi.Config{
-		Store: b.s, Names: names.NewCache(b.s), Cache: c, WAL: b.w, Audit: audit.NewWriter(b.s, signingtest.Signer(), time.Now),
+		Store: b.s, Names: names.NewCache(b.s), Cache: c, Git: gitexectest.Runner(), WAL: b.w, Audit: audit.NewWriter(b.s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: builtin.New(), Log: slog.New(slog.DiscardHandler),
 	}))
 	t.Cleanup(srv.Close)

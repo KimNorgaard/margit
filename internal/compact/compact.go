@@ -68,15 +68,16 @@ type store interface {
 // Compactor compacts repositories.
 type Compactor struct {
 	s      store
+	git    *gitexec.Runner
 	runDir string
 	now    func() time.Time
 }
 
-// New returns a Compactor that builds packs in temporary repositories under
-// runDir. now times the commit point against wal.MaxCommitDelay and sets
-// ULIDs.
-func New(s store, runDir string, now func() time.Time) *Compactor {
-	return &Compactor{s: s, runDir: runDir, now: now}
+// New returns a Compactor that builds packs with git in temporary
+// repositories under runDir. now times the commit point against
+// wal.MaxCommitDelay and sets ULIDs.
+func New(s store, git *gitexec.Runner, runDir string, now func() time.Time) *Compactor {
+	return &Compactor{s: s, git: git, runDir: runDir, now: now}
 }
 
 // plan is one compaction, built against one manifest.
@@ -189,7 +190,7 @@ func (c *Compactor) repack(ctx context.Context, repoID string, rollup []*margitv
 	if err := cache.Fetch(ctx, c.s, repoID, gitDir, rollup); err != nil {
 		return nil, fmt.Errorf("compact: repack %s: %w", repoID, err)
 	}
-	data, index, err := pack(ctx, gitDir, dir)
+	data, index, err := pack(ctx, c.git, gitDir, dir)
 	if err != nil {
 		return nil, fmt.Errorf("compact: repack %s: %w", repoID, err)
 	}
@@ -212,7 +213,7 @@ func (c *Compactor) repack(ctx context.Context, repoID string, rollup []*margitv
 // --stdin-packs writes every object of the listed packs, reachable or not, and
 // needs no refs and no other pack. It returns the paths of the new pack and
 // index.
-func pack(ctx context.Context, gitDir, out string) (data, index string, err error) {
+func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string) (data, index string, err error) {
 	packDir := filepath.Join(gitDir, "objects", "pack")
 	old, err := filepath.Glob(filepath.Join(packDir, "*.idx"))
 	if err != nil {
@@ -228,13 +229,13 @@ func pack(ctx context.Context, gitDir, out string) (data, index string, err erro
 	}
 	want := map[string]bool{}
 	for _, idx := range old {
-		if err := objectIDs(ctx, idx, want); err != nil {
+		if err := objectIDs(ctx, git, idx, want); err != nil {
 			return "", "", err
 		}
 	}
 
 	base := filepath.Join(out, "new")
-	cmd := gitexec.Command(ctx, []string{"GIT_DIR=" + gitDir}, "pack-objects", "--stdin-packs", "--quiet", base)
+	cmd := git.Command(ctx, out, gitexec.Write, []string{"GIT_DIR=" + gitDir}, "pack-objects", "--stdin-packs", "--quiet", base)
 	cmd.Stdin = strings.NewReader(stdin.String())
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -248,7 +249,7 @@ func pack(ctx context.Context, gitDir, out string) (data, index string, err erro
 	data, index = base+"-"+hash+".pack", base+"-"+hash+".idx"
 
 	got := map[string]bool{}
-	if err := objectIDs(ctx, index, got); err != nil {
+	if err := objectIDs(ctx, git, index, got); err != nil {
 		return "", "", err
 	}
 	for oid := range want {
@@ -260,13 +261,15 @@ func pack(ctx context.Context, gitDir, out string) (data, index string, err erro
 }
 
 // objectIDs adds the object IDs of a pack index to ids.
-func objectIDs(ctx context.Context, idx string, ids map[string]bool) error {
+func objectIDs(ctx context.Context, git *gitexec.Runner, idx string, ids map[string]bool) error {
 	f, err := gitexec.Open(filepath.Dir(idx), filepath.Base(idx))
 	if err != nil {
 		return err
 	}
 	defer f.Close() //nolint:errcheck // Read only.
-	cmd := gitexec.Command(ctx, nil, "show-index")
+	// Outside a repository, git can't tell the hash from the index. Some
+	// versions crash instead of assuming SHA-1.
+	cmd := git.Command(ctx, "", gitexec.NoAccess, nil, "show-index", "--object-format=sha1")
 	cmd.Stdin = f
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

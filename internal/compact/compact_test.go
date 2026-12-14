@@ -28,7 +28,11 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
+
+func TestMain(m *testing.M) { gitexectest.Main(m) }
 
 const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
 
@@ -95,7 +99,7 @@ func newEnv(t *testing.T) *env {
 }
 
 func (e *env) compactor() *compact.Compactor {
-	return compact.New(e.h, e.t.TempDir(), func() time.Time { return e.now })
+	return compact.New(e.h, gitexectest.Runner(), e.t.TempDir(), func() time.Time { return e.now })
 }
 
 func (e *env) snap() manifest.Snapshot {
@@ -559,7 +563,7 @@ func TestCheckpointCommitTimeout(t *testing.T) {
 			}
 			return e.now
 		}
-		_, err := compact.New(e.h, t.TempDir(), clock).Compact(t.Context(), repoID, 2)
+		_, err := compact.New(e.h, gitexectest.Runner(), t.TempDir(), clock).Compact(t.Context(), repoID, 2)
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, compact.ErrUnknownOutcome) {
 			t.Fatalf("Compact = %v, want a definite DeadlineExceeded", err)
 		}

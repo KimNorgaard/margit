@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -131,7 +132,7 @@ func TestCompactionQueue(t *testing.T) {
 	m := e.maintainer()
 	m.cfg.MaxCompactions = 2
 	bs := &blockStore{Store: e.s, release: make(chan struct{})}
-	m.cfg.Compactor = compact.New(bs, t.TempDir(), e.clock.now)
+	m.cfg.Compactor = compact.New(bs, gitexectest.Runner(), t.TempDir(), e.clock.now)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	wait := m.startCompactors(ctx)
@@ -200,7 +201,7 @@ func TestHoldWaitsForCompactions(t *testing.T) {
 	m.sweepEvery, m.renewEvery = time.Hour, time.Millisecond
 	m.seen[repoID] = []reading{{e.snap().Manifest.GetSeq(), time.Now().Add(-FoldAge)}}
 	bs := &blockStore{Store: e.s, release: make(chan struct{})}
-	m.cfg.Compactor = compact.New(bs, t.TempDir(), time.Now)
+	m.cfg.Compactor = compact.New(bs, gitexectest.Runner(), t.TempDir(), time.Now)
 	if ok, err := m.lease.TryAcquire(t.Context()); !ok || err != nil {
 		t.Fatalf("TryAcquire = %v, %v", ok, err)
 	}
