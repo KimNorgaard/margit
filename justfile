@@ -107,8 +107,10 @@ mutate *packages=mutation_packages:
         pkg="${pkg#./}"
         echo "mutating $pkg"
 
-        # One run per package gives each package its own efficacy. Dots never occur in package paths.
-        {{ gremlins }} unleash --output-statuses lt -o "mutation/${pkg//\//.}.json" "./$pkg" || failed+=("$pkg")
+        # One run per package gives each package its own efficacy. gremlins includes subdirectories
+        # and matches --exclude-files against paths relative to the package, so "/" drops them.
+        # Dots never occur in package paths.
+        {{ gremlins }} unleash --output-statuses lt --exclude-files / -o "mutation/${pkg//\//.}.json" "./$pkg" || failed+=("$pkg")
     done
     if (( ${#failed[@]} )); then
         printf 'failed: %s\n' "${failed[@]}" >&2
