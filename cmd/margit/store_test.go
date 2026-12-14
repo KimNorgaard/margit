@@ -396,7 +396,9 @@ func TestStoreLockCanceled(t *testing.T) {
 	s := &store{dir: filepath.Join(t.TempDir(), "margit")}
 	held := make(chan struct{})
 	release := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		_ = s.update(context.Background(), func(*hostsFile) error {
 			close(held)
 			<-release
@@ -404,7 +406,9 @@ func TestStoreLockCanceled(t *testing.T) {
 		})
 	}()
 	<-held
-	defer close(release)
+	// The holder writes hosts.json after its release, which must finish
+	// before TempDir's cleanup.
+	defer func() { close(release); <-done }()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	if err := s.update(ctx, func(*hostsFile) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
