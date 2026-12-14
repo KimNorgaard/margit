@@ -8,6 +8,8 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | File | Source | ID prefix |
 |---|---|---|
 | [invariants.md](invariants.md) | [Storage invariants](../architecture.md#storage-invariants) | `INV` |
+| [02-object-store.md](02-object-store.md) | [Spec 2, The object store contract](../spec/02-object-store.md) | `STORE` |
+| [03-bucket-layout.md](03-bucket-layout.md) | [Spec 3, Bucket layout](../spec/03-bucket-layout.md) | `LAYOUT` |
 
 ## Rows
 
