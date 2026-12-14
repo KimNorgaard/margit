@@ -76,6 +76,8 @@ spec:
 
 These settings were tested with their Docker equivalents (`--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, the default seccomp profile, `--user 65532:65532`).
 Pushes, clones, shallow clones, compaction, Storage API reads and restarts work with them.
+They were also tested as written on Kubernetes 1.37 with containerd 2.3.4 and runc 1.4.3 on Linux 6.8 (kind 0.33), where startup, a push and a clone work.
+The rest of the list was tested only on Docker.
 They limit what a compromised `git` process can do to the node.
 The git sandbox limits what it can do inside the pod.
 
@@ -87,8 +89,8 @@ It can read and run files under `/usr`, `/bin`, `/lib`, `/lib64`, the hooks dire
 
 - The node needs Linux 5.19 or later with Landlock in the kernel's LSM list (Landlock ABI 2).
 - The runtime's seccomp profile must allow `landlock_create_ruleset`, `landlock_add_rule` and `landlock_restrict_self`.
-  Docker 28.4's default profile on Linux 6.8 allows them.
-  Whether containerd's `RuntimeDefault` profile allows them is unverified.
+  Docker 28.4's default profile on Linux 6.8 allows them, and so does containerd 2.3.4's `RuntimeDefault` profile.
+  Check another runtime with `crictl inspect` on a running container, which lists the profile's syscalls.
 - At startup a pod runs `git --version` through the sandbox.
   A pod that can't apply every layer logs the failing step and exits.
   No flag turns the sandbox off.
