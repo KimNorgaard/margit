@@ -117,8 +117,8 @@ func TestPush(t *testing.T) {
 	if m.GetSeq() != 2 || mainAt(t, s) != oidB {
 		t.Fatalf("manifest = %v, want seq 2 and main at oidB", m)
 	}
-	if bytes.Equal(m.GetWriterToken(), snap.Manifest.GetWriterToken()) {
-		t.Error("writer token not replaced")
+	if bytes.Equal(m.GetWriterToken(), snap.Manifest.GetWriterToken()) || len(m.GetWriterToken()) != 16 {
+		t.Errorf("writer token = %x, want 16 new bytes", m.GetWriterToken())
 	}
 
 	if len(m.GetEntries()) != 1 {
@@ -152,6 +152,14 @@ func TestPush(t *testing.T) {
 		if ref.GetSize() != uint64(len(body)) || !bytes.Equal(ref.GetSha384(), sum[:]) {
 			t.Errorf("%s descriptor = %v", body, ref)
 		}
+	}
+
+	again, err := w.Push(t.Context(), wal.Actor{}, repo, got, move(oidB, oidA), nil, nil)
+	if err != nil {
+		t.Fatalf("second Push: %v", err)
+	}
+	if bytes.Equal(again.Manifest.GetWriterToken(), m.GetWriterToken()) {
+		t.Error("second push reused the writer token")
 	}
 }
 
@@ -452,9 +460,16 @@ func TestPushConflict(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			change(t, s, snap)
-			_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
+			before := keys(t, s)
+			pack := &wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}
+			_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), pack, nil)
 			if !errors.Is(err, wal.ErrConflict) {
 				t.Fatalf("got %v, want ErrConflict", err)
+			}
+
+			// The pack, its index and the entry stay in the bucket.
+			if after := keys(t, s); len(after) != len(before)+3 {
+				t.Fatalf("keys after the conflict = %v, want %v and three more", after, before)
 			}
 		})
 	}
