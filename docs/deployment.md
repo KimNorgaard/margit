@@ -429,6 +429,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 |---|---|---|
 | `margit_store_request_duration_seconds{method,code}` | histogram | `code="error"` and 5xx during a store outage, and `PUT` 412s on S3 as write conflicts |
 | `margit_pushes_total{result}` | counter | `conflict` from contention, `busy` when push slots run out, `unknown_outcome` and `error` |
+| `margit_push_retries_total` | counter | Contention before it shows as `conflict`: a push that loses the manifest CAS to a push on other refs retries up to 5 times within 10 seconds ([ADR 0043](adr/0043-disjoint-cas-retry.md)) |
 | `margit_cache_size_bytes` | gauge | Approaching the volume's `sizeLimit` |
 | `margit_cache_evictions_total` | counter | A rate close to the request rate |
 | `margit_cache_evicted_bytes_total` | counter | Bytes downloaded again after eviction |

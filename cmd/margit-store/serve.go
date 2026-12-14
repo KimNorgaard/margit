@@ -269,8 +269,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Log:       log,
 		Committed: nudge,
 		MaxPushes: c.maxPushes,
-		Pushes: reg.Counter("margit_pushes_total",
-			"Pushes that reached the commit or were refused a slot, by result.", "result"),
+		Pushes:    reg.Counter("margit_pushes_total", "Pushes that reached the commit or were refused a slot, by result.", "result"),
+		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
 	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
