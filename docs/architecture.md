@@ -86,6 +86,10 @@ Gitaly, Gitea and Forgejo split the work the same way.
 - margit installs one hook, `pre-receive`.
   It runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
 - git runs with an environment built from scratch, so it never sees the store credentials, and in its own process group, so a canceled request, or git exiting, kills every git process it started ([ADR 0017](adr/0017-clone-and-fetch.md)).
+- Every git process starts through `margit-store git-sandbox`, which sets rlimits, a seccomp filter and a Landlock domain that confines git to its own repository directory ([ADR 0049](adr/0049-git-sandbox.md)).
+  A pod that can't apply the sandbox refuses to start.
+- The server opens files git wrote as untrusted.
+  It opens them through `os.Root` and refuses symlinks and anything but regular files.
 - The cost is one process per Git request and a `git` dependency in the container image.
 
 ### Transports
