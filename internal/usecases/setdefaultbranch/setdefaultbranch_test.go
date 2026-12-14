@@ -41,7 +41,7 @@ func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
 	if _, err := w.Push(t.Context(), wal.Actor{}, id, snap, []*margitv1.RefUpdate{
 		{Ref: []byte("refs/heads/main"), NewOid: oid},
 		{Ref: []byte("refs/heads/trunk"), NewOid: oid},
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return s, w, id

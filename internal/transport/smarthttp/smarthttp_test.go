@@ -223,7 +223,7 @@ func (e *env) commit() string {
 	}
 	e.snap, err = e.w.Push(e.t.Context(), wal.Actor{}, e.id, e.snap,
 		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: e.head, NewOid: next}},
-		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)})
+		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}

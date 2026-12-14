@@ -101,7 +101,7 @@ func Commit(ctx context.Context, req Request) error {
 	}
 	defer closePack()
 	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx)}
-	_, err = req.WAL.Push(ctx, a, req.RepoID, snap, changes, pack)
+	_, err = req.WAL.Push(ctx, a, req.RepoID, snap, changes, pack, nil)
 	return err
 }
 

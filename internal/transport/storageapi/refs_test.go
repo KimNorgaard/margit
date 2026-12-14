@@ -25,7 +25,7 @@ func pushRefs(t *testing.T, e *env, repoID string, refs ...string) {
 	for i, ref := range refs {
 		updates = append(updates, &margitv1.RefUpdate{Ref: []byte(ref), NewOid: strings.Repeat(string(rune('a'+i)), 40)})
 	}
-	if _, err := e.w.Push(t.Context(), wal.Actor{}, repoID, snap, updates, nil); err != nil {
+	if _, err := e.w.Push(t.Context(), wal.Actor{}, repoID, snap, updates, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -74,7 +74,7 @@ func (f *fleet) repo(n int) string {
 	data, index := e.pack(c)
 	if _, err := w.Push(f.t.Context(), wal.Actor{}, id, snap,
 		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: c}},
-		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}); err != nil {
+		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil); err != nil {
 		f.t.Fatal(err)
 	}
 	return id
