@@ -91,6 +91,7 @@ A counter's series for a fixed label value SHOULD exist with the value 0 before 
 | --- | --- | --- |
 | `margit_store_request_duration_seconds` | histogram | `method`, `code` |
 | `margit_pushes_total` | counter | `result` |
+| `margit_push_retries_total` | counter | none |
 | `margit_cache_size_bytes` | gauge | none |
 | `margit_cache_evictions_total` | counter | none |
 | `margit_cache_evicted_bytes_total` | counter | none |
@@ -123,6 +124,10 @@ A push refused earlier, for example for authentication, is not counted.
 | `busy` | waited for a push slot and got `429 Too Many Requests`. |
 | `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |
 | `error` | failed for any other reason. |
+
+`margit_push_retries_total` counts the times a push lost the manifest compare-and-swap and checked its ref updates again against the newer manifest.
+A push that touches refs the winner didn't change retries under Section 6.1 of [Spec 5, The write-ahead log and commit protocol](05-wal.md) and may still commit.
+So contention shows up here first, and in `conflict` only once the retries run out.
 
 ### 5.5. Cache size and evictions
 
