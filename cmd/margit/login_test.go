@@ -115,6 +115,8 @@ type fakeAuth struct {
 	issuer       string
 	lifetime     time.Duration
 	failExchange bool
+	// badToken replaces the exchanged token.
+	badToken string
 	// redirect sends /-/auth/config to a copy of itself.
 	redirect   bool
 	configHits int
@@ -150,7 +152,7 @@ func (a *fakeAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
 			return
 		}
-		writeTestJSON(w, map[string]any{"access_token": testToken(a.t, "user:alice", time.Now().Add(a.lifetime)), "token_type": "Bearer"})
+		writeTestJSON(w, map[string]any{"access_token": or(a.badToken, testToken(a.t, "user:alice", time.Now().Add(a.lifetime))), "token_type": "Bearer"})
 	case "/-/api/v1/orgs/acme/repos":
 		a.apiAuth = append(a.apiAuth, r.Header.Get("Authorization"))
 		_, _ = io.WriteString(w, `{"repositories":[]}`)
@@ -265,6 +267,7 @@ func TestLoginRefuses(t *testing.T) {
 		"escape in verification":   func(l *loginEnv) { l.idp.verificationURI = "https://idp.example/\x1b]0;pwned\a" },
 		"failed exchange":          func(l *loginEnv) { l.host.failExchange = true },
 		"host redirect":            func(l *loginEnv) { l.host.redirect = true },
+		"newline in token":         func(l *loginEnv) { l.host.badToken = "mgt_x\nusername=attacker" },
 		"verification URI no host": func(l *loginEnv) { l.idp.verificationURI = "https:/verify" },
 		"token endpoint only port": func(l *loginEnv) { l.idp.tokenEndpoint = "https://:8443/token" },
 	} {

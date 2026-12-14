@@ -26,6 +26,7 @@ func usagef(format string, a ...any) error {
 
 // env is what a command reads from outside its arguments.
 type env struct {
+	stdin          io.Reader
 	stdout, stderr io.Writer
 	getenv         func(string) string
 	configDir      func() (string, error)
@@ -35,7 +36,7 @@ type env struct {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], env{os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir, nil})
+	code := run(ctx, os.Args[1:], env{os.Stdin, os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir, nil})
 	stop()
 	os.Exit(code)
 }
