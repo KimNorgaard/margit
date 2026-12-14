@@ -15,6 +15,8 @@ Each feature in `features.md` has an issue, linked in its row.
 Adding a row means opening its issue in the same change.
 The issue's milestone is the row's phase.
 Status lives only in the [margit project](https://github.com/users/KimNorgaard/projects/2): Backlog, ADR, Ready, In progress and Done.
+The project holds only these features.
+Other issues, such as audit and review findings, are plain issues with no project item and no phase milestone.
 A feature pull request says `Part of #N` for its feature's issue, and the last one says `Closes #N`.
 Other pull requests reference their issue, if they have one.
 

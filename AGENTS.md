@@ -18,6 +18,8 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
   Other pull requests reference their issue with `#N`, or `Closes #N` if they resolve it, when they have one.
 - Move the feature's issue in the [margit project](https://github.com/users/KimNorgaard/projects/2) to ADR when you start an ADR, and to In progress when you start implementing.
   If you can't access the project, ask the human to move it.
+  The project holds only the features in `docs/features.md`.
+  Other issues, such as audit and review findings, stay off it, even when they need an ADR.
 - Follow the accepted ADR.
   If the implementation needs to diverge from it, stop and ask.
   Don't edit an accepted ADR, except to mark it superseded.
