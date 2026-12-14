@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -82,6 +83,9 @@ func Listen(ctx context.Context, dir, command string, log *slog.Logger) (*Server
 	if err := os.WriteFile(filepath.Join(hooks, "pre-receive"), []byte(script), 0o700); err != nil { //nolint:gosec // git runs the hook, so it must be executable
 		return nil, fmt.Errorf("hook: %w", err)
 	}
+	if err := probeExec(ctx, hooks); err != nil {
+		return nil, err
+	}
 	sock := filepath.Join(dir, "hook.sock")
 	_ = os.Remove(sock)
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", sock)
@@ -91,6 +95,25 @@ func Listen(ctx context.Context, dir, command string, log *slog.Logger) (*Server
 	s := &Server{dir: dir, ln: ln, log: log, pushes: map[string]*push{}}
 	go s.serve()
 	return s, nil
+}
+
+// probeExec runs a script from dir. git treats a hook it can't execute, such
+// as one on a noexec mount, as missing and accepts the push, which margit then
+// never commits.
+func probeExec(ctx context.Context, dir string) error {
+	probe := filepath.Join(dir, "exec-probe")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // the probe must be executable
+		return fmt.Errorf("hook: %w", err)
+	}
+	defer func() { _ = os.Remove(probe) }()
+	return runProbe(ctx, probe)
+}
+
+func runProbe(ctx context.Context, probe string) error {
+	if err := exec.CommandContext(ctx, probe).Run(); err != nil {
+		return fmt.Errorf("hook: %s can't run hooks, mount it with exec: %w", filepath.Dir(probe), err)
+	}
+	return nil
 }
 
 // HooksDir is the directory for core.hooksPath.
