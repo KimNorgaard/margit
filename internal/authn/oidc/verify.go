@@ -80,7 +80,7 @@ type Config struct {
 type Provider struct {
 	cfg      Config
 	provider *gooidc.Provider
-	keys     keySet
+	keys     *keySet
 	// prefix starts the subject of every human token from this issuer.
 	prefix string
 }
@@ -112,25 +112,8 @@ func Discover(ctx context.Context, cfg Config) (*Provider, error) {
 			return nil, err
 		}
 	}
-	remote := gooidc.NewRemoteKeySet(gooidc.ClientContext(context.Background(), cfg.HTTPClient), doc.JWKSURI)
-	return &Provider{cfg: cfg, provider: p, keys: keySet{remote}, prefix: "oidc-" + issuerKey(cfg.Issuer) + ":"}, nil
-}
-
-// keySet records a failed JWKS fetch in the context's slot, because go-oidc
-// wraps key set errors with %v and loses ErrUnavailable. go-oidc v3 starts
-// every fetch error, a status, a redirect or bad JSON among them, with
-// "fetching keys".
-type keySet struct{ inner gooidc.KeySet }
-
-type unavailableKey struct{}
-
-func (k keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error) {
-	payload, err := k.inner.VerifySignature(ctx, jwt)
-	slot, ok := ctx.Value(unavailableKey{}).(*error)
-	if ok && err != nil && (errors.Is(err, ErrUnavailable) || strings.HasPrefix(err.Error(), "fetching keys")) {
-		*slot = fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return payload, err
+	keys := newKeySet(doc.JWKSURI, cfg.HTTPClient, cfg.Algorithms, cfg.Now)
+	return &Provider{cfg: cfg, provider: p, keys: keys, prefix: "oidc-" + issuerKey(cfg.Issuer) + ":"}, nil
 }
 
 func checkHTTPS(name, s string) error {

@@ -340,7 +340,14 @@ Both OIDC flows verify ID tokens using the same sequence of checks.
 Each endpoint supplies its own expected client ID (`aud`), and only browser login supplies an expected `nonce`.
 
 1. Verify the JWS signature against the issuer's JWKS using one of the configured signature algorithms, verify that `iss` equals the configured issuer verbatim (except that, when the configured issuer is `https://accounts.google.com`, `iss` may also be `accounts.google.com`), verify that `aud` contains the expected client ID, and verify that `exp` has not passed.
-   If the JWKS fetch fails for any reason (network error, any non-200 status, a redirect, an unreadable body, or invalid JSON), classify the IdP as unavailable and return HTTP 500.
+   A pod MUST verify the signature only with a key whose `kid` equals the token's `kid` or the token has none, whose `use` is absent or `sig`, whose `key_ops` is absent or contains `verify`, and whose `alg` is absent or equals the token's.
+   A pod MUST NOT use JWKS keys it fetched more than 15 minutes ago, so a key the IdP removes, for example after a compromise, stops verifying within 15 minutes.
+   It fetches the JWKS on the first verification, when its keys are older than 15 minutes, and when no key verifies a token.
+   A pod MUST NOT start a JWKS fetch within 1 minute of the previous one, whatever triggered it and whether it succeeded, because any client can send a token that no key verifies.
+   Within that minute, a token that no key verifies fails the signature check.
+   A pod skips a JWKS key whose `alg` isn't one of the algorithms in Section 7.1 or whose `kty` it doesn't support, so one unfamiliar key doesn't break every login.
+   If the JWKS fetch fails for any reason (network error, any non-200 status, a redirect, an unreadable body, a body over 1 MiB, invalid JSON, no `keys` array, or no usable key), the pod keeps its current keys, classifies the IdP as unavailable, and returns HTTP 500.
+   It also returns HTTP 500 when it has no keys, or only keys older than 15 minutes, and may not start a fetch.
 1. Check the JOSE `typ` header.
    It MUST be absent, or equal to `JWT` or `application/jwt` compared case-insensitively, and any other value MUST be rejected.
 1. Check token claims in order.

@@ -271,9 +271,9 @@ See [Accepted risks](#accepted-risks).
 | ID | STRIDE | Threat | Control | Test | Status |
 |---|---|---|---|---|---|
 | T5.1 | S, I | Discovery, JWKS, the token endpoint or the CLI's device flow over plain HTTP or through a redirect, leaking the client secret or an ID token | `oidc/verify.go` `Discover` (https for every endpoint), `oidc/client.go` `NewHTTPClient` (no redirects, 10 seconds), `cmd/margit/login.go` (`httpsURL`, `noRedirect`) | `TestDiscoverRefused`, `TestNoRedirects`, `cmd/margit` `TestLoginRefuses` | Controlled |
-| T5.2 | D | The IdP or its JWKS is unreachable | `verify.go` `keySet.VerifySignature` maps fetch failures to `ErrUnavailable`. Issued tokens keep working until they expire | `TestVerifyUnavailable`, `cmd/margit-store` `TestOIDCDiscoveryFails` | Controlled |
-| T5.3 | D | The IdP rotates its keys, and logins with the new key fail | go-oidc v3.22.0 `RemoteKeySet.verify` refetches the JWKS when no cached key verifies | `TestVerifyKeyRotation` | Controlled |
-| T5.3a | S, D | A key the IdP removed, for example after a compromise, stays trusted until something triggers a refetch. Any unauthenticated token with an unknown key ID triggers one, with no rate limit | None in margit. go-oidc runs one refetch at a time | None | Open, [#348](https://github.com/KimNorgaard/margit/issues/348) |
+| T5.2 | D | The IdP or its JWKS is unreachable | `keyset.go` `keySet.VerifySignature` maps fetch failures to `ErrUnavailable`. Issued tokens keep working until they expire | `TestVerifyUnavailable`, `cmd/margit-store` `TestOIDCDiscoveryFails` | Controlled |
+| T5.3 | D | The IdP rotates its keys, and logins with the new key fail | `keyset.go` `keySet.VerifySignature` refetches the JWKS when no key verifies, at most once a minute | `TestVerifyKeyRotation` | Controlled |
+| T5.3a | S, D | A key the IdP removed, for example after a compromise, stays trusted until something triggers a refetch. Any unauthenticated token with an unknown key ID triggers one, with no rate limit | `oidc/keyset.go` `keySet` ([ADR 0051](adr/0051-idp-key-refresh.md)) trusts keys for at most 15 minutes and starts at most one JWKS fetch a minute | `TestVerifyKeyExpiry`, `TestVerifyFetchLimit` | Controlled |
 | T5.4 | E | An IdP group admin gives a user `host:admin` through the scope map | The scope map is operator configuration, and human tokens live 8 hours | None | Accepted: IdP group admins are trusted as far as the scope map reaches |
 
 ### B6: pod to webhook receivers
@@ -342,7 +342,6 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | [#342](https://github.com/KimNorgaard/margit/issues/342) | T2.6, T2.7 | Contain the git subprocess | High |
 | [#343](https://github.com/KimNorgaard/margit/issues/343) | T3.7 | Detect manifest rollback, freeze and split view | Medium |
 | [#344](https://github.com/KimNorgaard/margit/issues/344) | T1.19 | Limit concurrent fetches and per-principal requests | Medium |
-| [#348](https://github.com/KimNorgaard/margit/issues/348) | T5.3a | Refresh the IdP's signing keys and limit refetches | Low |
 | [#347](https://github.com/KimNorgaard/margit/issues/347) | T1.3, T2.2 | Add tests for untested security controls | Low |
 | [#336](https://github.com/KimNorgaard/margit/issues/336) | T1.10 | Recheck visibility on the snapshot a Storage API git read serves | Not set |
 
