@@ -287,22 +287,33 @@ The manifest remains consistent and the history remains linearizable at the mome
 Every push adds a pack to `Manifest.packs` and an entry to `Manifest.entries`, and every commit rewrites the manifest.
 Left alone, both lists grow forever.
 Compaction shrinks them without deleting anything.
-It repacks the live packs into one and moves the oldest entry descriptors into a checkpoint ([Spec 4, Data formats](04-formats.md)), then commits through the same compare-and-swap as a push.
+It merges the small packs into one and moves the oldest entry descriptors into a checkpoint ([Spec 4, Data formats](04-formats.md)), then commits through the same compare-and-swap as a push.
 One pod at a time compacts every repository (Section 8.4).
 
 ### 8.1. Procedure
 
 A compaction reads the manifest and builds everything on that snapshot:
 
-1. If the manifest lists 16 packs or more, the compactor writes one pack that holds every object of every live pack, whether a ref reaches it or not.
-   It MUST check that the new index names every object ID that the old indexes name, and stop before any upload if one is missing.
+1. If the manifest lists 16 packs or more and the rollup below holds at least two packs, the compactor downloads only the rollup's packs and writes one pack that holds every object of those packs, whether a ref reaches it or not.
+   It MUST check that the new index names every object ID that the rollup's indexes name, and stop before any upload if one is missing.
    It uploads the pack data, then the index, under one fresh ULID, each with a create-only PUT.
 1. It folds the entries at the head of `Manifest.entries` that are old enough (Section 8.2).
 1. It uploads a `Checkpoint` with a create-only PUT.
    The checkpoint lists the folded entries, the packs the new pack replaces, and the manifest's `checkpoint` as `previous`.
 1. It sends a compare-and-swap of a copy of the manifest at the same `seq`, with a new `writer_token`, the new pack in place of the ones it replaces, the remaining entries, and the new checkpoint in `checkpoint`.
 
-A compaction with nothing to fold and fewer than 16 packs writes nothing.
+A compaction with nothing to fold and no rollup writes nothing.
+
+The rollup is the set of packs that `git repack --geometric=2` would merge, ranked by the data size the manifest records.
+The compactor sorts the packs by size, smallest first, and ties by key.
+From the largest down, it keeps packs while each is at most half the one above it.
+The packs below that run are the rollup.
+While twice the rollup's size exceeds the smallest pack of the run, that pack joins the rollup.
+The packs left over each hold at least twice the bytes of everything smaller, so there are about log2 of the repository size over the push size of them.
+
+We repack this way because a full repack rewrites the whole repository, and every pod that serves it then downloads the whole repository again.
+A pod downloads only the packs it lacks, so after a rollup it downloads the merged pack and nothing else.
+The rollup takes in the largest pack once the packs below it reach half its size, so no full repack is ever scheduled ([ADR 0042](../adr/0042-geometric-repacking.md)).
 
 The new pack keeps unreachable objects because the server serves any object in a live pack to a fetch, reachable or not ([Spec 8, Git over HTTP](08-git-http.md)).
 Dropping them would also repeat the failures that [prior art](../prior-art.md#compaction-keeps-every-object) records, where a repack lost an object that a ref still needed.
@@ -357,7 +368,8 @@ The holder renews it while it works, so a long repack does not outlast it.
 When a renewal finds the lease lost, the holder cancels its work, including a compaction in progress.
 
 Every minute, the holder lists `names/` and reads each named repository's manifest with a plain `GET`.
-It compacts a repository whose manifest lists 16 packs or more, or 256 entries or more that are old enough to fold (Section 8.2).
+It compacts a repository whose manifest lists 16 packs or more with a rollup of at least two (Section 8.1), or 256 entries or more that are old enough to fold (Section 8.2).
+A repository whose packs already form the progression is left alone, whatever their number.
 A push never starts a compaction itself.
 
 The holder reads several manifests at once, as many as `serve -sweep-workers` allows (16 by default), because one at a time takes about a minute at 1,000 repositories ([ADR 0039](../adr/0039-concurrent-sweeps.md)).

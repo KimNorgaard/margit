@@ -26,9 +26,24 @@ import (
 
 const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
 
+// progression returns n packs of 1, 2, 4 ... bytes.
+func progression(n int) []*margitv1.Pack {
+	out := make([]*margitv1.Pack, n)
+	for i := range out {
+		out[i] = &margitv1.Pack{Data: &margitv1.ObjectRef{Size: 1 << i}}
+	}
+	return out
+}
+
 func TestDue(t *testing.T) {
 	entries := func(n int) []*margitv1.ObjectRef { return make([]*margitv1.ObjectRef, n) }
-	packs := func(n int) []*margitv1.Pack { return make([]*margitv1.Pack, n) }
+	packs := func(n int) []*margitv1.Pack {
+		out := make([]*margitv1.Pack, n)
+		for i := range out {
+			out[i] = &margitv1.Pack{Data: &margitv1.ObjectRef{Size: 1}}
+		}
+		return out
+	}
 	for _, tc := range []struct {
 		m      *margitv1.Manifest
 		foldTo uint64
@@ -45,6 +60,8 @@ func TestDue(t *testing.T) {
 		{&margitv1.Manifest{Seq: 300, Entries: entries(256)}, 299, false},
 		{&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt)}, 0, true},
 		{&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt - 1)}, 0, false},
+		// Packs of 1, 2, 4 ... bytes leave nothing to merge.
+		{&margitv1.Manifest{Seq: 1, Packs: progression(compact.RepackAt)}, 0, false},
 	} {
 		if got := due(tc.m, tc.foldTo); got != tc.want {
 			t.Errorf("due(seq %d, %d entries, %d packs, foldTo %d) = %v, want %v",

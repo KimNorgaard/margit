@@ -248,8 +248,8 @@ func (m *Maintainer) sweep(ctx context.Context) {
 }
 
 // check records the manifest's seq of the repository name, org/repo, and
-// queues it when it lists RepackAt packs or more, or FoldAt entries or more
-// that are old enough to fold.
+// queues it when it lists RepackAt packs or more and Rollup picks some, or
+// FoldAt entries or more that are old enough to fold.
 func (m *Maintainer) check(ctx context.Context, name string) {
 	if ctx.Err() != nil {
 		return
@@ -414,7 +414,7 @@ func (m *Maintainer) foldable(id string) uint64 {
 // Entries run without a gap up to m's seq, so those at or below foldTo are
 // the first len(entries) - (seq - foldTo).
 func due(m *margitv1.Manifest, foldTo uint64) bool {
-	if len(m.GetPacks()) >= compact.RepackAt {
+	if len(m.GetPacks()) >= compact.RepackAt && compact.Rollup(m.GetPacks()) != nil {
 		return true
 	}
 	if foldTo >= m.GetSeq() {

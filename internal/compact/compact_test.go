@@ -3,6 +3,7 @@ package compact_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -126,9 +128,19 @@ func (e *env) pack(stdin string, args ...string) *wal.Pack {
 // objects.
 func (e *env) push() {
 	e.t.Helper()
+	e.pushData(nil)
+}
+
+// pushData is push with data as the file's content, or its name when data
+// is nil.
+func (e *env) pushData(data []byte) {
+	e.t.Helper()
 	e.n++
 	name := fmt.Sprintf("f%d", e.n)
-	if err := os.WriteFile(filepath.Join(e.src, name), []byte(name), 0o600); err != nil {
+	if data == nil {
+		data = []byte(name)
+	}
+	if err := os.WriteFile(filepath.Join(e.src, name), data, 0o600); err != nil {
 		e.t.Fatal(err)
 	}
 	git(e.t, e.src, nil, "add", name)
@@ -494,20 +506,15 @@ func TestFoldWinsFirst(t *testing.T) {
 	}
 }
 
-// TestRepackUsesCacheSnapshot checks that a push that commits before the
-// repack reads the manifest is in the plan: its pack is replaced too, so one
-// pack is left.
-func TestRepackUsesCacheSnapshot(t *testing.T) {
+// TestPushDuringRepack checks that a push that commits while the rollup
+// downloads keeps its pack next to the merged one.
+func TestPushDuringRepack(t *testing.T) {
 	e := newEnv(t)
 	for range compact.RepackAt {
 		e.push()
 	}
-	gets := 0
 	e.h.beforeGet = func(key string) {
-		if key != manifest.Key(repoID) {
-			return
-		}
-		if gets++; gets == 2 {
+		if strings.HasSuffix(key, ".pack") {
 			e.h.beforeGet = nil
 			e.push()
 		}
@@ -516,8 +523,8 @@ func TestRepackUsesCacheSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if n := len(got.Manifest.GetPacks()); n != 1 {
-		t.Fatalf("%d packs, want 1", n)
+	if n := len(got.Manifest.GetPacks()); n != 2 {
+		t.Fatalf("%d packs, want the merged one and the push's", n)
 	}
 	if got := git(t, e.clone(), nil, "rev-parse", "refs/heads/main"); got != e.head {
 		t.Fatalf("main at %s, want %s", got, e.head)
@@ -587,21 +594,17 @@ func TestCommitDelayAfterLostRace(t *testing.T) {
 	}
 }
 
-// TestRepackAfterOtherCompaction checks that a compaction that sees 16 packs,
-// but whose cache finds them already repacked by another compaction, writes
-// nothing.
+// TestRepackAfterOtherCompaction checks that a compaction whose rollup
+// another compaction replaced while it downloaded returns ErrConflict and
+// leaves the other's manifest.
 func TestRepackAfterOtherCompaction(t *testing.T) {
 	e := newEnv(t)
 	for range compact.RepackAt {
 		e.push()
 	}
 	var won manifest.Snapshot
-	gets := 0
 	e.h.beforeGet = func(key string) {
-		if key != manifest.Key(repoID) {
-			return
-		}
-		if gets++; gets == 2 {
+		if strings.HasSuffix(key, ".pack") {
 			e.h.beforeGet = nil
 			var err error
 			if won, err = e.compactor().Compact(t.Context(), repoID, 0); err != nil {
@@ -609,11 +612,124 @@ func TestRepackAfterOtherCompaction(t *testing.T) {
 			}
 		}
 	}
-	got, err := e.compactor().Compact(t.Context(), repoID, 0)
+	if _, err := e.compactor().Compact(t.Context(), repoID, 0); !errors.Is(err, compact.ErrConflict) {
+		t.Fatalf("Compact = %v, want ErrConflict", err)
+	}
+	if e.snap().Version != won.Version {
+		t.Fatal("the second compaction wrote a manifest")
+	}
+}
+
+// TestRepackGeometric checks that compaction merges only the small packs
+// and never downloads the large one.
+func TestRepackGeometric(t *testing.T) {
+	e := newEnv(t)
+	big := make([]byte, 64<<10)
+	if _, err := rand.Read(big); err != nil {
+		t.Fatal(err)
+	}
+	e.pushData(big)
+	large := e.snap().Manifest.GetPacks()[0]
+	for range compact.RepackAt {
+		e.push()
+	}
+	var got []string
+	e.h.beforeGet = func(key string) { got = append(got, key) }
+
+	snap, err := e.compactor().Compact(t.Context(), repoID, 0)
 	if err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	if got.Version != won.Version || e.snap().Version != won.Version {
-		t.Fatal("the second compaction wrote a manifest")
+	for _, key := range got {
+		if key == large.GetData().GetKey() || key == large.GetIndex().GetKey() {
+			t.Fatalf("downloaded the large pack %s", key)
+		}
+	}
+	packs := snap.Manifest.GetPacks()
+	if len(packs) != 2 || !proto.Equal(packs[0], large) {
+		t.Fatalf("packs = %v, want the large pack and the merged one", packs)
+	}
+	c, err := checkpoint.Read(t.Context(), e.s, repoID, snap.Manifest.GetCheckpoint())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.GetReplaced()) != compact.RepackAt {
+		t.Fatalf("%d packs replaced, want %d", len(c.GetReplaced()), compact.RepackAt)
+	}
+	if got := git(t, e.clone(), nil, "rev-parse", "refs/heads/main"); got != e.head {
+		t.Fatalf("main at %s, want %s", got, e.head)
+	}
+}
+
+// TestRepackProgression checks that 16 packs that already form a
+// progression are left alone, and only the fold is written. Compaction never
+// downloads them, so their bytes needn't be packs.
+func TestRepackProgression(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	for i := range compact.RepackAt - 1 {
+		updates := []*margitv1.RefUpdate{{Ref: fmt.Appendf(nil, "refs/tags/t%d", i), NewOid: e.head}}
+		e.write(updates, &wal.Pack{Data: bytes.NewReader(make([]byte, 1<<(i+10))), Index: bytes.NewReader(nil)})
+	}
+	before := e.snap().Manifest.GetPacks()
+	if compact.Rollup(before) != nil {
+		t.Fatal("the packs don't form a progression")
+	}
+	snap, err := e.compactor().Compact(t.Context(), repoID, 2)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if !slices.EqualFunc(snap.Manifest.GetPacks(), before, func(a, b *margitv1.Pack) bool { return proto.Equal(a, b) }) {
+		t.Fatal("the packs changed")
+	}
+	if snap.Manifest.GetCheckpoint() == nil {
+		t.Fatal("no fold")
+	}
+}
+
+func TestRollup(t *testing.T) {
+	packs := func(sizes ...uint64) []*margitv1.Pack {
+		out := make([]*margitv1.Pack, len(sizes))
+		for i, n := range sizes {
+			out[i] = &margitv1.Pack{Data: &margitv1.ObjectRef{Key: fmt.Sprintf("k%02d", len(sizes)-i), Size: n}}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		sizes []uint64
+		want  []uint64
+	}{
+		{"none", nil, nil},
+		{"one", []uint64{5}, nil},
+		{"progression", []uint64{8, 1, 4, 2}, nil},
+		{"two small", []uint64{16, 1, 4, 1}, []uint64{1, 1}},
+		{"cascade", []uint64{100, 3, 1, 1, 1}, []uint64{1, 1, 1, 3}},
+		{"absorbs the largest", []uint64{8, 3, 3, 3}, []uint64{3, 3, 3, 8}},
+		{"equal", []uint64{7, 7}, []uint64{7, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := packs(tc.sizes...)
+			orig := slices.Clone(in)
+			got := make([]uint64, 0, len(tc.sizes))
+			for _, p := range compact.Rollup(in) {
+				got = append(got, p.GetData().GetSize())
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("Rollup(%v) = %v, want %v", tc.sizes, got, tc.want)
+			}
+			if !slices.Equal(in, orig) {
+				t.Fatal("Rollup reordered its argument")
+			}
+		})
+	}
+
+	// Ties sort by key.
+	got := compact.Rollup([]*margitv1.Pack{
+		{Data: &margitv1.ObjectRef{Key: "b", Size: 1}},
+		{Data: &margitv1.ObjectRef{Key: "a", Size: 1}},
+	})
+	if len(got) != 2 || got[0].GetData().GetKey() != "a" {
+		t.Fatalf("Rollup = %v, want a then b", got)
 	}
 }
