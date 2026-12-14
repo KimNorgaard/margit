@@ -39,6 +39,8 @@ const (
 
 // Request is a push that pre-receive hands to Commit.
 type Request struct {
+	// Git runs git against GitDir.
+	Git   *gitexec.Runner
 	WAL   *wal.Writer
 	Admit admission.Admitter
 	// Principal sent the push.
@@ -77,10 +79,10 @@ func Commit(ctx context.Context, req Request) error {
 		return err
 	}
 	env := objectEnv(gitDir, quarantine)
-	if err := checkTypes(ctx, gitDir, env, updates); err != nil {
+	if err := checkTypes(ctx, req.Git, gitDir, env, updates); err != nil {
 		return err
 	}
-	if err := checkConnected(ctx, gitDir, env, updates); err != nil {
+	if err := checkConnected(ctx, req.Git, gitDir, env, updates); err != nil {
 		return err
 	}
 
@@ -279,7 +281,7 @@ func objectEnv(gitDir, quarantine string) []string {
 }
 
 // checkTypes refuses a branch that would point at anything but a commit.
-func checkTypes(ctx context.Context, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
+func checkTypes(ctx context.Context, git *gitexec.Runner, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
 	var in bytes.Buffer
 	for _, u := range updates {
 		if u.GetNewOid() != "" && strings.HasPrefix(string(u.GetRef()), headsPrefix) {
@@ -289,7 +291,7 @@ func checkTypes(ctx context.Context, gitDir string, env []string, updates []*mar
 	if in.Len() == 0 {
 		return nil
 	}
-	cmd := gitexec.Command(ctx, env, "--git-dir="+gitDir, "cat-file", catFileFormat)
+	cmd := git.Command(ctx, gitDir, gitexec.Read, env, "--git-dir="+gitDir, "cat-file", catFileFormat)
 	var out bytes.Buffer
 	cmd.Stdin, cmd.Stdout = &in, &out
 	if err := gitexec.Run(cmd); err != nil {
@@ -305,7 +307,7 @@ func checkTypes(ctx context.Context, gitDir string, env []string, updates []*mar
 
 // checkConnected refuses objects that need objects the repository doesn't
 // have, such as a push from a shallow clone.
-func checkConnected(ctx context.Context, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
+func checkConnected(ctx context.Context, git *gitexec.Runner, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
 	var in bytes.Buffer
 	for _, u := range updates {
 		if u.GetNewOid() != "" {
@@ -315,7 +317,7 @@ func checkConnected(ctx context.Context, gitDir string, env []string, updates []
 	if in.Len() == 0 {
 		return nil
 	}
-	cmd := gitexec.Command(ctx, env, "--git-dir="+gitDir, "rev-list", "--objects", "--stdin", "--not", "--all", "--quiet")
+	cmd := git.Command(ctx, gitDir, gitexec.Read, env, "--git-dir="+gitDir, "rev-list", "--objects", "--stdin", "--not", "--all", "--quiet")
 	cmd.Stdin = &in
 	if err := gitexec.Run(cmd); err != nil {
 		if ctx.Err() != nil {

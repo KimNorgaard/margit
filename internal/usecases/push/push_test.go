@@ -20,6 +20,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/requestid"
@@ -32,6 +33,11 @@ import (
 )
 
 const zero = "0000000000000000000000000000000000000000"
+
+// sandbox runs git through the test binary's git-sandbox subcommand.
+var sandbox = gitexectest.Runner()
+
+func TestMain(m *testing.M) { gitexectest.Main(m) }
 
 func git(t *testing.T, dir, stdin string, args ...string) string {
 	t.Helper()
@@ -128,6 +134,7 @@ func (e *env) push(lines string, revs []string) error {
 			}
 		}
 		return push.Commit(e.ctx, push.Request{
+			Git: sandbox,
 			WAL: e.w, Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
@@ -385,6 +392,7 @@ func TestQuarantine(t *testing.T) {
 				return err
 			}
 			return push.Commit(t.Context(), push.Request{
+				Git: sandbox,
 				WAL: e.w, Admit: e.admit, RepoID: e.id,
 				Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 			})
@@ -415,6 +423,7 @@ func TestQuarantineEscape(t *testing.T) {
 			return err
 		}
 		return push.Commit(t.Context(), push.Request{
+			Git: sandbox,
 			WAL: e.w, Admit: e.admit, RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 		})
@@ -525,6 +534,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 		}
 		return push.Commit(e.ctx, push.Request{
+			Git: sandbox,
 			WAL: e.w, Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),

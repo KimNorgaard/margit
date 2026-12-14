@@ -46,7 +46,11 @@ func TestWaitDelay(t *testing.T) {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- Run(Command(t.Context(), nil, "version")) }()
+	r := &Runner{Exe: "/bin/sh", MaxCPU: time.Minute, MaxMemory: 1 << 30}
+	cmd := r.Command(t.Context(), "", NoAccess, nil, "version")
+	// sh runs the git on PATH as a script, given the sandbox's arguments.
+	cmd.Args = []string{"/bin/sh", "-c", "exec git version"}
+	go func() { done <- Run(cmd) }()
 	select {
 	case err := <-done:
 		if !errors.Is(err, exec.ErrWaitDelay) {

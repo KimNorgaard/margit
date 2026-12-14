@@ -198,6 +198,9 @@ func (s *sandbox) landlock() error {
 		{"/lib64", execRights},
 		{exe, execRights},
 		{"/dev/null", unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE},
+		// git reads random names for temporary files here when it doesn't use
+		// getrandom.
+		{"/dev/urandom", unix.LANDLOCK_ACCESS_FS_READ_FILE},
 	}
 	if s.hooks != "" {
 		rules = append(rules,

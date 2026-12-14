@@ -20,6 +20,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -34,6 +35,8 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
+
+func TestMain(m *testing.M) { gitexectest.Main(m) }
 
 // tokens maps a bearer token to its principal, so a test picks the principal
 // per request. A request without a token is anonymous.
@@ -80,7 +83,7 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
 	c := cache.New(t.TempDir(), s, cache.Options{})
 	cfg := storageapi.Config{
-		Store: s, Cache: c, Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
+		Store: s, Cache: c, Git: gitexectest.Runner(), Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
 	}
 	change(&cfg)

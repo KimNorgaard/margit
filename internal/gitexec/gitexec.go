@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -24,15 +26,58 @@ var ErrNotRegular = errors.New("gitexec: not a regular file")
 // pipe buffer of output.
 var waitDelay = time.Minute
 
-// Command returns a git command with args. env adds variables to an
-// environment built from scratch, because the server's holds the store
-// credentials.
+// Access is what git may do with the directory a command names.
+type Access int
+
+const (
+	// NoAccess names no directory.
+	NoAccess Access = iota
+	// Read lets git read the directory.
+	Read
+	// Write lets git read and write the directory.
+	Write
+)
+
+// Runner starts git through the git-sandbox subcommand of Exe. See
+// docs/adr/0049-git-sandbox.md.
+type Runner struct {
+	// Exe is the margit-store executable.
+	Exe string
+	// Hooks is the hooks directory, next to hook.sock. Empty means none.
+	Hooks string
+	// MaxCPU and MaxMemory are git's RLIMIT_CPU and RLIMIT_DATA.
+	MaxCPU    time.Duration
+	MaxMemory uint64
+}
+
+// Command returns a git command with args that may use dir with access. env
+// adds variables to an environment built from scratch, because the server's
+// holds the store credentials.
 //
 // git runs in its own process group, and the whole group is killed when ctx
 // ends. Run also kills it after git exits. upload-pack starts pack-objects,
 // which must not outlive the cache lock.
-func Command(ctx context.Context, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
+func (r *Runner) Command(ctx context.Context, dir string, access Access, env []string, args ...string) *exec.Cmd {
+	cpu := r.MaxCPU / time.Second
+	if r.MaxCPU%time.Second != 0 {
+		cpu++
+	}
+	sandbox := []string{
+		"git-sandbox",
+		"-max-cpu", strconv.FormatInt(int64(cpu), 10),
+		"-max-memory", strconv.FormatUint(r.MaxMemory, 10),
+	}
+	if r.Hooks != "" {
+		sandbox = append(sandbox, "-hooks", r.Hooks)
+	}
+	switch access {
+	case Read:
+		sandbox = append(sandbox, "-read", dir)
+	case Write:
+		sandbox = append(sandbox, "-write", dir)
+	case NoAccess:
+	}
+	cmd := exec.CommandContext(ctx, r.Exe, append(append(sandbox, "--", "git"), args...)...) //nolint:gosec // Exe is margit-store, set by serve.
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}, env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -54,7 +99,7 @@ func Run(cmd *exec.Cmd) error {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	if err != nil {
-		return fmt.Errorf("gitexec: %v: %w: %s", cmd.Args[1:], err, bytes.TrimSpace(stderr.Bytes()))
+		return fmt.Errorf("gitexec: %v: %w: %s", gitArgs(cmd.Args), err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return nil
 }
@@ -93,6 +138,14 @@ func Open(dir, name string) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// gitArgs returns git's arguments from a command line Command built.
+func gitArgs(args []string) []string {
+	if i := slices.Index(args, "--"); i >= 0 && i+2 <= len(args) {
+		return args[i+2:]
+	}
+	return args[1:]
 }
 
 // capped keeps the first maxStderr bytes written to it.
