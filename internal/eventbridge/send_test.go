@@ -119,8 +119,9 @@ func TestSendErrorHidesURL(t *testing.T) {
 
 // A receiver that never answers can't hold a delivery past SendTimeout.
 func TestSendTimeout(t *testing.T) {
-	if got := NewSender("v1").client.Timeout; got != SendTimeout {
-		t.Fatalf("client timeout = %v, want %v", got, SendTimeout)
+	// Spec 10 fixes the limit at GitHub's 10 seconds.
+	if got := NewSender("v1").client.Timeout; got != 10*time.Second {
+		t.Fatalf("client timeout = %v, want 10s", got)
 	}
 }
 

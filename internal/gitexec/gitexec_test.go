@@ -136,10 +136,10 @@ func TestInheritsOnlyStdio(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "fds")
 
 	// exec drops the shell's own descriptor for the script.
-	fakeGit(t, fmt.Sprintf("exec ls /dev/fd/ > %s\n", out))
-	list := func(cmd *exec.Cmd) []string {
+	fakeGit(t, fmt.Sprintf("exec ls /dev/fd/ > '%s'\n", out))
+	list := func(run func(*exec.Cmd) error, cmd *exec.Cmd) []string {
 		t.Helper()
-		if err := gitexec.Run(cmd); err != nil {
+		if err := run(cmd); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(out)
@@ -148,11 +148,11 @@ func TestInheritsOnlyStdio(t *testing.T) {
 		}
 		return strings.Fields(string(b))
 	}
-	got := list(gitexec.Command(t.Context(), nil, "version"))
+	got := list(gitexec.Run, gitexec.Command(t.Context(), nil, "version"))
 
 	// ls opens descriptors of its own to read the listing, one on Linux and
 	// two on macOS, so a bare child with only stdio gives the baseline.
-	want := list(exec.CommandContext(t.Context(), "git", "version"))
+	want := list((*exec.Cmd).Run, exec.CommandContext(t.Context(), "git", "version"))
 	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []string{"0", "1", "2"}) {
 		t.Fatalf("git's open descriptors = %v, want %v", got, want)
 	}
