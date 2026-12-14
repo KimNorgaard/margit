@@ -1,0 +1,40 @@
+---
+name: mutation
+on:
+  schedule:
+    - cron: "41 2 * * 0"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/mutation.yml
+      - justfile
+permissions:
+  contents: read
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/setup-just
+
+      # A pull request only checks that the job works, so it mutates one package.
+      - if: ${{ github.event_name == 'pull_request' }}
+        run: just mutate internal/wal
+      - if: ${{ github.event_name != 'pull_request' }}
+        run: just mutate
+
+      # Report even when a package fails, or the other packages' results are lost.
+      - if: ${{ !cancelled() }}
+        run: just mutate-report >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation
+          path: mutation/

@@ -1,6 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 buf := "go run github.com/bufbuild/buf/cmd/buf@v1.76.0"
+gremlins := "go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0"
 
 default:
     @just --list
@@ -90,6 +91,52 @@ fuzz time="1m":
     if (( ${#failed[@]} )); then
         printf 'failed: %s\n' "${failed[@]}" >&2
         exit 1
+    fi
+
+# The storage audit's packages, from ADR 0047.
+mutation_packages := "internal/objectstore internal/objectstore/s3 internal/objectstore/gcs internal/wal internal/manifest internal/cache internal/signing internal/authn internal/authn/oidc internal/authn/token internal/authz internal/authz/builtin internal/admission internal/admission/policy internal/gitexec internal/transport/hook internal/eventbridge internal/compact internal/checkpoint internal/gc internal/maintenance internal/lease"
+
+# Run mutation testing on each package, the audit's by default, and write mutation/<package>.json.
+mutate *packages=mutation_packages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -rf mutation
+    mkdir -p mutation
+    failed=()
+    for pkg in {{ packages }}; do
+        pkg="${pkg#./}"
+        echo "mutating $pkg"
+
+        # One run per package gives each package its own efficacy. Dots never occur in package paths.
+        {{ gremlins }} unleash --output-statuses lt -o "mutation/${pkg//\//.}.json" "./$pkg" || failed+=("$pkg")
+    done
+    if (( ${#failed[@]} )); then
+        printf 'failed: %s\n' "${failed[@]}" >&2
+        exit 1
+    fi
+
+# Print the reports in mutation/ as a Markdown table, followed by the lived mutants.
+mutate-report:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    files=(mutation/*.json)
+    if (( ! ${#files[@]} )); then
+        echo "No reports in mutation/."
+        exit 0
+    fi
+    echo "| Package | Killed | Lived | Timed out | Not covered | Skipped | Efficacy | Target |"
+    echo "|---|---|---|---|---|---|---|---|"
+    for f in "${files[@]}"; do
+        pkg="$(basename "$f" .json)"
+        jq -r --arg pkg "${pkg//.//}" '
+            [.files[].mutations[].status] as $s
+            | "| `\($pkg)` | \(.mutants_killed) | \(.mutants_lived) | \($s | map(select(. == "TIMED OUT")) | length) | \(.mutants_not_covered) | \($s | map(select(. == "SKIPPED")) | length) | \(.test_efficacy * 100 | round / 100)% | 90% |"
+        ' "$f"
+    done
+    lived="$(jq -r '.files[].mutations[] | select(.status == "LIVED") | "- `\(.id | split(":")[0]):\(.line)` \(.type)"' "${files[@]}")"
+    if [[ -n "$lived" ]]; then
+        printf '\nLived mutants:\n\n%s\n' "$lived"
     fi
 
 # Start the local servers for `just e2e`.
