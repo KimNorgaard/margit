@@ -572,6 +572,7 @@ Every pod runs maintenance, and the holder of `maintenance/lease` does the work 
 | `-max-compactions` | `2` | Compactions that run at once on the lease holder |
 
 - Every minute it reads each repository's manifest, and queues a repository with 16 packs or more, or 256 WAL entries or more, for compaction.
+  Compaction merges only the small packs, so a busy repository is not rewritten whole each minute.
   Up to `-max-compactions` compactions take repositories from the queue in order, so a long one delays no other.
 - Once an hour it runs GC, which deletes replaced packs, orphan uploads and probe objects older than 7 days.
 - History is kept forever.

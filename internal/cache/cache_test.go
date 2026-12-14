@@ -722,3 +722,36 @@ func TestWriteForgets(t *testing.T) {
 		t.Fatalf("loose ref after Read: %v", err)
 	}
 }
+
+// TestFetch checks that Fetch writes a repository with only the packs it is
+// given, refuses a bad key and a corrupt file, and that git can read it.
+func TestFetch(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	c2 := e.commit()
+	e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+	packs := e.snap.Manifest.GetPacks()
+
+	gitDir := filepath.Join(t.TempDir(), "r.git")
+	if err := cache.Fetch(t.Context(), e.s, repoID, gitDir, packs[1:]); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	got, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*"))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("pack files %v, %v, want the second pack's two", got, err)
+	}
+	git(t, gitDir, nil, "--git-dir=.", "cat-file", "-e", c2)
+	if out, err := exec.CommandContext(t.Context(), "git", "--git-dir="+gitDir, "cat-file", "-e", c1).CombinedOutput(); err == nil {
+		t.Fatalf("the first pack's commit is present: %s", out)
+	}
+
+	bad := &margitv1.Pack{Data: &margitv1.ObjectRef{Key: "repos/" + repoID + "/packs/x.pack"}, Index: &margitv1.ObjectRef{Key: "repos/" + repoID + "/packs/x.idx"}}
+	if err := cache.Fetch(t.Context(), e.s, repoID, filepath.Join(t.TempDir(), "b.git"), []*margitv1.Pack{bad}); !errors.Is(err, cache.ErrPackKey) {
+		t.Fatalf("Fetch = %v, want ErrPackKey", err)
+	}
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*.pack", Times: 1, Fault: fake.Corrupt()})
+	if err := cache.Fetch(t.Context(), e.s, repoID, filepath.Join(t.TempDir(), "c.git"), packs[:1]); !errors.Is(err, cache.ErrCorrupt) {
+		t.Fatalf("Fetch = %v, want ErrCorrupt", err)
+	}
+}

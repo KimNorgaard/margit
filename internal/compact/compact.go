@@ -5,6 +5,7 @@ package compact
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha512"
@@ -29,7 +30,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// RepackAt is the number of live packs at which Compact repacks them into one.
+// RepackAt is the number of live packs at which Compact merges the packs that
+// Rollup picks.
 const RepackAt = 16
 
 const (
@@ -82,7 +84,7 @@ type plan struct {
 	repoID string
 	start  time.Time
 
-	// pack replaces replaced, when the compaction repacked.
+	// pack replaces replaced, the rollup, when the compaction repacked.
 	pack     *margitv1.Pack
 	replaced []*margitv1.Pack
 
@@ -91,8 +93,9 @@ type plan struct {
 	ref      *margitv1.ObjectRef
 }
 
-// Compact repacks the manifest's packs when it lists RepackAt or more, and
-// folds the entries with seq up to foldTo into a new checkpoint. It returns
+// Compact merges the packs that Rollup picks when the manifest lists RepackAt
+// packs or more, and folds the entries with seq up to foldTo into a new
+// checkpoint. It returns
 // the snapshot that holds the compaction, or the current one when there was
 // nothing to do. The caller must pass a foldTo whose entries are old enough
 // for every writer's read-back (ADR 0010).
@@ -105,28 +108,21 @@ func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
-	repack := len(snap.Manifest.GetPacks()) >= RepackAt
-	if len(folded) == 0 && !repack {
+	var rollup []*margitv1.Pack
+	if len(snap.Manifest.GetPacks()) >= RepackAt {
+		rollup = Rollup(snap.Manifest.GetPacks())
+	}
+	if len(folded) == 0 && rollup == nil {
 		return snap, nil
 	}
 
-	p := &plan{repoID: repoID, start: c.now()}
-	if repack {
-		// The cache reads the manifest again, and the plan is built on the
-		// snapshot the new pack holds.
-		if p.pack, snap, err = c.repack(ctx, repoID); err != nil {
+	p := &plan{repoID: repoID, start: c.now(), folded: folded, previous: snap.Manifest.GetCheckpoint()}
+	if rollup != nil {
+		if p.pack, err = c.repack(ctx, repoID, rollup); err != nil {
 			return manifest.Snapshot{}, err
 		}
-		if folded, err = leading(repoID, snap.Manifest.GetEntries(), foldTo); err != nil {
-			return manifest.Snapshot{}, err
-		}
-		if p.pack != nil {
-			p.replaced = snap.Manifest.GetPacks()
-		} else if len(folded) == 0 {
-			return snap, nil
-		}
+		p.replaced = rollup
 	}
-	p.folded, p.previous = folded, snap.Manifest.GetCheckpoint()
 
 	// GC counts a replaced pack's age from the checkpoint's LastModified, so
 	// the checkpoint must land close to the CAS that retires the pack.
@@ -156,52 +152,79 @@ func leading(repoID string, entries []*margitv1.ObjectRef, foldTo uint64) ([]*ma
 	return entries[:n], nil
 }
 
-// repack writes one pack with every object of the current manifest's packs
-// and uploads it. It returns the pack and the manifest it holds, or no pack
-// when that manifest lists fewer than RepackAt packs, such as after another
-// compaction.
-func (c *Compactor) repack(ctx context.Context, repoID string) (*margitv1.Pack, manifest.Snapshot, error) {
+// Rollup returns the packs that a geometric repack with factor 2 merges,
+// ranked by data size, as git repack --geometric=2 picks them. The packs it
+// leaves form a progression in which each is at least twice the next smaller
+// one and twice the merged pack. It returns nil when fewer than 2 packs would
+// merge. See docs/adr/0042-geometric-repacking.md.
+func Rollup(packs []*margitv1.Pack) []*margitv1.Pack {
+	p := slices.Clone(packs)
+	slices.SortFunc(p, func(a, b *margitv1.Pack) int {
+		return cmp.Or(cmp.Compare(a.GetData().GetSize(), b.GetData().GetSize()), strings.Compare(a.GetData().GetKey(), b.GetData().GetKey()))
+	})
+	split := len(p) - 1
+	for split > 0 && 2*p[split-1].GetData().GetSize() <= p[split].GetData().GetSize() {
+		split--
+	}
+	var total uint64
+	for _, x := range p[:max(split, 0)] {
+		total += x.GetData().GetSize()
+	}
+	for split > 0 && split < len(p) && 2*total > p[split].GetData().GetSize() {
+		total += p[split].GetData().GetSize()
+		split++
+	}
+	if split < 2 {
+		return nil
+	}
+	return p[:split]
+}
+
+// repack downloads the rollup, merges it into one pack and uploads it.
+func (c *Compactor) repack(ctx context.Context, repoID string, rollup []*margitv1.Pack) (*margitv1.Pack, error) {
 	dir := filepath.Join(c.runDir, "compact-"+ulid.New(c.now()))
 	defer os.RemoveAll(dir) //nolint:errcheck // A leftover is removed with the run directory.
 
-	var data, index string
-	var snap manifest.Snapshot
-	err := cache.New(dir, c.s, cache.Options{}).Read(ctx, repoID, func(gitDir string, got manifest.Snapshot) error {
-		snap = got
-		if len(got.Manifest.GetPacks()) < RepackAt {
-			return nil
-		}
-		var err error
-		data, index, err = pack(ctx, gitDir, dir)
-		return err
-	})
-	if err != nil {
-		return nil, manifest.Snapshot{}, fmt.Errorf("compact: repack %s: %w", repoID, err)
+	gitDir := filepath.Join(dir, "repo.git")
+	if err := cache.Fetch(ctx, c.s, repoID, gitDir, rollup); err != nil {
+		return nil, fmt.Errorf("compact: repack %s: %w", repoID, err)
 	}
-	if data == "" {
-		return nil, snap, nil
+	data, index, err := pack(ctx, gitDir, dir)
+	if err != nil {
+		return nil, fmt.Errorf("compact: repack %s: %w", repoID, err)
 	}
 
 	id := ulid.New(c.now())
 	prefix := "repos/" + repoID + "/packs/" + id
 	d, err := upload(ctx, c.s, prefix+".pack", data)
 	if err != nil {
-		return nil, manifest.Snapshot{}, err
+		return nil, err
 	}
 	i, err := upload(ctx, c.s, prefix+".idx", index)
 	if err != nil {
-		return nil, manifest.Snapshot{}, err
+		return nil, err
 	}
-	return &margitv1.Pack{Data: d, Index: i}, snap, nil
+	return &margitv1.Pack{Data: d, Index: i}, nil
 }
 
-// pack runs pack-objects in gitDir, writing under out, and checks that the
-// new index holds every object of the old ones. It returns the paths of the
-// new pack and index.
+// pack merges the packs in gitDir with pack-objects --stdin-packs, writing
+// under out, and checks that the new index holds every object of the old ones.
+// --stdin-packs writes every object of the listed packs, reachable or not, and
+// needs no refs and no other pack. It returns the paths of the new pack and
+// index.
 func pack(ctx context.Context, gitDir, out string) (data, index string, err error) {
-	old, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*.idx"))
+	packDir := filepath.Join(gitDir, "objects", "pack")
+	old, err := filepath.Glob(filepath.Join(packDir, "*.idx"))
 	if err != nil {
 		return "", "", err
+	}
+	packs, err := filepath.Glob(filepath.Join(packDir, "*.pack"))
+	if err != nil {
+		return "", "", err
+	}
+	var stdin strings.Builder
+	for _, p := range packs {
+		stdin.WriteString(filepath.Base(p) + "\n")
 	}
 	want := map[string]bool{}
 	for _, idx := range old {
@@ -211,7 +234,8 @@ func pack(ctx context.Context, gitDir, out string) (data, index string, err erro
 	}
 
 	base := filepath.Join(out, "new")
-	cmd := gitexec.Command(ctx, []string{"GIT_DIR=" + gitDir}, "pack-objects", "--revs", "--all", "--keep-unreachable", "--unpacked", "--quiet", base)
+	cmd := gitexec.Command(ctx, []string{"GIT_DIR=" + gitDir}, "pack-objects", "--stdin-packs", "--quiet", base)
+	cmd.Stdin = strings.NewReader(stdin.String())
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := gitexec.Run(cmd); err != nil {

@@ -297,7 +297,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 
 	// A failure below leaves the files matching no snapshot.
 	r.snap = nil
-	packs, err := packNames(id, snap.Manifest)
+	packs, err := packNames(id, snap.Manifest.GetPacks())
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
@@ -327,7 +327,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	c.reserve(r, need)
 	c.evict()
 	for name, p := range packs {
-		if err := c.downloadPack(ctx, packDir, name, p); err != nil {
+		if err := downloadPack(ctx, c.g, packDir, name, p); err != nil {
 			return manifest.Snapshot{}, err
 		}
 	}
@@ -350,12 +350,39 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	return snap, nil
 }
 
+// Fetch writes a bare repository at gitDir that holds only the given packs of
+// repository id and no refs. Each file must match the size and SHA-384 its
+// ObjectRef records.
+func Fetch(ctx context.Context, g objectstore.Getter, id, gitDir string, packs []*margitv1.Pack) error {
+	names, err := packNames(id, packs)
+	if err != nil {
+		return err
+	}
+	packDir := filepath.Join(gitDir, "objects", "pack")
+	for _, d := range []string{packDir, filepath.Join(gitDir, "refs")} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			return fmt.Errorf("cache: %w", err)
+		}
+	}
+	for name, data := range map[string][]byte{"config": []byte(config), "HEAD": []byte("ref: refs/heads/main\n")} {
+		if err := writeFile(filepath.Join(gitDir, name), bytes.NewReader(data), nil); err != nil {
+			return err
+		}
+	}
+	for name, p := range names {
+		if err := downloadPack(ctx, g, packDir, name, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // packNames maps each pack's local name, pack-<ulid>, to the pack. A key
 // outside repos/<id>/packs/ would let the manifest pick a file name.
-func packNames(id string, m *margitv1.Manifest) (map[string]*margitv1.Pack, error) {
+func packNames(id string, packs []*margitv1.Pack) (map[string]*margitv1.Pack, error) {
 	prefix := "repos/" + id + "/packs/"
-	out := make(map[string]*margitv1.Pack, len(m.GetPacks()))
-	for _, p := range m.GetPacks() {
+	out := make(map[string]*margitv1.Pack, len(packs))
+	for _, p := range packs {
 		data, index := p.GetData().GetKey(), p.GetIndex().GetKey()
 		u, ok := strings.CutSuffix(strings.TrimPrefix(data, prefix), ".pack")
 		if !ok || !ulid.Valid(u) || data != prefix+u+".pack" || index != prefix+u+".idx" {
@@ -368,14 +395,14 @@ func packNames(id string, m *margitv1.Manifest) (map[string]*margitv1.Pack, erro
 
 // downloadPack downloads a pack unless both its files are on disk. The index
 // lands last, because git ignores a pack without one.
-func (c *Cache) downloadPack(ctx context.Context, packDir, name string, p *margitv1.Pack) error {
+func downloadPack(ctx context.Context, g objectstore.Getter, packDir, name string, p *margitv1.Pack) error {
 	if onDisk(packDir, name) {
 		return nil
 	}
-	if err := c.download(ctx, p.GetData(), filepath.Join(packDir, name+".pack")); err != nil {
+	if err := download(ctx, g, p.GetData(), filepath.Join(packDir, name+".pack")); err != nil {
 		return err
 	}
-	return c.download(ctx, p.GetIndex(), filepath.Join(packDir, name+".idx"))
+	return download(ctx, g, p.GetIndex(), filepath.Join(packDir, name+".idx"))
 }
 
 // onDisk reports whether both files of a pack exist.
@@ -388,8 +415,8 @@ func onDisk(packDir, name string) bool {
 	return true
 }
 
-func (c *Cache) download(ctx context.Context, ref *margitv1.ObjectRef, dst string) error {
-	o, err := c.g.Get(ctx, ref.GetKey(), "")
+func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef, dst string) error {
+	o, err := g.Get(ctx, ref.GetKey(), "")
 	if err != nil {
 		return fmt.Errorf("cache: download %s: %w", ref.GetKey(), err)
 	}
