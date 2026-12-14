@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -15,6 +15,8 @@ Every write-ahead log entry is signed by the pod that writes it before the entry
 The repository manifest at `repos/<id>/manifest` is unsigned, because it is rewritten on every commit and only points to immutable objects.
 The size and SHA-384 checks on each `ObjectRef` in the manifest catch corrupted transfers or storage faults.
 They do not stop an attacker who alters a manifest or replaces a log object in the bucket.
+Each entry therefore signs a hash of the refs, default branch, and visibility its manifest holds after the entry commits ([Spec 4, Data formats](04-formats.md)).
+A reader checks a manifest's state against the signed entry at the manifest's `seq`, and so needs no signature on the manifest itself.
 
 In margit, the write-ahead log is also the repository's audit trail.
 It records every push, repository creation, and administrative action such as a default-branch change ([Spec 4, Data formats](04-formats.md)).

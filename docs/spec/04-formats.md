@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -239,7 +239,7 @@ Key trust, verification rules, and rotation for WAL signatures are specified in 
 ### 4.2. Entry
 
 `Entry` is the signed message encoded inside `SignedEntry.entry`.
-It carries six header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, and `request_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+It carries seven header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, and `state_sha384`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -249,6 +249,7 @@ It carries six header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 4 | `actor` | `string` | Subject of the principal that caused the entry, empty when none did. |
 | 5 | `actor_token_id` | `string` | ID of the access token the actor authenticated with, empty when none was used. |
 | 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
+| 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
@@ -269,6 +270,27 @@ The WAL is the repository's audit log, so every entry says who caused it ([ADR 0
 The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
 Entries written before these fields existed leave them empty, and a reader MUST NOT treat an empty `actor` as an error.
 An entry MUST NOT hold a token, a secret, or any other credential.
+
+The manifest is unsigned, so on its own it proves nothing about the refs it lists.
+`state_sha384` ties it to the signed log.
+The state of a manifest is its refs, its default branch, and its visibility.
+Each entry signs a hash of the state its manifest holds after the entry commits, so a reader can check a manifest against the one signed entry at its `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+The hash is SHA-384 over these bytes, in order:
+
+1. The 15 ASCII bytes `margit.v1.State`.
+1. One zero byte (`0x00`).
+1. One byte for visibility, `0x02` for `VISIBILITY_PUBLIC` and `0x01` for every other value, unset included.
+1. The default branch, as a 4-byte big-endian length followed by its bytes.
+1. Each ref in ascending byte order of its name, as a 4-byte big-endian length, the name, and the 40 ASCII bytes of its hexadecimal OID.
+
+The prefix keeps a state hash from matching any other SHA-384 digest margit computes.
+Visibility hashes the way readers treat it, so an unset value and `VISIBILITY_PRIVATE` give the same state.
+Packs, entries, the checkpoint, `seq`, and `writer_token` stay out of the hash.
+Compaction rewrites all of them except `seq` without changing what a client sees, and the entry signs its own `seq`.
+
+- A writer MUST set `state_sha384` to the hash of the manifest that the entry's compare-and-swap writes, including when it retries on a newer manifest.
+
+Entries written before this field existed leave it empty.
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
@@ -624,6 +646,9 @@ message Entry {
   string actor_token_id = 5;
   // The ULID of the HTTP request that caused the entry, or empty.
   string request_id = 6;
+  // SHA-384 of the state the entry produces. See docs/adr/0052-signed-state-hash.md.
+  // Empty in entries written before margit recorded it.
+  bytes state_sha384 = 7;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;

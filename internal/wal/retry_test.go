@@ -1,6 +1,7 @@
 package wal_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -165,6 +166,9 @@ func TestPushRetry(t *testing.T) {
 				t.Fatalf("refs %v at seq %d, want %v at seq %d", refs, stored.Manifest.GetSeq(), tc.want, tc.seq)
 			}
 			verify(t, s)
+			if _, e := entryAt(t, s); !bytes.Equal(e.GetStateSha384(), wal.StateHash(stored.Manifest)) {
+				t.Fatalf("entry signs state %x, manifest has %x", e.GetStateSha384(), wal.StateHash(stored.Manifest))
+			}
 
 			// The pack was uploaded once, and the first attempt's entry is an
 			// orphan under its own key.
