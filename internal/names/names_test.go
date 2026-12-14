@@ -2,8 +2,10 @@ package names_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -249,4 +251,51 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("re-encoded claim differs: %v, want %v", c2, c)
 		}
 	})
+}
+
+// gets counts Get calls.
+type gets struct {
+	objectstore.Getter
+	n atomic.Int64
+}
+
+func (g *gets) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	g.n.Add(1)
+	return g.Getter.Get(ctx, key, v)
+}
+
+func TestCache(t *testing.T) {
+	s := fake.New(nil)
+	g := &gets{Getter: s}
+	c := names.NewCache(g)
+
+	// A missing claim and a failed read aren't cached.
+	if _, err := c.Resolve(t.Context(), "acme", "app"); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("missing claim: got %v, want ErrNotFound", err)
+	}
+	b, err := names.Encode(valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	s.Add(fake.Rule{Op: fake.OpGet, Key: names.Key("acme", "app"), Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if _, err := c.Resolve(t.Context(), "acme", "app"); !errors.Is(err, objectstore.ErrUnknownOutcome) {
+		t.Fatalf("failed read: got %v, want ErrUnknownOutcome", err)
+	}
+
+	for range 3 {
+		id, err := c.Resolve(t.Context(), "acme", "app")
+		if err != nil || id != repoID {
+			t.Fatalf("Resolve = %q, %v, want %q", id, err, repoID)
+		}
+	}
+	if n := g.n.Load(); n != 3 {
+		t.Fatalf("%d store reads, want 3: the miss, the failure and one success", n)
+	}
+
+	if _, err := c.Resolve(t.Context(), "acme", "../x"); !errors.Is(err, names.ErrName) {
+		t.Fatalf("invalid name: got %v, want ErrName", err)
+	}
 }

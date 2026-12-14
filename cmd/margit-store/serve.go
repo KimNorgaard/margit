@@ -31,6 +31,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/gcs"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -255,9 +256,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, c, run, reg, log))()
-	repos := newCache(cacheDir, st, c.cacheMax, reg)
+	repos, claims := newCache(cacheDir, st, c.cacheMax, reg), names.NewCache(st)
 	h := smarthttp.New(smarthttp.Config{
-		Store:     st,
+		Store: st, Names: claims,
 		Cache:     repos,
 		WAL:       walWriter,
 		Hooks:     hooks,
@@ -272,7 +273,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			"Pushes that reached the commit or were refused a slot, by result.", "result"),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, requestid.Middleware(withAPI(withAuth(h, auth), api)))
 }
 

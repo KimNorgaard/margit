@@ -81,6 +81,9 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
 	}
 	change(&cfg)
+	if cfg.Names == nil {
+		cfg.Names = names.NewCache(cfg.Store)
+	}
 	h := storageapi.New(cfg)
 	srv := httptest.NewServer(requestid.Middleware(h))
 	t.Cleanup(srv.Close)

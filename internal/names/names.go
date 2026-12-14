@@ -9,6 +9,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 
 	"google.golang.org/protobuf/proto"
 
@@ -117,4 +118,43 @@ func Read(ctx context.Context, g objectstore.Getter, org, repo string) (*margitv
 		return nil, fmt.Errorf("names: read %s/%s: %w", org, repo, err)
 	}
 	return c, nil
+}
+
+// Cache maps names to repository IDs for request handlers. A claim is
+// written once and never changed or deleted, so an entry never goes stale.
+// A feature that changes or deletes claims must first let a pod detect a
+// stale entry from the manifest. See docs/adr/0045-fetch-store-reads.md.
+type Cache struct {
+	g objectstore.Getter
+
+	mu sync.Mutex
+	// ids only grows, and holds only names that have a claim.
+	ids map[string]string
+}
+
+// NewCache returns an empty cache that reads claims through g.
+func NewCache(g objectstore.Getter) *Cache {
+	return &Cache{g: g, ids: map[string]string{}}
+}
+
+// Resolve returns the repository ID that org/repo names, reading the claim
+// only on the first call that finds one. Errors, including a missing claim,
+// aren't cached, so a repository created on another pod resolves on its next
+// request.
+func (c *Cache) Resolve(ctx context.Context, org, repo string) (string, error) {
+	k := Key(org, repo)
+	c.mu.Lock()
+	id, ok := c.ids[k]
+	c.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+	claim, err := Read(ctx, c.g, org, repo)
+	if err != nil {
+		return "", err
+	}
+	c.mu.Lock()
+	c.ids[k] = claim.GetRepoId()
+	c.mu.Unlock()
+	return claim.GetRepoId(), nil
 }

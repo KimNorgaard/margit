@@ -12,6 +12,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -32,7 +33,7 @@ func TestRoutesWrapped(t *testing.T) {
 	if _, err := s.Put(t.Context(), "names/acme/app", strings.NewReader("claim"), 5, objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
-	h := New(Config{Store: s, Authn: authn.Anonymous, Authz: deny, Log: slog.New(slog.DiscardHandler)})
+	h := New(Config{Store: s, Names: names.NewCache(s), Authn: authn.Anonymous, Authz: deny, Log: slog.New(slog.DiscardHandler)})
 	if len(routes) == 0 {
 		t.Fatal("no routes")
 	}

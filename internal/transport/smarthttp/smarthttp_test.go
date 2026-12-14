@@ -32,6 +32,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -183,7 +184,7 @@ func (e *env) serve(a access) string {
 		store = a.store
 	}
 	srv := httptest.NewServer(smarthttp.New(smarthttp.Config{
-		Store: store, Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks,
+		Store: store, Names: names.NewCache(store), Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
 	}))
