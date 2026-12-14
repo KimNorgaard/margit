@@ -33,6 +33,8 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Storage API | Storage | 1 | Repos, refs, browse, compare, WAL read, admin, described by an OpenAPI document | [#29](https://github.com/KimNorgaard/margit/issues/29) |
 | CLI: auth, org, repo, admin | CLI | 1 | OIDC device flow, git credential helper | [#30](https://github.com/KimNorgaard/margit/issues/30) |
 | Scheduled mutation testing | All | 2 | Storage, authentication and authorization packages, report surviving mutants, per-package target score for the storage audit, never a CI gate | [#72](https://github.com/KimNorgaard/margit/issues/72) |
+| Protobuf breaking-change check | All | 2 | `buf breaking` against `main` in CI, enforcing the evolution rules in Spec 4 | [#357](https://github.com/KimNorgaard/margit/issues/357) |
+| Traceability drift check | All | 2 | CI fails when a MUST line in `docs/spec/` or a storage invariant has no matching row in `docs/traceability/` | [#369](https://github.com/KimNorgaard/margit/issues/369) |
 | ReBAC via OpenFGA | Policy | 2 | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
 | Organization members and teams | Policy | 2 | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
 | Repository rename and transfer | Storage | 2 | Serialized through the manifest, redirects on the old name | [#33](https://github.com/KimNorgaard/margit/issues/33) |
