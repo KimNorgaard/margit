@@ -152,14 +152,21 @@ func (g *globals) writeReport(r *storageapiv1.VerifyReport) error {
 	if g.json {
 		return writeJSON(g.stdout, r)
 	}
-	if err := writeFields(g.stdout,
+	fields := []string{
 		"seq", strconv.FormatUint(r.Seq, 10),
 		"entries", strconv.FormatUint(r.Entries, 10),
 		"checkpoints", strconv.FormatUint(r.Checkpoints, 10),
 		"packs", strconv.FormatUint(r.Packs, 10),
 		"bytes", strconv.FormatUint(r.Bytes, 10),
-		"problems", strconv.Itoa(len(r.Problems)),
-	); err != nil || len(r.Problems) == 0 {
+	}
+
+	// The replay checked only the entries above this one, so the operator
+	// needs to see it even when no problem was found.
+	if r.ReplayStoppedAt != nil {
+		fields = append(fields, "replay stopped at", strconv.FormatUint(*r.ReplayStoppedAt, 10))
+	}
+	fields = append(fields, "problems", strconv.Itoa(len(r.Problems)))
+	if err := writeFields(g.stdout, fields...); err != nil || len(r.Problems) == 0 {
 		return err
 	}
 	rows := make([][]string, 0, len(r.Problems))

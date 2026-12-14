@@ -37,6 +37,11 @@ func TestAdmin(t *testing.T) {
 			"seq:          2\nentries:      2\ncheckpoints:  0\npacks:        1\nbytes:        100\nproblems:     0\n", "",
 		},
 		{
+			[]string{"admin", "verify", "acme/old"},
+			0, "POST", "/-/api/v1/repos/acme/old/verify", "",
+			"seq:                7\nentries:            7\ncheckpoints:        0\npacks:              1\nbytes:              100\nreplay stopped at:  5\nproblems:           0\n", "",
+		},
+		{
 			[]string{"admin", "verify", "acme/bad"},
 			1, "POST", "/-/api/v1/repos/acme/bad/verify", "",
 			"seq:          2\nentries:      2\ncheckpoints:  0\npacks:        1\nbytes:        100\nproblems:     1\n\nKEY              PROBLEM\nrepos/x/packs/p  hash [2Jmismatch\n",
