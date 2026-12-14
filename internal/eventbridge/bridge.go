@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/checkpoint"
@@ -67,6 +69,10 @@ type Config struct {
 
 	// SweepSeconds, if set, records the duration of each full sweep.
 	SweepSeconds *metrics.Histogram
+
+	// Workers is the number of repositories a sweep handles at once. Below 1
+	// means 1.
+	Workers int
 }
 
 // errStopped means a pass stopped because the pod no longer holds the lease
@@ -80,12 +86,19 @@ type retry struct {
 	delay time.Duration
 }
 
-// Bridge delivers push events from the WAL to the configured webhooks. It
-// isn't safe for concurrent use.
+// Bridge delivers push events from the WAL to the configured webhooks. Only
+// Run and Nudge are safe for concurrent use.
 type Bridge struct {
-	cfg       Config
+	cfg Config
+
+	// leaseMu serializes keep, because a sweep's workers call it at once and
+	// Lease isn't safe for concurrent use.
+	leaseMu   sync.Mutex
 	lease     *lease.Lease
 	lastRenew time.Time
+
+	// mu guards ids and retries. It is never held across store I/O.
+	mu sync.Mutex
 
 	// A name claim's repository ID never changes, so it is read once.
 	ids map[string]string
@@ -198,6 +211,8 @@ func (b *Bridge) hold(ctx context.Context) bool {
 // snapshot. It is called before every repository and every event, so a renew
 // is never more than one delivery late.
 func (b *Bridge) keep(ctx context.Context) bool {
+	b.leaseMu.Lock()
+	defer b.leaseMu.Unlock()
 	if ctx.Err() != nil || !b.lease.Held() {
 		return false
 	}
@@ -213,49 +228,103 @@ func (b *Bridge) keep(ctx context.Context) bool {
 	return b.lease.Held()
 }
 
-// sweep lists every repository and delivers what its webhooks haven't got.
-// A sweep that reaches the end sets the backlog and records its duration.
+// sweep lists every repository and delivers what its webhooks haven't got,
+// on cfg.Workers goroutines. One worker runs a repository's whole pass, so
+// each webhook still gets each repository's events in order. A sweep that
+// reaches the end sets the backlog and records its duration.
 func (b *Bridge) sweep(ctx context.Context) {
 	start := b.cfg.Now()
-	backlog := map[string]uint64{}
-	for e, err := range b.cfg.Store.List(ctx, "names/", "") {
-		if err != nil {
-			b.cfg.Log.ErrorContext(ctx, "list repositories", "error", err)
-			return
-		}
-		if !b.keep(ctx) {
-			return
-		}
-		org, repo := path.Split(strings.TrimPrefix(e.Key, "names/"))
-		org = strings.TrimSuffix(org, "/")
-		hooks := b.matching(org, repo)
-		if len(hooks) == 0 {
-			continue
-		}
-		id, ok := b.ids[org+"/"+repo]
-		if !ok {
-			c, err := names.Read(ctx, b.cfg.Store, org, repo)
-			if err != nil {
-				b.cfg.Log.ErrorContext(ctx, "read name claim", "repo", org+"/"+repo, "error", err)
-				continue
+	backlog := &tally{m: map[string]uint64{}}
+	var stopped atomic.Bool
+	jobs := make(chan target)
+	var wg sync.WaitGroup
+	for range max(b.cfg.Workers, 1) {
+		wg.Go(func() {
+			for t := range jobs {
+				if !stopped.Load() && !b.sweepRepo(ctx, t) {
+					stopped.Store(true)
+				}
 			}
-			id = c.GetRepoId()
-			b.ids[org+"/"+repo] = id
-		}
-		if !b.deliver(ctx, target{id: id, org: org, repo: repo, hooks: hooks, backlog: backlog}, func() bool { return b.keep(ctx) }) {
-			return
-		}
+		})
 	}
+	listed := b.list(ctx, jobs, backlog, &stopped)
+	close(jobs)
+	wg.Wait()
 
-	// A read that shutdown cut short, or a delivery that outlasted the lease,
-	// leaves the counts incomplete.
-	if ctx.Err() != nil || !b.lease.Held() {
+	// A failed listing, a read that shutdown cut short, or a delivery that
+	// outlasted the lease leaves the counts incomplete.
+	if !listed || stopped.Load() || ctx.Err() != nil || !b.keepHeld() {
 		return
 	}
 	for _, w := range b.cfg.Webhooks {
-		b.cfg.Backlog.Set(float64(backlog[w.Name]), w.Name)
+		b.cfg.Backlog.Set(float64(backlog.m[w.Name]), w.Name)
 	}
 	b.cfg.SweepSeconds.Observe(b.cfg.Now().Sub(start).Seconds())
+}
+
+// list hands each repository that a webhook matches to jobs, until the
+// listing ends or a worker stops. It reports whether the listing succeeded.
+func (b *Bridge) list(ctx context.Context, jobs chan<- target, backlog *tally, stopped *atomic.Bool) bool {
+	for e, err := range b.cfg.Store.List(ctx, "names/", "") {
+		if err != nil {
+			b.cfg.Log.ErrorContext(ctx, "list repositories", "error", err)
+			return false
+		}
+		if stopped.Load() || !b.keep(ctx) {
+			stopped.Store(true)
+			return true
+		}
+		org, repo := path.Split(strings.TrimPrefix(e.Key, "names/"))
+		org = strings.TrimSuffix(org, "/")
+		if hooks := b.matching(org, repo); len(hooks) > 0 {
+			jobs <- target{org: org, repo: repo, hooks: hooks, backlog: backlog}
+		}
+	}
+	return true
+}
+
+// sweepRepo resolves t's repository ID and delivers to it. It returns false
+// when the sweep must stop.
+func (b *Bridge) sweepRepo(ctx context.Context, t target) bool {
+	if !b.keep(ctx) {
+		return false
+	}
+	name := t.org + "/" + t.repo
+	b.mu.Lock()
+	id, ok := b.ids[name]
+	b.mu.Unlock()
+	if !ok {
+		c, err := names.Read(ctx, b.cfg.Store, t.org, t.repo)
+		if err != nil {
+			b.cfg.Log.ErrorContext(ctx, "read name claim", "repo", name, "error", err)
+			return true
+		}
+		id = c.GetRepoId()
+		b.mu.Lock()
+		b.ids[name] = id
+		b.mu.Unlock()
+	}
+	t.id = id
+	return b.deliver(ctx, t, func() bool { return b.keep(ctx) })
+}
+
+// keepHeld reports whether the lease is held, under leaseMu.
+func (b *Bridge) keepHeld() bool {
+	b.leaseMu.Lock()
+	defer b.leaseMu.Unlock()
+	return b.lease.Held()
+}
+
+// tally counts the entries each webhook lacks, from several workers.
+type tally struct {
+	mu sync.Mutex
+	m  map[string]uint64
+}
+
+func (t *tally) add(webhook string, n uint64) {
+	t.mu.Lock()
+	t.m[webhook] += n
+	t.mu.Unlock()
 }
 
 func (b *Bridge) matching(org, repo string) []Webhook {
@@ -304,14 +373,14 @@ type target struct {
 
 	// backlog, if set, gains the entries each webhook still lacks after the
 	// pass. A repository whose state can't be read adds nothing.
-	backlog map[string]uint64
+	backlog *tally
 }
 
 // count adds the entries up to seq that a webhook lacks after done to the
 // backlog.
 func (t target) count(webhook string, seq, done uint64) {
 	if t.backlog != nil && seq > done {
-		t.backlog[webhook] += seq - done
+		t.backlog.add(webhook, seq-done)
 	}
 }
 
@@ -383,14 +452,14 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 	for _, w := range hooks {
 		rk := retryKey{t.id, w.Name}
 		from := c.GetDelivered()[w.Name]
-		if rt, ok := b.retries[rk]; ok && now.Before(rt.next) {
+		if rt, ok := b.retry(rk); ok && now.Before(rt.next) {
 			t.count(w.Name, p.seq, from)
 			continue
 		}
 		last, err := p.safeSend(ctx, w, from)
 		done := from
 		if last > from {
-			delete(b.retries, rk)
+			b.clearRetry(rk)
 			switch werr := b.writeCursor(ctx, log, t.id, w.Name, last); {
 			case errors.Is(werr, ErrCursorSchemaVersion):
 				return true
@@ -404,16 +473,37 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 			// A send cut short by shutdown is no failure of the receiver.
 			return false
 		case err != nil:
-			rt := b.retries[rk]
-			rt.delay = min(max(2*rt.delay, minBackoff), maxBackoff)
-			rt.next = b.cfg.Now().Add(rt.delay)
-			b.retries[rk] = rt
+			rt := b.backOff(rk)
 			log.WarnContext(ctx, "deliver", "webhook", w.Name, "url", w.URL, "retry_in", rt.delay, "error", err)
 		default:
-			delete(b.retries, rk)
+			b.clearRetry(rk)
 		}
 	}
 	return true
+}
+
+func (b *Bridge) retry(rk retryKey) (retry, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rt, ok := b.retries[rk]
+	return rt, ok
+}
+
+// backOff doubles rk's retry delay, within its bounds, and returns it.
+func (b *Bridge) backOff(rk retryKey) retry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rt := b.retries[rk]
+	rt.delay = min(max(2*rt.delay, minBackoff), maxBackoff)
+	rt.next = b.cfg.Now().Add(rt.delay)
+	b.retries[rk] = rt
+	return rt
+}
+
+func (b *Bridge) clearRetry(rk retryKey) {
+	b.mu.Lock()
+	delete(b.retries, rk)
+	b.mu.Unlock()
 }
 
 // startNew records a start value for each webhook of hooks that c doesn't

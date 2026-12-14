@@ -1,7 +1,7 @@
 # 10. Webhooks
 
 - Status: draft
-- Updated: 2026-12-12
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -169,6 +169,11 @@ On shutdown, the holder writes the lease free, so another pod can take it at onc
 A sweep lists `names/` to find every repository ([Spec 2, The object store contract](02-object-store.md)).
 A name claim's repository ID never changes ([Spec 6, Names and repository creation](06-names.md)), so a pod reads each claim once and remembers the ID.
 For each repository that at least one webhook matches, the pod reads the manifest with a plain GET and the cursor, then delivers the events of the entries above each webhook's value.
+
+The holder works on several repositories at once, as many as `serve -sweep-workers` allows (16 by default).
+One repository at a time would take 106 seconds at 1,000 repositories and 20 ms per store request, ten times the interval ([ADR 0039](../adr/0039-concurrent-sweeps.md)).
+Each repository's pass stays on one worker from its manifest read to its last cursor write, so order per webhook and repository holds.
+A receiver can therefore get several requests at once, each for a different repository.
 
 Two pods can still send the same event.
 A holder that pauses in the middle of a send can finish it after another pod has taken over, and the new holder sends the event again, because the old one had not recorded it.

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -133,27 +134,39 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, s: fake.New(nil), ks: fake.New(nil), clock: &clock{t: time.Now()}}
 	e.w = wal.NewWriter(e.s, signingtest.Signer(), e.clock.now)
-	e.repoID = ulid.New(time.Now())
-	if _, err := e.w.Create(t.Context(), wal.Actor{}, e.repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
-		t.Fatal(err)
-	}
-	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: e.repoID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.s.Put(t.Context(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
-		t.Fatal(err)
-	}
+	e.repoID = e.addRepo("acme", "app")
 	return e
+}
+
+// addRepo creates and names the repository org/name, and returns its ID.
+func (e *env) addRepo(org, name string) string {
+	e.t.Helper()
+	id := ulid.New(time.Now())
+	if _, err := e.w.Create(e.t.Context(), wal.Actor{}, id, org, name, []byte("refs/heads/main")); err != nil {
+		e.t.Fatal(err)
+	}
+	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: id})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.s.Put(e.t.Context(), names.Key(org, name), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
 }
 
 func (e *env) push(updates ...*margitv1.RefUpdate) uint64 {
 	e.t.Helper()
-	snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
+	return e.pushTo(e.repoID, updates...)
+}
+
+func (e *env) pushTo(repoID string, updates ...*margitv1.RefUpdate) uint64 {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, repoID)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	snap, err = e.w.Push(e.t.Context(), wal.Actor{}, e.repoID, snap, updates, nil)
+	snap, err = e.w.Push(e.t.Context(), wal.Actor{}, repoID, snap, updates, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -1298,5 +1311,103 @@ func TestDeliverStopsWhenStartSearchStops(t *testing.T) {
 	b := e.bridge()
 	if b.deliver(t.Context(), target{id: e.repoID, org: "acme", repo: "app", hooks: []Webhook{r.webhook("flux", "acme/app")}}, func() bool { return false }) {
 		t.Fatal("deliver went on after the start search lost the lease")
+	}
+}
+
+// gateStore counts manifest reads in flight. Once want of them are in flight
+// at the same time it lets them all go, so a sweep with fewer workers than
+// want waits for the timeout.
+type gateStore struct {
+	*fake.Store
+	want int
+
+	mu       sync.Mutex
+	inFlight int
+	peak     int
+	open     chan struct{}
+}
+
+func (s *gateStore) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	if !strings.HasSuffix(key, "/manifest") {
+		return s.Store.Get(ctx, key, ifNoneMatch)
+	}
+	s.mu.Lock()
+	s.inFlight++
+	s.peak = max(s.peak, s.inFlight)
+	if s.inFlight >= s.want {
+		select {
+		case <-s.open:
+		default:
+			close(s.open)
+		}
+	}
+	s.mu.Unlock()
+	select {
+	case <-s.open:
+	case <-time.After(5 * time.Second):
+	}
+	s.mu.Lock()
+	s.inFlight--
+	s.mu.Unlock()
+	return s.Store.Get(ctx, key, ifNoneMatch)
+}
+
+// TestSweepWorkers checks that a sweep reads as many repositories at once as
+// it has workers, and one at a time with one worker.
+func TestSweepWorkers(t *testing.T) {
+	for _, workers := range []int{1, 4} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) {
+			e := newEnv(t)
+			for i := range 4 {
+				e.addRepo("acme", fmt.Sprint("r", i))
+			}
+			r := newReceiver(t, "s")
+			b := e.bridge(r.webhook("tekton", "acme/*"))
+			b.cfg.Workers = workers
+			s := &gateStore{Store: e.s, want: workers, open: make(chan struct{})}
+			b.cfg.Store = s
+			e.sweep(b)
+			if s.peak != workers {
+				t.Fatalf("%d manifest reads at once with %d workers", s.peak, workers)
+			}
+		})
+	}
+}
+
+// TestSweepWorkersKeepOrder checks that each webhook gets each repository's
+// events in sequence order, and every cursor reaches the end, when workers
+// deliver several repositories at once.
+func TestSweepWorkersKeepOrder(t *testing.T) {
+	e := newEnv(t)
+	repos := map[string]string{"acme/app": e.repoID}
+	for i := range 7 {
+		name := fmt.Sprint("r", i)
+		repos["acme/"+name] = e.addRepo("acme", name)
+	}
+	last := map[string]uint64{}
+	for i := range 3 {
+		for name, id := range repos {
+			last[name] = e.pushTo(id, create(fmt.Sprint("refs/heads/b", i), oidA))
+		}
+	}
+	r := newReceiver(t, "s")
+	b := e.bridge(r.webhook("tekton", "acme/*"))
+	b.cfg.Workers = 4
+	e.sweep(b)
+
+	got := map[string][]string{}
+	for _, ev := range r.got() {
+		name := ev.push.Repository.FullName
+		got[name] = append(got[name], ev.push.Ref)
+	}
+	want := []string{"refs/heads/b0", "refs/heads/b1", "refs/heads/b2"}
+	for name, id := range repos {
+		if !slices.Equal(got[name], want) {
+			t.Errorf("%s got %q, want %q", name, got[name], want)
+		}
+		c, _, err := readCursor(t.Context(), e.s, id)
+		if err != nil || c.GetDelivered()["tekton"] != last[name] {
+			t.Errorf("%s cursor = %v, %v, want %d", name, c.GetDelivered(), err, last[name])
+		}
 	}
 }
