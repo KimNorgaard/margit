@@ -85,10 +85,12 @@ func Commit(ctx context.Context, req Request) error {
 	// warns about it. If another push created the ref meanwhile, wal refuses
 	// the line as stale, because git would delete the ref from the cache.
 	exists := refSet(snap.Manifest)
-	var changes []*margitv1.RefUpdate
+	var changes, dropped []*margitv1.RefUpdate
 	for _, u := range updates {
 		if u.GetOldOid() != "" || u.GetNewOid() != "" || exists[string(u.GetRef())] {
 			changes = append(changes, u)
+		} else {
+			dropped = append(dropped, u)
 		}
 	}
 	if len(changes) == 0 {
@@ -101,8 +103,32 @@ func Commit(ctx context.Context, req Request) error {
 	}
 	defer closePack()
 	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx)}
-	_, err = req.WAL.Push(ctx, a, req.RepoID, snap, changes, pack, nil)
+	_, err = req.WAL.Push(ctx, a, req.RepoID, snap, changes, pack, recheck(req, updates, dropped))
 	return err
+}
+
+// recheck refuses a retry on a newer manifest that the checks above could
+// judge differently. Admission isn't run again, because its input holds no
+// part of the manifest but the visibility. The objects aren't checked again,
+// because a newer manifest keeps every object. See
+// docs/adr/0043-disjoint-cas-retry.md.
+func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
+	visibility := req.Snapshot.Manifest.GetVisibility()
+	return func(_, newer *margitv1.Manifest) error {
+		if newer.GetVisibility() != visibility {
+			return errors.New("visibility changed")
+		}
+		if err := checkNames(newer, updates, req.Atomic); err != nil {
+			return err
+		}
+		exists := refSet(newer)
+		for _, u := range dropped {
+			if exists[string(u.GetRef())] {
+				return fmt.Errorf("%q was created", u.GetRef())
+			}
+		}
+		return nil
+	}
 }
 
 func admissionRequest(req Request, updates []*margitv1.RefUpdate) *margitv1.AdmissionRequest {

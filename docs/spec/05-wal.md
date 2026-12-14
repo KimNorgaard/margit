@@ -138,6 +138,7 @@ A Git push request body can be up to 2 GiB ([Spec 8, Git over HTTP](08-git-http.
 Pack uploads run under the caller's request deadline instead.
 
 Once any pack uploads finish, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
+A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 Each individual object-store request inside that phase (the signed entry PUT, each manifest PUT, and each manifest GET during read-back) MUST carry its own 10-second timeout.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
 The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.2.
@@ -153,7 +154,7 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | Phase or request | Time bound | Reason |
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
-| Entry PUT, manifest CAS, and read-back combined | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each entry PUT, manifest PUT, or manifest GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
@@ -245,17 +246,52 @@ Callers rely on the boundary between errors before the compare-and-swap and erro
 A writer MUST report unknown outcome only after it has sent a manifest compare-and-swap.
 Every error before the first compare-and-swap is sent, including validation failures, a missing snapshot version, a cancelled request, upload errors (even a timeout or lost reply on a pack or signed entry upload), or a first compare-and-swap rejected locally before sending, falls under failed before commit and means the change definitely did not happen.
 Once a compare-and-swap has been sent, a resend that fails before sending reports unknown outcome, because the earlier compare-and-swap may still land.
-A writer that loses a race MUST NOT retry on top of the newer manifest, because preconditions and admission ran against the old snapshot and a retry needs a new sequence number and entry key.
-Instead, the caller or Git client fetches and retries from a fresh snapshot.
+A writer that loses a race may commit again on top of the newer manifest, under the rules of Section 6.1.
+Otherwise the caller or Git client fetches and retries from a fresh snapshot.
 On any outcome other than committed, the writer MUST NOT delete any object it uploaded.
 
 | Outcome | Condition | Change happened? | Caller response |
 | --- | --- | --- | --- |
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
-| Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1` | Definitely no | Tell the client the repository changed and to fetch and push again |
+| Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
+
+### 6.1. Retrying on the newer manifest
+
+Most conflicts are between pushes that never touched the same ref.
+Two bots on their own branches race at the compare-and-swap, one wins, and the other did nothing wrong.
+So a push writer retries a conflict on the manifest it read back, when the push still means the same thing there.
+
+Only a conflict qualifies.
+It proves that this writer's compare-and-swap can never land, because the manifest's version has moved on and versions never repeat.
+An unknown outcome is never retried, because the earlier compare-and-swap may still land, and two landed attempts would apply the push twice.
+
+Before a retry, the writer checks the push again on the read-back manifest:
+
+- Every pushed ref's old OID still matches it.
+- The repository's visibility is unchanged.
+  Admission saw the visibility, so a change would mean admission judged a different request.
+  Its other inputs, the principal, the repository, and the ref updates, can't change.
+- The ref names pass the checks of [Spec 8, Git over HTTP](08-git-http.md) against the newer refs, including directory/file conflicts.
+- No ref that the push deleted while it was absent exists now.
+  Spec 8 drops such a line before the commit, so the commit protocol never saw it.
+- The next manifest passes manifest validation.
+
+If any check fails, the writer reports conflict and doesn't retry.
+The object checks of Spec 8, branch types and connectivity, aren't repeated, because a newer manifest keeps every object that the older one had.
+
+A retry builds the next manifest from the read-back manifest at its `seq + 1`, with the pack the writer already uploaded.
+It signs a new entry with that sequence number and uploads it under a fresh `repos/<id>/wal/<seq>-<ulid>` key, because the old entry names the old sequence number.
+The old entry stays unreferenced until garbage collection removes it.
+The retry then runs Sections 3.2 to 5 against the read-back manifest's version.
+The one-day bound of Section 4 still counts from the first upload, so it keeps covering the reused pack.
+
+A writer MUST NOT retry more than 5 times, and MUST NOT start a retry once 10 seconds have passed since its first compare-and-swap.
+Other pushes to the repository on the pod wait behind this one for up to 30 seconds ([Spec 8, Git over HTTP](08-git-http.md)), and 10 seconds leaves them most of that.
+A push whose retries run out reports conflict.
+Two pushes to the same ref still conflict, as they must.
 
 ## 7. Guarantees
 
@@ -357,8 +393,7 @@ When a rule fails, the compaction stops, and its uploads stay for garbage collec
 A read-back that fails until the deadline, or that finds a `schema_version` it does not know, leaves the outcome unknown.
 No caller depends on the outcome, because the next compaction starts from the manifest again.
 
-A push that loses its compare-and-swap to a compaction reports conflict (Section 6), although no ref moved.
-The client fetches and pushes again, as after any conflict.
+A push that loses its compare-and-swap to a compaction retries on the compacted manifest (Section 6.1), because a compaction moves no ref.
 
 ### 8.4. Scheduling
 
