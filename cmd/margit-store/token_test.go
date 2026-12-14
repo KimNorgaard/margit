@@ -159,6 +159,12 @@ func TestPrepareStoreRefused(t *testing.T) {
 		want error
 	}{
 		"clean store": {},
+		"key set schema version": {
+			key: signing.KeySetKey, body: marshal(&margitv1.KeySet{SchemaVersion: 2}), want: signing.ErrSchemaVersion,
+		},
+		"keys not published": {
+			rule: fake.Rule{Op: fake.OpPut, Key: signing.KeySetKey, Fault: fake.Fail(boom)}, want: boom,
+		},
 		"revocations schema version": {
 			key: token.RevocationsKey, body: marshal(&margitv1.Revocations{SchemaVersion: 2}), want: token.ErrSchemaVersion,
 		},

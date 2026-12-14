@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -177,4 +178,64 @@ func (b *broken) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ve
 		return nil, objectstore.ErrNotModified
 	}
 	return o, nil
+}
+
+// recorder records the deadline of every call and the keys of the writes
+// that succeed.
+type recorder struct {
+	*fake.Store
+	deadlines []time.Time
+	writes    []string
+}
+
+func (r *recorder) record(ctx context.Context) {
+	d, _ := ctx.Deadline()
+	r.deadlines = append(r.deadlines, d)
+}
+
+func (r *recorder) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	r.record(ctx)
+	v, err := r.Store.Put(ctx, key, body, size, cond)
+	if err == nil {
+		r.writes = append(r.writes, key)
+	}
+	return v, err
+}
+
+func (r *recorder) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	r.record(ctx)
+	return r.Store.Get(ctx, key, ifNoneMatch)
+}
+
+// Every step runs under one deadline, 30 seconds from the start.
+func TestProbeDeadline(t *testing.T) {
+	r := &recorder{Store: fake.New(nil)}
+	start := time.Now()
+	if err := objectstore.Probe(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now()
+	if len(r.deadlines) != 8 {
+		t.Fatalf("%d calls, want 8", len(r.deadlines))
+	}
+	d := r.deadlines[0]
+	if d.Before(start.Add(30*time.Second)) || d.After(end.Add(30*time.Second)) {
+		t.Errorf("deadline %v after the start, want 30s", d.Sub(start))
+	}
+	for i, got := range r.deadlines {
+		if !got.Equal(d) {
+			t.Errorf("step %d: deadline %v, want %v", i+1, got, d)
+		}
+	}
+}
+
+// The probe creates its object and rewrites it once.
+func TestProbeWritesTwice(t *testing.T) {
+	r := &recorder{Store: fake.New(nil)}
+	if err := objectstore.Probe(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.writes) != 2 || r.writes[0] != r.writes[1] {
+		t.Errorf("writes %q, want one key written twice", r.writes)
+	}
 }
