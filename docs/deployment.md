@@ -549,11 +549,18 @@ Delivery is at least once, so a receiver deduplicates by `X-GitHub-Delivery`, th
 Each request carries `X-Hub-Signature-256` and `X-Signature`, which Tekton's GitHub interceptor and Flux's `github` and `generic-hmac` receivers accept.
 Any answer other than 2xx is retried with backoff from 1 second up to 5 minutes, without end.
 Each webhook gets each repository's events in order.
-A sweep sends one request at a time, and each can wait up to 10 seconds, so a receiver that times out instead of refusing the connection slows delivery to every webhook.
+A sweep works on several repositories at once, so a receiver can get several requests at once, each for a different repository.
+Each request can wait up to 10 seconds, so a receiver that times out instead of refusing the connection holds a sweep worker that long.
 
 The pushing pod delivers the event right away when it can.
-Otherwise the pod that holds `events/lease` delivers it on its next sweep, every 10 seconds.
-Sweeps read one repository at a time, so with many repositories they take longer than 10 seconds and delay delivery ([performance.md](performance.md#many-repositories)).
+Otherwise the pod that holds `events/lease` delivers it on its next sweep, every 10 seconds ([ADR 0039](adr/0039-concurrent-sweeps.md)).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-sweep-workers` | `16` | Repositories each sweep handles at once |
+
+A sweep that takes longer than 10 seconds delays delivery, which `margit_eventbridge_sweep_duration_seconds` shows.
+More workers shorten the sweep and raise the peak rate of store requests.
 
 ## Maintenance
 

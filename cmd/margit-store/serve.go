@@ -60,17 +60,18 @@ type storeConfig struct {
 
 type config struct {
 	storeConfig
-	listen      string
-	adminListen string
-	keyDir      string
-	tokenKeyDir string
-	trusted     []string
-	revoked     []string
-	cacheDir    string
-	cacheMax    int64
-	maxPushes   int
-	oidc        oidcConfig
-	webhooks    []eventbridge.Webhook
+	listen       string
+	adminListen  string
+	keyDir       string
+	tokenKeyDir  string
+	trusted      []string
+	revoked      []string
+	cacheDir     string
+	cacheMax     int64
+	maxPushes    int
+	sweepWorkers int
+	oidc         oidcConfig
+	webhooks     []eventbridge.Webhook
 }
 
 type store interface {
@@ -93,6 +94,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
 	fs.Int64Var(&c.cacheMax, "cache-max-bytes", 0, "`bytes` of cached repositories above which the least recently used are evicted, 0 for no limit")
 	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
+	fs.IntVar(&c.sweepWorkers, "sweep-workers", 16, "`number` of repositories each sweep handles at once")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
@@ -121,6 +123,9 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	}
 	if c.maxPushes < 1 {
 		return fail("-max-pushes must be at least 1")
+	}
+	if c.sweepWorkers < 1 {
+		return fail("-sweep-workers must be at least 1")
 	}
 	if c.cacheMax < 0 {
 		return fail("-cache-max-bytes must not be negative")
@@ -332,6 +337,7 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 			"WAL entries above each webhook's cursor, summed over its repositories, after the last full sweep.", "webhook"),
 		SweepSeconds: reg.Histogram("margit_eventbridge_sweep_duration_seconds",
 			"Duration of each full event bridge sweep.", []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 60}),
+		Workers: c.sweepWorkers,
 	})
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})

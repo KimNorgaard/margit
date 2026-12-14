@@ -263,9 +263,8 @@ The upgrade path is per-request ref views that share one object directory.
   History is kept, so no webhook falls behind the oldest entry and none needs a resync.
 - Webhooks are signed and delivered at least once, and every event has an ID consumers can dedupe on.
 
-The sweep reads one matching repository at a time.
-At the [target scale](performance.md#scale-targets) of 1,000 repositories a sweep takes about 106 seconds, so delivery lags by up to 2 minutes ([#293](https://github.com/KimNorgaard/margit/issues/293)).
-The upgrade path is a change feed in the bucket.
+The sweep handles up to `-sweep-workers` repositories at once, 16 by default, and one worker runs each repository's whole pass ([ADR 0039](adr/0039-concurrent-sweeps.md)).
+Beyond the [target scale](performance.md#scale-targets) of 1,000 repositories, the upgrade path is a change feed in the bucket.
 
 ### Storage invariants
 
