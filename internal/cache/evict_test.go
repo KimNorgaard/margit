@@ -82,9 +82,19 @@ func (f *fleet) repo(n int) string {
 
 func (f *fleet) read(id string) {
 	f.t.Helper()
-	if err := f.c.Read(f.t.Context(), id, func(string, manifest.Snapshot) error { return nil }); err != nil {
+	if err := f.c.Read(f.t.Context(), id, f.current(id), func(string, manifest.Snapshot) error { return nil }); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// current reads id's manifest from the store.
+func (f *fleet) current(id string) manifest.Snapshot {
+	f.t.Helper()
+	snap, err := manifest.Read(f.t.Context(), f.s, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return snap
 }
 
 func (f *fleet) gitDir(id string) string { return filepath.Join(f.dir, id+".git") }
@@ -152,8 +162,9 @@ func (f *fleet) want(present, gone []string) {
 func (f *fleet) hold(id string) func() {
 	f.t.Helper()
 	in, out, done := make(chan struct{}), make(chan struct{}), make(chan error)
+	target := f.current(id)
 	go func() {
-		done <- f.c.Read(context.WithoutCancel(f.t.Context()), id, func(string, manifest.Snapshot) error {
+		done <- f.c.Read(context.WithoutCancel(f.t.Context()), id, target, func(string, manifest.Snapshot) error {
 			close(in)
 			<-out
 			return nil
@@ -236,31 +247,6 @@ func TestEvictSkipsPinned(t *testing.T) {
 	f.want(nil, []string{a})
 }
 
-func TestEvictSkipsCallBeforeLock(t *testing.T) {
-	f := newFleet(t)
-	a, b := f.repo(1000), f.repo(1000)
-	sizes := f.measure(a, b)
-	var inside bool
-	g := &hookGetter{Getter: f.s, key: manifest.Key(a)}
-	f.open(sizes[0]+sizes[1]/2, g)
-	f.read(a)
-
-	// The hook runs while a's Read reads the manifest, before it takes a's
-	// lock. Reading b then needs room, and a must not give it up.
-	g.fn = func() {
-		if inside {
-			return
-		}
-		inside = true
-		f.read(b)
-		f.want([]string{a}, []string{b})
-	}
-	f.read(a)
-	if !inside {
-		t.Fatal("the hook didn't run")
-	}
-}
-
 func TestWriteCountsWhatGitWrites(t *testing.T) {
 	f := newFleet(t)
 	a, b := f.repo(1000), f.repo(1000)
@@ -287,7 +273,7 @@ func TestFailedReconcileMeasured(t *testing.T) {
 	// The download fails before any pack file lands, so the walk replaces
 	// the reservation with nothing and there is nothing to evict.
 	f.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*.pack", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if err := f.c.Read(t.Context(), a, func(string, manifest.Snapshot) error { return nil }); err == nil {
+	if err := f.c.Read(t.Context(), a, f.current(a), func(string, manifest.Snapshot) error { return nil }); err == nil {
 		t.Fatal("Read succeeded with a failing pack download")
 	}
 	if len(f.evicted) != 0 {
@@ -382,12 +368,13 @@ func TestOnEvictWithoutLock(t *testing.T) {
 	a, b := f.repo(8000), f.repo(8000)
 	sizes := f.measure(a, b)
 	reentered := make(chan error, 1)
+	bt := f.current(b)
 	f.c = cache.New(f.dir, f.s, cache.Options{MaxBytes: sizes[0] + sizes[1]/2, OnEvict: func(int64) {
 		// b's reconcile evicts a. Reading b here would wait forever on b's
 		// lock if OnEvict ran inside that reconcile.
 		done := make(chan error, 1)
 		go func() {
-			done <- f.c.Read(context.WithoutCancel(t.Context()), b, func(string, manifest.Snapshot) error { return nil })
+			done <- f.c.Read(context.WithoutCancel(t.Context()), b, bt, func(string, manifest.Snapshot) error { return nil })
 		}()
 		select {
 		case err := <-done:

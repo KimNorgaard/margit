@@ -175,7 +175,11 @@ func (e *env) dangling() string {
 func (e *env) clone() string {
 	e.t.Helper()
 	var dir string
-	err := cache.New(e.t.TempDir(), e.s, cache.Options{}).Read(e.t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+	target, err := manifest.Read(e.t.Context(), e.s, repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	err = cache.New(e.t.TempDir(), e.s, cache.Options{}).Read(e.t.Context(), repoID, target, func(gitDir string, _ manifest.Snapshot) error {
 		dir = gitDir
 		return nil
 	})

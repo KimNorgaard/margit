@@ -33,7 +33,7 @@ func notFound(msg string) error { return &statusError{http.StatusNotFound, msg} 
 func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn func(ctx context.Context, g *git) error) bool {
 	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 	defer cancel()
-	err := h.Cache.Read(ctx, c.repoID, func(gitDir string, snap manifest.Snapshot) error {
+	err := h.Cache.Read(ctx, c.repoID, c.snap, func(gitDir string, snap manifest.Snapshot) error {
 		return fn(ctx, &git{dir: gitDir, snap: snap})
 	})
 	var se *statusError

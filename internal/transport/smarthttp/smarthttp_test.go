@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -776,12 +777,13 @@ func TestVisibility(t *testing.T) {
 	}
 }
 
-// afterRead runs fn once, right after the first manifest read returns, and
-// hands back the bytes read before fn ran.
+// afterRead runs fn once, right after the first manifest read past the
+// first skip returns, and hands back the bytes read before fn ran.
 type afterRead struct {
 	objectstore.Getter
 	once sync.Once
 	fn   func()
+	skip atomic.Int32
 }
 
 func (a *afterRead) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
@@ -794,7 +796,9 @@ func (a *afterRead) Get(ctx context.Context, key string, v objectstore.Version) 
 	if err != nil {
 		return nil, err
 	}
-	a.once.Do(a.fn)
+	if a.skip.Add(-1) < 0 {
+		a.once.Do(a.fn)
+	}
 	return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(b)), Size: o.Size, Version: o.Version}, nil
 }
 
@@ -827,12 +831,17 @@ func TestTurnedPrivate(t *testing.T) {
 		method string
 		path   string
 		want   int
+
+		// quiet pushes nothing after the change, on a cache warmed at the
+		// public state, so only the visibility tells the snapshots apart.
+		quiet bool
 	}{
-		{"advertisement", anonymous, http.MethodGet, advertisement, http.StatusUnauthorized},
-		{"body sent after the change", anonymous, http.MethodPost, fetch, http.StatusUnauthorized},
-		{"no scope", as(), http.MethodGet, advertisement, http.StatusForbidden},
-		{"reader", as("acme/widgets:read"), http.MethodPost, fetch, http.StatusOK},
-		{"authorizer error", broken, http.MethodGet, advertisement, http.StatusInternalServerError},
+		{"advertisement", anonymous, http.MethodGet, advertisement, http.StatusUnauthorized, false},
+		{"body sent after the change", anonymous, http.MethodPost, fetch, http.StatusUnauthorized, false},
+		{"body sent after the change, no push", anonymous, http.MethodPost, fetch, http.StatusUnauthorized, true},
+		{"no scope", as(), http.MethodGet, advertisement, http.StatusForbidden, false},
+		{"reader", as("acme/widgets:read"), http.MethodPost, fetch, http.StatusOK, false},
+		{"authorizer error", broken, http.MethodGet, advertisement, http.StatusInternalServerError, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t, tc.a)
@@ -843,7 +852,7 @@ func TestTurnedPrivate(t *testing.T) {
 			var secret string
 			changed := make(chan struct{})
 			a := tc.a
-			a.store = &afterRead{Getter: e.s, fn: func() {
+			store := &afterRead{Getter: e.s, fn: func() {
 				defer close(changed)
 				snap, err := manifest.Read(t.Context(), e.s, e.id)
 				if err != nil {
@@ -855,9 +864,18 @@ func TestTurnedPrivate(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				secret = e.commit()
+				if !tc.quiet {
+					secret = e.commit()
+				}
 			}}
+			a.store = store
 			e.url = e.serve(a)
+			if tc.quiet {
+				store.skip.Store(1)
+				if resp, _ := e.do(http.MethodGet, advertisement, nil, nil); resp.StatusCode != http.StatusOK {
+					t.Fatalf("warming the cache: status %d", resp.StatusCode)
+				}
+			}
 
 			var header http.Header
 			var body io.Reader
@@ -884,7 +902,7 @@ func TestTurnedPrivate(t *testing.T) {
 			if resp.Header.Get("Cache-Control") != "" {
 				t.Errorf("Cache-Control %q on a refusal", resp.Header.Get("Cache-Control"))
 			}
-			if secret == "" || strings.Contains(string(got), secret) {
+			if !tc.quiet && (secret == "" || strings.Contains(string(got), secret)) {
 				t.Errorf("served %s, pushed after the repository turned private:\n%s", secret, got)
 			}
 		})

@@ -126,12 +126,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// A repository that can't be read is checked as private, so the answer
 	// depends on what p may do with the name, not on whether it exists.
-	repoID, public, missing, lookupErr := h.lookup(r, org, repo)
+	repoID, snap, missing, lookupErr := h.lookup(r, org, repo)
 	act := authz.Read
 	if service == receivePack {
 		act = authz.Write
 	}
-	res := authz.Resource{Org: org, Repo: repo, Public: public}
+	res := authz.Resource{Org: org, Repo: repo, Public: manifest.Public(snap.Manifest.GetVisibility())}
 	if !h.authorize(w, r, p, act, res) {
 		return
 	}
@@ -146,7 +146,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	switch {
 	case advertise:
-		h.advertise(w, r, h.recheck(r, p, act, res), service, repoID)
+		h.advertise(w, r, h.recheck(r, p, act, res), service, repoID, snap)
 	case service == uploadPack:
 		h.uploadPack(w, r, h.recheck(r, p, act, res), repoID)
 	default:
@@ -180,19 +180,19 @@ func (b *eofBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// lookup resolves org/repo to its ID and reads its visibility. missing is
-// true only for a name without a claim. A claim without a manifest is an
-// error, because the claim is written last.
-func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, public, missing bool, err error) {
+// lookup resolves org/repo to its ID and manifest. missing is true only for a
+// name without a claim. A claim without a manifest is an error, because the
+// claim is written last. On an error, snap is zero, which reads as private.
+func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
 	claim, err := names.Read(r.Context(), h.Store, org, repo)
 	if err != nil {
-		return "", false, errors.Is(err, objectstore.ErrNotFound), err
+		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
 	}
-	snap, err := manifest.Read(r.Context(), h.Store, claim.GetRepoId())
+	snap, err = manifest.Read(r.Context(), h.Store, claim.GetRepoId())
 	if err != nil {
-		return "", false, false, err
+		return "", manifest.Snapshot{}, false, err
 	}
-	return claim.GetRepoId(), manifest.Public(snap.Manifest.GetVisibility()), false, nil
+	return claim.GetRepoId(), snap, false, nil
 }
 
 // authorize checks p's access to res. It answers the request and returns
@@ -301,9 +301,9 @@ func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 // succeeded. Under v0 a service header with nothing after it is a valid empty
 // repository, and git fetch --prune would delete every remote-tracking ref.
 // receive-pack speaks only v0 and v1.
-func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string) {
+func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string, snap manifest.Snapshot) { //nolint:revive // argument-limit: the request plus the check, the service and the repository's ID and snapshot
 	var out bytes.Buffer
-	err := h.Cache.Read(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
+	err := h.Cache.Read(r.Context(), repoID, snap, func(gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
@@ -341,9 +341,17 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 		h.fail(w, r, err)
 		return
 	}
+
+	// The client decides when the body ends, so the snapshot lookup read may
+	// be old by now. The recheck must see the visibility after the body.
+	target, err := manifest.Read(r.Context(), h.Store, repoID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 	out := &flushWriter{w: w}
-	err = h.Cache.Read(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
+	err = h.Cache.Read(r.Context(), repoID, target, func(gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
