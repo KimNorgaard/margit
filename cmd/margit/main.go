@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -28,11 +29,13 @@ type env struct {
 	stdout, stderr io.Writer
 	getenv         func(string) string
 	configDir      func() (string, error)
+	// idpTransport replaces the IdP client's transport in tests.
+	idpTransport http.RoundTripper
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], env{os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir})
+	code := run(ctx, os.Args[1:], env{os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir, nil})
 	stop()
 	os.Exit(code)
 }

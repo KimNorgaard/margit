@@ -120,6 +120,11 @@ func (g *globals) target(ctx context.Context) (cred, error) {
 	if err != nil {
 		return cred{}, err
 	}
+	if sec.RefreshToken != "" && needsRefresh(sec.Token) {
+		if sec.Token, err = g.refresh(ctx, s, host); err != nil {
+			return cred{}, err
+		}
+	}
 	return cred{host, sec.Token, s.source(e)}, nil
 }
 
