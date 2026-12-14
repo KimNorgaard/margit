@@ -328,7 +328,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The cache rewrites its copy whenever it reads a new manifest version, before any git process runs against that version.
 - Each WAL entry signs the hash of the refs, default branch and visibility its manifest holds after the entry commits ([ADR 0052](adr/0052-signed-state-hash.md)).
   A pod reads every manifest it serves, authorizes on or commits on top of through `wal.Guard`.
-  The guard refuses a manifest whose `seq` is below the highest the pod accepted or committed, or whose state differs from the hash in the entry at its `seq`.
+  The guard refuses a manifest whose `seq` is below the highest the pod accepted or committed before the read, or whose state differs from the hash in the entry at its `seq`.
   The cache serves its copy only at or above that `seq`.
   `Manifest.seq` never goes down, and compaction never changes the state.
 
