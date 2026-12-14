@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,6 +63,7 @@ type issuer struct {
 	*httptest.Server
 	doc     map[string]string
 	failing atomic.Bool
+	fetches atomic.Int32
 	// keys replaces the JWKS endpoint, and token serves the token endpoint,
 	// when a test sets them.
 	keys  http.HandlerFunc
@@ -75,6 +78,7 @@ func newIssuer(t *testing.T) *issuer {
 		_ = json.NewEncoder(w).Encode(is.doc)
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
+		is.fetches.Add(1)
 		if is.failing.Load() {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
@@ -382,26 +386,259 @@ func TestVerifyRevoked(t *testing.T) {
 	}
 }
 
+// testClock is a clock a test moves forward.
+type testClock struct{ off atomic.Int64 }
+
+func (c *testClock) now() time.Time      { return now.Add(time.Duration(c.off.Load())) }
+func (c *testClock) add(d time.Duration) { c.off.Add(int64(d)) }
+func (is *issuer) claimsAt(t time.Time) map[string]any {
+	c := is.claimsFor()
+	c["iat"], c["exp"] = t.Unix(), t.Add(time.Hour).Unix()
+	return c
+}
+
+// jwkJSON returns k's public JWK with use sig, with extra's members set, or
+// removed where the value is nil.
+func jwkJSON(t *testing.T, k key, extra map[string]any) map[string]any {
+	t.Helper()
+	b, err := json.Marshal(jose.JSONWebKey{Key: public(k.priv), KeyID: k.id, Algorithm: k.alg, Use: "sig"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range extra {
+		if v == nil {
+			delete(m, name)
+		} else {
+			m[name] = v
+		}
+	}
+	return m
+}
+
+// serveKeys makes the JWKS endpoint serve what set returns at each fetch.
+func (is *issuer) serveKeys(set func() any) {
+	is.keys = func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(set()) }
+}
+
 // A token signed with a key the IdP rotated in verifies, because a kid the
-// cached JWKS lacks makes the key set fetch it again.
+// cached JWKS lacks makes the key set fetch it again, a minute after the
+// previous fetch.
 func TestVerifyKeyRotation(t *testing.T) {
 	is := newIssuer(t)
 	var current atomic.Pointer[key]
 	current.Store(&keys[0])
-	is.keys = func(w http.ResponseWriter, _ *http.Request) {
-		k := current.Load()
-		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: public(k.priv), KeyID: k.id, Algorithm: k.alg, Use: "sig"}}})
-	}
-	p := is.provider(t, is.config(t))
-	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", ""); err != nil {
+	is.serveKeys(func() any { return map[string]any{"keys": []any{jwkJSON(t, *current.Load(), nil)}} })
+	var c testClock
+	cfg := is.config(t)
+	cfg.Now = c.now
+	p := is.provider(t, cfg)
+	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsAt(c.now())), "cli", ""); err != nil {
 		t.Fatalf("before rotation: %v", err)
 	}
-	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsFor()), "cli", ""); err == nil {
+	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsAt(c.now())), "cli", ""); err == nil {
 		t.Fatal("a key the IdP doesn't publish verified")
 	}
 	current.Store(&keys[1])
-	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsFor()), "cli", ""); err != nil {
+	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsAt(c.now())), "cli", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("within a minute of the last fetch: %v, want ErrInvalid", err)
+	}
+	c.add(fetchEvery)
+	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsAt(c.now())), "cli", ""); err != nil {
 		t.Fatalf("after rotation: %v", err)
+	}
+	if n := is.fetches.Load(); n != 2 {
+		t.Errorf("%d fetches, want 2", n)
+	}
+}
+
+func TestVerifyKeyExpiry(t *testing.T) {
+	is := newIssuer(t)
+	var current atomic.Pointer[key]
+	current.Store(&keys[0])
+	is.serveKeys(func() any { return map[string]any{"keys": []any{jwkJSON(t, *current.Load(), nil)}} })
+	var c testClock
+	cfg := is.config(t)
+	cfg.Now = c.now
+	p := is.provider(t, cfg)
+	verify := func() error {
+		_, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsAt(c.now())), "cli", "")
+		return err
+	}
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The IdP removes the key. It verifies for 15 minutes, and not after.
+	current.Store(&keys[1])
+	c.add(keyMaxAge)
+	if err := verify(); err != nil {
+		t.Errorf("at 15 minutes: %v", err)
+	}
+	c.add(time.Second)
+	if err := verify(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("after 15 minutes: %v, want ErrInvalid", err)
+	}
+	if n := is.fetches.Load(); n != 2 {
+		t.Errorf("%d fetches, want 2", n)
+	}
+
+	// Keys older than 15 minutes aren't used when the refresh fails.
+	current.Store(&keys[0])
+	c.add(keyMaxAge + time.Second)
+	is.failing.Store(true)
+	if err := verify(); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrInvalid) {
+		t.Errorf("failed refresh: %v, want ErrUnavailable", err)
+	}
+	c.add(fetchEvery / 2)
+	if err := verify(); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrInvalid) {
+		t.Errorf("within a minute of a failed refresh: %v, want ErrUnavailable", err)
+	}
+	if n := is.fetches.Load(); n != 3 {
+		t.Errorf("%d fetches, want 3", n)
+	}
+	is.failing.Store(false)
+	c.add(fetchEvery / 2)
+	if err := verify(); err != nil {
+		t.Errorf("a minute after the failed refresh: %v", err)
+	}
+}
+
+// Bad tokens make at most one fetch a minute, however many arrive at once.
+func TestVerifyFetchLimit(t *testing.T) {
+	is := newIssuer(t)
+	var c testClock
+	cfg := is.config(t)
+	cfg.Now = c.now
+	p := is.provider(t, cfg)
+	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsAt(c.now())), "cli", ""); err != nil {
+		t.Fatal(err)
+	}
+	other := key{"rsa", "RS256", mustKey(rsa.GenerateKey(rand.Reader, 2048))}
+	burst := func() {
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				if _, err := p.Verify(t.Context(), sign(t, other, "", is.claimsAt(c.now())), "cli", ""); !errors.Is(err, ErrInvalid) {
+					t.Errorf("bad signature: %v, want ErrInvalid", err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	burst()
+	if n := is.fetches.Load(); n != 1 {
+		t.Errorf("%d fetches within the first minute, want 1", n)
+	}
+	c.add(fetchEvery)
+	burst()
+	if n := is.fetches.Load(); n != 2 {
+		t.Errorf("%d fetches after a minute, want 2", n)
+	}
+}
+
+func TestVerifyKeyMatch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra map[string]any
+		ok    bool
+	}{
+		"use sig":         {nil, true},
+		"no use":          {map[string]any{"use": nil}, true},
+		"use enc":         {map[string]any{"use": "enc"}, false},
+		"key_ops verify":  {map[string]any{"key_ops": []string{"sign", "verify"}}, true},
+		"key_ops sign":    {map[string]any{"key_ops": []string{"sign"}}, false},
+		"empty key_ops":   {map[string]any{"key_ops": []string{}}, false},
+		"no alg":          {map[string]any{"alg": nil}, true},
+		"other alg":       {map[string]any{"alg": "RS384"}, false},
+		"no kid":          {map[string]any{"kid": nil}, false},
+		"other kid":       {map[string]any{"kid": "x"}, false},
+		"unsupported alg": {map[string]any{"alg": "RS1"}, false},
+	} {
+		is := newIssuer(t)
+		is.serveKeys(func() any {
+			return map[string]any{"keys": []any{jwkJSON(t, keys[1], nil), jwkJSON(t, keys[0], tc.extra)}}
+		})
+		_, err := is.provider(t, is.config(t)).Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", "")
+		if tc.ok && err != nil || !tc.ok && !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// A token without a kid matches every key.
+	is := newIssuer(t)
+	s, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: rsaKey}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(is.claimsFor())
+	jws, err := s.Sign(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := jws.CompactSerialize()
+	if _, err := is.provider(t, is.config(t)).Verify(t.Context(), raw, "cli", ""); err != nil {
+		t.Errorf("no kid in the token: %v", err)
+	}
+}
+
+func TestParseJWKS(t *testing.T) {
+	good, err := json.Marshal(jwkJSON(t, keys[0], nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed448 := `{"kty":"OKP","crv":"Ed448","x":"AA"}`
+	for jwks, want := range map[string]int{
+		`{"keys":[` + string(good) + `]}`:                                               1,
+		`{"keys":[{"kty":"EC","alg":"ES256K","crv":"secp256k1"},` + string(good) + `]}`: 1,
+		`{"keys":[` + ed448 + `,` + string(good) + `]}`:                                 1,
+		`{}`:                       -1,
+		`{"keys":null}`:            -1,
+		`{"keys":[]}`:              -1,
+		`{"keys":[` + ed448 + `]}`: -1,
+		`{"keys":[{"kty":"RSA","n":"!","e":"AQAB"}]}`: -1,
+		`{"keys":[{"kty":"RSA","key_ops":"verify"}]}`: -1,
+		`{"keys":[1]}`: -1,
+		`[]`:           -1,
+	} {
+		got, err := parseJWKS([]byte(jwks))
+		if want < 0 && err == nil || want >= 0 && (err != nil || len(got) != want) {
+			t.Errorf("%s: %d keys, %v", jwks, len(got), err)
+		}
+	}
+}
+
+// A client that disconnects doesn't cancel the fetch that other requests
+// wait for.
+func TestVerifyDetachedFetch(t *testing.T) {
+	is := newIssuer(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	is.keys = func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{jwkJSON(t, keys[0], nil)}})
+	}
+	p := is.provider(t, is.config(t))
+	raw := sign(t, keys[0], "", is.claimsFor())
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error)
+	go func() {
+		_, err := p.Verify(ctx, raw, "cli", "")
+		done <- err
+	}()
+	<-entered
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("disconnected client: %v, want context.Canceled", err)
+	}
+	close(release)
+	if _, err := p.Verify(t.Context(), raw, "cli", ""); err != nil {
+		t.Errorf("after the disconnect: %v", err)
+	}
+	if n := is.fetches.Load(); n != 1 {
+		t.Errorf("%d fetches, want 1", n)
 	}
 }
 
@@ -411,6 +648,12 @@ func TestVerifyUnavailable(t *testing.T) {
 		"429":      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) },
 		"redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) },
 		"bad JSON": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{")) },
+		"empty":    func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"keys":[]}`)) },
+		"no keys":  func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) },
+		"over 1 MiB": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(strings.Repeat(" ", 1<<20)))
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{jwkJSON(t, keys[0], nil)}})
+		},
 	} {
 		is := newIssuer(t)
 		p := is.provider(t, is.config(t))
