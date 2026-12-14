@@ -22,9 +22,9 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 )
 
-// A repository created with a key that is now revoked delivers no push events
-// until key revoke endorses its first entry, because the event bridge can't
-// verify that entry before.
+// A repository created with a key that is now revoked takes no push and
+// delivers no events until key revoke endorses its first entry, because no
+// reader can verify that entry before (ADR 0052).
 func TestRevokeKey(t *testing.T) {
 	got := make(chan struct{}, 10)
 	recv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -65,10 +65,14 @@ func TestRevokeKey(t *testing.T) {
 	}
 	url := "http://ci:" + strings.TrimSpace(tok.String()) + "@" + addr + "/acme/widgets.git"
 	work := t.TempDir()
-	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "a"}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "a"}} {
 		if out, err := git(t, work, args...); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+	}
+	push := []string{"push", "-q", url, "HEAD:refs/heads/main"}
+	if out, err := git(t, work, push...); err == nil {
+		t.Fatalf("push to a repository whose head entry has no endorsement succeeded\n%s", out)
 	}
 	select {
 	case <-got:
@@ -99,6 +103,9 @@ func TestRevokeKey(t *testing.T) {
 
 	if err := run(t.Context(), slices.Concat(revoke, []string{"-write"}), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+	if out, err := git(t, work, push...); err != nil {
+		t.Fatalf("git %v after the endorsement: %v\n%s", push, err, out)
 	}
 	select {
 	case <-got:

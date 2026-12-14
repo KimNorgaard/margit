@@ -273,15 +273,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
 	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Now: time.Now}
-	walWriter := wal.NewWriter(st, newGuard(st, c, reg, log), signer, time.Now)
+	guard, walWriter := newWAL(st, signer, c, reg, log)
 	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
-	repos, claims := newCache(cacheDir, st, c.cacheMax, reg), names.NewCache(st)
+	repos, claims := newCache(cacheDir, st, guard, c.cacheMax, reg), names.NewCache(st)
 	h := smarthttp.New(smarthttp.Config{
-		Store: st, Names: claims,
+		Guard: guard, Names: claims,
 		Cache:     repos,
 		WAL:       walWriter,
 		Hooks:     hooks,
@@ -297,17 +297,18 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withAuth(h, auth), api)), writeIdle))
 }
 
-// newGuard returns the pod's one manifest guard.
-func newGuard(st store, c config, reg *metrics.Registry, log *slog.Logger) *wal.Guard {
+// newWAL returns the pod's one manifest guard and the WAL writer that reads
+// back through it.
+func newWAL(st store, signer *signing.Signer, c config, reg *metrics.Registry, log *slog.Logger) (*wal.Guard, *wal.Writer) {
 	g := wal.NewGuard(st, signing.NewVerifier(st, c.trusted, c.revoked))
 	g.Log = log
 	g.Refused = reg.Counter("margit_manifest_refused_total", "Manifests refused because their seq is below one the pod accepted or committed, or their state differs from the one the entry at their seq signs.")
 	g.Refused.Add(0)
-	return g
+	return g, wal.NewWriter(st, g, signer, time.Now)
 }
 
 // loadLocal loads the keys and OIDC files and prepares the cache. None of it
@@ -500,12 +501,12 @@ func withAPI(next, api http.Handler) http.Handler {
 }
 
 // newCache returns the repository cache, with its eviction counters in reg.
-func newCache(dir string, g objectstore.Getter, maxBytes int64, reg *metrics.Registry) *cache.Cache {
+func newCache(dir string, g objectstore.Getter, guard *wal.Guard, maxBytes int64, reg *metrics.Registry) *cache.Cache {
 	evictions := reg.Counter("margit_cache_evictions_total", "Repositories evicted from the cache to stay under -cache-max-bytes.")
 	evicted := reg.Counter("margit_cache_evicted_bytes_total", "Bytes of the repositories evicted from the cache.")
 	evictions.Add(0)
 	evicted.Add(0)
-	return cache.New(dir, g, cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
+	return cache.New(dir, g, guard, cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
 		evictions.Inc()
 		evicted.Add(float64(n))
 	}})

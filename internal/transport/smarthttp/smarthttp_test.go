@@ -207,7 +207,7 @@ func (e *env) serve(a access) string {
 		store = a.store
 	}
 	h := smarthttp.New(smarthttp.Config{
-		Store: store, Names: names.NewCache(store), Cache: cache.New(dir, e.s, cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
+		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes,
 	})
@@ -1139,5 +1139,29 @@ func TestTurnedPrivate(t *testing.T) {
 				t.Errorf("served %s, pushed after the repository turned private:\n%s", secret, got)
 			}
 		})
+	}
+}
+
+// TestForgedManifest checks that a forged manifest isn't served, and that the
+// lookup doesn't authorize on its state: an anonymous fetch of a private
+// repository forged public is asked to authenticate.
+func TestForgedManifest(t *testing.T) {
+	b := builtin.New()
+	e := newEnv(t, access{authn: authn.Anonymous, authz: b, admit: policy.New(b)})
+	e.commit()
+	m := proto.CloneOf(e.snap.Manifest)
+	m.WriterToken = []byte("forged")
+	m.Visibility = margitv1.Visibility_VISIBILITY_PUBLIC
+	enc, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.id), bytes.NewReader(enc), int64(len(enc)), objectstore.IfMatch(e.snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/acme/widgets/info/refs?service=git-upload-pack", "/acme/widgets/info/refs?service=git-receive-pack"} {
+		if resp, _ := e.do(http.MethodGet, path, nil, nil); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, want 401", path, resp.StatusCode)
+		}
 	}
 }

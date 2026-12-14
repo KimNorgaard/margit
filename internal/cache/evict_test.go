@@ -44,7 +44,7 @@ func (f *fleet) open(maxBytes int64, g objectstore.Getter) {
 	if g == nil {
 		g = f.s
 	}
-	f.c = cache.New(f.dir, g, cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
+	f.c = cache.New(f.dir, g, wal.NewGuard(g, signingtest.Verifier(f.t, fake.New(time.Now))), cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.evicted = append(f.evicted, n)
@@ -369,7 +369,7 @@ func TestOnEvictWithoutLock(t *testing.T) {
 	sizes := f.measure(a, b)
 	reentered := make(chan error, 1)
 	bt := f.current(b)
-	f.c = cache.New(f.dir, f.s, cache.Options{MaxBytes: sizes[0] + sizes[1]/2, OnEvict: func(int64) {
+	f.c = cache.New(f.dir, f.s, wal.NewGuard(f.s, signingtest.Verifier(f.t, fake.New(time.Now))), cache.Options{MaxBytes: sizes[0] + sizes[1]/2, OnEvict: func(int64) {
 		// b's reconcile evicts a. Reading b here would wait forever on b's
 		// lock if OnEvict ran inside that reconcile.
 		done := make(chan error, 1)
@@ -430,7 +430,7 @@ func TestReconcilePrunesBeforeDownload(t *testing.T) {
 		called = true
 		during = e.packFiles()
 	}}
-	e.c = cache.New(e.dir, g, cache.Options{})
+	e.c = cache.New(e.dir, g, wal.NewGuard(g, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{})
 	e.read()
 	if !called {
 		t.Fatal("the new pack wasn't downloaded")

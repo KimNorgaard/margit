@@ -77,11 +77,19 @@ A pod checks a manifest in these steps:
 
 A failed GET is not a refusal, and the reader may try again.
 A writer whose compare-and-swap succeeds raises the high-water `seq` to the `seq` it committed.
+
 Read-back (Section 5) checks every manifest it reads.
+So does every read whose result a pod serves, authorizes on, or commits on top of.
+That covers the repository lookup and the upload-pack target of [Spec 8, Git over HTTP](08-git-http.md), section 3, the local cache's reconciliation ([Spec 8, Git over HTTP](08-git-http.md), section 4), the repository lookup of [Spec 13, Storage API](13-storage-api.md), section 4, and the read before a default-branch or visibility change.
+The local cache serves its copy only when that copy's `seq` is at or above the high-water `seq`, so a pod never serves a state older than one it has committed.
+Compaction, garbage collection, webhook delivery, and verify read the manifest without the check.
+Compaction writes no entry, so a manifest it rewrites from a forged state fails the check on every pod.
 
 - A pod MUST refuse a manifest whose `seq` is below the high-water `seq` it noted before the GET.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
 - A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
+- A pod MUST check every manifest whose refs, default branch, or visibility it serves, authorizes on, or commits on top of.
+- A pod MUST NOT serve a cached copy of a repository whose `seq` is below the high-water `seq`.
 
 ## 3. Committing a change
 
@@ -354,6 +362,14 @@ An unacknowledged commit, whether it returned unknown outcome or its pod crashed
 Because readers follow only `repos/<id>/manifest`, no reader ever sees half-updated refs or a manifest pointing at objects that have not been uploaded yet.
 A reader that fetches `repos/<id>/manifest` can find a writer's entry key in `Manifest.entries` only while that entry is still listed.
 Matching refs in `Manifest.refs` does not prove which writer made a change.
+
+A pod never serves or commits on top of a manifest whose `seq` is below one it accepted or committed while it ran.
+Every state it accepts, when the entry at the manifest's `seq` carries `state_sha384`, is a state a signed entry produced (Section 2.1).
+The check has limits.
+A pod that just started has no high-water `seq`, so it accepts an older manifest whose state matches the entry at its `seq`.
+A losing writer's signed entry, left behind by a lost compare-and-swap race, can stand in for the winning entry at the newest `seq`.
+A head entry written before `state_sha384` existed carries no hash, and a pod with no high-water `seq` accepts any state on it.
+A manifest that stays frozen, or a bucket that shows each pod a different history, needs a copy of the state outside the bucket to detect.
 
 One consequence cannot be eliminated over an asynchronous network that loses replies.
 If a writer times out and returns unknown outcome while its compare-and-swap is still in flight, that request can still reach the object store and succeed later if the manifest is still at the snapshot version.
