@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -288,6 +289,23 @@ func TestPushUploadFails(t *testing.T) {
 					t.Fatalf("main at %s after a failed upload", got)
 				}
 			})
+		}
+	}
+}
+
+// TestPushIndexAfterData checks that a failed pack data upload leaves no
+// index, because the index goes up only after its pack data.
+func TestPushIndexAfterData(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/packs/*.pack", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB),
+		&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil); err == nil {
+		t.Fatal("Push succeeded with a failed pack data upload")
+	}
+	for _, k := range keys(t, s) {
+		if strings.HasSuffix(k, ".idx") {
+			t.Fatalf("index %s stored without its pack data", k)
 		}
 	}
 }
@@ -745,5 +763,94 @@ func TestCommitDelayCountsPackUpload(t *testing.T) {
 func TestWriterNow(t *testing.T) {
 	if got := wal.NewWriter(fake.New(nil), signingtest.Signer(), clock).Now(); !got.Equal(clock()) {
 		t.Fatalf("Now = %v, want the writer's clock at %v", got, clock())
+	}
+}
+
+// TestCommitBounds runs commits against a store that hangs, on fake time.
+// Each entry PUT, manifest PUT and manifest GET gives up after 10 seconds,
+// and the entry upload, CAS and read-back together after 60, though the
+// caller allows an hour.
+func TestCommitBounds(t *testing.T) {
+	hang := fake.Delay(time.Hour)
+	for _, tc := range []struct {
+		name  string
+		rules []fake.Rule
+		took  time.Duration
+		ok    bool
+	}{
+		{"entry PUT", []fake.Rule{{Op: fake.OpPut, Key: "repos/*/wal/*", Fault: hang}}, 10 * time.Second, false},
+		{"manifest PUT", []fake.Rule{{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: hang}}, 10 * time.Second, true},
+		{"manifest GET", []fake.Rule{
+			{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
+			{Op: fake.OpGet, Key: "repos/*/manifest", Times: 1, Fault: hang},
+		}, 10*time.Second + 50*time.Millisecond, true},
+		// The slow entry upload counts against the 60 seconds.
+		{"commit", []fake.Rule{
+			{Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Delay(5 * time.Second)},
+			{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
+			{Op: fake.OpGet, Key: "repos/*/manifest", Fault: hang},
+		}, 60 * time.Second, false},
+	} {
+		for op, commit := range map[string]func(context.Context, *wal.Writer, manifest.Snapshot) error{
+			"Push": func(ctx context.Context, w *wal.Writer, snap manifest.Snapshot) error {
+				_, err := w.Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
+				return err
+			},
+			"SetVisibility": func(ctx context.Context, w *wal.Writer, snap manifest.Snapshot) error {
+				_, err := w.SetVisibility(ctx, wal.Actor{}, repo, snap, margitv1.Visibility_VISIBILITY_PUBLIC)
+				return err
+			},
+		} {
+			t.Run(op+" "+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s := fake.New(nil)
+					snap := setup(t, s)
+					for _, r := range tc.rules {
+						s.Add(r)
+					}
+					ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+					defer cancel()
+					start := time.Now()
+					err := commit(ctx, wal.NewWriter(s, signingtest.Signer(), clock), snap)
+					if (err == nil) != tc.ok {
+						t.Fatalf("got %v, want success %v", err, tc.ok)
+					}
+					if d := time.Since(start); d != tc.took {
+						t.Fatalf("took %v, want %v", d, tc.took)
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestPushPackDeadline checks that pack uploads run under the caller's
+// deadline alone, on fake time. Two pack uploads that outlast CommitTimeout
+// still commit, and the caller's deadline stops one.
+func TestPushPackDeadline(t *testing.T) {
+	const upload = 3 * time.Minute
+	for _, tc := range []struct {
+		deadline, took time.Duration
+		ok             bool
+	}{
+		{time.Hour, 2 * upload, true},
+		{upload - time.Minute, upload - time.Minute, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/packs/*", Fault: fake.Delay(upload)})
+			ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+			defer cancel()
+			start := time.Now()
+			_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
+				&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+			if (err == nil) != tc.ok {
+				t.Fatalf("deadline %v: got %v, want success %v", tc.deadline, err, tc.ok)
+			}
+			if d := time.Since(start); d != tc.took {
+				t.Fatalf("deadline %v: took %v, want %v", tc.deadline, d, tc.took)
+			}
+		})
 	}
 }

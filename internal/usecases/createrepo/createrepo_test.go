@@ -1,11 +1,13 @@
 package createrepo_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -182,6 +184,26 @@ func TestCreateUnknownOutcome(t *testing.T) {
 	if _, err := createrepo.Create(t.Context(), s, writer(s), wal.Actor{}, "acme", "app", nil); !errors.Is(err, createrepo.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
+}
+
+// TestCreateDeadline checks, on fake time, that the claim and its read-backs
+// give up one minute after they start, though the caller allows an hour.
+func TestCreateDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := withOrg(t)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "names/*/*", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		// Skip the existence check before the writes.
+		s.Add(fake.Rule{Op: fake.OpGet, Key: "names/*/*", Skip: 1, Fault: fake.Delay(time.Hour)})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		if _, err := createrepo.Create(ctx, s, writer(s), wal.Actor{}, "acme", "app", nil); !errors.Is(err, createrepo.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want ErrUnknownOutcome", err)
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Fatalf("took %v, want 1m", d)
+		}
+	})
 }
 
 // Failures before the claim mean the name was never claimed, even when the
