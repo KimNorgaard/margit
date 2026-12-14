@@ -14,6 +14,9 @@ Sources reviewed (December 2026):
 - [gogs/gogs](https://github.com/gogs/gogs): security advisories
 - [gitlab-org/gitaly](https://gitlab.com/gitlab-org/gitaly), including Praefect: the 573 of 1,856 commits to housekeeping, object pool, repository removal, Praefect cleanup and storage manager code whose messages read as bug fixes
 - [eclipse-jgit/jgit](https://github.com/eclipse-jgit/jgit): the 269 of 657 commits to the DFS backend and file GC whose messages read as bug fixes. Neither project has a GitHub advisory that concerns GC
+- [cli/cli](https://github.com/cli/cli) (`gh`), [gitlab-org/cli](https://gitlab.com/gitlab-org/cli) (`glab`) and [gitea/tea](https://gitea.com/gitea/tea): fixes to authentication, configuration, host and HTTP client code, and `gh`'s security advisories
+- [git-ecosystem/git-credential-manager](https://github.com/git-ecosystem/git-credential-manager): fixes to its core library and its security advisories
+- [git/git](https://github.com/git/git): security advisories that concern credential helpers
 
 tobi/walgit, Zabaca walgit and objgit were largely generated with AI tools.
 Treat their design documents as claims, not as verified behavior.
@@ -417,6 +420,112 @@ margit rules:
 - A commit record is written only after the objects it names are durable ([6637de38](https://gitlab.com/gitlab-org/gitaly/-/commit/6637de3889fe)).
 - Ref updates check the old value, so concurrent writers can't overwrite each other ([6ca7f686](https://gitlab.com/gitlab-org/gitaly/-/commit/6ca7f686f684)).
 - A directory is removed only after every process that uses it has finished, so a cache is rewritten only under its exclusive lock ([c0de8f75](https://gitlab.com/gitlab-org/gitaly/-/commit/c0de8f75a95a)).
+
+## Lessons from Git CLIs and credential helpers
+
+`gh`, `glab` and `tea` log in to a server, store tokens, refresh them and act as git credential helpers, as `margit` does ([ADR 0040](adr/0040-cli-commands-and-client.md), #30).
+Git Credential Manager is a credential helper used by many Git clients.
+The sections below come from their fixes to authentication, configuration and credential code, and from `gh`'s and git's security advisories, filtered to mechanisms the margit CLI can hit.
+
+### A token goes only to its own host
+
+`gh` used one HTTP client for every host, so the token for github.com reached other hosts ([1f927320](https://github.com/cli/cli/commit/1f927320c)).
+It also sent the token to TUF mirrors, a CDN and blob storage ([GHSA-8xvp-7hj6-mcj9](https://github.com/advisories/GHSA-8xvp-7hj6-mcj9)).
+`gh` told git to ask its helper for any host, and the helper answered unknown hosts with the token from an environment variable, so a submodule on another host received it ([GHSA-jwcm-9g39-pmcw](https://github.com/advisories/GHSA-jwcm-9g39-pmcw)).
+`glab` attached an environment token to whichever host the client was set to ([!3896](https://gitlab.com/gitlab-org/cli/-/merge_requests/3896)).
+Credential lookups matched through more than one pattern ([1fe14c95](https://github.com/cli/cli/commit/1fe14c956)), matched entries without the required namespace prefix ([GCM #1328](https://github.com/git-ecosystem/git-credential-manager/pull/1328)), or dropped the port ([GCM #825](https://github.com/git-ecosystem/git-credential-manager/pull/825)).
+A host in another case was stored under another key ([gh #6999](https://github.com/cli/cli/pull/6999)), and `glab auth login` ignored `--host` ([!3829](https://gitlab.com/gitlab-org/cli/-/merge_requests/3829)).
+The helper and `auth status` ignored the environment token and used the stored one ([gh #3009](https://github.com/cli/cli/pull/3009), [gh #2521](https://github.com/cli/cli/pull/2521)), and `glab` ran its refresh logic on an environment token.
+
+margit rules:
+
+- One normalizer turns every host value into `scheme://host[:port]`.
+  It lowercases the host, drops a default port, and refuses userinfo, a path, a query and a fragment with exit 2.
+  It accepts `http` only for a loopback address, as [ADR 0040](adr/0040-cli-commands-and-client.md) requires.
+  The token store, the credential helper and `credential.<url>.helper` all use that key, and match it exactly.
+- Requests to the IdP use their own HTTP client, which never carries a margit token.
+- One resolver gives the token for a host to API calls, `auth status` and the credential helper.
+  `MARGIT_TOKEN` wins in all three, applies only to the targeted host, and is never refreshed or stored.
+
+### The credential helper parses like git
+
+A carriage return in a remote URL split one credential-protocol line in two, and Git Credential Manager returned the credential of another host ([GHSA-86c2-4x57-wc8g](https://github.com/advisories/GHSA-86c2-4x57-wc8g)).
+git fixed the same class for newlines and carriage returns ([GHSA-qm7j-c969-7j4q](https://github.com/advisories/GHSA-qm7j-c969-7j4q), [GHSA-r5ph-xg7q-xfrp](https://github.com/advisories/GHSA-r5ph-xg7q-xfrp)).
+A request without a host made helpers that matched loosely return any stored credential ([GHSA-hjc9-x69f-jqj7](https://github.com/advisories/GHSA-hjc9-x69f-jqj7)).
+`gh` didn't handle `erase`, so a token the server had rejected stayed stored ([gh #6805](https://github.com/cli/cli/pull/6805)), and `glab` failed on `store` and `erase` instead of ignoring them ([!2458](https://gitlab.com/gitlab-org/cli/-/merge_requests/2458)).
+`glab` returned an expired token without refreshing it ([!2485](https://gitlab.com/gitlab-org/cli/-/merge_requests/2485)), and printed a credential other than the one it had resolved.
+`gh` configured itself by bare name, so git found the helper through `PATH` ([gh #3075](https://github.com/cli/cli/pull/3075)), and `glab`'s setup replaced other tools' helper entries ([!3688](https://gitlab.com/gitlab-org/cli/-/merge_requests/3688)).
+
+margit rules:
+
+- The helper splits its input on `\n` only, and refuses input with a carriage return, a NUL or another control character.
+- A request without both `protocol` and `host` gets no answer.
+- `get` refreshes a token near expiry before it answers, and prints the token it resolved to git on stdout.
+- `erase` drops the access token of that host and keeps the refresh token, so the next `get` refreshes.
+  The refresh token is never sent to git, so it isn't one of the credentials git asks the helper to erase.
+  A subject revocation doesn't depend on `erase`, because a revoked human gets a new token through the IdP either way ([Disabling must survive a new login](#disabling-must-survive-a-new-login)).
+  `store` does nothing and exits 0.
+- `auth setup-git` writes the absolute path of `margit` and replaces only the entry for its own host.
+
+### A refresh never loses the login
+
+An IdP that rotates refresh tokens spends the old one on use.
+`gh` and `glab` refreshed before they knew they could store the result, so a failed write lost the login ([gh #15310](https://github.com/cli/cli/pull/15310), [gh #14845](https://github.com/cli/cli/pull/14845), [!3759](https://gitlab.com/gitlab-org/cli/-/merge_requests/3759)).
+`gh` swallowed a storage error after a refresh ([gh #15178](https://github.com/cli/cli/pull/15178)), and Git Credential Manager stored the old refresh token instead of the new one ([GCM #1838](https://github.com/git-ecosystem/git-credential-manager/pull/1838)).
+A re-login in `glab` dropped the refresh token ([!3612](https://gitlab.com/gitlab-org/cli/-/merge_requests/3612)) or kept fields of the previous method.
+When two processes refreshed at once, `gh` discarded the login the other process had just saved ([gh #15159](https://github.com/cli/cli/pull/15159)).
+`glab` kept sending a refresh token the IdP had rejected ([!4242](https://gitlab.com/gitlab-org/cli/-/merge_requests/4242)), refreshed only after expiry ([!3908](https://gitlab.com/gitlab-org/cli/-/merge_requests/3908)), and misread expiry times with a numeric offset.
+
+margit rules:
+
+- The CLI checks that it can write the store before it spends a refresh token.
+- It stores a new refresh token whenever the IdP returns one, and never swallows a storage error.
+- A login replaces the whole entry of its host.
+- A refresh runs a fixed margin before expiry, and expiry is stored as RFC 3339 in UTC.
+- When the IdP rejects a refresh, the CLI reloads the store first, because another process may have refreshed.
+  If the refresh token is still the rejected one, it clears it and tells the user to run `margit auth login`.
+
+### The token file is written whole and kept private
+
+`glab` and `tea` read, changed and wrote their config without a lock, so one process overwrote another's refreshed token ([!3678](https://gitlab.com/gitlab-org/cli/-/merge_requests/3678), [!3679](https://gitlab.com/gitlab-org/cli/-/merge_requests/3679), [tea #881](https://gitea.com/gitea/tea/pulls/881)).
+`gh` ignored the error from `Close`, which hid a failed write ([gh #7199](https://github.com/cli/cli/pull/7199)).
+`glab` treated a failed read as an empty config and overwrote the file, and on Windows it fell back to a write that wasn't atomic.
+`tea` wrote its config before the secret store, so a failed secret write left an entry with no token ([tea #1044](https://gitea.com/gitea/tea/pulls/1044)).
+`glab` accepted a config file readable by others ([!1546](https://gitlab.com/gitlab-org/cli/-/merge_requests/1546)) and inverted its own permission check, and `tea` created its config group-writable ([tea #856](https://gitea.com/gitea/tea/pulls/856)).
+`gh auth status` masked a token by its shape, and printed part of tokens whose shape it didn't expect ([GHSA-cg6r-mpgc-h9mm](https://github.com/advisories/GHSA-cg6r-mpgc-h9mm)).
+
+margit rules:
+
+- Every change to the token file holds an advisory lock for the whole read, change and write.
+- A write goes to a temporary file in the same directory with mode 0600, is synced, closed with its error checked, and renamed into place.
+- A read or parse error other than a missing file fails the command and never leads to an overwrite.
+- With a Docker credential helper, the secret is written before the file that names it.
+- The directory is created with mode 0700.
+  The CLI refuses to read a token file with any group or other permission bit set.
+- No command prints a token or part of one, except `margit admin token issue` and the credential helper's answer to git.
+  `logout` deletes the entry from the store that holds it.
+
+### Server text is not trusted on the terminal
+
+`gh` printed escape sequences from server responses, Actions logs and port labels to the terminal ([GHSA-3m3g-3wcr-px46](https://github.com/advisories/GHSA-3m3g-3wcr-px46)), and its debug log skipped the filter its normal output applied ([GHSA-4946-22jg-pg7m](https://github.com/advisories/GHSA-4946-22jg-pg7m)).
+git printed control sequences from user names in URLs when it prompted for a credential ([GHSA-hmg8-h7qf-7cxr](https://github.com/advisories/GHSA-hmg8-h7qf-7cxr)).
+
+margit rules:
+
+- Human output, errors and debug logs remove C0 and C1 control characters and escape sequences from every string that comes from the server or the IdP.
+- The device flow's `verification_uri` must be an `https` URL without control characters before the CLI prints it.
+
+### Smaller gotchas
+
+- `gh auth status` exited 0 when authentication failed ([gh #9240](https://github.com/cli/cli/pull/9240)).
+  margit rule: every authentication failure exits 1.
+- `gh` aborted the device flow on an error code it didn't handle ([gh #1583](https://github.com/cli/cli/pull/1583)).
+  margit rule: `authorization_pending` keeps polling, `slow_down` adds 5 seconds to the interval, and `access_denied`, `expired_token` and any other error end the login with exit 1 ([RFC 8628, section 3.5](https://www.rfc-editor.org/rfc/rfc8628#section-3.5)).
+- `tea`'s HTTP client had no transport timeouts and hung on a stalled server ([tea #1020](https://gitea.com/gitea/tea/pulls/1020)).
+  margit rule: the transport sets dial and TLS handshake timeouts, and every request except `margit admin verify` sets a response header timeout.
+  Verify answers only when it has read the whole repository, so it gets the connection timeouts and no header timeout.
+- `gh` on Windows ran a `git.exe` from the current directory ([GHSA-fqfh-778m-2v32](https://github.com/advisories/GHSA-fqfh-778m-2v32)).
+  Go's `exec.LookPath` refuses such a path since Go 1.19 (`exec.ErrDot`), so margit needs no rule of its own.
 
 ## Adding lessons
 
