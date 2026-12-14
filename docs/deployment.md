@@ -17,7 +17,8 @@ A deployment is one object store bucket and several identical `margit-store serv
 - Every pod serves every repository.
   A pod keeps a local cache of the repositories it serves, rebuilt from the bucket as needed.
 - One pod at a time delivers webhooks and one at a time runs maintenance, each chosen by a lease in the bucket.
-  A lease moves to another pod within about 30 seconds when its holder stops.
+  A holder that shuts down releases its lease, and another pod takes it within seconds.
+  After a crash, another pod takes it 30 to 40 seconds later, once the lease has gone 30 seconds without a renewal.
 - Pods share no volume and talk to each other only through the bucket.
 
 A pod needs:
@@ -87,7 +88,7 @@ MinIO's community edition was archived in 2026.
 
 ### Credentials
 
-- **S3** uses the AWS SDK's default chain: environment variables, web identity (EKS IRSA or Pod Identity), and the shared config files.
+- **S3** uses the AWS SDK's default chain: environment variables, web identity (EKS IRSA), the container credentials endpoint (EKS Pod Identity), and the shared config files.
   Set `AWS_REGION`.
   For an S3-compatible store, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from a Secret.
 - **GCS** uses Application Default Credentials, such as GKE Workload Identity Federation, with the `devstorage.read_write` OAuth scope.
@@ -97,7 +98,8 @@ Maintenance deletes objects, so read and write alone aren't enough.
 On S3 that is `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket`.
 On GCS, `roles/storage.objectUser` on the bucket covers it (not tested).
 
-Give the bucket to margit alone, with no lifecycle rules.
+Give the bucket to margit alone, with no lifecycle rule that expires current objects.
+Leave versioning off, or expire noncurrent versions, because otherwise the objects that GC deletes keep using space.
 Anyone with write access to it can change any repository, and anyone with read access can read every repository, private ones included.
 The key layout is in [Spec 3](spec/03-bucket-layout.md).
 
@@ -275,6 +277,7 @@ spec:
         - port: 8081
 ```
 
+In-cluster clients, such as Flux's source-controller, need a rule of their own if they reach the Service directly instead of through the ingress.
 Kubelet probes come from the node, and most network plugins allow them regardless of NetworkPolicy, but check yours.
 
 ### Routing by repository
@@ -320,7 +323,7 @@ metadata:
     nginx.ingress.kubernetes.io/upstream-hash-by: "$margit_repo"
 ```
 
-**HAProxy** hashes the path up to its second `/` after the host with `balance uri depth 2`, and ignores the query.
+**HAProxy** hashes the first two path segments, `/<org>/<repo>`, with `balance uri depth 2`, and ignores the query.
 It doesn't strip `.git`.
 Whether HAProxy Ingress's `balance-algorithm` key accepts `uri depth 2` is unverified.
 
@@ -351,6 +354,7 @@ It opens before startup and closes after the Git listener has drained.
 | `/readyz` | Startup has finished and the Git listener is open | Before that |
 
 - Startup checks the keys, empties the cache, probes the store, publishes the signing keys and creates the token revocations.
+  With `-oidc-issuer`, it first fetches the issuer's discovery document, so a pod can't start while the IdP is unreachable.
   A pod that fails any step exits, so it never turns ready.
 - No probe reads the store.
   A store outage leaves pods ready, and requests fail with errors that the store metrics explain, instead of every endpoint leaving the Service at once.
@@ -489,7 +493,8 @@ Otherwise prefer the Storage API, whose audit events name the caller.
 
 ```sh
 kubectl exec deploy/margit -- margit-store token issue \
-  -store=s3 -bucket=margit -signing-key-dir=/etc/margit/signing -token-key-dir=/etc/margit/tokens \
+  -store=s3 -bucket=margit -s3-endpoint=https://s3.example.com -s3-path-style \
+  -signing-key-dir=/etc/margit/signing -token-key-dir=/etc/margit/tokens \
   -key-id=<token key ID> -name=admin -scope=host:admin -ttl=24h
 ```
 
@@ -499,6 +504,7 @@ kubectl exec deploy/margit -- margit-store token issue \
 | `token revoke` | `-id <token ID>`, or `-subject <subject>` to revoke every token of the subject issued until now |
 | `key revoke` | See [Signing keys](#signing-keys) |
 
+Pass the same store flags as the pod's `serve`.
 `token issue` prints the token once.
 The token's subject is `serviceaccount:<name>`.
 A revocation reaches every pod within 10 seconds.
@@ -535,13 +541,15 @@ It requires `-public-url`, which the payload's `clone_url` is built from.
 - `url` is `http` or `https`, with no user, query or fragment.
   Plain `http` is allowed for in-cluster receivers.
 - `repos` holds `<org>/<repo>` and `<org>/*` patterns.
-- `secret_file` holds the HMAC secret, and surrounding whitespace is trimmed.
+- `secret_file` holds the HMAC secret.
+  Trailing whitespace is trimmed, and leading whitespace is kept.
 - An unknown field, a duplicate name or an empty secret stops the pod at startup.
 
 Delivery is at least once, so a receiver deduplicates by `X-GitHub-Delivery`, the event ID.
 Each request carries `X-Hub-Signature-256` and `X-Signature`, which Tekton's GitHub interceptor and Flux's `github` and `generic-hmac` receivers accept.
 Any answer other than 2xx is retried with backoff from 1 second up to 5 minutes, without end.
-Each webhook gets each repository's events in order, so a failing receiver delays only its own events.
+Each webhook gets each repository's events in order.
+A sweep sends one request at a time, and each can wait up to 10 seconds, so a receiver that times out instead of refusing the connection slows delivery to every webhook.
 
 The pushing pod delivers the event right away when it can.
 Otherwise the pod that holds `events/lease` delivers it on its next sweep, every 10 seconds.
@@ -567,7 +575,7 @@ The ones that shape a deployment are:
 
 - One branch takes about one update per second, and one repository about 2.6 pushes per second, regardless of the number of pods.
 - A pod with an empty cache downloads a repository's whole pack set before its first answer, after every start, eviction and compaction.
-- Maintenance and webhook sweeps take longer than their intervals above about 1,000 repositories.
+- The webhook sweep takes longer than its 10-second interval above about 100 repositories, and the maintenance sweep longer than its 1-minute interval above about 1,000.
 
 The scale targets are 3 pods typically and 10 at most, and 1,000 repositories ([performance.md](performance.md#scale-targets)).
 Memory per pod in a real deployment hasn't been measured yet.
