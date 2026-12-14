@@ -75,9 +75,39 @@ spec:
 ```
 
 These settings were tested with their Docker equivalents (`--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, the default seccomp profile, `--user 65532:65532`).
-Pushes, clones and restarts work with them.
-They limit what a compromised `git` process can do to the node, not inside the pod.
-`git` runs as the same user as the server, so it can still read the key files and the cache ([#342](https://github.com/KimNorgaard/margit/issues/342)).
+Pushes, clones, shallow clones, compaction, Storage API reads and restarts work with them.
+They limit what a compromised `git` process can do to the node.
+The git sandbox limits what it can do inside the pod.
+
+### Git sandbox
+
+Every `git` process starts through `margit-store git-sandbox`, which sets rlimits, a seccomp filter and a Landlock domain before it runs `git` ([ADR 0049](adr/0049-git-sandbox.md)).
+`git` can then read the directory its command names, and write it only for `receive-pack`, `upload-pack` and compaction.
+It can read and run files under `/usr`, `/bin`, `/lib`, `/lib64`, the hooks directory and the `margit-store` executable, and it can open no network socket.
+
+- The node needs Linux 5.19 or later with Landlock in the kernel's LSM list (Landlock ABI 2).
+- The runtime's seccomp profile must allow `landlock_create_ruleset`, `landlock_add_rule` and `landlock_restrict_self`.
+  Docker 28.4's default profile on Linux 6.8 allows them.
+  Whether containerd's `RuntimeDefault` profile allows them is unverified.
+- At startup a pod runs `git --version` through the sandbox.
+  A pod that can't apply every layer logs the failing step and exits.
+  No flag turns the sandbox off.
+- Set a pids limit for the pod, such as the kubelet's `podPidsLimit`.
+  The sandbox sets no process limit, because `RLIMIT_NPROC` counts the server's own threads.
+- Mount the key Secrets outside `/usr`, `/bin`, `/lib` and `/lib64`, which a sandboxed `git` can read.
+- Set the pod's memory limit.
+  Each `git` process gets its own `-git-max-memory`, so `upload-pack` and the `pack-objects` it starts can each use that much.
+  The rlimits stop an honest `git` that a hostile pack drives into a loop or a large allocation.
+  A compromised `git` can fork or use shared memory that `RLIMIT_DATA` doesn't count, so only the pod's memory and pids limits bound it.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-git-max-cpu` | `1h` | CPU time each `git` process may use, at least `1s` |
+| `-git-max-memory` | `4294967296` | Bytes of private writable memory (`RLIMIT_DATA`) each `git` process may use |
+
+A sandboxed `git` can still write its own repository's cache and connect to the hook socket.
+Before Linux 6.12 (Landlock ABI 6) it can also signal the server and connect to abstract Unix sockets in the pod's network namespace.
+Before Landlock ABI 9 it can connect to any pathname Unix socket the server's UID can reach, so keep other sockets, such as a sidecar's, out of the pod or away from UID 65532.
 
 ## Object store
 
