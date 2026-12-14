@@ -1,0 +1,350 @@
+// Package client is a client for the margit Storage API (Spec 13).
+// It has the methods the margit CLI uses, on the types generated from the
+// API's OpenAPI document.
+package client
+
+import (
+	"bytes"
+	"context"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"runtime/debug"
+	"strings"
+
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+)
+
+// ErrName reports an organization or repository name that would change the
+// request path, such as "", "." or a name with a "/".
+var ErrName = errors.New("client: invalid name")
+
+// ErrLink reports a Link header whose next URI isn't path-absolute.
+var ErrLink = errors.New("client: link is not path-absolute")
+
+// Error is a non-2xx response, with the body of Spec 13 section 3.2.
+type Error struct {
+	StatusCode int
+	Message    string
+	RequestID  string
+}
+
+func (e *Error) Error() string {
+	if e.RequestID == "" {
+		return e.Message
+	}
+	return fmt.Sprintf("%s (request %s)", e.Message, e.RequestID)
+}
+
+// Client calls one margit server.
+type Client struct {
+	baseURL   string
+	token     func(context.Context) (string, error)
+	hc        *http.Client
+	userAgent string
+}
+
+// New returns a client for baseURL, such as https://git.example.com.
+// token returns the access token for each request, or "" for an anonymous one.
+// A nil token makes every request anonymous, and a nil hc means a zero
+// http.Client. The client copies hc and sets it to follow no redirect, so the
+// token never reaches another URL.
+func New(baseURL string, token func(context.Context) (string, error), hc *http.Client) *Client {
+	if token == nil {
+		token = func(context.Context) (string, error) { return "", nil }
+	}
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	c := *hc
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{
+		baseURL:   strings.TrimSuffix(baseURL, "/"),
+		token:     token,
+		hc:        &c,
+		userAgent: "margit/" + version(),
+	}
+}
+
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "unknown"
+}
+
+// segment escapes one name for a path. Spec 13 answers an invalid name with
+// 404, but ".." or a "/" would reach another route first.
+func segment(name string) (string, error) {
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+		return "", fmt.Errorf("%w: %q", ErrName, name)
+	}
+	return url.PathEscape(name), nil
+}
+
+func repoPath(org, repo, suffix string) (string, error) {
+	o, err := segment(org)
+	if err != nil {
+		return "", err
+	}
+	r, err := segment(repo)
+	if err != nil {
+		return "", err
+	}
+	return "/-/api/v1/repos/" + o + "/" + r + suffix, nil
+}
+
+// do sends one request and decodes a 2xx body into out. It returns the
+// response's headers.
+func (c *Client) do(ctx context.Context, method, path string, in, out any) (http.Header, error) {
+	var body io.Reader
+	if in != nil {
+		// The generated request types mark optional fields as pointers with
+		// omitempty. encoding/json/v2 omits a pointer to "", so a client
+		// would send no field where the caller set an empty, invalid value.
+		b, err := jsonv1.Marshal(in)
+		if err != nil {
+			return nil, fmt.Errorf("client: encode request: %w", err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return nil, fmt.Errorf("client: %w", err)
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
+	tok, err := c.token(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("client: token: %w", err)
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("client: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, responseError(resp)
+	}
+	if err := json.UnmarshalRead(resp.Body, out); err != nil {
+		return nil, fmt.Errorf("client: decode %s %s: %w", method, path, err)
+	}
+	return resp.Header, nil
+}
+
+// errorBodyLimit bounds the bytes read from an error response.
+const errorBodyLimit = 64 << 10
+
+func responseError(resp *http.Response) error {
+	e := &Error{StatusCode: resp.StatusCode, Message: resp.Status}
+	var body storageapiv1.Error
+	b, err := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit))
+	if err == nil && json.Unmarshal(b, &body) == nil && body.Message != "" {
+		e.Message = body.Message
+		e.RequestID = body.RequestId
+	}
+	return e
+}
+
+// call sends one request and decodes the 2xx body as a T.
+func call[T any](ctx context.Context, c *Client, method, path string, in any) (*T, error) {
+	var out T
+	if _, err := c.do(ctx, method, path, in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateOrg creates an organization.
+func (c *Client) CreateOrg(ctx context.Context, name string) (*storageapiv1.Organization, error) {
+	return call[storageapiv1.Organization](ctx, c, http.MethodPost, "/-/api/v1/orgs", storageapiv1.CreateOrganizationRequest{Name: name})
+}
+
+// GetOrg reads an organization.
+func (c *Client) GetOrg(ctx context.Context, org string) (*storageapiv1.Organization, error) {
+	o, err := segment(org)
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.Organization](ctx, c, http.MethodGet, "/-/api/v1/orgs/"+o, nil)
+}
+
+// CreateRepo creates a repository in org.
+func (c *Client) CreateRepo(ctx context.Context, org string, req storageapiv1.CreateRepositoryRequest) (*storageapiv1.Repository, error) {
+	o, err := segment(org)
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.Repository](ctx, c, http.MethodPost, "/-/api/v1/orgs/"+o+"/repos", req)
+}
+
+// ListRepos returns every repository of org that the caller may read,
+// following the Link header across pages.
+func (c *Client) ListRepos(ctx context.Context, org string) ([]storageapiv1.Repository, error) {
+	o, err := segment(org)
+	if err != nil {
+		return nil, err
+	}
+	repos := []storageapiv1.Repository{}
+	path := "/-/api/v1/orgs/" + o + "/repos"
+	for path != "" {
+		var page storageapiv1.RepositoryList
+		h, err := c.do(ctx, http.MethodGet, path, nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		repos = append(repos, page.Repositories...)
+		if path, err = nextLink(h); err != nil {
+			return nil, err
+		}
+	}
+	return repos, nil
+}
+
+// nextLink returns the rel="next" URI of a Link header (RFC 8288), or ""
+// when there is none. It refuses a URI that could name another host.
+func nextLink(h http.Header) (string, error) {
+	for _, v := range h.Values("Link") {
+		for target, params := range linkValues(v) {
+			if !isNext(params) {
+				continue
+			}
+			if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || strings.ContainsAny(target, "\\\r\n") {
+				return "", fmt.Errorf("%w: %q", ErrLink, target)
+			}
+			return target, nil
+		}
+	}
+	return "", nil
+}
+
+// linkValues yields the target and the parameters of each link-value in a
+// Link field. A comma inside <...> or a quoted string doesn't end a value.
+// A value without <...> yields an empty target, which nextLink refuses.
+func linkValues(v string) func(yield func(string, string) bool) {
+	return func(yield func(string, string) bool) {
+		for v != "" {
+			v = strings.TrimLeft(v, " \t,")
+			if v == "" {
+				return
+			}
+			var target string
+			if v[0] == '<' {
+				end := strings.IndexByte(v, '>')
+				if end < 0 {
+					yield(v, "")
+					return
+				}
+				target, v = v[1:end], v[end+1:]
+			}
+			end := unquotedIndex(v, ',')
+			params := v[:end]
+			v = v[end:]
+			if !yield(target, params) {
+				return
+			}
+		}
+	}
+}
+
+// unquotedIndex returns the index of the first sep outside a quoted string,
+// or len(v).
+func unquotedIndex(v string, sep byte) int {
+	quoted := false
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			if quoted {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case sep:
+			if !quoted {
+				return i
+			}
+		}
+	}
+	return len(v)
+}
+
+// isNext reports whether params hold rel with the relation type next.
+func isNext(params string) bool {
+	for params != "" {
+		end := unquotedIndex(params, ';')
+		p := params[:end]
+		params = strings.TrimPrefix(params[end:], ";")
+		k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "rel") {
+			continue
+		}
+		for rel := range strings.FieldsSeq(strings.Trim(strings.TrimSpace(v), `"`)) {
+			if strings.EqualFold(rel, "next") {
+				return true
+			}
+		}
+		// RFC 8288 section 3: only the first rel counts.
+		return false
+	}
+	return false
+}
+
+// GetRepo reads a repository.
+func (c *Client) GetRepo(ctx context.Context, org, repo string) (*storageapiv1.Repository, error) {
+	p, err := repoPath(org, repo, "")
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.Repository](ctx, c, http.MethodGet, p, nil)
+}
+
+// UpdateRepo changes a repository's visibility or default branch.
+func (c *Client) UpdateRepo(ctx context.Context, org, repo string, req storageapiv1.UpdateRepositoryRequest) (*storageapiv1.Repository, error) {
+	p, err := repoPath(org, repo, "")
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.Repository](ctx, c, http.MethodPatch, p, req)
+}
+
+// IssueToken issues a service-account token. The response is its only copy.
+func (c *Client) IssueToken(ctx context.Context, req storageapiv1.IssueTokenRequest) (*storageapiv1.IssuedToken, error) {
+	return call[storageapiv1.IssuedToken](ctx, c, http.MethodPost, "/-/api/v1/tokens", req)
+}
+
+// Revoke revokes one token, or every token of a subject.
+func (c *Client) Revoke(ctx context.Context, req storageapiv1.RevokeRequest) (*storageapiv1.Revocation, error) {
+	return call[storageapiv1.Revocation](ctx, c, http.MethodPost, "/-/api/v1/revocations", req)
+}
+
+// Verify checks a repository's stored objects against its manifest. It can
+// run for a long time, so a caller gives it a context and an http.Client
+// without an overall deadline.
+func (c *Client) Verify(ctx context.Context, org, repo string) (*storageapiv1.VerifyReport, error) {
+	p, err := repoPath(org, repo, "/verify")
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.VerifyReport](ctx, c, http.MethodPost, p, nil)
+}
+
+// Usage reads what a repository's manifest records about its size.
+func (c *Client) Usage(ctx context.Context, org, repo string) (*storageapiv1.Usage, error) {
+	p, err := repoPath(org, repo, "/usage")
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.Usage](ctx, c, http.MethodGet, p, nil)
+}

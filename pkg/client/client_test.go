@@ -1,0 +1,378 @@
+package client
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+)
+
+func static(tok string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) { return tok, nil }
+}
+
+// recorder is one request as the server saw it.
+type recorder struct {
+	method, path, auth, agent, ctype, body string
+}
+
+func serve(t *testing.T, status int, resp string, hdr http.Header) (*Client, *recorder, *atomic.Int32) {
+	t.Helper()
+	rec := &recorder{}
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		*rec = recorder{r.Method, r.URL.EscapedPath(), r.Header.Get("Authorization"), r.Header.Get("User-Agent"), r.Header.Get("Content-Type"), string(b)}
+		for k, vs := range hdr {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, resp)
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL+"/", static("mgt_x"), srv.Client()), rec, &n
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestMethods(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name, method, path, body, resp string
+		call                           func(*Client) (any, error)
+		want                           any
+	}{
+		{
+			name: "CreateOrg", method: "POST", path: "/-/api/v1/orgs", body: `{"name":"acme"}`,
+			resp: `{"id":"01J","name":"acme"}`,
+			call: func(c *Client) (any, error) { return c.CreateOrg(ctx, "acme") },
+			want: &storageapiv1.Organization{Id: "01J", Name: "acme"},
+		},
+		{
+			name: "GetOrg", method: "GET", path: "/-/api/v1/orgs/acme",
+			resp: `{"id":"01J","name":"acme"}`,
+			call: func(c *Client) (any, error) { return c.GetOrg(ctx, "acme") },
+			want: &storageapiv1.Organization{Id: "01J", Name: "acme"},
+		},
+		{
+			name: "CreateRepo", method: "POST", path: "/-/api/v1/orgs/acme/repos", body: `{"default_branch":"refs/heads/dev","name":"app"}`,
+			resp: `{"id":"01K","org":"acme","name":"app","visibility":"private","default_branch":"refs/heads/dev"}`,
+			call: func(c *Client) (any, error) {
+				return c.CreateRepo(ctx, "acme", storageapiv1.CreateRepositoryRequest{Name: "app", DefaultBranch: ptr("refs/heads/dev")})
+			},
+			want: &storageapiv1.Repository{Id: "01K", Org: "acme", Name: "app", Visibility: "private", DefaultBranch: "refs/heads/dev"},
+		},
+		{
+			name: "GetRepo", method: "GET", path: "/-/api/v1/repos/acme/app",
+			resp: `{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}`,
+			call: func(c *Client) (any, error) { return c.GetRepo(ctx, "acme", "app") },
+			want: &storageapiv1.Repository{Id: "01K", Org: "acme", Name: "app", Visibility: "public", DefaultBranch: "refs/heads/main"},
+		},
+		{
+			name: "UpdateRepo", method: "PATCH", path: "/-/api/v1/repos/acme/app", body: `{"visibility":"public"}`,
+			resp: `{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}`,
+			call: func(c *Client) (any, error) {
+				return c.UpdateRepo(ctx, "acme", "app", storageapiv1.UpdateRepositoryRequest{Visibility: ptr("public")})
+			},
+			want: &storageapiv1.Repository{Id: "01K", Org: "acme", Name: "app", Visibility: "public", DefaultBranch: "refs/heads/main"},
+		},
+		{
+			name: "IssueToken", method: "POST", path: "/-/api/v1/tokens", body: `{"name":"ci","scopes":["acme/*:read"],"ttl_seconds":3600}`,
+			resp: `{"token":"mgt_y","id":"01L","expires":null}`,
+			call: func(c *Client) (any, error) {
+				return c.IssueToken(ctx, storageapiv1.IssueTokenRequest{Name: "ci", Scopes: []string{"acme/*:read"}, TtlSeconds: 3600})
+			},
+			want: &storageapiv1.IssuedToken{Token: "mgt_y", Id: "01L"},
+		},
+		{
+			name: "Revoke", method: "POST", path: "/-/api/v1/revocations", body: `{"token_id":"01L"}`,
+			resp: `{"token_id":"01L","subject":"","before":null}`,
+			call: func(c *Client) (any, error) { return c.Revoke(ctx, storageapiv1.RevokeRequest{TokenId: ptr("01L")}) },
+			want: &storageapiv1.Revocation{TokenId: "01L"},
+		},
+		{
+			name: "Verify", method: "POST", path: "/-/api/v1/repos/acme/app/verify",
+			resp: `{"seq":3,"entries":3,"checkpoints":0,"packs":1,"bytes":10,"problems":[{"key":"k","message":"m"}]}`,
+			call: func(c *Client) (any, error) { return c.Verify(ctx, "acme", "app") },
+			want: &storageapiv1.VerifyReport{Seq: 3, Entries: 3, Packs: 1, Bytes: 10, Problems: []storageapiv1.Problem{{Key: "k", Message: "m"}}},
+		},
+		{
+			name: "Usage", method: "GET", path: "/-/api/v1/repos/acme/app/usage",
+			resp: `{"seq":3,"refs":1,"packs":1,"pack_bytes":7,"index_bytes":2,"pending_entries":3,"checkpointed":false,"unknown":1}`,
+			call: func(c *Client) (any, error) { return c.Usage(ctx, "acme", "app") },
+			want: &storageapiv1.Usage{Seq: 3, Refs: 1, Packs: 1, PackBytes: 7, IndexBytes: 2, PendingEntries: 3},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, rec, _ := serve(t, http.StatusOK, tt.resp, nil)
+			got, err := tt.call(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.method != tt.method || rec.path != tt.path || rec.body != tt.body {
+				t.Errorf("request %s %s %q, want %s %s %q", rec.method, rec.path, rec.body, tt.method, tt.path, tt.body)
+			}
+			if rec.auth != "Bearer mgt_x" || !strings.HasPrefix(rec.agent, "margit/") {
+				t.Errorf("Authorization %q, User-Agent %q", rec.auth, rec.agent)
+			}
+			if (tt.body != "") != (rec.ctype == "application/json") {
+				t.Errorf("Content-Type %q with body %q", rec.ctype, tt.body)
+			}
+			gb, _ := json.Marshal(got)
+			wb, _ := json.Marshal(tt.want)
+			if string(gb) != string(wb) {
+				t.Errorf("got %s, want %s", gb, wb)
+			}
+		})
+	}
+}
+
+func TestAnonymous(t *testing.T) {
+	c, rec, _ := serve(t, http.StatusOK, `{"id":"01J","name":"acme"}`, nil)
+	c.token = static("")
+	if _, err := c.GetOrg(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.auth != "" {
+		t.Errorf("Authorization %q, want none", rec.auth)
+	}
+}
+
+func TestTokenError(t *testing.T) {
+	c, _, n := serve(t, http.StatusOK, `{}`, nil)
+	boom := errors.New("boom")
+	c.token = func(context.Context) (string, error) { return "", boom }
+	if _, err := c.GetOrg(context.Background(), "acme"); !errors.Is(err, boom) {
+		t.Fatalf("err %v, want %v", err, boom)
+	}
+	if n.Load() != 0 {
+		t.Error("request sent without a token")
+	}
+}
+
+func TestErrorBody(t *testing.T) {
+	tests := []struct {
+		name, resp, msg, id, text string
+		status                    int
+	}{
+		{"spec body", `{"message":"name taken","request_id":"01R"}`, "name taken", "01R", "name taken (request 01R)", 409},
+		{"no request id", `{"message":"forbidden"}`, "forbidden", "", "forbidden", 403},
+		{"not json", `<html>bad gateway</html>`, "502 Bad Gateway", "", "502 Bad Gateway", 502},
+		{"empty message", `{"message":""}`, "500 Internal Server Error", "", "500 Internal Server Error", 500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _, _ := serve(t, tt.status, tt.resp, nil)
+			_, err := c.GetOrg(context.Background(), "acme")
+			var e *Error
+			if !errors.As(err, &e) {
+				t.Fatalf("err %v, want *Error", err)
+			}
+			if e.StatusCode != tt.status || e.Message != tt.msg || e.RequestID != tt.id || e.Error() != tt.text {
+				t.Errorf("got %+v %q", e, e.Error())
+			}
+		})
+	}
+}
+
+func TestDecodeError(t *testing.T) {
+	c, _, _ := serve(t, http.StatusOK, `{"id":`, nil)
+	_, err := c.GetOrg(context.Background(), "acme")
+	var e *Error
+	if err == nil || errors.As(err, &e) {
+		t.Fatalf("err %v, want a decode error", err)
+	}
+}
+
+func TestNames(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"", ".", "..", "acme/repos"} {
+		c, _, n := serve(t, http.StatusOK, `{}`, nil)
+		calls := map[string]func() error{
+			"GetOrg":      func() error { _, err := c.GetOrg(ctx, name); return err },
+			"CreateRepo":  func() error { _, err := c.CreateRepo(ctx, name, storageapiv1.CreateRepositoryRequest{}); return err },
+			"ListRepos":   func() error { _, err := c.ListRepos(ctx, name); return err },
+			"GetRepo org": func() error { _, err := c.GetRepo(ctx, name, "app"); return err },
+			"GetRepo":     func() error { _, err := c.GetRepo(ctx, "acme", name); return err },
+			"UpdateRepo": func() error {
+				_, err := c.UpdateRepo(ctx, "acme", name, storageapiv1.UpdateRepositoryRequest{})
+				return err
+			},
+			"Verify": func() error { _, err := c.Verify(ctx, "acme", name); return err },
+			"Usage":  func() error { _, err := c.Usage(ctx, name, "app"); return err },
+		}
+		for call, f := range calls {
+			if err := f(); !errors.Is(err, ErrName) {
+				t.Errorf("%s(%q): err %v, want ErrName", call, name, err)
+			}
+		}
+		if n.Load() != 0 {
+			t.Errorf("name %q: %d requests sent", name, n.Load())
+		}
+	}
+}
+
+func TestEscape(t *testing.T) {
+	c, rec, _ := serve(t, http.StatusOK, `{}`, nil)
+	if _, err := c.GetRepo(context.Background(), "a?b", "c#d"); err != nil {
+		t.Fatal(err)
+	}
+	if rec.path != "/-/api/v1/repos/a%3Fb/c%23d" {
+		t.Errorf("path %q", rec.path)
+	}
+}
+
+func TestListRepos(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.RequestURI())
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			w.Header().Set("Link", `</-/api/v1/orgs/acme/repos?cursor=b>; rel="next"`)
+			_, _ = io.WriteString(w, `{"repositories":[{"name":"a"}]}`)
+		case "b":
+			w.Header().Add("Link", `<https://docs.example/>; rel="help", </-/api/v1/orgs/acme/repos?cursor=c>; REL=next`)
+			_, _ = io.WriteString(w, `{"repositories":[{"name":"b"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"repositories":[{"name":"c"}]}`)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, static("mgt_x"), srv.Client())
+	repos, err := c.ListRepos(context.Background(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(repos))
+	for _, r := range repos {
+		names = append(names, r.Name)
+	}
+	if strings.Join(names, ",") != "a,b,c" || len(paths) != 3 {
+		t.Errorf("names %v, paths %v", names, paths)
+	}
+}
+
+func TestListReposEmpty(t *testing.T) {
+	c, _, _ := serve(t, http.StatusOK, `{"repositories":[]}`, nil)
+	repos, err := c.ListRepos(context.Background(), "acme")
+	if err != nil || repos == nil || len(repos) != 0 {
+		t.Fatalf("repos %v, err %v, want an empty non-nil list", repos, err)
+	}
+}
+
+func TestListReposPageError(t *testing.T) {
+	c, _, _ := serve(t, http.StatusForbidden, `{"message":"no"}`, nil)
+	if _, err := c.ListRepos(context.Background(), "acme"); err == nil {
+		t.Fatal("no error")
+	}
+}
+
+func TestNextLink(t *testing.T) {
+	tests := []struct{ header, want string }{
+		{`</a?cursor=x%2Cy>; rel="next"`, "/a?cursor=x%2Cy"},
+		{`</a?cursor=x,y>; rel="next"`, "/a?cursor=x,y"},
+		{`<https://docs.example/>; title="x, y; rel=next"; rel="help", </b>; rel="next"`, "/b"},
+		{`</c>; rel="prefetch next"`, "/c"},
+		{`</d>; rel=NEXT`, "/d"},
+		{`</q>; title="a\"b"; rel="next"`, "/q"},
+		{`</e>; rel="help"; rel="next"`, ""},
+		{`</f>; rel="nextpage"`, ""},
+		{`</g>`, ""},
+		{`</h; rel="next"`, ""},
+		{``, ""},
+	}
+	for _, tt := range tests {
+		got, err := nextLink(http.Header{"Link": {tt.header}})
+		if err != nil || got != tt.want {
+			t.Errorf("nextLink(%q) = %q, %v, want %q", tt.header, got, err, tt.want)
+		}
+	}
+}
+
+func TestNilArguments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		_, _ = io.WriteString(w, `{"id":"01J","name":"acme"}`)
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL, nil, nil).GetOrg(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEmptyOptionalField(t *testing.T) {
+	c, rec, _ := serve(t, http.StatusOK, `{}`, nil)
+	if _, err := c.UpdateRepo(context.Background(), "acme", "app", storageapiv1.UpdateRepositoryRequest{DefaultBranch: ptr("")}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.body != `{"default_branch":""}` {
+		t.Errorf("body %s, want the empty default_branch sent", rec.body)
+	}
+}
+
+func TestBadLinks(t *testing.T) {
+	for _, link := range []string{
+		`<https://other/x>; rel="next"`,
+		`<//other/x>; rel="next"`,
+		`<next>; rel="next"`,
+		`/-/api/v1/orgs/acme/repos; rel="next"`,
+		`</\\host.example/x>; rel="next"`,
+	} {
+		c, _, n := serve(t, http.StatusOK, `{"repositories":[]}`, http.Header{"Link": {link}})
+		// A client that follows the link would wait on an unreachable host.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := c.ListRepos(ctx, "acme")
+		cancel()
+		if !errors.Is(err, ErrLink) {
+			t.Errorf("%s: err %v, want ErrLink", link, err)
+		}
+		if n.Load() != 1 {
+			t.Errorf("%s: %d requests", link, n.Load())
+		}
+	}
+}
+
+func TestNoRedirect(t *testing.T) {
+	var hit atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit.Add(1) }))
+	defer target.Close()
+	c, _, _ := serve(t, http.StatusFound, ``, http.Header{"Location": {target.URL + "/-/api/v1/orgs/acme"}})
+	_, err := c.GetOrg(context.Background(), "acme")
+	var e *Error
+	if !errors.As(err, &e) || e.StatusCode != http.StatusFound {
+		t.Fatalf("err %v, want a 302 *Error", err)
+	}
+	if hit.Load() != 0 {
+		t.Error("the redirect target got a request")
+	}
+}
+
+func TestBadBaseURL(t *testing.T) {
+	c := New("http://[::1", static(""), http.DefaultClient)
+	if _, err := c.GetOrg(context.Background(), "acme"); err == nil {
+		t.Fatal("no error")
+	}
+}
+
+func TestTransportError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	c := New(srv.URL, static(""), srv.Client())
+	srv.Close()
+	if _, err := c.GetOrg(context.Background(), "acme"); err == nil {
+		t.Fatal("no error")
+	}
+}
