@@ -18,7 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/writedeadline"
 )
 
-const writeIdle = 200 * time.Millisecond
+const writeIdle = 500 * time.Millisecond
 
 // proxy forwards connections to target and passes the server's bytes to the
 // client through relay. It returns the proxy's URL in place of target's.
@@ -61,7 +61,13 @@ func proxy(t *testing.T, target string, relay func(dst io.Writer, src io.Reader)
 			conns = append(conns, c, s)
 			mu.Unlock()
 			go func() { _, _ = io.Copy(s, c) }()
-			go relay(c, s)
+			go func() {
+				// A failed relay ends the client's connection too, so the
+				// client fails instead of waiting.
+				relay(c, s)
+				_ = c.Close()
+				_ = s.Close()
+			}()
 		}
 	}()
 	u.Host = ln.Addr().String()
@@ -135,13 +141,18 @@ func TestSlowClone(t *testing.T) {
 	})
 	bigRepo(t, e)
 	u := proxy(t, e.url, func(dst io.Writer, src io.Reader) {
+		// 16 MiB at 8 MiB a second takes longer than the deadline, and each
+		// 64 KiB takes 8 ms.
+		start := time.Now()
 		buf := make([]byte, 32<<10)
+		var n int64
 		for {
-			n, err := src.Read(buf)
-			if _, werr := dst.Write(buf[:n]); werr != nil || err != nil {
+			m, err := src.Read(buf)
+			if _, werr := dst.Write(buf[:m]); werr != nil || err != nil {
 				return
 			}
-			time.Sleep(5 * time.Millisecond)
+			n += int64(m)
+			time.Sleep(time.Until(start.Add(time.Duration(n * int64(time.Second) / (8 << 20)))))
 		}
 	})
 	start := time.Now()

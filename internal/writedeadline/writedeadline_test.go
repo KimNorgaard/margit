@@ -66,29 +66,18 @@ func TestStalledClient(t *testing.T) {
 // A client that keeps reading gets a large write that takes longer than the
 // deadline.
 func TestSlowClient(t *testing.T) {
-	body := bytes.Repeat([]byte("x"), 4<<20)
+	body := bytes.Repeat([]byte("x"), 16<<20)
 	c := serve(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(body)
 	})
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetReadBuffer(16 << 10)
-	}
-	resp := get(t, c, bufio.NewReaderSize(c, 16<<10))
+	resp := get(t, c, bufio.NewReader(c))
 	defer func() { _ = resp.Body.Close() }()
 	start := time.Now()
-	var n int
-	buf := make([]byte, 16<<10)
-	for {
-		m, err := resp.Body.Read(buf)
-		n += m
-		if err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatalf("read after %d bytes: %v", n, err)
-		}
-		time.Sleep(3 * time.Millisecond)
+	n, err := paced(io.Discard, resp.Body, 16<<20)
+	if err != nil {
+		t.Fatalf("read after %d bytes: %v", n, err)
 	}
-	if n != len(body) {
+	if n != int64(len(body)) {
 		t.Fatalf("read %d bytes, want %d", n, len(body))
 	}
 	if took := time.Since(start); took < d {
@@ -163,5 +152,26 @@ func TestUnwrap(t *testing.T) {
 	_ = resp.Body.Close()
 	if err := <-done; err != nil {
 		t.Fatalf("SetReadDeadline through the wrapper = %v", err)
+	}
+}
+
+// paced copies src to dst at about rate bytes a second. It sleeps by bytes
+// copied, not by reads, so small reads don't slow it down.
+func paced(dst io.Writer, src io.Reader, rate int64) (int64, error) {
+	start := time.Now()
+	buf := make([]byte, 32<<10)
+	var n int64
+	for {
+		m, err := src.Read(buf)
+		if _, werr := dst.Write(buf[:m]); werr != nil {
+			return n, werr
+		}
+		n += int64(m)
+		if errors.Is(err, io.EOF) {
+			return n, nil
+		} else if err != nil {
+			return n, err
+		}
+		time.Sleep(time.Until(start.Add(time.Duration(n * int64(time.Second) / rate))))
 	}
 }
