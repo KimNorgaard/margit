@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -196,6 +196,11 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/compare` | `Read` on the repository | 200 and a `Comparison`, or a patch |
 
 Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
+
+That copy can be newer than the manifest that step 3 of section 4 read, and the repository can turn private in between.
+If the manifest snapshot the copy matches is not public and step 3 read the repository as public, the server MUST authorize the principal again, with the repository as private, before it reads any object.
+A denial or an error from that check answers as in step 4.
+Without it, a client authorized on the public state would be served commits pushed after the repository turned private.
 
 ### 8.1. Revisions
 

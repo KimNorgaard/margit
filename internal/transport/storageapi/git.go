@@ -3,11 +3,13 @@ package storageapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/refname"
@@ -27,6 +29,13 @@ func (e *statusError) Error() string { return e.msg }
 
 func notFound(msg string) error { return &statusError{http.StatusNotFound, msg} }
 
+// Errors from a recheck. errRecheck wraps an authorizer error, so it answers
+// 500 even when the git timeout has passed.
+var (
+	errRecheck       = errors.New("authorize the served snapshot")
+	errTurnedPrivate = errors.New("anonymous, repository turned private")
+)
+
 // browse runs fn against the repository's cache under its shared lock. It
 // answers any error fn returns and returns false, and returns true when fn
 // succeeds.
@@ -34,14 +43,21 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 	defer cancel()
 	err := h.Cache.Read(ctx, c.repoID, c.snap, func(gitDir string, snap manifest.Snapshot) error {
+		if err := h.recheck(ctx, c, snap); err != nil {
+			return err
+		}
 		return fn(ctx, &git{dir: gitDir, snap: snap})
 	})
 	var se *statusError
 	switch {
 	case err == nil:
 		return true
+	case errors.Is(err, errTurnedPrivate):
+		h.unauthorized(w, r)
 	case errors.As(err, &se):
 		h.error(w, r, se.status, se.Error())
+	case errors.Is(err, errRecheck):
+		h.fail(w, r, err)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		h.Log.WarnContext(r.Context(), "storage api: git timed out", "path", r.URL.Path, "error", err)
 		h.error(w, r, http.StatusServiceUnavailable, "the repository took too long to read, try again")
@@ -49,6 +65,27 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 		h.fail(w, r, err)
 	}
 	return false
+}
+
+// recheck authorizes the read again, as private, when the cache serves a
+// snapshot that isn't public and check read the repository as public. The
+// cache may serve a newer snapshot than the one check authorized, and a
+// client must not get what was pushed after the repository turned private.
+func (h *handler) recheck(ctx context.Context, c *call, snap manifest.Snapshot) error {
+	if !manifest.Public(c.snap.Manifest.GetVisibility()) || manifest.Public(snap.Manifest.GetVisibility()) {
+		return nil
+	}
+	allowed, err := h.Authz.Check(ctx, c.principal, authz.Read, authz.Resource{Org: c.org, Repo: c.repo})
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", errRecheck, err)
+	case allowed:
+		return nil
+	case c.principal.Anonymous():
+		return errTurnedPrivate
+	default:
+		return &statusError{http.StatusForbidden, "forbidden"}
+	}
 }
 
 // git runs git against one repository in the cache, at the snapshot the cache
