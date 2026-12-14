@@ -1,6 +1,6 @@
 # 0053. CI checks for protobuf evolution and traceability drift
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: Protobuf breaking-change check, Traceability drift check
 
