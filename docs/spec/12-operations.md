@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -117,7 +117,7 @@ A push refused earlier, for example for authentication, is not counted.
 | `result` | The push |
 | --- | --- |
 | `committed` | committed. |
-| `conflict` | lost to another write, either because a ref's old value no longer matched or because the manifest compare-and-swap failed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)). |
+| `conflict` | lost to another write, either because a ref's old value no longer matched or because the manifest compare-and-swap failed and no retry on the newer manifest committed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)). |
 | `denied` | was refused by admission or by a rule on the ref updates. |
 | `busy` | waited for a push slot and got `429 Too Many Requests`. |
 | `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |

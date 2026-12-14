@@ -177,7 +177,7 @@ func (e *env) pushTo(id string, n int) {
 			e.t.Fatal(err)
 		}
 		oid := fmt.Sprintf("%040x", snap.Manifest.GetSeq())
-		if _, err := e.w.Push(e.t.Context(), wal.Actor{}, id, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/b" + oid[32:]), NewOid: oid}}, nil); err != nil {
+		if _, err := e.w.Push(e.t.Context(), wal.Actor{}, id, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/b" + oid[32:]), NewOid: oid}}, nil, nil); err != nil {
 			e.t.Fatal(err)
 		}
 	}

@@ -51,6 +51,12 @@ const (
 	casResends = 3
 
 	maxBackoff = 2 * time.Second
+
+	// conflictRetries and retryWindow bound Push's retries on a newer
+	// manifest. The window keeps a push's pod turn well inside the 30 second
+	// wait of docs/adr/0030-push-concurrency-limit.md.
+	conflictRetries = 5
+	retryWindow     = 10 * time.Second
 )
 
 var (
@@ -70,6 +76,10 @@ var (
 	// Alone, it means no CAS was sent.
 	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
 )
+
+// Recheck checks a push again on a newer manifest before Push retries it. An
+// error refuses the retry, and Push returns ErrConflict with the error's text.
+type Recheck func(older, newer *margitv1.Manifest) error
 
 // Actor is who caused an entry. Every field may be empty, such as for a
 // command, which has no request or token.
@@ -118,7 +128,11 @@ func (w *Writer) Now() time.Time {
 // Push commits ref updates, and pack when it isn't nil, on top of snap. It
 // returns the snapshot that holds the push: the manifest it wrote, or the one
 // it read back, whose seq may be past snap's.
-func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor.
+//
+// When another write wins the CAS, Push calls recheck with the newer manifest
+// and commits again on it, unless recheck is nil. See
+// docs/adr/0043-disjoint-cas-retry.md.
+func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack, recheck Recheck) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0043 the recheck.
 	if err := checkVersion(repoID, snap); err != nil {
 		return manifest.Snapshot{}, err
 	}
@@ -148,9 +162,43 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 		next.Packs = append(next.Packs, p)
 	}
 
-	return w.commitEntry(ctx, a, repoID, snap, next, now, &margitv1.Entry{
-		Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}},
-	})
+	// Every attempt shares one CommitTimeout, so a retried push holds its
+	// turn no longer than one that isn't, and each entry stays inside
+	// compaction's margin.
+	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
+	defer cancel()
+	var first time.Time
+	e := &margitv1.Entry{Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}}}
+	for retries := 0; ; retries++ {
+		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, &first)
+		if recheck == nil || !errors.Is(err, ErrConflict) || retries == conflictRetries ||
+			ctx.Err() != nil || Elapsed(first, w.now()) >= retryWindow {
+			return got, err
+		}
+		if next, err = rebase(snap.Manifest, back.Manifest, updates, p, recheck); err != nil {
+			return manifest.Snapshot{}, fmt.Errorf("%w: %s: %v", ErrConflict, repoID, err) //nolint:errorlint // ErrStale means no write happened, and this push wrote.
+		}
+		snap = back
+	}
+}
+
+// rebase checks a push again on newer and returns the manifest to commit on
+// it, with the pack that was already uploaded.
+func rebase(older, newer *margitv1.Manifest, updates []*margitv1.RefUpdate, p *margitv1.Pack, recheck Recheck) (*margitv1.Manifest, error) {
+	if err := recheck(older, newer); err != nil {
+		return nil, err
+	}
+	next, err := apply(newer, updates)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil {
+		next.Packs = append(next.Packs, p)
+	}
+	if err := manifest.Validate(next); err != nil {
+		return nil, err
+	}
+	return next, nil
 }
 
 // Create writes a new repository's first manifest at seq 1, with a
@@ -238,25 +286,35 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 // it, names it in next and commits next on top of snap. start is the time of
 // the writer's first upload. It sets e's time and its key's ULID.
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
+	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
+	defer cancel()
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil)
+	return got, err
+}
+
+// attempt is commitEntry under the caller's deadline. On ErrConflict it also
+// returns the newer snapshot it read back. firstCAS is passed to commit.
+func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, firstCAS *time.Time) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId = a.Subject, a.TokenID, a.RequestID
 	eb, err := Encode(e, w.signer)
 	if err != nil {
-		return manifest.Snapshot{}, err
+		return manifest.Snapshot{}, manifest.Snapshot{}, err
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
-	defer cancel()
 
 	rctx, rcancel := context.WithTimeout(ctx, requestTimeout)
 	entry, err := w.upload(rctx, entryPrefix(repoID, seq)+ulid.New(e.GetTime().AsTime()), bytes.NewReader(eb))
 	rcancel()
 	if err != nil {
-		return manifest.Snapshot{}, err
+		return manifest.Snapshot{}, manifest.Snapshot{}, err
 	}
 	next.Entries = append(next.Entries, entry)
-	return w.commit(ctx, repoID, snap, next, entry.GetKey(), start)
+	got, err = w.commit(ctx, repoID, snap, next, entry.GetKey(), start, firstCAS)
+	if errors.Is(err, ErrConflict) {
+		return manifest.Snapshot{}, got, err
+	}
+	return got, manifest.Snapshot{}, err
 }
 
 // apply checks updates against m and returns the next manifest, without its
@@ -345,8 +403,10 @@ func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*m
 }
 
 // commit sends the manifest CAS and resolves a 412 or a lost reply by reading
-// the manifest back.
-func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string, start time.Time) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0029 adds the start.
+// the manifest back. With ErrConflict it returns the snapshot it read back.
+// It sets a zero *firstCAS to the clock reading before its first CAS, which
+// follows the entry upload, so a retry reuses it without another reading.
+func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string, start time.Time, firstCAS *time.Time) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0029 adds the start, ADR 0043 firstCAS.
 	mb, err := manifest.Encode(next)
 	if err != nil {
 		return manifest.Snapshot{}, err
@@ -367,7 +427,11 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
 	for resends := 0; ; resends++ {
-		if Elapsed(start, w.now()) >= MaxCommitDelay {
+		now := w.now()
+		if firstCAS != nil && firstCAS.IsZero() {
+			*firstCAS = now
+		}
+		if Elapsed(start, now) >= MaxCommitDelay {
 			if resends > 0 {
 				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, ErrCommitDelay)
 			}
@@ -403,7 +467,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 			holdsOther(back.Manifest, entryPrefix(repoID, next.GetSeq()), entryKey):
 			// A changed version means IfMatch(snap.Version) can never succeed,
 			// because writer tokens make versions unique.
-			return manifest.Snapshot{}, fmt.Errorf("%w: %s", ErrConflict, repoID)
+			return back, fmt.Errorf("%w: %s", ErrConflict, repoID)
 		default:
 			// The entry at this seq may have been folded into a checkpoint.
 			return manifest.Snapshot{}, fmt.Errorf("%w: no entry at seq %d in the manifest", ErrUnknownOutcome, next.GetSeq())

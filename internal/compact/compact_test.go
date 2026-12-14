@@ -156,7 +156,7 @@ func (e *env) pushData(data []byte) {
 
 func (e *env) write(updates []*margitv1.RefUpdate, p *wal.Pack) {
 	e.t.Helper()
-	if _, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, e.snap(), updates, p); err != nil {
+	if _, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, e.snap(), updates, p, nil); err != nil {
 		e.t.Fatal(err)
 	}
 }

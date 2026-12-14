@@ -166,7 +166,7 @@ func (e *env) pushTo(repoID string, updates ...*margitv1.RefUpdate) uint64 {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	snap, err = e.w.Push(e.t.Context(), wal.Actor{}, repoID, snap, updates, nil)
+	snap, err = e.w.Push(e.t.Context(), wal.Actor{}, repoID, snap, updates, nil, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}

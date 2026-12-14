@@ -145,7 +145,7 @@ func TestCreateUploadFails(t *testing.T) {
 func setupDev(t *testing.T, s *fake.Store) manifest.Snapshot {
 	t.Helper()
 	snap, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, setup(t, s),
-		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: oidB}, {Ref: []byte("refs/tags/v1"), NewOid: oidC}}, nil)
+		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: oidB}, {Ref: []byte("refs/tags/v1"), NewOid: oidC}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestSetDefaultBranchConflict(t *testing.T) {
 	s := fake.New(nil)
 	snap := setupDev(t, s)
 	if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap,
-		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), OldOid: oidB}}, nil); err != nil {
+		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), OldOid: oidB}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, err := wal.NewWriter(s, signingtest.Signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
@@ -251,7 +251,7 @@ func TestSetDefaultBranchConflict(t *testing.T) {
 func TestSnapshotWithoutVersion(t *testing.T) {
 	for name, call := range map[string]func(w *wal.Writer, snap manifest.Snapshot) error{
 		"Push": func(w *wal.Writer, snap manifest.Snapshot) error {
-			_, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil)
+			_, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
 			return err
 		},
 		"SetDefaultBranch": func(w *wal.Writer, snap manifest.Snapshot) error {
@@ -285,7 +285,7 @@ func TestPushManifestMissing(t *testing.T) {
 	snap := setup(t, s)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
-	_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(ctx, wal.Actor{}, "01JF0000000000000000000001", snap, move(oidA, oidB), nil)
+	_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(ctx, wal.Actor{}, "01JF0000000000000000000001", snap, move(oidA, oidB), nil, nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("got %v, want ErrUnknownOutcome wrapping ErrNotFound", err)
 	}
@@ -399,7 +399,7 @@ func TestActor(t *testing.T) {
 			return err
 		},
 		"push": func(w *wal.Writer, s *fake.Store) error {
-			_, err := w.Push(t.Context(), a, repo, setup(t, s), move(oidA, oidB), nil)
+			_, err := w.Push(t.Context(), a, repo, setup(t, s), move(oidA, oidB), nil, nil)
 			return err
 		},
 		"default branch": func(w *wal.Writer, s *fake.Store) error {

@@ -198,7 +198,7 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 				if !compacting {
 					p = &wal.Pack{Data: strings.NewReader("pack " + next), Index: strings.NewReader("index " + next)}
 				}
-				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next), p)
+				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next), p, nil)
 				cancel()
 				ret := h.now()
 				var res string

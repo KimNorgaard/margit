@@ -104,7 +104,7 @@ func (s *source) push(ref, oid string) {
 	}
 	update := &margitv1.RefUpdate{Ref: []byte(ref), OldOid: old, NewOid: oid}
 	if _, err := s.e.w.Push(t.Context(), wal.Actor{}, s.id, snap, []*margitv1.RefUpdate{update},
-		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}); err != nil {
+		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

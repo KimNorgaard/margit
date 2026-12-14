@@ -179,7 +179,9 @@ All of the push logic runs in `pre-receive`, while the pushed objects are still 
    A push that adds no objects (a delete, or a new ref at an existing commit) uploads only the WAL entry.
 1. CAS the manifest.
    If it wins, the push is durable and `pre-receive` exits 0.
-   If it loses, `pre-receive` exits 1, and git discards the quarantine, so rejected objects never reach the local cache.
+   If another write won and the push's refs don't overlap it, the push commits again on the newer manifest, with a new entry and the pack it already uploaded ([ADR 0043](adr/0043-disjoint-cas-retry.md)).
+   The retry rechecks the old OIDs, the visibility and the ref names, and runs at most 5 times within the same `wal.CommitTimeout`.
+   If the push still loses, `pre-receive` exits 1, and git discards the quarantine, so rejected objects never reach the local cache.
 1. After the CAS wins, the server nudges the event bridge in process.
    The nudge never blocks and can never fail the push.
    A `post-receive` hook would add a process and a socket round trip and still guarantee nothing, because the sweep is what makes delivery reliable ([ADR 0024](adr/0024-webhooks.md)).

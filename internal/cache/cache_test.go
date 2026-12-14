@@ -111,7 +111,7 @@ func (e *env) push(ref, old, next string, revs ...string) {
 	data, index := e.pack(revs...)
 	snap, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, e.snap,
 		[]*margitv1.RefUpdate{{Ref: []byte(ref), OldOid: old, NewOid: next}},
-		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)})
+		&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 			var err error
 			snap, err = e.w.Push(t.Context(), wal.Actor{}, repoID, snap,
 				[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: p.old, NewOid: p.next}},
-				&wal.Pack{Data: bytes.NewReader(p.data), Index: bytes.NewReader(p.index)})
+				&wal.Pack{Data: bytes.NewReader(p.data), Index: bytes.NewReader(p.index)}, nil)
 			if err != nil {
 				errs <- err
 				return

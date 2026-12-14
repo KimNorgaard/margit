@@ -511,7 +511,7 @@ func pushBranch(t *testing.T, e *env, repoID, ref string) {
 		t.Fatal(err)
 	}
 	update := &margitv1.RefUpdate{Ref: []byte(ref), NewOid: strings.Repeat("a", 40)}
-	if _, err := e.w.Push(t.Context(), wal.Actor{}, repoID, snap, []*margitv1.RefUpdate{update}, nil); err != nil {
+	if _, err := e.w.Push(t.Context(), wal.Actor{}, repoID, snap, []*margitv1.RefUpdate{update}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
