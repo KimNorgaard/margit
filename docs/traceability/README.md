@@ -57,6 +57,7 @@ Each row is one requirement.
 | disagrees | The code does something else. The row links the issue. |
 | dup `ID` | The requirement restates the row `ID`, which carries the mapping. |
 | external | The requirement binds the object store, the operator or a client, and margit doesn't enforce it. |
+| review | No test can tell a violation from a valid change, so the review checklist enforces the requirement. |
 
 A row with status no test, no code or disagrees links an issue.
 A row with another status links an issue when part of its requirement has no test or needs a decision.

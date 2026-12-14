@@ -31,9 +31,10 @@ Clients address every repository at `/<org>/<repo>`.
 A trailing `.git` suffix on `<repo>` is accepted and stripped before name validation and lookup.
 Smart HTTP splits both fetch and push into two stateless requests, a `GET` that advertises refs and a `POST` that exchanges pack data.
 
-The server exposes four Git endpoints and MUST return HTTP 404 for any other path outside `/-/auth/`, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
+The server exposes four Git endpoints and MUST return HTTP 404 for any other path outside `/-/auth/` and `/-/api/`, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
 When OIDC login is configured, four additional endpoints under `/-/auth/` are routed by path prefix before Git routing ([Spec 9, Authentication and authorization](09-auth.md)).
 Without OIDC login configured, requests under `/-/auth/` reach the Git router and receive HTTP 404.
+Requests under `/-/api/` go to the Storage API ([Spec 13, Storage API](13-storage-api.md)).
 The dumb HTTP protocol is not supported.
 
 | Method and path | Git command | Request `Content-Type` | Response `Content-Type` | Body limit |
@@ -43,8 +44,8 @@ The dumb HTTP protocol is not supported.
 | `GET /<org>/<repo>/info/refs?service=git-receive-pack` | `git receive-pack --stateless-rpc --advertise-refs` | none | `application/x-git-receive-pack-advertisement` | none |
 | `POST /<org>/<repo>/git-receive-pack` | `git receive-pack --stateless-rpc` | `application/x-git-receive-pack-request` | `application/x-git-receive-pack-result` | 2 GiB uncompressed |
 
-Every response after the repository name resolves MUST carry `Cache-Control: no-cache`, because a cached ref advertisement or negotiation response would serve stale state to clients.
-Error responses from routing, authentication, authorization, and the name lookup do not carry `Cache-Control: no-cache`.
+Every response that serves repository data MUST carry `Cache-Control: no-cache`, because a cached ref advertisement or negotiation response would serve stale state to clients.
+Error responses from routing, authentication, authorization, the name lookup, and the visibility recheck do not carry `Cache-Control: no-cache`.
 Request bodies follow distinct rules for fetch and push:
 
 - A `POST /<org>/<repo>/git-upload-pack` request MUST carry `Content-Type: application/x-git-upload-pack-request` and MAY carry `Content-Encoding: gzip`, because Git compresses large negotiation requests.
@@ -174,7 +175,8 @@ Under protocol v2, `git upload-pack` serves any object that exists in the reposi
 Objects from deleted or force-pushed refs stay fetchable by OID while their pack is live in the manifest.
 The repository is the read boundary.
 A reader who could read the repository while a ref pointed at the object gains nothing, but a reader granted access later, or the public after a repository becomes public, can fetch objects that were removed from every ref before.
-A server that restricts some refs from some readers MUST check that every want is reachable from refs the reader may read, and MUST NOT rely on stock `git upload-pack` under protocol v2 for that check.
+Per-ref read restrictions are not specified yet.
+A server that restricts some refs from some readers has to check that every want is reachable from refs the reader may read, and stock `git upload-pack` under protocol v2 doesn't.
 
 ```mermaid
 sequenceDiagram

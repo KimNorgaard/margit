@@ -323,7 +323,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Encoding and decoding refuse a name that fails `git check-ref-format`, an OID that isn't a non-zero SHA-1 in lowercase hex, and a ref whose name is a directory of another ref's name ([ADR 0016](adr/0016-local-cache.md)).
   A push that would break this fails before it uploads anything.
 - HEAD and the default branch come from the manifest.
-  The cache's copy is rewritten from it before every git process starts.
+  The cache rewrites its copy whenever it reads a new manifest version, before any git process runs against that version.
 
 ## Organizations and repositories
 
