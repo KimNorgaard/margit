@@ -10,6 +10,7 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | [invariants.md](invariants.md) | [Storage invariants](../architecture.md#storage-invariants) | `INV` |
 | [02-object-store.md](02-object-store.md) | [Spec 2, The object store contract](../spec/02-object-store.md) | `STORE` |
 | [03-bucket-layout.md](03-bucket-layout.md) | [Spec 3, Bucket layout](../spec/03-bucket-layout.md) | `LAYOUT` |
+| [04-formats.md](04-formats.md) | [Spec 4, Data formats](../spec/04-formats.md) | `FMT` |
 
 ## Rows
 
@@ -39,7 +40,7 @@ Each row is one requirement.
 
 | Status | Meaning |
 |---|---|
-| verified | A test is named, and breaking the code made that test fail. |
+| verified | A test is named, and breaking the code in at least one of the named places made that test fail. |
 | covered | A test is named, and nobody broke the code to check it. |
 | no test | The code exists and no test fails when it breaks. |
 | no code | Nothing implements the requirement. |
