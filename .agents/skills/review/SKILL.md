@@ -94,6 +94,12 @@ From `docs/architecture.md` and `docs/prior-art.md`:
 - A schema version newer than the code knows is refused.
 - Workflow changes keep read-only permissions, SHA-pinned actions and `persist-credentials: false`.
 
+### Spec or invariant change
+
+Add this checklist to any class when the diff touches `docs/spec/` or the storage invariants in `docs/architecture.md`.
+
+- Every MUST or MUST NOT line added, removed or rewritten in `docs/spec/`, and every changed claim in the storage invariants, has its row updated in `docs/traceability/`.
+
 ### Design
 
 - The change agrees with `docs/principles.md` and the accepted ADRs, or says which one it supersedes.
