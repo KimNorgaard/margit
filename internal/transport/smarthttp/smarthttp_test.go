@@ -647,6 +647,59 @@ func TestFetchBodyIdle(t *testing.T) {
 	}
 }
 
+// TestFetchBodyBeforeLock checks that a fetch whose body stalls holds no lock,
+// so a push to the repository still commits. The gzip case stalls inside the
+// gzip header.
+func TestFetchBodyBeforeLock(t *testing.T) {
+	for _, tc := range []struct{ name, header, body string }{
+		{"plain", "", lsRefs},
+		{"gzip", "Content-Encoding: gzip\r\n", gzipped(t, []byte(lsRefs))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The check of the fetch is the handler's last step before it
+			// reads the body. The principal tells the fetch from the clone.
+			who := authnFunc(func(r *http.Request) (authn.Principal, error) {
+				return authn.Principal{Subject: r.Header.Get("X-Test-User")}, nil
+			})
+			reading := make(chan struct{})
+			signal := authz.Func(func(_ context.Context, p authn.Principal, _ authz.Action, _ authz.Resource) (bool, error) {
+				if p.Subject == "staller" {
+					close(reading)
+				}
+				return true, nil
+			})
+			e := newEnv(t, access{authn: who, authz: signal, admit: policy.New(allowAll)})
+			e.commit()
+			w := work(t, e.url+"/acme/widgets")
+			git(t, w, "checkout", "-q", "main")
+
+			c := e.dial()
+			_, err := fmt.Fprintf(c, "POST /acme/widgets/git-upload-pack HTTP/1.1\r\nHost: x\r\nX-Test-User: staller\r\nContent-Type: %s\r\n%sContent-Length: %d\r\n\r\n%s",
+				requestType, tc.header, len(tc.body), tc.body[:4])
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-reading
+
+			// Closing the connection ends the fetch, so a push stuck behind
+			// it finishes before the test's directories are removed.
+			res := pushAsync(t, w)
+			select {
+			case err := <-res:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				_ = c.Close()
+				if err := <-res; err != nil {
+					t.Logf("push: %v", err)
+				}
+				t.Fatal("the push waited for the stalled fetch")
+			}
+		})
+	}
+}
+
 // TestKeepAlive checks that a fetch whose body was read keeps its connection.
 func TestKeepAlive(t *testing.T) {
 	e := newEnv(t, allow)
@@ -744,21 +797,28 @@ func TestGitFails(t *testing.T) {
 }
 
 func TestGitFailsMidResponse(t *testing.T) {
-	e := newEnv(t, allow)
-	e.commit()
-	fakeGit(t, "printf 0008NAK\\n\nexit 1\n")
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+"/acme/widgets/git-upload-pack", strings.NewReader(lsRefs))
-	if err != nil {
-		t.Fatal(err)
-	}
-	maps(req.Header, post())
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if b, err := io.ReadAll(resp.Body); err == nil {
-		t.Fatalf("response %q ended cleanly", b)
+	for _, tc := range []struct{ service, contentType, body string }{
+		{"git-upload-pack", requestType, lsRefs},
+		{"git-receive-pack", pushType, "0000"},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			e := newEnv(t, allow)
+			e.commit()
+			fakeGit(t, "printf 0008NAK\\n\nexit 1\n")
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+"/acme/widgets/"+tc.service, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", tc.contentType)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if b, err := io.ReadAll(resp.Body); err == nil {
+				t.Fatalf("response %q ended cleanly", b)
+			}
+		})
 	}
 }
 

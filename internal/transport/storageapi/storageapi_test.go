@@ -528,6 +528,7 @@ func TestUpdateRepoRefused(t *testing.T) {
 	e := newEnv(t, builtin.New())
 	e.org("acme")
 	id := e.repo("acme", "app", false)
+	pushBranch(t, e, id, "refs/heads/trunk")
 	e.repo("acme", "pub", true)
 	for name, tc := range map[string]struct {
 		path, token, body string
@@ -542,7 +543,7 @@ func TestUpdateRepoRefused(t *testing.T) {
 		"unknown visibility":    {"/-/api/v1/repos/acme/app", "appadmin", `{"visibility": "internal"}`, http.StatusUnprocessableEntity},
 		"invalid branch":        {"/-/api/v1/repos/acme/app", "appadmin", `{"default_branch": "main"}`, http.StatusUnprocessableEntity},
 		"branch not a ref":      {"/-/api/v1/repos/acme/app", "appadmin", `{"default_branch": "refs/heads/nope"}`, http.StatusUnprocessableEntity},
-		"valid branch, bad vis": {"/-/api/v1/repos/acme/app", "appadmin", `{"default_branch": "refs/heads/main", "visibility": "publc"}`, http.StatusUnprocessableEntity},
+		"valid branch, bad vis": {"/-/api/v1/repos/acme/app", "appadmin", `{"default_branch": "refs/heads/trunk", "visibility": "publc"}`, http.StatusUnprocessableEntity},
 		"bad branch, valid vis": {"/-/api/v1/repos/acme/app", "appadmin", `{"default_branch": "refs/heads/nope", "visibility": "public"}`, http.StatusUnprocessableEntity},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -552,7 +553,7 @@ func TestUpdateRepoRefused(t *testing.T) {
 		})
 	}
 	snap, err := manifest.Read(t.Context(), e.s, id)
-	if err != nil || len(snap.Manifest.GetEntries()) != 1 || manifest.Public(snap.Manifest.GetVisibility()) {
+	if err != nil || len(snap.Manifest.GetEntries()) != 2 || manifest.Public(snap.Manifest.GetVisibility()) || string(snap.Manifest.GetDefaultBranch()) != "refs/heads/main" {
 		t.Errorf("a refused request changed acme/app: %v, %v", snap.Manifest, err)
 	}
 }

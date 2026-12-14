@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -163,5 +165,42 @@ func TestDirSize(t *testing.T) {
 	}
 	if got := dirSize(filepath.Join(dir, "missing")); got != 0 {
 		t.Fatalf("dirSize of a missing directory = %d, want 0", got)
+	}
+}
+
+// The admin listener keeps answering after the serve context ends, until stop
+// runs, so probes answer while the Git listener drains.
+func TestStartAdminOutlivesContext(t *testing.T) {
+	var ready atomic.Bool
+	addr := freeAddr(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	start, err := startAdmin(ctx, addr, adminHandler(&ready, metrics.NewRegistry()), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(start)
+	t.Cleanup(stop)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	livez := func() int {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/livez", nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	cancel()
+	for deadline := time.Now().Add(200 * time.Millisecond); ; time.Sleep(20 * time.Millisecond) {
+		if code := livez(); code != http.StatusOK {
+			t.Fatalf("/livez = %d after the context ended, want 200", code)
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	stop()
+	if code := livez(); code != 0 {
+		t.Fatalf("/livez = %d after stop, want no listener", code)
 	}
 }
