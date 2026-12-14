@@ -42,7 +42,7 @@ func adminIssueCmd(g *globals) *cobra.Command {
 			if ttl <= 0 || ttl%time.Second != 0 {
 				return usagef("--ttl must be a positive whole number of seconds, such as 720h")
 			}
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -92,7 +92,7 @@ func adminRevokeCmd(g *globals) *cobra.Command {
 			if (req.TokenId == nil) == (req.Subject == nil) {
 				return usagef("admin token revoke needs exactly one of --id and --subject")
 			}
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -126,13 +126,13 @@ func adminVerifyCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			host, token, err := g.target()
+			cr, err := g.target(cmd.Context())
 			if err != nil {
 				return err
 			}
 			// Verify reads the whole repository before it answers, so it
 			// waits for headers as long as the server needs.
-			c := client.New(host, staticToken(token), newHTTPClient(0))
+			c := client.New(cr.host, staticToken(cr.token), newHTTPClient(0))
 			r, err := c.Verify(cmd.Context(), org, name)
 			if err != nil {
 				return err
@@ -182,7 +182,7 @@ func adminUsageCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}

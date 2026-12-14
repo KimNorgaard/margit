@@ -564,6 +564,7 @@ Most of the work is trust-root management: which keys are valid for which identi
 It calls the Storage API through `pkg/client` and links no server code.
 
 - `margit auth login` uses the OIDC device flow and stores the token for both API calls and git's credential helper.
+- The CLI keeps each host's token and IdP refresh token in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo`, `margit status`, `margit approve` and `margit admin` map to the Storage API and work without a forge.
 - `margit pr` maps to the Forge API.
 - Subcommands for a part that isn't deployed report that it is missing.

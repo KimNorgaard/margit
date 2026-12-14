@@ -35,7 +35,7 @@ func repoCreateCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -60,7 +60,7 @@ func repoListCmd(g *globals) *cobra.Command {
 		Short: "List an organization's repositories",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -90,7 +90,7 @@ func repoViewCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}
@@ -124,7 +124,7 @@ func repoEditCmd(g *globals) *cobra.Command {
 			if req.DefaultBranch == nil && req.Visibility == nil {
 				return usagef("repo edit needs --visibility or --default-branch")
 			}
-			c, err := g.client()
+			c, err := g.client(cmd.Context())
 			if err != nil {
 				return err
 			}

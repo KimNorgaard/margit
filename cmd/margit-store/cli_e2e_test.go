@@ -31,7 +31,8 @@ func buildCLI(t *testing.T) string {
 func runCLI(t *testing.T, bin, host, token string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, args...)
-	cmd.Env = []string{"MARGIT_HOST=" + host, "MARGIT_TOKEN=" + token}
+	home := t.TempDir()
+	cmd.Env = []string{"MARGIT_HOST=" + host, "MARGIT_TOKEN=" + token, "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config")}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()

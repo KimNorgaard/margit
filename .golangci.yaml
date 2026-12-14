@@ -75,7 +75,8 @@ linters:
               desc: internal packages sit below transports
             - pkg: github.com/KimNorgaard/margit/internal/usecases
               desc: internal packages sit below use cases
-        # The CLI links no server code (docs/adr/0040-cli-commands-and-client.md).
+        # The CLI links no server code (docs/adr/0040-cli-commands-and-client.md,
+        # docs/adr/0041-cli-login-and-git-credentials.md).
         cli:
           list-mode: strict
           files:
@@ -83,6 +84,8 @@ linters:
           allow:
             - $gostd
             - github.com/spf13/cobra
+            - golang.org/x/oauth2
+            - google.golang.org/protobuf
             - github.com/KimNorgaard/margit/pkg
         cmd:
           files:

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -72,34 +74,73 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// target returns the chosen host and its token.
-// MARGIT_TOKEN applies only to the host in MARGIT_HOST
-// (docs/adr/0041-cli-login-and-git-credentials.md).
-func (g *globals) target() (host, token string, err error) {
+// cred is the chosen host, its token and where the token came from.
+type cred struct {
+	host, token, source string
+}
+
+// target returns the chosen host and its token
+// (docs/adr/0041-cli-login-and-git-credentials.md). MARGIT_TOKEN applies
+// only to the host in MARGIT_HOST, and there the store isn't read.
+func (g *globals) target(ctx context.Context) (cred, error) {
 	envHost, envToken := g.getenv("MARGIT_HOST"), g.getenv("MARGIT_TOKEN")
 	if envToken != "" && envHost == "" {
-		return "", "", usagef("MARGIT_TOKEN needs MARGIT_HOST")
-	}
-	chosen := g.host
-	if chosen == "" {
-		chosen = envHost
-	}
-	if chosen == "" {
-		return "", "", usagef("no host: use --host or MARGIT_HOST")
-	}
-	if host, err = normalizeHost(chosen); err != nil {
-		return "", "", err
+		return cred{}, usagef("MARGIT_TOKEN needs MARGIT_HOST")
 	}
 	if envToken != "" {
+		host, err := g.chosenHost(nil)
+		if err != nil {
+			return cred{}, err
+		}
 		eh, err := normalizeHost(envHost)
 		if err != nil {
-			return "", "", err
+			return cred{}, err
 		}
 		if eh == host {
-			token = envToken
+			return cred{host, envToken, "MARGIT_TOKEN"}, nil
 		}
 	}
-	return host, token, nil
+	s, err := g.store()
+	if err != nil {
+		return cred{}, err
+	}
+	h, err := s.load()
+	if err != nil {
+		return cred{}, err
+	}
+	host, err := g.chosenHost(h)
+	if err != nil {
+		return cred{}, err
+	}
+	e := h.Hosts[host]
+	if e == nil {
+		return cred{host: host}, nil
+	}
+	sec, err := e.secret(ctx, host)
+	if err != nil {
+		return cred{}, err
+	}
+	return cred{host, sec.Token, s.source(e)}, nil
+}
+
+// chosenHost returns --host, then MARGIT_HOST, then the only host in h.
+func (g *globals) chosenHost(h *hostsFile) (string, error) {
+	if v := cmp.Or(g.host, g.getenv("MARGIT_HOST")); v != "" {
+		return normalizeHost(v)
+	}
+	if h != nil && len(h.Hosts) == 1 {
+		for host := range h.Hosts {
+			// A key from the file obeys the same rules as --host.
+			if key, err := normalizeHost(host); err != nil || key != host {
+				return "", fmt.Errorf("%q in hosts.json is not a host key", host)
+			}
+			return host, nil
+		}
+	}
+	if h != nil && len(h.Hosts) > 1 {
+		return "", usagef("several hosts are logged in: use --host or MARGIT_HOST")
+	}
+	return "", usagef("no host: use --host or MARGIT_HOST, or run margit auth login")
 }
 
 // newHTTPClient bounds connecting and waiting for headers, so a stalled server
@@ -120,12 +161,12 @@ func newHTTPClient(headerTimeout time.Duration) *http.Client {
 const headerTimeout = 60 * time.Second
 
 // client returns a Storage API client for the chosen host.
-func (g *globals) client() (*client.Client, error) {
-	host, token, err := g.target()
+func (g *globals) client(ctx context.Context) (*client.Client, error) {
+	c, err := g.target(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return client.New(host, staticToken(token), newHTTPClient(headerTimeout)), nil
+	return client.New(c.host, staticToken(c.token), newHTTPClient(headerTimeout)), nil
 }
 
 func staticToken(token string) func(context.Context) (string, error) {
