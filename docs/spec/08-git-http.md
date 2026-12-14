@@ -85,8 +85,11 @@ Every request MUST pass these checks in order:
    A denial or an authorizer error answers as in step 4.
    A push gets the same check from push admission, which reads the visibility of the snapshot it commits on.
 
-The repository can turn private between step 3 and the read of the cache (Section 4.3), which reads the manifest again.
-An upload-pack `POST` widens that gap, because the client decides when to send its body.
+The repository can turn private after step 3.
+A request without a body serves the manifest snapshot from step 3 or a newer one, so the gap is short.
+An upload-pack `POST` widens it, because the client decides when to send its body.
+For that route the server MUST read `repos/<id>/manifest` again after it has read the body, and serve that snapshot or a newer one (Section 4.3).
+Without the second read, a client that stalls its body would be served the public state long after the repository turned private.
 Without the second check, a client authorized on the public state would be served refs and objects pushed after the repository turned private.
 
 Credentials, principal resolution, token scopes, revocations, and access policy are specified in [Spec 9, Authentication and authorization](09-auth.md).
@@ -146,7 +149,9 @@ Each pod keeps one reader-writer lock per repository ID so refs, `HEAD`, and pac
 Fetches (`git upload-pack`) and `git-receive-pack` ref advertisements hold the lock shared.
 Reconciliation and pushes (`POST /<org>/<repo>/git-receive-pack`) hold the lock exclusive.
 
-For a read, the pod first reads `repos/<id>/manifest` without the lock to obtain a target snapshot, then acquires the lock shared.
+For a read, the pod starts from a target snapshot, then acquires the lock shared.
+The target of an advertisement is the manifest the pod read in step 3 of Section 3, and the target of an upload-pack `POST` is the manifest it read after the body.
+Reusing the step 3 read saves a store request on every advertisement, and serves the same freshness, because both reads happen after the request arrived.
 If the cache holds a snapshot with the target's version or a higher `seq`, the pod runs Git directly.
 Otherwise it releases the shared lock, acquires the exclusive lock, reconciles, adopts the reconciled snapshot as the new target, releases the exclusive lock, and checks again under the shared lock.
 A different version at the same `seq` still triggers reconciliation, because compaction rewrites the live pack set without advancing `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).

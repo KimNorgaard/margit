@@ -191,7 +191,11 @@ func TestPushes(t *testing.T) {
 	}
 
 	// The cache now serves the pushed objects.
-	err := e.c.Read(t.Context(), e.id, func(gitDir string, _ manifest.Snapshot) error {
+	target, err := manifest.Read(t.Context(), e.s, e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.c.Read(t.Context(), e.id, target, func(gitDir string, _ manifest.Snapshot) error {
 		git(t, "", "", "--git-dir="+gitDir, "fsck", "--full", "--strict")
 		if got := git(t, "", "", "--git-dir="+gitDir, "rev-parse", c2+"^{commit}"); got != c2 {
 			return fmt.Errorf("cache has %s, want %s", got, c2)

@@ -33,6 +33,10 @@ var (
 	// ErrCorrupt means a downloaded pack file doesn't match the size or hash
 	// the manifest records.
 	ErrCorrupt = errors.New("cache: pack file doesn't match the manifest")
+
+	// ErrTarget means Read got a snapshot without a manifest, which would
+	// match any files on disk.
+	ErrTarget = errors.New("cache: target snapshot has no manifest")
 )
 
 const config = `[core]
@@ -87,23 +91,23 @@ func New(dir string, g objectstore.Getter, o Options) *Cache {
 	return &Cache{dir: dir, g: g, o: o, repos: map[string]*repo{}}
 }
 
-// Read runs fn under the repository's shared lock, once the files match a
-// manifest at least as new as the one current when Read was called.
-func (c *Cache) Read(ctx context.Context, repoID string, fn func(gitDir string, snap manifest.Snapshot) error) error {
+// Read runs fn under the repository's shared lock, once the files match
+// target or a newer manifest. See docs/adr/0045-fetch-store-reads.md.
+func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapshot, fn func(gitDir string, snap manifest.Snapshot) error) error {
+	if target.Manifest == nil {
+		return ErrTarget
+	}
 	r, err := c.acquire(repoID)
 	if err != nil {
 		return err
 	}
 	defer c.release(r)
-	target, err := manifest.Read(ctx, c.g, repoID)
-	if err != nil {
-		return err
-	}
 	for {
 		if ok, err := r.readIfCurrent(target, c.gitDir(repoID), fn); ok {
 			return err
 		}
 		r.Lock()
+		var err error
 		target, err = c.reconcile(ctx, repoID, r)
 		r.Unlock()
 		if err != nil {
