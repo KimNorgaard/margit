@@ -382,6 +382,29 @@ func TestVerifyRevoked(t *testing.T) {
 	}
 }
 
+// A token signed with a key the IdP rotated in verifies, because a kid the
+// cached JWKS lacks makes the key set fetch it again.
+func TestVerifyKeyRotation(t *testing.T) {
+	is := newIssuer(t)
+	var current atomic.Pointer[key]
+	current.Store(&keys[0])
+	is.keys = func(w http.ResponseWriter, _ *http.Request) {
+		k := current.Load()
+		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: public(k.priv), KeyID: k.id, Algorithm: k.alg, Use: "sig"}}})
+	}
+	p := is.provider(t, is.config(t))
+	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", ""); err != nil {
+		t.Fatalf("before rotation: %v", err)
+	}
+	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsFor()), "cli", ""); err == nil {
+		t.Fatal("a key the IdP doesn't publish verified")
+	}
+	current.Store(&keys[1])
+	if _, err := p.Verify(t.Context(), sign(t, keys[1], "", is.claimsFor()), "cli", ""); err != nil {
+		t.Fatalf("after rotation: %v", err)
+	}
+}
+
 func TestVerifyUnavailable(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"503":      func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) },

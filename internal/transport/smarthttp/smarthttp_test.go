@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -109,6 +110,9 @@ type access struct {
 
 	// cacheMax is the cache's budget.
 	cacheMax int64
+
+	// log, if set, is the handler's logger in place of a discarding one.
+	log *slog.Logger
 }
 
 var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
@@ -170,6 +174,9 @@ func (e *env) serve(a access) string {
 	e.t.Cleanup(func() { _ = os.RemoveAll(run) })
 	e.lastRun = run
 	log := slog.New(slog.DiscardHandler)
+	if a.log != nil {
+		log = a.log
+	}
 	hooks, err := hook.Listen(e.t.Context(), run, exe, log)
 	if err != nil {
 		e.t.Fatal(err)
@@ -395,6 +402,71 @@ func TestAuthorize(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Credentials stay out of the log, whether the request is refused or fails.
+func TestCredentialsNotLogged(t *testing.T) {
+	const bearer, password, cookie = "bearer-secret-7f3a", "basic-secret-91c2", "cookie-secret-4e8d"
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice"}, nil
+	})
+	expired := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, fmt.Errorf("token expired: %w", authn.ErrUnauthenticated)
+	})
+	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, errors.New("revocations unreadable")
+	})
+	fails := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+		return true, errors.New("openfga unreachable")
+	})
+	for _, tc := range []struct {
+		name  string
+		authn authn.Authenticator
+		authz authz.Authorizer
+	}{
+		{"credentials refused", expired, allowAll},
+		{"authentication fails", broken, allowAll},
+		{"check fails", alice, fails},
+		{"denied", alice, authz.DenyAll},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log lockedBuffer
+			logger := slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			e := newEnv(t, access{authn: tc.authn, authz: tc.authz, admit: policy.New(tc.authz), log: logger})
+			basic := base64.StdEncoding.EncodeToString([]byte("alice:" + password))
+			for _, auth := range []string{"Bearer " + bearer, "Basic " + basic} {
+				h := http.Header{"Authorization": {auth}, "Cookie": {"margit_login=" + cookie}}
+				e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", h, nil)
+				h.Set("Content-Type", "application/x-git-receive-pack-request")
+				e.do(http.MethodPost, "/acme/widgets/git-receive-pack", h, strings.NewReader("0000"))
+			}
+			got := log.String()
+			for _, secret := range []string{bearer, password, basic, cookie} {
+				if strings.Contains(got, secret) {
+					t.Errorf("log holds %q:\n%s", secret, got)
+				}
+			}
+		})
+	}
+}
+
+// lockedBuffer is a log destination that the test reads while the handler
+// writes.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 func gzipped(t *testing.T, b []byte) string {

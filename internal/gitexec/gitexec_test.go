@@ -124,3 +124,36 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 	}
 }
+
+// git inherits only stdin, stdout and stderr, so it can't reach the server's
+// other files and sockets.
+func TestInheritsOnlyStdio(t *testing.T) {
+	f, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	out := filepath.Join(t.TempDir(), "fds")
+
+	// exec drops the shell's own descriptor for the script.
+	fakeGit(t, fmt.Sprintf("exec ls /dev/fd/ > %s\n", out))
+	list := func(cmd *exec.Cmd) []string {
+		t.Helper()
+		if err := gitexec.Run(cmd); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(b))
+	}
+	got := list(gitexec.Command(t.Context(), nil, "version"))
+
+	// ls opens descriptors of its own to read the listing, one on Linux and
+	// two on macOS, so a bare child with only stdio gives the baseline.
+	want := list(exec.CommandContext(t.Context(), "git", "version"))
+	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []string{"0", "1", "2"}) {
+		t.Fatalf("git's open descriptors = %v, want %v", got, want)
+	}
+}

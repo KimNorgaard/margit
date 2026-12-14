@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -394,22 +395,45 @@ func TestPushBody(t *testing.T) {
 	}
 }
 
+// receive.fsckObjects refuses objects that git's fsck reports.
 func TestPushMalformedObject(t *testing.T) {
-	e := newEnv(t, allow)
-	w := work(t, e.url+"/acme/widgets")
-	git(t, w, "checkout", "-q", "-b", "main")
-	c := commitFile(t, w, "a", []byte("a"))
-	tree := git(t, w, "rev-parse", "HEAD^{tree}")
-
-	// A commit whose author line has no email.
-	bad := gitIn(t, w, "tree "+tree+"\nparent "+c+"\nauthor nobody 0 +0000\ncommitter t <t@example.com> 0 +0000\n\nbad\n",
-		"hash-object", "-t", "commit", "--literally", "-w", "--stdin")
-	before := e.refs()
-	if out, err := gitErr(t, w, "push", "origin", bad+":refs/heads/main"); err == nil {
-		t.Fatalf("push of a malformed commit succeeded: %s", out)
-	}
-	if got := e.refs(); !equal(got, before) {
-		t.Fatalf("refs = %v, want %v", got, before)
+	const person = "t <t@example.com> 0 +0000"
+	for _, tc := range []struct {
+		name string
+		// entry, if set, is the mode and name of the only entry in the
+		// commit's tree, in place of the pushed tree.
+		entry  string
+		author string
+	}{
+		{"author without email", "", "nobody 0 +0000"},
+		{"bad timezone", "", "t <t@example.com> 0 +00000"},
+		{"tree entry .git", "100644 .git", person},
+		{"zero-padded mode", "0100644 b", person},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, allow)
+			w := work(t, e.url+"/acme/widgets")
+			git(t, w, "checkout", "-q", "-b", "main")
+			c := commitFile(t, w, "a", []byte("a"))
+			git(t, w, "push", "-q", "origin", "main")
+			tree := git(t, w, "rev-parse", "HEAD^{tree}")
+			if tc.entry != "" {
+				blob, err := hex.DecodeString(git(t, w, "rev-parse", "HEAD:a"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tree = gitIn(t, w, tc.entry+"\x00"+string(blob), "hash-object", "-t", "tree", "--literally", "-w", "--stdin")
+			}
+			bad := gitIn(t, w, "tree "+tree+"\nparent "+c+"\nauthor "+tc.author+"\ncommitter "+person+"\n\nbad\n",
+				"hash-object", "-t", "commit", "--literally", "-w", "--stdin")
+			before := e.refs()
+			if out, err := gitErr(t, w, "push", "origin", bad+":refs/heads/main"); err == nil {
+				t.Fatalf("push of a malformed object succeeded: %s", out)
+			}
+			if got := e.refs(); !equal(got, before) {
+				t.Fatalf("refs = %v, want %v", got, before)
+			}
+		})
 	}
 }
 
