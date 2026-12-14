@@ -49,9 +49,13 @@ type fetch struct {
 
 type jwk struct {
 	jose.JSONWebKey
-	// ops is the key_ops member, which go-jose doesn't parse. nil means
-	// absent.
-	ops *[]string
+	// ops is the key_ops member, which go-jose doesn't parse.
+	ops []string
+
+	// encoding/json reads a null or empty member as absent, so presence is
+	// recorded from the raw JSON. A present use, alg or key_ops that is
+	// null or empty matches nothing.
+	hasUse, hasAlg, hasOps bool
 }
 
 func newKeySet(url string, client *http.Client, algs []string, now func() time.Time) *keySet {
@@ -113,9 +117,9 @@ func verifyWith(jws *jose.JSONWebSignature, keys []jwk) ([]byte, bool) {
 
 func (j jwk) matches(h jose.Header) bool {
 	return (h.KeyID == "" || j.KeyID == h.KeyID) &&
-		(j.Use == "" || j.Use == "sig") &&
-		(j.ops == nil || slices.Contains(*j.ops, "verify")) &&
-		(j.Algorithm == "" || j.Algorithm == h.Algorithm)
+		(!j.hasUse || j.Use == "sig") &&
+		(!j.hasOps || slices.Contains(j.ops, "verify")) &&
+		(!j.hasAlg || j.Algorithm == h.Algorithm)
 }
 
 // get returns the keys to verify with. It fetches the JWKS when there are no
@@ -210,10 +214,14 @@ func parseJWKS(b []byte) ([]jwk, error) {
 	var keys []jwk
 	for _, raw := range *set.Keys {
 		var meta struct {
-			Alg string    `json:"alg"`
-			Ops *[]string `json:"key_ops"`
+			Alg string   `json:"alg"`
+			Ops []string `json:"key_ops"`
 		}
 		if err := json.Unmarshal(raw, &meta); err != nil {
+			return nil, err
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &members); err != nil {
 			return nil, err
 		}
 		if meta.Alg != "" && !slices.Contains(supported, meta.Alg) {
@@ -226,7 +234,10 @@ func parseJWKS(b []byte) ([]jwk, error) {
 			}
 			return nil, err
 		}
-		keys = append(keys, jwk{key, meta.Ops})
+		_, hasUse := members["use"]
+		_, hasAlg := members["alg"]
+		_, hasOps := members["key_ops"]
+		keys = append(keys, jwk{JSONWebKey: key, ops: meta.Ops, hasUse: hasUse, hasAlg: hasAlg, hasOps: hasOps})
 	}
 	if len(keys) == 0 {
 		return nil, errors.New("JWKS has no usable key")
