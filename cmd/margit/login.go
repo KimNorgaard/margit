@@ -112,7 +112,7 @@ func exchange(ctx context.Context, host, idToken string) (string, error) {
 		return "", fmt.Errorf("token exchange: %s %s", resp.Status, body.Error)
 	case decodeErr != nil:
 		return "", fmt.Errorf("token exchange: %w", decodeErr)
-	case !strings.HasPrefix(body.AccessToken, tokenPrefix):
+	case !strings.HasPrefix(body.AccessToken, tokenPrefix) || strings.IndexFunc(body.AccessToken, unicode.IsControl) >= 0:
 		return "", errors.New("token exchange: the response holds no margit token")
 	}
 	return body.AccessToken, nil

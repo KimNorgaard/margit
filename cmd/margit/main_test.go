@@ -75,8 +75,21 @@ func runIn(t *testing.T, dir string, vars map[string]string, args ...string) (co
 // runIdP is runIn with a transport for requests to the IdP.
 func runIdP(t *testing.T, dir string, idp http.RoundTripper, vars map[string]string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return invoke(t, invocation{dir: dir, idp: idp, vars: vars}, args...)
+}
+
+// invocation is what a test passes to margit besides its arguments.
+type invocation struct {
+	dir   string
+	idp   http.RoundTripper
+	stdin string
+	vars  map[string]string
+}
+
+func invoke(t *testing.T, in invocation, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
-	e := env{&out, &errb, func(k string) string { return vars[k] }, func() (string, error) { return dir, nil }, idp}
+	e := env{strings.NewReader(in.stdin), &out, &errb, func(k string) string { return in.vars[k] }, func() (string, error) { return in.dir, nil }, in.idp}
 	code = run(context.Background(), args, e)
 	return code, out.String(), errb.String()
 }
