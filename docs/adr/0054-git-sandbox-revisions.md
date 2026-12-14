@@ -1,6 +1,6 @@
 # 0054. Git sandbox revisions
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: none, storage audit finding [#342](https://github.com/KimNorgaard/margit/issues/342)
 
