@@ -75,6 +75,15 @@ linters:
               desc: internal packages sit below transports
             - pkg: github.com/KimNorgaard/margit/internal/usecases
               desc: internal packages sit below use cases
+        # The CLI links no server code (docs/adr/0040-cli-commands-and-client.md).
+        cli:
+          list-mode: strict
+          files:
+            - "**/cmd/margit/**"
+          allow:
+            - $gostd
+            - github.com/spf13/cobra
+            - github.com/KimNorgaard/margit/pkg
         cmd:
           files:
             - "!**/cmd/**"

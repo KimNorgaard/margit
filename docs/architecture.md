@@ -560,7 +560,8 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## CLI
 
-`margit` is one Go binary modeled on `gh`.
+`margit` is one Go binary modeled on `gh` ([ADR 0040](adr/0040-cli-commands-and-client.md)).
+It calls the Storage API through `pkg/client` and links no server code.
 
 - `margit auth login` uses the OIDC device flow and stores the token for both API calls and git's credential helper.
 - `margit org`, `margit repo`, `margit status`, `margit approve` and `margit admin` map to the Storage API and work without a forge.
