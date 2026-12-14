@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -21,8 +23,9 @@ const maxCredentialLine = 65535
 // parseCredential reads git's credential request
 // (https://git-scm.com/docs/git-credential). It splits on LF alone and
 // refuses a value with CR, NUL or another control character, so a value
-// can't smuggle a second attribute.
-func parseCredential(r io.Reader) (map[string]string, error) {
+// can't smuggle a second attribute. A key ending in [] keeps every value,
+// and any other key keeps its last, as git does.
+func parseCredential(r io.Reader) (url.Values, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), maxCredentialLine+1)
 	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
@@ -34,7 +37,7 @@ func parseCredential(r io.Reader) (map[string]string, error) {
 		}
 		return 0, nil, nil
 	})
-	attrs := map[string]string{}
+	attrs := url.Values{}
 	for sc.Scan() {
 		line := sc.Text()
 		if line == "" {
@@ -52,7 +55,11 @@ func parseCredential(r io.Reader) (map[string]string, error) {
 		if !ok || k == "" {
 			return nil, errors.New("credential: a line has no key")
 		}
-		attrs[k] = v
+		if strings.HasSuffix(k, "[]") {
+			attrs.Add(k, v)
+		} else {
+			attrs.Set(k, v)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("credential: %w", err)
@@ -76,15 +83,20 @@ func authGitCredentialCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if attrs["protocol"] == "" || attrs["host"] == "" {
+			if attrs.Get("protocol") == "" || attrs.Get("host") == "" {
 				return nil
 			}
-			host, err := normalizeHost(attrs["protocol"] + "://" + attrs["host"])
+			host, err := normalizeHost(attrs.Get("protocol") + "://" + attrs.Get("host"))
 			if err != nil {
 				return g.noAnswer(err)
 			}
 			if op == "erase" {
-				return g.erase(cmd.Context(), host, attrs["password"])
+				// git sends a token it got as a credential back the same way.
+				token := attrs.Get("password")
+				if attrs.Get("authtype") != "" {
+					token = attrs.Get("credential")
+				}
+				return g.erase(cmd.Context(), host, token)
 			}
 			return g.answer(cmd.Context(), host, attrs)
 		},
@@ -98,7 +110,7 @@ func (g *globals) noAnswer(err error) error {
 	return werr
 }
 
-func (g *globals) answer(ctx context.Context, host string, attrs map[string]string) error {
+func (g *globals) answer(ctx context.Context, host string, attrs url.Values) error {
 	g.host = host
 	c, err := g.target(ctx)
 	if errors.Is(err, errUsage) {
@@ -111,10 +123,17 @@ func (g *globals) answer(ctx context.Context, host string, attrs map[string]stri
 		return g.noAnswer(fmt.Errorf("no token for %s: run margit auth login", host))
 	}
 	// A token with a control character would add attributes to the answer.
-	if strings.IndexFunc(c.token, unicode.IsControl) >= 0 || len(c.token) > maxCredentialLine-len("password=") {
+	if strings.IndexFunc(c.token, unicode.IsControl) >= 0 || len(c.token) > maxCredentialLine-len("credential=") {
 		return g.noAnswer(fmt.Errorf("the token for %s from %s isn't one line of text", host, c.source))
 	}
-	_, err = fmt.Fprintf(g.stdout, "protocol=%s\nhost=%s\nusername=margit\npassword=%s\n", attrs["protocol"], attrs["host"], c.token)
+	// git still passes an ephemeral credential to every helper's store, and
+	// the helpers that ship with git don't keep it. Older git gets a
+	// password, which any other helper for the host may keep.
+	if slices.Contains(attrs["capability[]"], "authtype") {
+		_, err = fmt.Fprintf(g.stdout, "capability[]=authtype\nauthtype=Bearer\ncredential=%s\nephemeral=1\nprotocol=%s\nhost=%s\n", c.token, attrs.Get("protocol"), attrs.Get("host"))
+		return err
+	}
+	_, err = fmt.Fprintf(g.stdout, "protocol=%s\nhost=%s\nusername=margit\npassword=%s\n", attrs.Get("protocol"), attrs.Get("host"), c.token)
 	return err
 }
 
@@ -162,7 +181,7 @@ func (g *globals) erase(ctx context.Context, host, password string) error {
 func authSetupGitCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup-git",
-		Short: "Make margit git's only credential helper for the host",
+		Short: "Set margit as git's credential helper for the host",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			s, err := g.store()
@@ -182,8 +201,8 @@ func authSetupGitCmd(g *globals) *cobra.Command {
 				return err
 			}
 			key := "credential." + host + ".helper"
-			// The empty value clears helpers from lower-priority files, so no
-			// caching helper sees the token.
+			// The empty value clears helpers from lower-priority files. A
+			// helper git reads after these entries still runs.
 			for _, args := range [][]string{
 				{"config", "--global", "--replace-all", key, ""},
 				{"config", "--global", "--add", key, "!" + shellQuote(exe) + " auth git-credential"},

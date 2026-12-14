@@ -20,11 +20,14 @@ func TestCredentialGet(t *testing.T) {
 	dir := t.TempDir()
 	tok := testToken(t, "user:alice", time.Now().Add(time.Hour))
 	writeHosts(t, dir, map[string]*entry{"https://git.example.com": {Token: tok, RefreshToken: "r"}})
-	want := "protocol=https\nhost=git.example.com\nusername=margit\npassword=" + tok + "\n"
-	for _, in := range []string{
-		"protocol=https\nhost=git.example.com\n",
-		"protocol=https\nhost=git.example.com\npath=acme/app.git\nusername=bob\n\n",
-		"capability[]=authtype\nprotocol=https\nhost=git.example.com\nwwwauth[]=Bearer realm=\"margit\"",
+	password := "protocol=https\nhost=git.example.com\nusername=margit\npassword=" + tok + "\n"
+	bearer := "capability[]=authtype\nauthtype=Bearer\ncredential=" + tok + "\nephemeral=1\nprotocol=https\nhost=git.example.com\n"
+	for in, want := range map[string]string{
+		"protocol=https\nhost=git.example.com\n":                                    password,
+		"protocol=https\nhost=git.example.com\npath=acme/app.git\nusername=bob\n\n": password,
+		"capability[]=state\nprotocol=https\nhost=git.example.com\n":                password,
+		// git 2.46 and later send every capability they have.
+		"capability[]=authtype\ncapability[]=state\nprotocol=https\nhost=git.example.com\nwwwauth[]=Bearer realm=\"margit\"": bearer,
 	} {
 		if code, out, errs := helper(t, dir, nil, "get", in); code != 0 || out != want || errs != "" {
 			t.Errorf("%q: exit %d, %q, %q", in, code, out, errs)
@@ -150,29 +153,38 @@ func TestCredentialErase(t *testing.T) {
 				l.host.lifetime = 8 * time.Hour
 			}
 			host := strings.TrimPrefix(l.host.srv.URL, "http://")
-			sec, err := l.entry().secret(t.Context(), l.host.srv.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
 			req := "protocol=http\nhost=" + host + "\n"
-
-			// A password other than the stored token changes nothing.
-			if code, _, _ := helper(t, l.dir, nil, "erase", req+"password=mgt_other\n"); code != 0 {
-				t.Errorf("erase other: exit %d", code)
-			}
-			if got, _ := l.entry().secret(t.Context(), l.host.srv.URL); got != sec {
-				t.Errorf("erase of another token changed %+v to %+v", sec, got)
-			}
-			if code, _, _ := helper(t, l.dir, nil, "erase", req+"password="+sec.Token+"\n"); code != 0 {
-				t.Errorf("erase: exit %d", code)
-			}
-			if got, _ := l.entry().secret(t.Context(), l.host.srv.URL); got.Token != "" || got.RefreshToken != sec.RefreshToken {
-				t.Errorf("after erase %+v", got)
-			}
-			// get after an erase refreshes.
-			code, out, errs := invoke(t, invocation{dir: l.dir, idp: l.idp.srv.Client().Transport, stdin: req}, "auth", "git-credential", "get")
-			if code != 0 || !strings.Contains(out, "password=mgt_") || l.idp.refreshes != 1 {
-				t.Errorf("get: exit %d, %q, %q, refreshes %d", code, out, errs, l.idp.refreshes)
+			refreshes := 0
+			for form, erase := range map[string]func(tok string) string{
+				"password": func(tok string) string { return req + "password=" + tok + "\n" },
+				// After a 401, git sends a Bearer token back without a password.
+				"credential": func(tok string) string {
+					return "capability[]=authtype\nauthtype=Bearer\ncredential=" + tok + "\nephemeral=1\n" + req
+				},
+			} {
+				sec, err := l.entry().secret(t.Context(), l.host.srv.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A token other than the stored one changes nothing.
+				if code, _, _ := helper(t, l.dir, nil, "erase", erase("mgt_other")); code != 0 {
+					t.Errorf("%s: erase other: exit %d", form, code)
+				}
+				if got, _ := l.entry().secret(t.Context(), l.host.srv.URL); got != sec {
+					t.Errorf("%s: erase of another token changed %+v to %+v", form, sec, got)
+				}
+				if code, _, _ := helper(t, l.dir, nil, "erase", erase(sec.Token)); code != 0 {
+					t.Errorf("%s: erase: exit %d", form, code)
+				}
+				if got, _ := l.entry().secret(t.Context(), l.host.srv.URL); got.Token != "" || got.RefreshToken != sec.RefreshToken {
+					t.Errorf("%s: after erase %+v", form, got)
+				}
+				// get after an erase refreshes.
+				refreshes++
+				code, out, errs := invoke(t, invocation{dir: l.dir, idp: l.idp.srv.Client().Transport, stdin: req}, "auth", "git-credential", "get")
+				if code != 0 || !strings.Contains(out, "password=mgt_") || l.idp.refreshes != refreshes {
+					t.Errorf("%s: get: exit %d, %q, %q, refreshes %d", form, code, out, errs, l.idp.refreshes)
+				}
 			}
 		})
 	}
@@ -239,9 +251,11 @@ func FuzzParseCredential(f *testing.F) {
 		if err != nil {
 			return
 		}
-		for k, v := range attrs {
-			if k == "" || strings.ContainsAny(k, "=\n") || strings.ContainsAny(k+v, "\r\n\x00") || len(k)+1+len(v) > maxCredentialLine {
-				t.Fatalf("parseCredential(%q): %q=%q", in, k, v)
+		for k, vs := range attrs {
+			for _, v := range vs {
+				if k == "" || strings.ContainsAny(k, "=\n") || strings.ContainsAny(k+v, "\r\n\x00") || len(k)+1+len(v) > maxCredentialLine {
+					t.Fatalf("parseCredential(%q): %q=%q", in, k, v)
+				}
 			}
 		}
 	})
