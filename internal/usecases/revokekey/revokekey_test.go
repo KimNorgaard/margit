@@ -16,6 +16,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/createonly"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -211,6 +212,29 @@ func TestRevoke(t *testing.T) {
 	}
 	if revoked != 1 {
 		t.Errorf("%d SigningKeyRevoked events, want 1", revoked)
+	}
+}
+
+// An endorsement another run wrote after Find is never overwritten.
+func TestRevokeKeepsOtherEndorsement(t *testing.T) {
+	e := newEnv(t)
+	p := e.find(t, e.config())
+	key := signing.EndorsementKey(ids(e.old)[0], e.repoID)
+	other, err := signing.Endorse(e.cur, ids(e.old)[0], e.repoID, [][]byte{signing.Digest([]byte("other"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, e.st, key, other, objectstore.CreateOnly())
+
+	if err := e.write(t, p, e.cur); !errors.Is(err, createonly.ErrExists) {
+		t.Fatalf("Write = %v, want ErrExists", err)
+	}
+	o, err := e.st.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(o.Body); err != nil || !bytes.Equal(b, other) {
+		t.Fatalf("endorsement at %s was replaced: %v", key, err)
 	}
 }
 

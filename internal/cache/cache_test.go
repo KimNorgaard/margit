@@ -393,6 +393,9 @@ func TestDownloadFailures(t *testing.T) {
 					if !strings.HasSuffix(f, ".pack") {
 						t.Fatalf("temporary file %s left on disk", f)
 					}
+					if name != "error" && strings.HasSuffix(key, ".pack") {
+						t.Fatalf("corrupt pack %s on disk", f)
+					}
 				}
 				e.read()
 				git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full")
