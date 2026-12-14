@@ -103,9 +103,14 @@ func TestSendUnreachable(t *testing.T) {
 func TestSendErrorHidesURL(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close()
-	w := Webhook{Name: "flux", URL: srv.URL + "/hook/t0ken", secret: []byte("s")}
-	err := NewSender("v1").Send(t.Context(), w, "id", nil)
-	if err == nil || strings.Contains(err.Error(), "t0ken") {
-		t.Fatalf("Send to a closed server = %v, want an error without the URL", err)
+	for name, u := range map[string]string{
+		"closed server": srv.URL + "/hook/t0ken",
+		"bad escape":    srv.URL + "/hook/t0ken%ZZ",
+	} {
+		w := Webhook{Name: "flux", URL: u, secret: []byte("s")}
+		err := NewSender("v1").Send(t.Context(), w, "id", nil)
+		if err == nil || strings.Contains(err.Error(), "t0ken") {
+			t.Errorf("%s: Send = %v, want an error without the URL", name, err)
+		}
 	}
 }

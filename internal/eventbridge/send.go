@@ -47,7 +47,7 @@ func NewSender(version string) *Sender {
 func (s *Sender) Send(ctx context.Context, w Webhook, id string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("eventbridge: webhook %q: %w", w.Name, err)
+		return fmt.Errorf("eventbridge: webhook %q: %w", w.Name, hideURL(err))
 	}
 	sig := signature(w.secret, body)
 	req.Header.Set("Content-Type", "application/json")
@@ -58,11 +58,7 @@ func (s *Sender) Send(ctx context.Context, w Webhook, id string, body []byte) er
 	req.Header.Set("X-Signature", sig)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		// A url.Error quotes the URL, whose path may hold a receiver token.
-		if ue := (*url.Error)(nil); errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return fmt.Errorf("eventbridge: webhook %q: %w", w.Name, err)
+		return fmt.Errorf("eventbridge: webhook %q: %w", w.Name, hideURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponse))
@@ -70,4 +66,13 @@ func (s *Sender) Send(ctx context.Context, w Webhook, id string, body []byte) er
 		return fmt.Errorf("%w: webhook %q answered %s", ErrRefused, w.Name, resp.Status)
 	}
 	return nil
+}
+
+// hideURL drops the URL a url.Error quotes, because its path may hold a
+// receiver token.
+func hideURL(err error) error {
+	if ue := (*url.Error)(nil); errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
