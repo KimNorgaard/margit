@@ -473,12 +473,15 @@ Whether each IdP above returns one on a refresh is unverified, and without it th
 
 ### Git credentials
 
-`margit auth setup-git` makes `margit` git's only credential helper for the host, in the user's global git config.
+`margit auth setup-git` sets `margit` as the credential helper for the host in the user's global git config.
 git then gets the stored token, refreshed as needed, for every clone, fetch and push to that host.
+It clears helpers that git reads before its entries, but not a `credential.helper` added later in the global config or set in a repository's config.
+git hands such a helper margit's token to store after every successful request, so remove it ([#327](https://github.com/KimNorgaard/margit/issues/327)).
 
 `margit auth login` stores the tokens in `hosts.json` under the user's config directory, with mode 0600.
 `--credential-store <name>` stores them in the Docker credential helper `docker-credential-<name>` instead ([ADR 0044](adr/0044-cli-credential-helper-key.md)).
-margit's entries never match Docker's entries for the same host, or another margit host on the same name with another port.
+Its key keeps margit's entries apart from Docker's entries for the same host, and from another margit host on the same name with another port.
+Only `osxkeychain` has been run to confirm that.
 
 | Helper | Isolation from other entries |
 |---|---|
@@ -555,6 +558,7 @@ A new deployment has no organizations, and only `host:admin` can create one.
    ```
 
 1. Issue scoped service-account tokens for Flux and Tekton with `margit admin token issue`.
+1. Run `unset MARGIT_TOKEN`, because it wins over a stored token for `MARGIT_HOST`.
 
 ### Commands in a pod
 
