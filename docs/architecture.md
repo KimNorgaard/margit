@@ -177,6 +177,8 @@ All of the push logic runs in `pre-receive`, while the pushed objects are still 
 1. Upload the pack data, then its index, then the signed WAL entry.
    None of them is visible until the manifest names them.
    A push that adds no objects (a delete, or a new ref at an existing commit) uploads only the WAL entry.
+1. Refuse the push if the manifest it would write, with its pack and entry, encodes to more than 2 MiB and is larger than the current one ([ADR 0050](adr/0050-read-and-request-limits.md)).
+   The check runs again before each retry below, and a push that shrinks a manifest above the cap still commits.
 1. CAS the manifest.
    If it wins, the push is durable and `pre-receive` exits 0.
    If another write won and the push's refs don't overlap it, the push commits again on the newer manifest, with a new entry and the pack it already uploaded ([ADR 0043](adr/0043-disjoint-cas-retry.md)).

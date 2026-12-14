@@ -513,6 +513,51 @@ func TestPushResults(t *testing.T) {
 	}
 }
 
+// A push that would grow the manifest past its cap is refused, and the
+// client is told why.
+func TestPushManifestTooLarge(t *testing.T) {
+	a := allow
+	a.pushes = metrics.NewRegistry().Counter("pushes_total", "Pushes.", "result")
+	e := newEnv(t, a)
+	w := newWork(t, e.url+"/acme/widgets")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+
+	// Entries that no request reads take the manifest past the cap.
+	snap, err := manifest.Read(t.Context(), e.s, e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := proto.CloneOf(snap.Manifest)
+	entry := func(i int) *margitv1.ObjectRef {
+		return &margitv1.ObjectRef{Key: fmt.Sprintf("repos/%s/wal/%0100d", e.id, i)}
+	}
+	n := wal.MaxManifestSize/proto.Size(&margitv1.Manifest{Entries: []*margitv1.ObjectRef{entry(0)}}) + 1
+	for i := range n {
+		m.Entries = append(m.Entries, entry(i))
+	}
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.id), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	before := e.refs()
+	commitFile(t, w, "b", []byte("b"))
+	out, err := gitErr(t, w, "push", "origin", "main")
+	if err == nil || !strings.Contains(out, "margit: the push would grow the repository's manifest past 2 MiB") {
+		t.Fatalf("push = %v, %s, want a refusal for the manifest size", err, out)
+	}
+	if got := e.refs(); !equal(got, before) {
+		t.Fatalf("refs = %v, want %v", got, before)
+	}
+	if got := a.pushes.Value("denied"); got != 1 {
+		t.Fatalf("pushes{result=denied} = %v, want 1", got)
+	}
+}
+
 // pkt frames s as a pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 

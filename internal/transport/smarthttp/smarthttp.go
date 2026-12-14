@@ -542,6 +542,9 @@ func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
 	case errors.Is(err, push.ErrRefused), errors.Is(err, admission.ErrDenied):
 		h.Pushes.Inc("denied")
 		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}
+	case errors.Is(err, wal.ErrManifestTooLarge):
+		h.Pushes.Inc("denied")
+		return hook.Response{Exit: 1, Message: "margit: the push would grow the repository's manifest past 2 MiB"}
 	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
 		h.Pushes.Inc("conflict")
 		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}
