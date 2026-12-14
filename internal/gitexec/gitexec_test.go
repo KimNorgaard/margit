@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,5 +168,59 @@ func TestInheritsOnlyStdio(t *testing.T) {
 	want := list((*exec.Cmd).Run, exec.CommandContext(t.Context(), "git", "version"))
 	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []int{0, 1, 2}) {
 		t.Fatalf("git's open descriptors = %v, want %v", got, want)
+	}
+}
+
+func TestOpen(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := gitexec.Open(dir, "file")
+	if err != nil {
+		t.Fatalf("Open regular file: %v", err)
+	}
+	_ = f.Close()
+
+	if err := os.Symlink("file", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockDir, err := os.MkdirTemp("", "s") //nolint:usetesting // t.TempDir is too long for sun_path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(sockDir, "sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	for _, tc := range []struct{ dir, name string }{{dir, "link"}, {dir, "fifo"}, {dir, "sub"}, {sockDir, "sock"}} {
+		if _, err := gitexec.Open(tc.dir, tc.name); !errors.Is(err, gitexec.ErrNotRegular) {
+			t.Errorf("Open %s = %v, want ErrNotRegular", tc.name, err)
+		}
+	}
+
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"escape/file", "../" + filepath.Base(outside) + "/file"} {
+		if f, err := gitexec.Open(dir, name); err == nil {
+			_ = f.Close()
+			t.Errorf("Open %s outside dir succeeded", name)
+		}
+	}
+	if _, err := gitexec.Open(dir, "missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Open missing = %v, want ErrNotExist", err)
 	}
 }

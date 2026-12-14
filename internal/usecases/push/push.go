@@ -100,7 +100,7 @@ func Commit(ctx context.Context, req Request) error {
 		return nil
 	}
 
-	pack, closePack, err := findPack(quarantine)
+	pack, closePack, err := findPack(gitDir, quarantine)
 	if err != nil {
 		return err
 	}
@@ -327,8 +327,9 @@ func checkConnected(ctx context.Context, gitDir string, env []string, updates []
 }
 
 // findPack opens the one pack in quarantine, if any. receive.unpackLimit=1
-// makes git keep every pushed object in it.
-func findPack(quarantine string) (*wal.Pack, func(), error) {
+// makes git keep every pushed object in it. quarantine is under gitDir, and the
+// pack must not leave gitDir.
+func findPack(gitDir, quarantine string) (*wal.Pack, func(), error) {
 	noop := func() {}
 	if quarantine == "" {
 		return nil, noop, nil
@@ -376,15 +377,27 @@ func findPack(quarantine string) (*wal.Pack, func(), error) {
 			return nil, noop, refused("unexpected %q in quarantine", i+".idx")
 		}
 	}
-	base := filepath.Join(quarantine, quarantinePacks, packs[0])
-	data, err := os.Open(base + ".pack")
+	base, err := filepath.Rel(gitDir, filepath.Join(quarantine, quarantinePacks, packs[0]))
 	if err != nil {
 		return nil, noop, err
 	}
-	index, err := os.Open(base + ".idx")
+	data, err := openPackFile(gitDir, base+".pack")
+	if err != nil {
+		return nil, noop, err
+	}
+	index, err := openPackFile(gitDir, base+".idx")
 	if err != nil {
 		_ = data.Close()
 		return nil, noop, err
 	}
 	return &wal.Pack{Data: data, Index: index}, func() { _ = data.Close(); _ = index.Close() }, nil
+}
+
+// openPackFile opens a file git wrote to the quarantine.
+func openPackFile(gitDir, name string) (*os.File, error) {
+	f, err := gitexec.Open(gitDir, name)
+	if errors.Is(err, gitexec.ErrNotRegular) {
+		return nil, refused("%s in quarantine isn't a regular file", filepath.Base(name))
+	}
+	return f, err
 }

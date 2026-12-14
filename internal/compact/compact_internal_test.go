@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +40,19 @@ func TestPackMissingObjects(t *testing.T) {
 
 	if _, _, err := pack(t.Context(), gitDir, t.TempDir()); !errors.Is(err, ErrMissingObjects) {
 		t.Fatalf("pack = %v, want ErrMissingObjects", err)
+	}
+}
+
+// TestPackBadHash checks that pack refuses a pack-objects hash that would make
+// a path outside its output directory.
+func TestPackBadHash(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho ../../x\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, _, err := pack(t.Context(), t.TempDir(), t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "hash") {
+		t.Fatalf("pack = %v, want a hash error", err)
 	}
 }
