@@ -278,6 +278,34 @@ func TestSnapshotWithoutVersion(t *testing.T) {
 	}
 }
 
+// An invalid next manifest is refused before the entry upload, so it leaves no
+// orphan entry.
+func TestAdminInvalidManifest(t *testing.T) {
+	for name, call := range map[string]func(w *wal.Writer, snap manifest.Snapshot) error{
+		"SetDefaultBranch": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
+			return err
+		},
+		"SetVisibility": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, public)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setupDev(t, s)
+			snap.Manifest.GetRefs()[2].Oid = "not an oid"
+			before := keys(t, s)
+			if err := call(wal.NewWriter(s, signingtest.Signer(), clock), snap); !errors.Is(err, manifest.ErrRefs) {
+				t.Fatalf("got %v, want ErrRefs", err)
+			}
+			if after := keys(t, s); len(after) != len(before) {
+				t.Fatalf("wrote %v", after)
+			}
+		})
+	}
+}
+
 // Only a create treats a missing manifest as a write that didn't land. A push
 // that finds none can't tell what happened.
 func TestPushManifestMissing(t *testing.T) {
