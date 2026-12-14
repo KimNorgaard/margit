@@ -1,6 +1,6 @@
 # 0044. Docker credential helper key for CLI tokens
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: CLI: auth, org, repo, admin (phase 1), [#30](https://github.com/KimNorgaard/margit/issues/30), fixes [#320](https://github.com/KimNorgaard/margit/issues/320)
 - Supersedes: in [0041](0041-cli-login-and-git-credentials.md), the sentences "`ServerURL` is `<host key>/-/margit-cli`" and "The path keeps margit's entries apart from Docker's for the same host"
