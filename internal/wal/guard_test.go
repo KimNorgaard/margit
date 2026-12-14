@@ -182,8 +182,8 @@ func TestGuardRead(t *testing.T) {
 			want := read(t, s)
 			got, err := g.Read(t.Context(), repo)
 			if tc.refused {
-				if !errors.Is(err, wal.ErrStateRefused) || refusals.Value() != 1 {
-					t.Fatalf("got %v with %v refusals, want ErrStateRefused counted once", err, refusals.Value())
+				if !errors.Is(err, wal.ErrStateRefused) || errors.Is(err, objectstore.ErrNotFound) || refusals.Value() != 1 {
+					t.Fatalf("got %v with %v refusals, want ErrStateRefused alone, counted once", err, refusals.Value())
 				}
 				return
 			}
@@ -314,7 +314,7 @@ func TestGuardVerifyErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, _ := seeded(t)
 			_, err := wal.NewGuard(s, failingVerifier{tc.err}).Read(t.Context(), repo)
-			if errors.Is(err, wal.ErrStateRefused) != tc.refused || !errors.Is(err, tc.err) {
+			if errors.Is(err, wal.ErrStateRefused) != tc.refused || errors.Is(err, tc.err) == tc.refused {
 				t.Fatalf("got %v, want %v refused: %v", err, tc.err, tc.refused)
 			}
 		})

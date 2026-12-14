@@ -172,8 +172,10 @@ func refused(err error) bool {
 	return false
 }
 
+// refuse logs and counts a refusal. The error doesn't wrap cause, so a
+// missing entry doesn't read as a missing manifest.
 func (g *Guard) refuse(repoID string, seq, highWater uint64, cause error) error {
 	g.Log.Error("manifest refused", "repo", repoID, "seq", seq, "high_water_seq", highWater, "error", cause)
 	g.Refused.Inc()
-	return fmt.Errorf("%w: %s at seq %d, high-water seq %d: %w", ErrStateRefused, repoID, seq, highWater, cause)
+	return fmt.Errorf("%w: %s at seq %d, high-water seq %d: %v", ErrStateRefused, repoID, seq, highWater, cause) //nolint:errorlint // See above.
 }
