@@ -18,17 +18,19 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 // With a budget of one byte, every read that releases the repository evicts
 // it, so reads race eviction, new manifests and writes to the cache.
 func TestEvictionRace(t *testing.T) {
 	b := newBrowseEnv(t)
-	c := cache.New(t.TempDir(), b.s, cache.Options{MaxBytes: 1})
+	c := cache.New(t.TempDir(), b.s, wal.NewGuard(b.s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{MaxBytes: 1})
 	srv := httptest.NewServer(storageapi.New(storageapi.Config{
-		Store: b.s, Names: names.NewCache(b.s), Cache: c, WAL: b.w, Audit: audit.NewWriter(b.s, signingtest.Signer(), time.Now),
+		Store: b.s, Guard: wal.NewGuard(b.s, signingtest.Verifier(t, fake.New(time.Now))), Names: names.NewCache(b.s), Cache: c, WAL: b.w, Audit: audit.NewWriter(b.s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: builtin.New(), Log: slog.New(slog.DiscardHandler),
 	}))
 	t.Cleanup(srv.Close)

@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -60,9 +61,10 @@ type Options struct {
 
 // Cache holds the repositories under one directory.
 type Cache struct {
-	dir string
-	g   objectstore.Getter
-	o   Options
+	dir   string
+	g     objectstore.Getter
+	guard *wal.Guard
+	o     Options
 
 	mu      sync.Mutex
 	repos   map[string]*repo
@@ -85,14 +87,16 @@ type repo struct {
 	pins    int
 }
 
-// New returns a cache that keeps repositories under dir and reads the bucket
-// through g.
-func New(dir string, g objectstore.Getter, o Options) *Cache {
-	return &Cache{dir: dir, g: g, o: o, repos: map[string]*repo{}}
+// New returns a cache that keeps repositories under dir, reads manifests
+// through guard and packs through g.
+func New(dir string, g objectstore.Getter, guard *wal.Guard, o Options) *Cache {
+	return &Cache{dir: dir, g: g, guard: guard, o: o, repos: map[string]*repo{}}
 }
 
 // Read runs fn under the repository's shared lock, once the files match
-// target or a newer manifest. See docs/adr/0045-fetch-store-reads.md.
+// target or a newer manifest, and that manifest's seq is at or above the
+// guard's high-water seq. See docs/adr/0045-fetch-store-reads.md and
+// docs/adr/0052-signed-state-hash.md.
 func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapshot, fn func(gitDir string, snap manifest.Snapshot) error) error {
 	if target.Manifest == nil {
 		return ErrTarget
@@ -103,7 +107,7 @@ func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapsho
 	}
 	defer c.release(r)
 	for {
-		if ok, err := r.readIfCurrent(target, c.gitDir(repoID), fn); ok {
+		if ok, err := r.readIfCurrent(target, c.guard.HighWater(repoID), c.gitDir(repoID), fn); ok {
 			return err
 		}
 		r.Lock()
@@ -117,12 +121,12 @@ func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapsho
 }
 
 // readIfCurrent runs fn and returns true when the files match target or a
-// newer manifest.
-func (r *repo) readIfCurrent(target manifest.Snapshot, gitDir string, fn func(string, manifest.Snapshot) error) (bool, error) {
+// newer manifest, at or above highWater.
+func (r *repo) readIfCurrent(target manifest.Snapshot, highWater uint64, gitDir string, fn func(string, manifest.Snapshot) error) (bool, error) {
 	r.RLock()
 	defer r.RUnlock()
 	s := r.snap
-	if s == nil || (s.Version != target.Version && s.Manifest.GetSeq() <= target.Manifest.GetSeq()) {
+	if s == nil || s.Manifest.GetSeq() < highWater || (s.Version != target.Version && s.Manifest.GetSeq() <= target.Manifest.GetSeq()) {
 		return false, nil
 	}
 	return true, fn(gitDir, *s)
@@ -291,7 +295,7 @@ func (c *Cache) gitDir(id string) string {
 // reconcile makes the files match the current manifest. The caller holds r
 // exclusive.
 func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Snapshot, error) {
-	snap, err := manifest.Read(ctx, c.g, id)
+	snap, err := c.guard.Read(ctx, id)
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}

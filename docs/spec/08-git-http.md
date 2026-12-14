@@ -69,8 +69,8 @@ Every request MUST pass these checks in order:
 1. Authenticate the request ([Spec 9, Authentication and authorization](09-auth.md)), which may read `auth/revocations` from the bucket when a token is presented.
    Credentials that fail verification MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, regardless of the repository.
    A non-credential authentication error, such as an unreadable revocations object, MUST receive HTTP 500.
-1. Read `names/<org>/<repo>` to resolve the repository ID, or reuse a repository ID read earlier as Section 5 of [Spec 6, Names and repository creation](06-names.md) allows, then read `repos/<id>/manifest` to learn the repository's visibility.
-   Any failure at this step, including a missing name claim or an unreadable manifest, MUST be treated as private during authorization and MUST NOT be returned until step 5.
+1. Read `names/<org>/<repo>` to resolve the repository ID, or reuse a repository ID read earlier as Section 5 of [Spec 6, Names and repository creation](06-names.md) allows, then read `repos/<id>/manifest` and check it against the signed log ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1) to learn the repository's visibility.
+   Any failure at this step, including a missing name claim or a manifest that can't be read or that the check refuses, MUST be treated as private during authorization and MUST NOT be returned until step 5.
 1. Authorize the principal ([Spec 9, Authentication and authorization](09-auth.md)).
    Both `git-upload-pack` routes MUST ask for read access, and both `git-receive-pack` routes MUST ask for write access.
    An authorizer error MUST receive HTTP 500.
@@ -89,7 +89,7 @@ Every request MUST pass these checks in order:
 The repository can turn private after step 3.
 A request without a body serves the manifest snapshot from step 3 or a newer one, so the gap is short.
 An upload-pack `POST` widens it, because the client decides when to send its body.
-For that route the server MUST read `repos/<id>/manifest` again after it has read the body, and serve that snapshot or a newer one (Section 4.3).
+For that route the server MUST read and check `repos/<id>/manifest` again after it has read the body, and serve that snapshot or a newer one (Section 4.3).
 Without the second read, a client that stalls its body would be served the public state long after the repository turned private.
 Without the second check, a client authorized on the public state would be served refs and objects pushed after the repository turned private.
 
@@ -128,7 +128,7 @@ Reconciliation always reads `repos/<id>/manifest` itself under the exclusive loc
 
 Under the exclusive lock, reconciliation executes these steps in order:
 
-1. Read `repos/<id>/manifest`.
+1. Read `repos/<id>/manifest` and check it ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
    If the cache already holds a snapshot with the same object-store version, stop without modifying disk.
 1. Forget the cached snapshot before changing any file.
    If a later step fails mid-reconcile, the cache stays unmarked so the next request reconciles rather than reading a half-built directory.
@@ -153,7 +153,8 @@ Reconciliation and pushes (`POST /<org>/<repo>/git-receive-pack`) hold the lock 
 For a read, the pod starts from a target snapshot, then acquires the lock shared.
 The target of an advertisement is the manifest the pod read in step 3 of Section 3, and the target of an upload-pack `POST` is the manifest it read after the body.
 Reusing the step 3 read saves a store request on every advertisement, and serves the same freshness, because both reads happen after the request arrived.
-If the cache holds a snapshot with the target's version or a higher `seq`, the pod runs Git directly.
+If the cache holds a snapshot with the target's version or a higher `seq`, and that snapshot's `seq` is at or above the pod's high-water `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), the pod runs Git directly.
+A cached snapshot below the high-water `seq` is older than a manifest this pod has already committed or accepted.
 Otherwise it releases the shared lock, acquires the exclusive lock, reconciles, adopts the reconciled snapshot as the new target, releases the exclusive lock, and checks again under the shared lock.
 A different version at the same `seq` still triggers reconciliation, because compaction rewrites the live pack set without advancing `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 

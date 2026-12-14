@@ -99,13 +99,13 @@ func (h *handler) updateRepo(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	snap, err := c.snap, error(nil)
 	if req.DefaultBranch != nil {
-		if snap, err = setdefaultbranch.Set(r.Context(), h.Store, h.WAL, c.actor(r), c.org, c.repo, []byte(*req.DefaultBranch)); err != nil {
+		if snap, err = setdefaultbranch.Set(r.Context(), h.Store, h.Guard, h.WAL, c.actor(r), c.org, c.repo, []byte(*req.DefaultBranch)); err != nil {
 			h.useCaseError(w, r, err)
 			return
 		}
 	}
 	if req.Visibility != nil {
-		if snap, err = setvisibility.Set(r.Context(), h.Store, h.WAL, c.actor(r), c.org, c.repo, v); err != nil {
+		if snap, err = setvisibility.Set(r.Context(), h.Store, h.Guard, h.WAL, c.actor(r), c.org, c.repo, v); err != nil {
 			h.useCaseError(w, r, err)
 			return
 		}

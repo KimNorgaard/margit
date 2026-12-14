@@ -83,7 +83,7 @@ func newEnv(t *testing.T) *env {
 func (e *env) setVisibility(t *testing.T, s *signing.Signer, v margitv1.Visibility) *margitv1.ObjectRef {
 	t.Helper()
 	w := wal.NewWriter(e.st, e.guard(), s, func() time.Time { return e.now })
-	if _, err := setvisibility.Set(t.Context(), e.st, w, wal.Actor{}, "acme", "app", v); err != nil {
+	if _, err := setvisibility.Set(t.Context(), e.st, e.guard(), w, wal.Actor{}, "acme", "app", v); err != nil {
 		t.Fatal(err)
 	}
 	entries := e.manifest(t).Manifest.GetEntries()

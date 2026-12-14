@@ -93,8 +93,8 @@ Every request passes these steps, in this order, before the route does anything.
 1. Authenticate the request ([Spec 9, Authentication and authorization](09-auth.md)).
    A credential that fails verification is 401.
    A route that needs a signed-in caller answers an anonymous request with 401 here, before step 3, so the answer doesn't depend on whether the repository exists or is public.
-1. For a repository route, read the name claim and the manifest to learn the visibility.
-   A repository whose claim or manifest can't be read is checked as private.
+1. For a repository route, read the name claim and the manifest, and check the manifest against the signed log ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), to learn the visibility.
+   A repository whose claim or manifest can't be read, or whose manifest the check refuses, is checked as private.
 1. Check the route's action on its target.
    An error from the check is 500.
    A denial is 401 for an anonymous caller and 403 for any other.
@@ -147,7 +147,7 @@ Only `<org>/*:admin` grants `Admin` on an organization, so a token scoped to one
 
 `PATCH` takes an `UpdateRepositoryRequest` whose fields `default_branch` and `visibility` are both optional.
 A server MUST check every field present before it writes anything.
-It then sets the default branch and the visibility, in that order, each as its own WAL entry ([Spec 6, Names and repository creation](06-names.md), [Spec 9, Authentication and authorization](09-auth.md)).
+It reads and checks the manifest as in step 3 of section 4, then sets the default branch and the visibility, in that order, each as its own WAL entry ([Spec 6, Names and repository creation](06-names.md), [Spec 9, Authentication and authorization](09-auth.md)).
 The two entries are not atomic.
 If the second write fails, the first stays, and the client reads the repository to see where it ended up.
 A field equal to the stored value writes nothing, and a `PATCH` with no fields answers with the repository as it is.

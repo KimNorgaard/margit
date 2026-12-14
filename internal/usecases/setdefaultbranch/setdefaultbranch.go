@@ -22,7 +22,7 @@ type store interface {
 // ref in the repository, or Set returns wal.ErrStale. It returns the snapshot
 // it committed, or the one it read when nothing changed. A missing repository
 // wraps objectstore.ErrNotFound. It doesn't authorize the caller.
-func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repoName string, branch []byte) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0013 sets this signature, and ADR 0026 adds the actor.
+func Set(ctx context.Context, s store, g *wal.Guard, w *wal.Writer, a wal.Actor, orgName, repoName string, branch []byte) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0013 sets this signature, ADR 0026 adds the actor, and ADR 0052 the guard.
 	if err := refname.CheckBranch(branch); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %w", err)
 	}
@@ -30,7 +30,7 @@ func Set(ctx context.Context, s store, w *wal.Writer, a wal.Actor, orgName, repo
 	if err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %w", err)
 	}
-	snap, err := manifest.Read(ctx, s, c.GetRepoId())
+	snap, err := g.Read(ctx, c.GetRepoId())
 	if err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("setdefaultbranch: %s/%s: %w", orgName, repoName, err)
 	}

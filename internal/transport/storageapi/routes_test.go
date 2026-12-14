@@ -33,7 +33,7 @@ func TestRoutesWrapped(t *testing.T) {
 	if _, err := s.Put(t.Context(), "names/acme/app", strings.NewReader("claim"), 5, objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
-	h := New(Config{Store: s, Names: names.NewCache(s), Authn: authn.Anonymous, Authz: deny, Log: slog.New(slog.DiscardHandler)})
+	h := New(Config{Store: s, Guard: wal.NewGuard(s, nil), Names: names.NewCache(s), Authn: authn.Anonymous, Authz: deny, Log: slog.New(slog.DiscardHandler)})
 	if len(routes) == 0 {
 		t.Fatal("no routes")
 	}

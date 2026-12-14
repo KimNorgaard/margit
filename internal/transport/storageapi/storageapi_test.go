@@ -78,7 +78,7 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 	t.Helper()
 	s := fake.New(nil)
 	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
-	c := cache.New(t.TempDir(), s, cache.Options{})
+	c := cache.New(t.TempDir(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
 	cfg := storageapi.Config{
 		Store: s, Cache: c, Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
 		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
@@ -86,6 +86,9 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 	change(&cfg)
 	if cfg.Names == nil {
 		cfg.Names = names.NewCache(cfg.Store)
+	}
+	if cfg.Guard == nil {
+		cfg.Guard = wal.NewGuard(cfg.Store, signingtest.Verifier(t, fake.New(time.Now)))
 	}
 	h := storageapi.New(cfg)
 	srv := httptest.NewServer(requestid.Middleware(h))
@@ -704,5 +707,31 @@ func TestNewerManifestRefused(t *testing.T) {
 		if got := e.do(r.method, r.path, r.token, r.body); got.status != http.StatusInternalServerError {
 			t.Errorf("%s %s: status %d, want 500: %s", r.method, r.path, got.status, got.body)
 		}
+	}
+}
+
+// TestForgedManifest checks that the repository lookup doesn't authorize on
+// a forged state: an anonymous read of a private repository forged public is
+// asked to authenticate.
+func TestForgedManifest(t *testing.T) {
+	e := newEnv(t, builtin.New())
+	e.org("acme")
+	id := e.repo("acme", "app", false)
+	snap, err := manifest.Read(t.Context(), e.s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := proto.CloneOf(snap.Manifest)
+	m.WriterToken = []byte("forged")
+	m.Visibility = margitv1.Visibility_VISIBILITY_PUBLIC
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(id), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.do("GET", "/-/api/v1/repos/acme/app", "", ""); r.status != http.StatusUnauthorized {
+		t.Fatalf("status %d, want 401: %s", r.status, r.body)
 	}
 }

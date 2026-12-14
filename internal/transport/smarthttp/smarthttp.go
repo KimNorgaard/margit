@@ -54,8 +54,8 @@ var (
 
 // Config holds what the handler needs.
 type Config struct {
-	// Store holds the manifests.
-	Store objectstore.Getter
+	// Guard reads the manifests.
+	Guard *wal.Guard
 	Names *names.Cache
 	Cache *cache.Cache
 	WAL   *wal.Writer
@@ -195,7 +195,7 @@ func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap
 	if err != nil {
 		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
 	}
-	snap, err = manifest.Read(r.Context(), h.Store, repoID)
+	snap, err = h.Guard.Read(r.Context(), repoID)
 	if err != nil {
 		return "", manifest.Snapshot{}, false, err
 	}
@@ -351,7 +351,7 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 
 	// The client decides when the body ends, so the snapshot lookup read may
 	// be old by now. The recheck must see the visibility after the body.
-	target, err := manifest.Read(r.Context(), h.Store, repoID)
+	target, err := h.Guard.Read(r.Context(), repoID)
 	if err != nil {
 		h.fail(w, r, err)
 		return
