@@ -284,7 +284,6 @@ func (p *Plan) findEndorsements(ctx context.Context, st *pinned, v pairOnly, rev
 	return nil
 }
 
-// add files msg under scope if a key in KeyIDs signed it.
 // add judges m, whose Scope and Key are set, against the cut-off.
 func (p *Plan) add(m Message, lm map[string]time.Time, msg []byte, sigs []*margitv1.Signature) {
 	if !signedBy(p.KeyIDs, sigs) {

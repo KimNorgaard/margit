@@ -218,18 +218,23 @@ func TestRevoke(t *testing.T) {
 // A later message that is its repository's newest entry is marked, because
 // pods refuse the repository once the key is revoked.
 func TestFindMarksNewest(t *testing.T) {
-	e := newEnv(t)
-	e.now = t0.Add(4 * time.Hour)
-	head := e.setVisibility(t, e.old, margitv1.Visibility_VISIBILITY_PUBLIC)
-	p := e.find(t, e.config())
-	var newest []string
-	for _, m := range p.Later {
-		if m.Newest {
-			newest = append(newest, m.Key)
+	for _, folded := range []bool{false, true} {
+		e := newEnv(t)
+		e.now = t0.Add(4 * time.Hour)
+		head := e.setVisibility(t, e.old, margitv1.Visibility_VISIBILITY_PUBLIC)
+		if folded {
+			e.fold(t)
 		}
-	}
-	if len(p.Later) != 2 || !slices.Equal(newest, []string{head.GetKey()}) {
-		t.Errorf("later = %+v, want two with only %s newest", p.Later, head.GetKey())
+		p := e.find(t, e.config())
+		var newest []string
+		for _, m := range p.Later {
+			if m.Newest {
+				newest = append(newest, m.Key)
+			}
+		}
+		if len(p.Later) != 2 || !slices.Equal(newest, []string{head.GetKey()}) {
+			t.Errorf("folded %v: later = %+v, want two with only %s newest", folded, p.Later, head.GetKey())
+		}
 	}
 }
 
