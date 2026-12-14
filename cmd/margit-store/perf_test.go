@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
-	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing"
@@ -776,11 +775,13 @@ func addBlobs(t *testing.T, dir string, seed, n int) {
 	mustGit(t, dir, "commit", "-q", "-m", strconv.Itoa(seed))
 }
 
-// A large repository reaches compact.RepackAt packs, and a bot keeps pushing
-// to it while maintenance repacks it.
+// A large repository sits in one pack, and a bot pushes to it about once a
+// second for compactFor. Maintenance merges the bot's packs geometrically and
+// leaves the large pack alone.
 func TestPerfCompact(t *testing.T) {
+	const compactFor = 5 * time.Minute
 	t.Logf("store delay %s", storeDelay(t))
-	t.Logf("| Size MiB | Compaction s | Committed | Bot updates | Push p50 ms | Push p95 ms | Push max ms | CAS conflicts | Gave up | Live packs after |")
+	t.Logf("| Size MiB | Compactions | Compaction mean s | Bot updates | Push p50 ms | Push p95 ms | Push max ms | CAS conflicts | Gave up | Live packs after |")
 	t.Logf("|---|---|---|---|---|---|---|---|---|---|")
 	for _, size := range []int{200, 1024} {
 		// A fresh bucket per size, so the sweep compacts only this repository.
@@ -789,58 +790,26 @@ func TestPerfCompact(t *testing.T) {
 		id := e.createRepo(repo)
 		src := t.TempDir()
 		mustGit(t, src, "init", "-q", "-b", "main")
-		// One pack fewer than RepackAt, then the bot's clone, then the last.
-		for i := range 15 {
-			addBlobs(t, src, i, size/16)
-			mustGit(t, src, "push", "-q", e.url(0, repo), "HEAD:refs/heads/main")
-		}
+		addBlobs(t, src, 0, size)
+		mustGit(t, src, "push", "-q", e.url(0, repo), "HEAD:refs/heads/main")
+
 		count0 := e.metric("margit_compaction_duration_seconds_count", "")
 		sum0 := e.metric("margit_compaction_duration_seconds_sum", "")
 		conflicts0 := e.metric("margit_pushes_total", `result="conflict"`)
+		bot := runBot(t, e.url(0, repo), "main", "bot.yaml", until(time.Now().Add(compactFor)), nil)
 
-		var bot botResult
-		done := make(chan struct{})
-		var stopped atomic.Bool
-		go func() {
-			defer close(done)
-			bot = runBot(t, e.url(0, repo), "main", "bot.yaml", stopped.Load, nil)
-		}()
-		// The bot's pushes move the manifest, so this push can lose the CAS.
-		addBlobs(t, src, 15, size/16)
-		for a := 1; ; a++ {
-			out, err := git(t, src, "push", "-q", e.url(0, repo), "HEAD:refs/heads/side")
-			if err == nil {
-				break
-			}
-			if a == maxAttempts {
-				stopped.Store(true)
-				<-done
-				t.Fatalf("push the last pack: %v\n%s", err, out)
-			}
-			time.Sleep(rand.N(backoffCap))
+		n := e.metric("margit_compaction_duration_seconds_count", "") - count0
+		mean := 0.0
+		if n > 0 {
+			mean = (e.metric("margit_compaction_duration_seconds_sum", "") - sum0) / n
 		}
-
-		// The next sweep compacts, at most SweepEvery away, then the bot
-		// pushes on for another minute.
-		deadline := time.Now().Add(maintenance.SweepEvery + 20*time.Minute)
-		for e.metric("margit_compaction_duration_seconds_count", "") == count0 && time.Now().Before(deadline) {
-			time.Sleep(time.Second)
-		}
-		committed := e.metric("margit_compaction_duration_seconds_count", "") > count0
-
-		// The first compaction only, since another can follow within the minute.
-		took := e.metric("margit_compaction_duration_seconds_sum", "") - sum0
-		time.Sleep(time.Minute)
-		stopped.Store(true)
-		<-done
-
 		snap, err := manifest.Read(t.Context(), e.store, id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		slices.Sort(bot.latency)
-		t.Logf("| %d | %.0f | %v | %d | %s | %s | %s | %.0f | %d | %d |", size,
-			took, committed, len(bot.latency),
+		t.Logf("| %d | %.0f | %.1f | %d | %s | %s | %s | %.0f | %d | %d |", size,
+			n, mean, len(bot.latency),
 			ms(pct(bot.latency, 0.5)), ms(pct(bot.latency, 0.95)), ms(pct(bot.latency, 1)),
 			e.metric("margit_pushes_total", `result="conflict"`)-conflicts0, bot.gaveUp, len(snap.Manifest.GetPacks()))
 		e.stopPods()

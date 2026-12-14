@@ -148,17 +148,22 @@ Pollers fetch in a loop without a pause.
 ### Compaction under load
 
 `TestPerfCompact`.
-A repository reaches 16 packs, and a bot pushes to it until a minute after maintenance compacts it.
+A repository holds one large pack, and a bot pushes to it about once a second for 5 minutes while maintenance compacts the bot's packs ([ADR 0042](adr/0042-geometric-repacking.md)).
+Measured at commit `bf2af0a` with git 2.56.1, otherwise as in [Setup](#setup).
 
-| Size MiB | Compaction s | Committed | Bot updates | Push p50 ms | Push p95 ms | Push max ms | CAS conflicts | Gave up | Live packs after |
+| Size MiB | Compactions | Compaction mean s | Bot updates | Push p50 ms | Push p95 ms | Push max ms | CAS conflicts | Gave up | Live packs after |
 |---|---|---|---|---|---|---|---|---|---|
-| 200 | 5 | true | 75 | 1273 | 1338 | 4700 | 0 | 0 | 55 |
-| 1024 | 10 | true | 64 | 1254 | 1353 | 21250 | 0 | 0 | 57 |
+| 200 | 5 | 3.8 | 312 | 940 | 1084 | 3440 | 0 | 0 | 16 |
+| 1024 | 4 | 3.5 | 261 | 1120 | 1196 | 9773 | 1 | 0 | 56 |
 
-- Compaction committed under push load and caused no failed push.
-- After compaction, the next request on each pod downloads the new pack, the whole repository, under the exclusive lock.
-  That is the 21-second push at 1 GiB.
-- At one push per second, a repository gains about 55 packs between sweeps, so a busy repository is fully repacked, uploaded and downloaded again by every pod once a minute.
+- Compaction took about the same time at 200 MiB and 1 GiB, which fits merging only the bot's packs.
+  The test doesn't check the pack set after each compaction.
+- Compaction downloads the merged packs one at a time, with one GET for each pack's data and one for its index.
+  About 60 packs need about 120 GETs, which at 20 ms each is about 2.4 of the 3.5 seconds.
+- After a compaction, the pod downloads only the merged pack.
+  Before geometric repacking, at commit `4e79f71`, each compaction rewrote the whole repository, and the worst push at 1 GiB took 21 seconds while the pod downloaded it.
+- The worst push at 1 GiB, 9.8 seconds, wasn't traced.
+- The live pack count at the end depends on when the last sweep ran, between 16 and about 60.
 - Objects from lost races reach GC by the rules of [ADR 0029](adr/0029-compaction-and-gc.md), which the GC tests cover.
   The 7-day retention window is longer than any run here, so these measurements don't show them deleted.
 
@@ -200,27 +205,29 @@ Before ADR 0039, the sweeps handled one repository at a time:
 Three bots push to one branch, one per pod, and ten pollers fetch once a second.
 Each row covers 5 minutes.
 
+Measured at commit `bf2af0a` with git 2.56.1, otherwise as in [Setup](#setup).
+
 | Minute | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Heap MiB | Open files | Cache MiB |
 |---|---|---|---|---|---|---|---|---|---|
-| 5 | 362 | 3035 | 692 | 89 | 12 | 111 | 8 | 64 | 151 |
-| 10 | 352 | 1346 | 697 | 89 | 17 | 108 | 9 | 62 | 252 |
-| 15 | 361 | 5816 | 674 | 91 | 10 | 111 | 11 | 64 | 151 |
-| 20 | 360 | 1253 | 672 | 90 | 15 | 119 | 13 | 69 | 152 |
-| 25 | 360 | 1191 | 677 | 90 | 17 | 123 | 14 | 69 | 152 |
-| 30 | 333 | 1684 | 749 | 87 | 18 | 129 | 18 | 85 | 152 |
-| 35 | 318 | 3693 | 840 | 87 | 16 | 137 | 21 | 76 | 153 |
-| 40 | 345 | 3227 | 698 | 86 | 13 | 130 | 15 | 73 | 153 |
-| 45 | 340 | 1172 | 713 | 86 | 18 | 99 | 20 | 58 | 153 |
-| 50 | 340 | 8649 | 709 | 86 | 9 | 106 | 21 | 61 | 153 |
-| 55 | 331 | 6959 | 734 | 84 | 12 | 107 | 25 | 61 | 154 |
-| 60 | 319 | 7422 | 737 | 82 | 10 | 85 | 18 | 55 | 154 |
+| 5 | 367 | 1081 | 708 | 80 | 15 | 131 | 7 | 68 | 150 |
+| 10 | 358 | 3195 | 702 | 83 | 15 | 159 | 8 | 83 | 151 |
+| 15 | 331 | 3304 | 852 | 82 | 14 | 144 | 7 | 77 | 151 |
+| 20 | 366 | 3410 | 686 | 83 | 13 | 141 | 7 | 74 | 151 |
+| 25 | 345 | 1080 | 732 | 80 | 14 | 125 | 7 | 66 | 152 |
+| 30 | 366 | 1046 | 692 | 83 | 15 | 156 | 8 | 79 | 152 |
+| 35 | 363 | 996 | 704 | 82 | 15 | 159 | 7 | 84 | 152 |
+| 40 | 348 | 3355 | 724 | 82 | 14 | 139 | 7 | 74 | 152 |
+| 45 | 360 | 926 | 693 | 82 | 20 | 170 | 8 | 85 | 153 |
+| 50 | 346 | 4543 | 710 | 81 | 10 | 162 | 7 | 83 | 154 |
+| 55 | 335 | 5378 | 760 | 77 | 12 | 176 | 7 | 90 | 154 |
+| 60 | 333 | 3035 | 746 | 80 | 14 | 103 | 6 | 62 | 154 |
 
-Goroutines, open files and the cache stayed flat over the hour.
-The heap rose from 8 to about 20 MiB in the first 35 minutes, then stayed between 15 and 25 MiB.
-In this run the heap also held the test proxy's record of every manifest GET's time, an estimated 5 to 10 MiB by the end, which the test no longer keeps.
-So a slow leak in the pods can't be ruled out.
-About 4% of the bots' updates gave up.
-The live pack count stayed between 82 and 91, so compaction kept up with about 1.2 pushes per second, but reads always see dozens of packs.
+Goroutines ranged from 103 to 176 and open files from 62 to 90, with no upward trend.
+The cache stayed between 150 and 154 MiB, and the heap between 6 and 8 MiB.
+The run at commit `4e79f71`, whose heap rose to about 20 MiB, also held the test proxy's record of every manifest GET's time, which the test no longer keeps.
+About 4% of the bots' updates gave up, as before geometric repacking.
+Three bots on one branch retry each other's conflicts, and those retries set the push p95, which ranged from 0.9 to 5.4 seconds against 1.2 to 8.6 seconds at `4e79f71`.
+The live pack count stayed between 77 and 83, against 82 and 91 at `4e79f71`, so reads still see dozens of packs just before each sweep.
 
 ## Limits for operators
 
@@ -237,7 +244,8 @@ These hold on the setup above and are lower bounds for a real store.
   A rejected push needs a fetch and a new commit, and bots that retry in step starve each other.
 - **10,000 refs per repository** are fine.
 - **A cold pod downloads the whole repository before its first answer.**
-  Plan for the repository size divided by the store's throughput on each pod start, on each eviction, and on each compaction of a repository the pod serves.
+  Plan for the repository size divided by the store's throughput on each pod start and on each eviction.
+  A compaction costs a pod only the merged pack, unless it takes in the repository's largest pack.
 - **Repositories per deployment.**
   With the default 16 sweep workers, the event bridge sweep stays within its 10-second interval up to about 1,300 repositories, and webhook delivery that relies on the sweep is delayed by the sweep's length beyond that.
   Idle repositories cost about 7 manifest GETs a minute each, and the event bridge reads as many cursors.
@@ -247,7 +255,7 @@ These hold on the setup above and are lower bounds for a real store.
 Each changes an accepted ADR, so each is likely to need a new one.
 
 - Retry the manifest write when pushed refs don't overlap ([#290](https://github.com/KimNorgaard/margit/issues/290)).
-- Repack busy repositories geometrically ([#291](https://github.com/KimNorgaard/margit/issues/291)).
+- Repack busy repositories geometrically ([#291](https://github.com/KimNorgaard/margit/issues/291)), done in [ADR 0042](adr/0042-geometric-repacking.md).
 - Cut store reads on a fetch ([#292](https://github.com/KimNorgaard/margit/issues/292)).
 - Sweep repositories concurrently ([#293](https://github.com/KimNorgaard/margit/issues/293)), done in [ADR 0039](adr/0039-concurrent-sweeps.md).
 
