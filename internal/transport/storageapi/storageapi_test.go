@@ -3,13 +3,16 @@ package storageapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -680,6 +683,111 @@ func TestListReposFailures(t *testing.T) {
 	if r := listing.do("GET", "/-/api/v1/orgs/acme/repos", "", ""); r.status != http.StatusInternalServerError {
 		t.Errorf("List error: status %d, want 500", r.status)
 	}
+}
+
+type authnFunc func(*http.Request) (authn.Principal, error)
+
+func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, error) { return f(r) }
+
+// An authentication error other than ErrUnauthenticated, such as unreadable
+// revocations, fails the request. Treating it as anonymous would serve
+// public repositories to a revoked token.
+func TestAuthenticateFails(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err  error
+		want int
+	}{
+		"unauthenticated":        {fmt.Errorf("token expired: %w", authn.ErrUnauthenticated), http.StatusUnauthorized},
+		"revocations unreadable": {errors.New("revocations unreadable"), http.StatusInternalServerError},
+	} {
+		e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) {
+			c.Authn = authnFunc(func(*http.Request) (authn.Principal, error) { return authn.Principal{}, tt.err })
+		})
+		e.org("acme")
+		e.repo("acme", "pub", true)
+		if r := e.do("GET", "/-/api/v1/repos/acme/pub", "", ""); r.status != tt.want {
+			t.Errorf("%s: status %d, want %d", name, r.status, tt.want)
+		}
+	}
+}
+
+// No refusal or failure writes the request's credentials to the log.
+func TestCredentialsNotLogged(t *testing.T) {
+	const bearer, password, cookie = "bearer-secret-7f3a", "basic-secret-91c2", "cookie-secret-4e8d"
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice"}, nil
+	})
+	expired := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, fmt.Errorf("token expired: %w", authn.ErrUnauthenticated)
+	})
+	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, errors.New("revocations unreadable")
+	})
+	fails := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+		return false, errors.New("openfga unreachable")
+	})
+	for _, tc := range []struct {
+		name  string
+		authn authn.Authenticator
+		authz authz.Authorizer
+	}{
+		{"credentials refused", expired, builtin.New()},
+		{"authentication fails", broken, builtin.New()},
+		{"check fails", alice, fails},
+		{"denied", alice, authz.DenyAll},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log lockedBuffer
+			e := newEnvWith(t, tc.authz, func(c *storageapi.Config) {
+				c.Authn = tc.authn
+				c.Log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			})
+			e.org("acme")
+			e.repo("acme", "app", false)
+			basic := base64.StdEncoding.EncodeToString([]byte("alice:" + password))
+			for _, auth := range []string{"Bearer " + bearer, "Basic " + basic} {
+				req, err := http.NewRequestWithContext(t.Context(), "GET", e.srv.URL+"/-/api/v1/repos/acme/app", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", auth)
+				req.Header.Set("Cookie", "margit_login="+cookie)
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = res.Body.Close()
+				if res.StatusCode == http.StatusOK {
+					t.Fatalf("%s: status 200", auth)
+				}
+			}
+			out := log.String()
+			for _, secret := range []string{bearer, password, cookie, basic} {
+				if strings.Contains(out, secret) {
+					t.Errorf("log holds %q:\n%s", secret, out)
+				}
+			}
+		})
+	}
+}
+
+// lockedBuffer is a log destination that the test reads while the handler
+// writes.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 // A repository whose manifest has a newer schema version isn't served

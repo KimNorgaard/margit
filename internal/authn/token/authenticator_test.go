@@ -87,9 +87,18 @@ func TestAuthenticateRefused(t *testing.T) {
 		"unknown key":    request(t, "Bearer "+forged),
 		"GitHub token":   request(t, "Bearer ghp_0123456789"),
 		"legacy OIDC":    request(t, "Bearer "+legacy),
+		"bad MAC":        request(t, "Bearer "+tok[:len(tok)-2]+"AA"),
+		"truncated":      request(t, "Bearer "+tok[:len(tok)-5]),
 	} {
-		if _, err := a.Authenticate(r); !errors.Is(err, authn.ErrUnauthenticated) {
+		_, err := a.Authenticate(r)
+		if !errors.Is(err, authn.ErrUnauthenticated) {
 			t.Errorf("%s: %v, want ErrUnauthenticated", name, err)
+		}
+
+		// Callers log the error, so it must not carry the credential.
+		_, cred, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if cred = strings.TrimSpace(cred); len(cred) >= 8 && strings.Contains(err.Error(), cred[:8]) {
+			t.Errorf("%s: error %q holds the credential", name, err)
 		}
 	}
 }

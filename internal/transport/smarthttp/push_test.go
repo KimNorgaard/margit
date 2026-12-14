@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -323,6 +324,45 @@ func TestPushAccess(t *testing.T) {
 	git(t, w, "fetch", "-q")
 	if got := actions(); len(got) == 0 || slices.ContainsFunc(got, func(a authz.Action) bool { return a != authz.Read }) {
 		t.Errorf("fetch checked %v, want only Read", got)
+	}
+}
+
+// A push that loses the manifest CAS to a write on other refs retries, and
+// the handler counts the retry.
+func TestPushRetryCounted(t *testing.T) {
+	var e *env
+	var armed atomic.Bool
+
+	// Admission runs after the push read the manifest and before its CAS, so
+	// a write here makes the CAS lose.
+	admit := admitFunc(func(ctx context.Context, _ *margitv1.AdmissionRequest) error {
+		if !armed.Swap(false) {
+			return nil
+		}
+		snap, err := manifest.Read(ctx, e.s, e.id)
+		if err != nil {
+			return err
+		}
+		_, err = e.w.SetDefaultBranch(ctx, wal.Actor{}, e.id, snap, []byte("refs/heads/other"))
+		return err
+	})
+	a := allow
+	a.admit = admit
+	a.retries = metrics.NewRegistry().Counter("retries_total", "Retries.")
+	e = newEnv(t, a)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main", "main:other")
+
+	armed.Store(true)
+	c := commitFile(t, w, "b", []byte("b"))
+	git(t, w, "push", "-q", "origin", "main:dev")
+	if got := e.refs()["refs/heads/dev"]; got != c {
+		t.Fatalf("dev = %s, want %s", got, c)
+	}
+	if got := a.retries.Value(); got != 1 {
+		t.Errorf("retries = %v, want 1", got)
 	}
 }
 
