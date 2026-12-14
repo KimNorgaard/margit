@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"time"
 
@@ -34,6 +35,50 @@ import (
 
 // maxBody bounds a request body.
 const maxBody = 64 << 10
+
+// closeUnread makes the connection close when the handler left the body
+// unread. Otherwise net/http would read the rest of it, with no deadline, to
+// reuse the connection, and send the buffered response only after that.
+func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofBody) {
+	if body.eof {
+		return
+	}
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+		h.Log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+	}
+}
+
+// eofBody records whether the request body was read to its end.
+type eofBody struct {
+	io.ReadCloser
+	eof bool
+}
+
+func (b *eofBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.eof = true
+	}
+	return n, err
+}
+
+// readIdle bounds the time a request body may make no progress.
+var readIdle = 60 * time.Second
+
+// idleReader moves the connection's read deadline readIdle ahead before each
+// read, so a client that stops sending its body fails the read. It copies
+// Smart HTTP's, so the two transports share no package.
+type idleReader struct {
+	r  io.Reader
+	rc *http.ResponseController
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	if err := i.rc.SetReadDeadline(time.Now().Add(readIdle)); err != nil {
+		return 0, err
+	}
+	return i.r.Read(p)
+}
 
 // tokens issues and revokes service-account tokens and records each in the
 // audit log. main implements it, because only main picks an authn
@@ -178,6 +223,11 @@ func New(c Config) http.Handler {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength != 0 {
+		body := &eofBody{ReadCloser: r.Body}
+		r.Body = body
+		defer h.closeUnread(w, r, body)
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "sandbox")
@@ -303,12 +353,25 @@ func (h *handler) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		h.error(w, r, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 		return false
 	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if mbe := (*http.MaxBytesError)(nil); errors.As(err, &mbe) {
+	rc := http.NewResponseController(w)
+	b, err := io.ReadAll(&idleReader{r: http.MaxBytesReader(w, r.Body, maxBody), rc: rc})
+	switch mbe := (*http.MaxBytesError)(nil); {
+	case errors.As(err, &mbe):
 		h.error(w, r, http.StatusRequestEntityTooLarge, "body too large")
 		return false
-	} else if err != nil {
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		w.Header().Set("Connection", "close")
+		h.error(w, r, http.StatusRequestTimeout, "body stalled")
+		return false
+	case errors.Is(err, http.ErrNotSupported):
+		h.fail(w, r, err)
+		return false
+	case err != nil:
 		h.error(w, r, http.StatusBadRequest, "can't read body")
+		return false
+	}
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		h.fail(w, r, err)
 		return false
 	}
 	// Unmarshal takes null for an object and leaves v unchanged.

@@ -8,3 +8,11 @@ func SetGitTimeout(d time.Duration) (restore func()) {
 	gitTimeout = d
 	return func() { gitTimeout = old }
 }
+
+// SetReadIdle changes the request body's idle deadline until the returned
+// function runs.
+func SetReadIdle(d time.Duration) (restore func()) {
+	old := readIdle
+	readIdle = d
+	return func() { readIdle = old }
+}
