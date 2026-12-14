@@ -169,7 +169,16 @@ mdlint:
 
 # Check that protobuf changes since base keep the wire and JSON encodings compatible.
 breaking base=`git merge-base HEAD origin/main`:
-    {{ buf }} breaking --against ".git#ref=$(git rev-parse {{ base }})"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base="$(git rev-parse {{ base }})"
+
+    # An ignore_only entry belongs to the pull request that makes the break, and the next one removes it.
+    if git show "$base:buf.yaml" | grep -q ignore_only && grep -q ignore_only buf.yaml; then
+        echo "buf.yaml: remove the breaking.ignore_only entry that an earlier pull request added" >&2
+        exit 1
+    fi
+    {{ buf }} breaking --against ".git#ref=$base"
 
 # Check that each MUST line in docs/spec and each storage invariant has exactly one row in docs/traceability.
 trace:
