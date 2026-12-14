@@ -74,6 +74,12 @@ Work:
     - No acknowledged write is lost.
     - No two writers commit the same sequence number.
     - GC never deletes an object that a live manifest, an in-flight writer or the retention window still needs, including when pod clocks disagree.
+
+  A second configuration adds a bucket-writer action that writes any manifest ([ADR 0052](adr/0052-signed-state-hash.md)).
+  The properties above don't hold in it, because the bucket writer can roll the manifest back.
+  Properties to check there:
+    - A pod never accepts a `seq` below one it had accepted or committed before the read started.
+    - Every state a pod accepts, when the entry at its `seq` has a hash, is the state a signed entry produced.
 - **Model-to-code conformance.**
   Record histories from the Go code under fault testing and check them against the model's transitions, so the model checks the code and not only the design.
   State the bounds the model checker uses.
@@ -97,6 +103,7 @@ Work:
   Lose a pod's cache, lose a pod during a push, restore a repository to an earlier state.
   Object versioning restores single objects, so restoring the bucket object by object can produce a torn state.
   The drill shows that margit refuses a torn state, and writes down the restore procedure that works.
+  Restoring a manifest from a backup lowers its `seq`, so a running pod that has seen a higher `seq` refuses it until the pod restarts ([ADR 0052](adr/0052-signed-state-hash.md)).
 
 Outputs: the model and its checked properties, the failpoints and fault-testing harness with results, and a recovery runbook.
 

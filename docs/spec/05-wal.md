@@ -363,12 +363,12 @@ Because readers follow only `repos/<id>/manifest`, no reader ever sees half-upda
 A reader that fetches `repos/<id>/manifest` can find a writer's entry key in `Manifest.entries` only while that entry is still listed.
 Matching refs in `Manifest.refs` does not prove which writer made a change.
 
-A pod never serves or commits on top of a manifest whose `seq` is below one it accepted or committed while it ran.
+A pod never serves or commits on top of a manifest whose `seq` is below one it had accepted or committed, while it ran, before it read that manifest.
 Every state it accepts, when the entry at the manifest's `seq` carries `state_sha384`, is a state a signed entry produced (Section 2.1).
 The check has limits.
-A pod that just started has no high-water `seq`, so it accepts an older manifest whose state matches the entry at its `seq`.
-A losing writer's signed entry, left behind by a lost compare-and-swap race, can stand in for the winning entry at the newest `seq`.
-A head entry written before `state_sha384` existed carries no hash, and a pod with no high-water `seq` accepts any state on it.
+A pod accepts an older manifest whose state matches the entry at its `seq` when that `seq` is at or above the pod's high-water `seq`, and a pod that hasn't read the repository since it started has none.
+A losing writer's signed entry, left behind by a lost compare-and-swap race, can stand in for the winning entry at its `seq`.
+A head entry written before `state_sha384` existed carries no hash, so a pod accepts any state on it at or above its high-water `seq`.
 A manifest that stays frozen, or a bucket that shows each pod a different history, needs a copy of the state outside the bucket to detect.
 
 One consequence cannot be eliminated over an asynchronous network that loses replies.

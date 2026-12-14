@@ -783,7 +783,10 @@ Anyone who holds the token keys can still mint a token without the issuing tool,
 Write access to the bucket bypasses revocation and visibility controls.
 Neither `auth/revocations` nor `repos/<id>/manifest` carries a cryptographic signature.
 An actor that can write to the bucket can overwrite `auth/revocations` to remove revoked token IDs or move a subject's `before` timestamp backward, re-enabling unexpired revoked tokens.
-The same actor can rewrite `Manifest.visibility` to `VISIBILITY_PUBLIC`, exposing a private repository to anonymous reads.
+The same actor can rewrite `Manifest.visibility` to `VISIBILITY_PUBLIC`.
+A pod refuses a manifest whose visibility differs from the state the entry at its `seq` signs ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
+The rewrite still exposes a private repository to anonymous reads when the manifest's `seq` is at or above the highest `seq` the pod has seen, and the entry at that `seq` signs a public state or carries no state hash.
+That covers a rollback to an earlier public state, a losing writer's entry whose state is public, and an entry written before margit recorded the hash.
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken` and `LoginState` payloads for any subject and any scope.
