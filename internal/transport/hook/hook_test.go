@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -174,13 +175,29 @@ func TestOneCallPerPush(t *testing.T) {
 func TestDoneWaitsForCommit(t *testing.T) {
 	e := newEnv(t)
 	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
 	vars, done := e.s.Register(e.gitDir, func(string, []byte) hook.Response {
 		close(started)
 		<-release
 		return hook.Response{}
 	})
-	go func() { _, _ = e.hook(vars, "", nil) }()
-	<-started
+
+	// The hook process outlives done, and the test's context ends when the
+	// test returns, so every exit waits for the hook first.
+	hooked := make(chan struct{})
+	go func() {
+		defer close(hooked)
+		_, _ = e.hook(vars, "", nil)
+	}()
+	defer func() { <-hooked }()
+	defer unblock()
+
+	select {
+	case <-started:
+	case <-hooked:
+		t.Fatal("the hook exited before the commit started")
+	}
 	finished := make(chan struct{})
 	go func() {
 		done()
@@ -191,7 +208,7 @@ func TestDoneWaitsForCommit(t *testing.T) {
 		t.Fatal("done returned while the commit runs")
 	case <-time.After(200 * time.Millisecond):
 	}
-	close(release)
+	unblock()
 	select {
 	case <-finished:
 	case <-time.After(10 * time.Second):
