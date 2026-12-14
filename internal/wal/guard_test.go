@@ -30,7 +30,7 @@ const checkpointID = "01JF0000000000000000000001"
 func seeded(t *testing.T) (*fake.Store, *wal.Writer) {
 	t.Helper()
 	s := fake.New(nil)
-	w := wal.NewWriter(s, signingtest.Signer(), clock)
+	w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock)
 	if _, err := w.Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch); err != nil {
 		t.Fatal(err)
 	}
@@ -40,11 +40,17 @@ func seeded(t *testing.T) (*fake.Store, *wal.Writer) {
 	return s, w
 }
 
+// guard returns a guard that reads through g and trusts the test signer.
+func guard(t *testing.T, g objectstore.Getter) *wal.Guard {
+	t.Helper()
+	return wal.NewGuard(g, signingtest.Verifier(t, fake.New(time.Now)))
+}
+
 func newGuard(t *testing.T, g objectstore.Getter) (*wal.Guard, *metrics.Counter) {
 	t.Helper()
-	guard := wal.NewGuard(g, signingtest.Verifier(t, fake.New(time.Now)))
-	guard.Refused = metrics.NewRegistry().Counter("margit_manifest_refused_total", "")
-	return guard, guard.Refused
+	gd := guard(t, g)
+	gd.Refused = metrics.NewRegistry().Counter("margit_manifest_refused_total", "")
+	return gd, gd.Refused
 }
 
 // forge rewrites the stored manifest with edit, as a bucket writer can.

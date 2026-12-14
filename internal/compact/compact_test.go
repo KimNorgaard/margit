@@ -17,6 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/clocktest"
@@ -27,7 +29,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 )
@@ -90,7 +91,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	s := fake.New(nil)
 	e := &env{t: t, s: s, h: &hooked{Store: s}, src: t.TempDir(), now: time.Now()}
-	e.w = wal.NewWriter(s, signingtest.Signer(), time.Now)
+	e.w = wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	if _, err := e.w.Create(t.Context(), wal.Actor{}, repoID, "org", "repo", []byte("refs/heads/main")); err != nil {
 		t.Fatal(err)
 	}

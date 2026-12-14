@@ -52,6 +52,37 @@ Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` s
 
 That third check prevents an altered manifest from substituting a valid signed entry taken from another repository or another sequence number.
 
+### 2.1. Checking a manifest
+
+The three checks above cover an entry.
+They say nothing about the manifest that named it, and the manifest is what a pod builds on.
+A bucket writer can roll a manifest back to an older version, or rewrite its refs, default branch, or visibility without writing an entry.
+Each entry therefore signs `state_sha384`, the hash of the state its commit produces ([Spec 4, Data formats](04-formats.md)), and a pod checks a manifest against the one entry at the manifest's `seq`.
+
+A pod keeps two values per repository for as long as it runs.
+The high-water `seq` is the highest `seq` the pod has accepted or committed.
+The accepted version is the object-store version of the last manifest it accepted.
+A pod that restarts starts with neither.
+
+A pod checks a manifest in these steps:
+
+1. It notes the high-water `seq` before it sends the GET.
+1. It refuses the manifest if its `seq` is below that value.
+   A manifest committed or accepted before the GET started is visible to the GET ([Spec 2, The object store contract](02-object-store.md), section 3.1), so only a rollback reads lower.
+1. If the manifest's version equals the accepted version, it accepts the manifest without reading anything else.
+1. Otherwise it finds the entry at the manifest's `seq`, first in `Manifest.entries` and then through the checkpoint chain, and reads it with the three checks above.
+1. It refuses the manifest if no entry at that `seq` is listed, if the entry or a checkpoint fails its checks or is missing from the bucket, or if the entry has a `state_sha384` that differs from the hash of the manifest's state.
+   An entry without `state_sha384` passes, because pods older than the field wrote entries without it.
+1. It accepts the manifest, raises the high-water `seq` to the manifest's `seq` when that is higher, and records the manifest's version.
+
+A failed GET is not a refusal, and the reader may try again.
+A writer whose compare-and-swap succeeds raises the high-water `seq` to the `seq` it committed.
+Read-back (Section 5) checks every manifest it reads.
+
+- A pod MUST refuse a manifest whose `seq` is below the high-water `seq` it noted before the GET.
+- Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
+- A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
+
 ## 3. Committing a change
 
 A commit starts from a snapshot, which is a decoded `Manifest` paired with the object-store version returned when `repos/<id>/manifest` was read.
@@ -181,7 +212,8 @@ A precondition failure is also ambiguous.
 Even with SDK retries disabled, an earlier compare-and-swap whose reply was lost can land while a resend is in flight, causing the resend to fail with HTTP 412 against the writer's own manifest, and an intermediate proxy can replay a request on its own.
 
 To resolve either result, the writer reads `repos/<id>/manifest` back with GET requests (each under its 10-second timeout), retrying every failed read until the commit deadline expires, including a missing manifest (for commits after creation) or one that fails to decode.
-Only an unrecognized `schema_version` stops read-back at once, in which case the writer MUST NOT retry and MUST immediately report unknown outcome.
+Only an unrecognized `schema_version` or a manifest that the check of Section 2.1 refuses stops read-back at once, in which case the writer MUST NOT retry and MUST immediately report unknown outcome.
+A refused manifest doesn't pass on a second read, and a retry built on it would sign an entry on top of a forged state.
 If the commit deadline expires before a decision is reached, the writer MUST report unknown outcome.
 
 Once the writer reads and decodes the manifest, it applies the rules below in order and stops at the first matching rule:
@@ -272,7 +304,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
 | Manifest too large | A push's next manifest was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
-| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
+| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
 ### 6.1. Retrying on the newer manifest
 

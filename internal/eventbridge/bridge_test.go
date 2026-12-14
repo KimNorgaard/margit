@@ -134,7 +134,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, s: fake.New(nil), ks: fake.New(nil), clock: &clock{t: time.Now()}}
-	e.w = wal.NewWriter(e.s, signingtest.Signer(), e.clock.now)
+	e.w = wal.NewWriter(e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), e.clock.now)
 	e.repoID = e.addRepo("acme", "app")
 	return e
 }

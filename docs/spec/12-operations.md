@@ -97,6 +97,7 @@ A counter's series for a fixed label value SHOULD exist with the value 0 before 
 | `margit_webhook_backlog_entries` | gauge | `webhook` |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | none |
 | `margit_compaction_duration_seconds` | histogram | none |
+| `margit_manifest_refused_total` | counter | none |
 
 ### 5.3. Store requests
 
@@ -166,6 +167,15 @@ The holder of `maintenance/lease` compacts repositories ([Spec 5, The write-ahea
 `margit_compaction_duration_seconds` records how long each repository compaction that committed took.
 A compaction that failed or lost to another write is not recorded.
 The buckets are 1, 2.5, 5, 10, 25, 60, 120, 300 and 600 seconds.
+
+### 5.8. Refused manifests
+
+`margit_manifest_refused_total` counts the manifests a pod refused under [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1.
+A pod refuses a manifest whose `seq` is below one it accepted or committed, or whose state differs from the one the entry at its `seq` signs.
+Each refusal is also logged as an error with the repository ID and both `seq` values, which a label can't carry.
+
+margit never writes a manifest that a pod refuses.
+Any increase means something other than margit wrote the manifest, or an operator restored it from a backup, which lowers its `seq` until the pods restart.
 
 ## References
 

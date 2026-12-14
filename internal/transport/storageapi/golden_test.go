@@ -15,6 +15,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -48,7 +49,7 @@ func TestGolden(t *testing.T) {
 	clock := func() time.Time { return walTime }
 	var w *wal.Writer
 	e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) {
-		w = wal.NewWriter(c.Store, signingtest.Signer(), clock)
+		w = wal.NewWriter(c.Store, wal.NewGuard(c.Store, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), clock)
 		c.WAL, c.Audit, c.Tokens = w, audit.NewWriter(c.Store, signingtest.Signer(), clock), &fractionTokens{}
 	})
 	e.w = w

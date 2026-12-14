@@ -26,7 +26,7 @@ const oid = "1111111111111111111111111111111111111111"
 func newRepo(t *testing.T) (*fake.Store, *wal.Writer, string) {
 	t.Helper()
 	s := fake.New(nil)
-	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	if _, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}

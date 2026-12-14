@@ -61,7 +61,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	s := fake.New(nil)
-	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	snap, err := w.Create(t.Context(), wal.Actor{}, repoID, "org", "repo", []byte("refs/heads/main"))
 	if err != nil {
 		t.Fatal(err)
