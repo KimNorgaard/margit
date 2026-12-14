@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -324,9 +325,13 @@ func TestCloneEmpty(t *testing.T) {
 func TestNotFound(t *testing.T) {
 	e := newEnv(t, allow)
 	e.commit()
+	before := e.keys()
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/acme/nothing/info/refs?service=git-upload-pack"},
+		{http.MethodGet, "/acme/nothing/info/refs?service=git-receive-pack"},
+		{http.MethodPost, "/acme/nothing/git-receive-pack"},
 		{http.MethodGet, "/nobody/widgets/info/refs?service=git-upload-pack"},
+		{http.MethodPost, "/nobody/widgets/git-receive-pack"},
 		{http.MethodGet, "/Acme/widgets/info/refs?service=git-upload-pack"},
 		{http.MethodGet, "/acme/widgets.git.git/info/refs?service=git-upload-pack"},
 		{http.MethodGet, "/acme/widgets/info/refs"},
@@ -339,11 +344,31 @@ func TestNotFound(t *testing.T) {
 		{http.MethodGet, "/acme/widgets/objects/info/packs"},
 		{http.MethodGet, "/x/acme/widgets/info/refs?service=git-upload-pack"},
 	} {
-		resp, _ := e.do(tc.method, tc.path, post(), strings.NewReader(lsRefs))
+		header, body := post(), lsRefs
+		if strings.HasSuffix(tc.path, "/git-receive-pack") {
+			header, body = http.Header{"Content-Type": {pushType}}, "0000"
+		}
+		resp, _ := e.do(tc.method, tc.path, header, strings.NewReader(body))
 		if resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s %s: status %d, want 404", tc.method, tc.path, resp.StatusCode)
 		}
 	}
+	if after := e.keys(); !slices.Equal(after, before) {
+		t.Errorf("the refused requests changed the bucket: %q, want %q", after, before)
+	}
+}
+
+// keys lists every object in the env's store.
+func (e *env) keys() []string {
+	e.t.Helper()
+	var keys []string
+	for o, err := range e.s.List(e.t.Context(), "", "") {
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		keys = append(keys, o.Key)
+	}
+	return keys
 }
 
 func TestAuthorize(t *testing.T) {
