@@ -144,9 +144,14 @@ func (e *env) do(method, path, token, body string) response {
 	return e.send(req)
 }
 
+// noRedirect returns a redirect as the response, so a test sees it.
+var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}}
+
 func (e *env) send(req *http.Request) response {
 	e.t.Helper()
-	res, err := http.DefaultClient.Do(req)
+	res, err := noRedirect.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -623,6 +628,15 @@ func TestListRepos(t *testing.T) {
 	}
 	if r := e.do("GET", "/-/api/v1/orgs/acme/repos", "nope", ""); r.status != http.StatusUnauthorized {
 		t.Errorf("bad token: status %d, want 401", r.status)
+	}
+
+	// Listing enumerates names/<org>/ and nothing else, so it never lists
+	// repos/. The first matching rule wins, and a zero Fault lets the call
+	// through.
+	e.s.Add(fake.Rule{Op: fake.OpList, Key: "names/*/"})
+	e.s.Add(fake.Rule{Op: fake.OpList, Fault: fake.Fail(errors.New("listed outside names/<org>/"))})
+	if got, _ := e.list("/-/api/v1/orgs/acme/repos", "reader"); strings.Join(got, ",") != "a,b,c,d,e" {
+		t.Errorf("with only names/<org>/ listable: %v, want a to e", got)
 	}
 }
 

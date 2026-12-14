@@ -186,6 +186,12 @@ func (t apiTokens) Issue(ctx context.Context, a wal.Actor, name string, scopes [
 		if err := builtin.CheckScope(s); err != nil {
 			return "", "", time.Time{}, fmt.Errorf("%w: %w", storageapi.ErrInvalid, err)
 		}
+
+		// A leaked admin token must not mint its own replacement. Only token
+		// issue, which doesn't go through apiTokens, issues host:admin.
+		if s == "host:admin" {
+			return "", "", time.Time{}, fmt.Errorf("%w: the API doesn't issue host:admin", storageapi.ErrInvalid)
+		}
 	}
 	// IssueAudited checks the lifetime and the token's size.
 	tok, id, expires, err = token.IssueAudited(ctx, t.aw, a, k, token.Claims{Subject: "serviceaccount:" + name, Scopes: scopes}, ttl, time.Now())

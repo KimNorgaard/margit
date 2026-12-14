@@ -894,9 +894,16 @@ func TestTurnedPrivate(t *testing.T) {
 		return false, errors.New("authorizer down")
 	})
 	broken := access{authn: authn.Anonymous, authz: failing, admit: policy.New(failing)}
+
+	// publicOnly lets anyone write to a public repository, so the
+	// receive-pack advertisement passes the first check.
+	publicOnly := authz.Func(func(_ context.Context, _ authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+		return res.Public, nil
+	})
 	const (
 		advertisement = "/acme/widgets/info/refs?service=git-upload-pack"
 		fetch         = "/acme/widgets/git-upload-pack"
+		pushRefs      = "/acme/widgets/info/refs?service=git-receive-pack"
 	)
 	for _, tc := range []struct {
 		name   string
@@ -915,6 +922,8 @@ func TestTurnedPrivate(t *testing.T) {
 		{"no scope", as(), http.MethodGet, advertisement, http.StatusForbidden, false},
 		{"reader", as("acme/widgets:read"), http.MethodPost, fetch, http.StatusOK, false},
 		{"authorizer error", broken, http.MethodGet, advertisement, http.StatusInternalServerError, false},
+		{"receive-pack advertisement", access{authn: authn.Anonymous, authz: publicOnly, admit: policy.New(publicOnly)}, http.MethodGet, pushRefs, http.StatusUnauthorized, false},
+		{"receive-pack advertisement, authorizer error", broken, http.MethodGet, pushRefs, http.StatusInternalServerError, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t, tc.a)
