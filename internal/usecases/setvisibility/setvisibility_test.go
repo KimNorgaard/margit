@@ -1,10 +1,13 @@
 package setvisibility_test
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -50,7 +53,7 @@ func keys(t *testing.T, s *fake.Store) []string {
 
 func TestSet(t *testing.T) {
 	s, w, id := newRepo(t)
-	got, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public)
+	got, err := setvisibility.Set(t.Context(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), w, wal.Actor{}, "acme", "app", public)
 	if err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -90,7 +93,7 @@ func TestSetRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, w, _ := newRepo(t)
 			before := keys(t, s)
-			if _, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
+			if _, err := setvisibility.Set(t.Context(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), w, wal.Actor{}, tt.org, tt.repo, tt.v); !errors.Is(err, tt.want) {
 				t.Fatalf("got %v, want %v", err, tt.want)
 			}
 			if after := keys(t, s); !slices.Equal(before, after) {
@@ -103,7 +106,7 @@ func TestSetRefused(t *testing.T) {
 func TestSetUnchanged(t *testing.T) {
 	s, w, id := newRepo(t)
 	before := keys(t, s)
-	got, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE)
+	got, err := setvisibility.Set(t.Context(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), w, wal.Actor{}, "acme", "app", margitv1.Visibility_VISIBILITY_PRIVATE)
 	if err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -119,7 +122,34 @@ func TestSetManifestUnreadable(t *testing.T) {
 	s, w, _ := newRepo(t)
 	errRead := errors.New("read failed")
 	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errRead)})
-	if _, err := setvisibility.Set(t.Context(), s, w, wal.Actor{}, "acme", "app", public); !errors.Is(err, errRead) {
+	if _, err := setvisibility.Set(t.Context(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), w, wal.Actor{}, "acme", "app", public); !errors.Is(err, errRead) {
 		t.Fatalf("got %v, want the read error", err)
+	}
+}
+
+// TestForged checks that Set signs no entry on top of a manifest whose refs
+// differ from the state its head entry signs.
+func TestForged(t *testing.T) {
+	s, w, id := newRepo(t)
+	snap, err := manifest.Read(t.Context(), s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := proto.CloneOf(snap.Manifest)
+	m.WriterToken = []byte("forged")
+	m.Refs = slices.Insert(m.GetRefs(), 0, &margitv1.Ref{Name: []byte("refs/heads/evil"), Oid: "2222222222222222222222222222222222222222"})
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), manifest.Key(id), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+	before := keys(t, s)
+	if _, err := setvisibility.Set(t.Context(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), w, wal.Actor{}, "acme", "app", public); !errors.Is(err, wal.ErrStateRefused) {
+		t.Fatalf("got %v, want ErrStateRefused", err)
+	}
+	if after := keys(t, s); !slices.Equal(after, before) {
+		t.Fatalf("keys %q, want %q", after, before)
 	}
 }

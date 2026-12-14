@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
@@ -14,6 +15,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -68,7 +71,7 @@ func TestTurnedPrivate(t *testing.T) {
 			var secret string
 			changed := false
 			e = newEnvWith(t, tc.az, func(cfg *storageapi.Config) {
-				cfg.Cache = cache.New(t.TempDir(), &beforeRead{Getter: cfg.Store, fn: func() {
+				br := &beforeRead{Getter: cfg.Store, fn: func() {
 					snap, err := manifest.Read(t.Context(), e.s, src.id)
 					if err != nil {
 						t.Error(err)
@@ -80,7 +83,8 @@ func TestTurnedPrivate(t *testing.T) {
 					}
 					src.push("refs/heads/main", secret)
 					changed = true
-				}}, cache.Options{})
+				}}
+				cfg.Cache = cache.New(t.TempDir(), br, wal.NewGuard(br, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
 			})
 			e.org("acme")
 			src = e.source(e.repo("acme", "app", true))

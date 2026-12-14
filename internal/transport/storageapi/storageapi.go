@@ -117,6 +117,9 @@ type store interface {
 // Config holds what the handler needs.
 type Config struct {
 	Store store
+	// Guard reads the manifests that lookups and settings changes serve or
+	// build on.
+	Guard *wal.Guard
 	// Names resolves the repository routes' names.
 	Names *names.Cache
 	// Cache holds the git repositories that browse runs git against.
@@ -322,7 +325,7 @@ func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap
 	if err != nil {
 		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
 	}
-	snap, err = manifest.Read(r.Context(), h.Store, repoID)
+	snap, err = h.Guard.Read(r.Context(), repoID)
 	if err != nil {
 		return "", manifest.Snapshot{}, false, err
 	}

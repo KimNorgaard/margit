@@ -69,7 +69,7 @@ func newEnv(t *testing.T) *env {
 	src := t.TempDir()
 	git(t, src, nil, "init", "-q", "-b", "main")
 	dir := t.TempDir()
-	return &env{t: t, s: s, w: w, snap: snap, src: src, dir: dir, c: cache.New(dir, s, cache.Options{})}
+	return &env{t: t, s: s, w: w, snap: snap, src: src, dir: dir, c: cache.New(dir, s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})}
 }
 
 func (e *env) commit() string {
@@ -479,7 +479,7 @@ func newCountingEnv(t *testing.T) (*env, *counter) {
 	t.Helper()
 	e := newEnv(t)
 	g := &counter{Getter: e.s}
-	e.c = cache.New(e.dir, g, cache.Options{})
+	e.c = cache.New(e.dir, g, wal.NewGuard(g, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{})
 	return e, g
 }
 
@@ -605,7 +605,7 @@ func TestConcurrent(t *testing.T) {
 func runConcurrent(t *testing.T, maxBytes int64) {
 	t.Helper()
 	e := newEnv(t)
-	e.c = cache.New(e.dir, e.s, cache.Options{MaxBytes: maxBytes})
+	e.c = cache.New(e.dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: maxBytes})
 	c1 := e.commit()
 	e.push("refs/heads/main", "", c1, c1)
 	type push struct {
@@ -782,5 +782,53 @@ func TestFetch(t *testing.T) {
 	e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*.pack", Times: 1, Fault: fake.Corrupt()})
 	if err := cache.Fetch(t.Context(), e.s, repoID, filepath.Join(t.TempDir(), "c.git"), packs[:1]); !errors.Is(err, cache.ErrCorrupt) {
 		t.Fatalf("Fetch = %v, want ErrCorrupt", err)
+	}
+}
+
+// TestReadBelowHighWater checks that Read reconciles rather than serve a
+// cached snapshot below the guard's high-water seq, such as after this pod
+// committed a newer one.
+func TestReadBelowHighWater(t *testing.T) {
+	e := newEnv(t)
+	g := wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now)))
+	e.c = cache.New(e.dir, e.s, g, cache.Options{})
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	old := e.read()
+	c2 := e.commit()
+	e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+	g.Committed(repoID, e.snap.Manifest.GetSeq())
+
+	if got := e.readAt(old); got.Version != e.snap.Version {
+		t.Fatalf("Read saw seq %d, want %d", got.Manifest.GetSeq(), e.snap.Manifest.GetSeq())
+	}
+	if got := git(t, e.gitDir(), nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != c2 {
+		t.Fatalf("main = %s, want %s", got, c2)
+	}
+}
+
+// TestReconcileRefusesForged checks that a manifest whose refs differ from
+// the state its head entry signs is neither served nor written on.
+func TestReconcileRefusesForged(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	e.read()
+	c2 := e.commit()
+	e.rewrite(func(m *margitv1.Manifest) { m.Refs[0].Oid = c2 })
+
+	err := e.c.Read(t.Context(), repoID, e.snap, func(string, manifest.Snapshot) error {
+		t.Error("Read served a forged manifest")
+		return nil
+	})
+	if !errors.Is(err, wal.ErrStateRefused) {
+		t.Fatalf("Read: got %v, want ErrStateRefused", err)
+	}
+	err = e.c.Write(t.Context(), repoID, func(string, manifest.Snapshot) error {
+		t.Error("Write ran on a forged manifest")
+		return nil
+	})
+	if !errors.Is(err, wal.ErrStateRefused) {
+		t.Fatalf("Write: got %v, want ErrStateRefused", err)
 	}
 }

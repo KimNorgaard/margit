@@ -184,7 +184,7 @@ func (e *env) clone() string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	err = cache.New(e.t.TempDir(), e.s, cache.Options{}).Read(e.t.Context(), repoID, target, func(gitDir string, _ manifest.Snapshot) error {
+	err = cache.New(e.t.TempDir(), e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{}).Read(e.t.Context(), repoID, target, func(gitDir string, _ manifest.Snapshot) error {
 		dir = gitDir
 		return nil
 	})
@@ -219,8 +219,8 @@ func TestRepack(t *testing.T) {
 	if n := len(got.Manifest.GetPacks()); n != 1 {
 		t.Fatalf("%d packs after repack, want 1", n)
 	}
-	if got.Manifest.GetSeq() != before.Manifest.GetSeq() || len(got.Manifest.GetRefs()) != len(before.Manifest.GetRefs()) {
-		t.Fatalf("repack changed seq or refs: %v", got.Manifest)
+	if got.Manifest.GetSeq() != before.Manifest.GetSeq() || !bytes.Equal(wal.StateHash(got.Manifest), wal.StateHash(before.Manifest)) {
+		t.Fatalf("repack changed seq or state: %v", got.Manifest)
 	}
 	c, err := checkpoint.Read(t.Context(), e.s, repoID, got.Manifest.GetCheckpoint())
 	if err != nil {
