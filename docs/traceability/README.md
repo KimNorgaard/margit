@@ -8,6 +8,7 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | File | Source | ID prefix |
 |---|---|---|
 | [invariants.md](invariants.md) | [Storage invariants](../architecture.md#storage-invariants) | `INV` |
+| [01-overview.md](01-overview.md) | [Spec 1, Overview and terminology](../spec/01-overview.md) | `OVR` |
 | [02-object-store.md](02-object-store.md) | [Spec 2, The object store contract](../spec/02-object-store.md) | `STORE` |
 | [03-bucket-layout.md](03-bucket-layout.md) | [Spec 3, Bucket layout](../spec/03-bucket-layout.md) | `LAYOUT` |
 | [04-formats.md](04-formats.md) | [Spec 4, Data formats](../spec/04-formats.md) | `FMT` |
@@ -16,6 +17,9 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | [07-signatures.md](07-signatures.md) | [Spec 7, Signatures](../spec/07-signatures.md) | `SIG` |
 | [08-git-http.md](08-git-http.md) | [Spec 8, Git over HTTP](../spec/08-git-http.md) | `HTTP` |
 | [09-auth.md](09-auth.md) | [Spec 9, Authentication and authorization](../spec/09-auth.md) | `AUTH` |
+| [10-webhooks.md](10-webhooks.md) | [Spec 10, Webhooks](../spec/10-webhooks.md) | `HOOK` |
+| [11-audit-log.md](11-audit-log.md) | [Spec 11, Audit log](../spec/11-audit-log.md) | `AUDIT` |
+| [12-operations.md](12-operations.md) | [Spec 12, Operations](../spec/12-operations.md) | `OPS` |
 | [13-storage-api.md](13-storage-api.md) | [Spec 13, Storage API](../spec/13-storage-api.md) | `API` |
 
 ## Rows
@@ -60,7 +64,7 @@ A row with another status links an issue when part of its requirement has no tes
 ## Verification
 
 To verify a row, a reviewer breaks the code the row names, runs the named test, checks that it fails, and reverts.
-Every invariant row is verified, and so is a sample of each spec's rows.
+Every invariant row was mutation-checked, and so was a sample of each spec's rows.
 The rest stay covered until someone verifies them or mutation testing ([#72](https://github.com/KimNorgaard/margit/issues/72)) does.
 
 ## Keeping it current
