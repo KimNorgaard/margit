@@ -1,0 +1,60 @@
+# Traceability matrix
+
+The matrix maps every MUST and MUST NOT in [docs/spec](../spec/) and every [storage invariant](../architecture.md#storage-invariants) to the code that implements it and a test that fails when it breaks.
+It is step 1 of the [storage audit](../storage-audit.md#documentation-and-traceability).
+
+## Files
+
+| File | Source | ID prefix |
+|---|---|---|
+| [invariants.md](invariants.md) | [Storage invariants](../architecture.md#storage-invariants) | `INV` |
+
+## Rows
+
+Each row is one requirement.
+
+- **ID.**
+  The prefix of the file and a number in document order.
+  IDs are never renumbered or reused.
+  A new requirement takes the next unused number, and its row sits at its place in document order.
+  A row whose requirement is removed is deleted, and its ID stays unused.
+- **§.**
+  The section number in the spec, or the invariant's bullet number.
+- **Requirement.**
+  The source line verbatim, without its list marker, with `|` escaped as `\|`.
+  Specs and `architecture.md` put one sentence on each line, so a changed sentence no longer matches its row.
+  Relative links are rewritten to resolve from `docs/traceability/`.
+  An invariant bullet with several claims gets one row per sentence that states a claim.
+  A sentence that only gives the reason for another claim gets no row.
+- **Code.**
+  The file and the function or method that implements the requirement.
+  No line numbers, because they drift.
+- **Test.**
+  The test file and the test function that fails when the requirement breaks.
+  In a row with status no test, it names the test that covers the rest of the mechanism, if one does.
+- **Status.**
+  One of the values below.
+
+| Status | Meaning |
+|---|---|
+| verified | A test is named, and breaking the code made that test fail. |
+| covered | A test is named, and nobody broke the code to check it. |
+| no test | The code exists and no test fails when it breaks. |
+| no code | Nothing implements the requirement. |
+| disagrees | The code does something else. The row links the issue. |
+| dup `ID` | The requirement restates the row `ID`, which carries the mapping. |
+| external | The requirement binds the object store, the operator or a client, and margit doesn't enforce it. |
+
+A row with status no test, no code or disagrees links an issue.
+A row with another status links an issue when part of its requirement has no test or needs a decision.
+
+## Verification
+
+To verify a row, a reviewer breaks the code the row names, runs the named test, checks that it fails, and reverts.
+Every invariant row is verified, and so is a sample of each spec's rows.
+The rest stay covered until someone verifies them or mutation testing ([#72](https://github.com/KimNorgaard/margit/issues/72)) does.
+
+## Keeping it current
+
+A change that adds, removes or rewrites a MUST line in `docs/spec/` or a claim in the storage invariants updates its row in the same change.
+The `spec` skill and the review checklist say so.

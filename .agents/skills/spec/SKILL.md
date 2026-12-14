@@ -18,6 +18,7 @@ They read like a series of RFCs written by a careful engineer, in the way Dennis
 1. Update the spec in the same change as the code.
    A new area gets a new numbered spec, added to the series table in Spec 1.
 1. Set `Updated:` to today in every spec you change.
+1. Update the rows in the [traceability matrix](../../../docs/traceability/README.md) for every MUST or MUST NOT line you add, remove or rewrite.
 1. Check each fact against the code before finishing.
    Leave out anything you couldn't check, and list it in the pull request body.
 1. Run `just mdlint`.
