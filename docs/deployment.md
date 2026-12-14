@@ -216,7 +216,8 @@ A compromised key is revoked, not retired ([ADR 0031](adr/0031-signing-key-revoc
 After the rollout, pods refuse a repository whose newest WAL entry the revoked pair signed without an endorsement, because they can't tell it from a forgery ([ADR 0052](adr/0052-signed-state-hash.md)).
 Such a repository can't be fetched or pushed, and `margit_manifest_refused_total` rises.
 The report lists each message left without an endorsement as `not endorsed <scope>: <key>`, where the scope of a WAL entry is its repository ID.
-Check it for newest entries before you choose `-before`.
+A repository's newest entry ends with `newest entry: pods will refuse the repository`.
+Check for those lines before you choose `-before`.
 margit has no way to bring such a repository back yet.
 Point-in-time restore ([#34](https://github.com/KimNorgaard/margit/issues/34)) will commit a state from before the compromise, signed with a trusted key.
 
