@@ -278,6 +278,31 @@ func TestVerifyEndorsementMutual(t *testing.T) {
 	}
 }
 
+// A chain of endorsements longer than the revoked list fails even when it ends
+// at a trusted key. Only the ML-DSA key IDs of A and B are revoked, so the
+// chain runs A in "repo", B and A in "endorsements": three endorsements for
+// two revoked key IDs.
+func TestVerifyEndorsementDepth(t *testing.T) {
+	r := newRevocation(t)
+	a, b, trusted := r.old, r.cur, newSigner(t)
+	if _, err := signing.Publish(t.Context(), r.st, trusted.PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	r.endorse(t, b, a, "repo", signing.Digest(msg))
+	r.endorse(t, a, b, signing.ScopeEndorsements, endorsementDigest(t, r.st, signing.EndorsementKey(ids(a)[0], "repo")))
+	r.endorse(t, trusted, a, signing.ScopeEndorsements, endorsementDigest(t, r.st, signing.EndorsementKey(ids(b)[0], signing.ScopeEndorsements)))
+
+	trustedIDs := []string{ids(trusted)[0], ids(trusted)[1], ids(a)[1], ids(b)[1]}
+	v := signing.NewVerifier(r.st, trustedIDs, []string{ids(a)[0], ids(b)[0]})
+	if err := v.Verify(t.Context(), "repo", msg, sign(t, a)); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("chain of 3 with 2 revoked keys: got %v, want ErrSignature", err)
+	}
+	v = signing.NewVerifier(r.st, trustedIDs, []string{ids(a)[0], ids(b)[0], "unused"})
+	if err := v.Verify(t.Context(), "repo", msg, sign(t, a)); err != nil {
+		t.Errorf("chain of 3 with 3 revoked keys: %v", err)
+	}
+}
+
 func TestEndorseSorts(t *testing.T) {
 	s := newSigner(t)
 	b, err := signing.Endorse(s, "k", "repo", [][]byte{{3}, {1}, {2}})

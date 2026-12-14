@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,14 +111,20 @@ func TestServeProbesDuringStartup(t *testing.T) {
 	}))
 	t.Cleanup(store.Close)
 	t.Cleanup(func() { close(hang) })
-	admin := freeAddr(t)
+	admin, listen := freeAddr(t), freeAddr(t)
 	args := []string{
-		"serve", "-admin-listen=" + admin, "-listen=" + freeAddr(t), "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=" + admin, "-listen=" + listen, "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + store.URL, "-s3-path-style",
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, args, io.Discard, io.Discard) }()
+
+	// A failed check still stops run before t.Context ends and TempDir is
+	// removed.
+	var runErr error
+	stop := sync.OnceFunc(func() { cancel(); runErr = <-done })
+	defer stop()
 
 	get := func(path string) int {
 		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+admin+path, nil)
@@ -137,8 +144,14 @@ func TestServeProbesDuringStartup(t *testing.T) {
 	if code := get("/readyz"); code != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz = %d during startup, want 503", code)
 	}
-	cancel()
-	if err := <-done; err == nil {
+
+	// The probe hangs on the store, so the Git listener isn't open yet.
+	if c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listen); err == nil {
+		_ = c.Close()
+		t.Fatal("the Git listener accepted a connection before the probe finished")
+	}
+	stop()
+	if runErr == nil {
 		t.Fatal("run = nil after startup was canceled")
 	}
 	if code := get("/livez"); code != 0 {

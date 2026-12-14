@@ -303,10 +303,13 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 	return nil
 }
 
-// commitEntry fills in e's seq, repository, actor and time, signs it, uploads
-// it, names it in next and commits next on top of snap. start is the time of
+// commitEntry validates next, fills in e's seq, repository, actor and time,
+// signs e, uploads it, names it in next and commits next on top of snap. start is the time of
 // the writer's first upload. It sets e's time and its key's ULID.
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
+	if err := manifest.Validate(next); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
 	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil, false)

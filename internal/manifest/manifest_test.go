@@ -53,6 +53,10 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestSchemaVersion(t *testing.T) {
+	// Spec 4 section 2.1 fixes the version writers set at 1.
+	if manifest.SchemaVersion != 1 {
+		t.Fatalf("SchemaVersion = %d, want 1", manifest.SchemaVersion)
+	}
 	for _, v := range []uint32{0, manifest.SchemaVersion + 1} {
 		m := valid()
 		m.SchemaVersion = v

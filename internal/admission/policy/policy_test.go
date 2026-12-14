@@ -78,6 +78,10 @@ func TestAdmitCheckFails(t *testing.T) {
 }
 
 func TestAdmitSchemaVersion(t *testing.T) {
+	// Spec 4 section 2.1 fixes the version writers set at 1.
+	if admission.SchemaVersion != 1 {
+		t.Fatalf("SchemaVersion = %d, want 1", admission.SchemaVersion)
+	}
 	for _, v := range []uint32{0, admission.SchemaVersion + 1} {
 		var calls []call
 		req := request()

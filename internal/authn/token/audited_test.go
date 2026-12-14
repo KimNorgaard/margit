@@ -1,6 +1,7 @@
 package token_test
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -76,6 +77,22 @@ func TestIssueAudited(t *testing.T) {
 	if !actedBy(es[0]) || ti.GetTokenId() != id || ti.GetSubject() != c.Subject ||
 		!slices.Equal(ti.GetScopes(), c.Scopes) || !ti.GetExpires().AsTime().Equal(at.GetExpiresAt().AsTime()) {
 		t.Errorf("event %v, want token %s of %s by %s", es[0], id, c.Subject, actor)
+	}
+	for o, err := range st.List(t.Context(), audit.Prefix, "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := st.Get(t.Context(), o.Key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(tok)) {
+			t.Errorf("%s holds the token", o.Key)
+		}
 	}
 
 	boom := errors.New("boom")

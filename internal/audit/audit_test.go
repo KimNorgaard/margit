@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/createonly"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing"
@@ -122,6 +123,26 @@ func TestWriteFails(t *testing.T) {
 	err := audit.NewWriter(s, signingtest.Signer(), clock).Write(t.Context(), event())
 	if !errors.Is(err, boom) {
 		t.Fatalf("Write = %v, want %v", err, boom)
+	}
+}
+
+// occupied stores other bytes at each key just before the writer's Put
+// reaches it, as another writer would.
+type occupied struct{ *fake.Store }
+
+func (o occupied) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	other := []byte("another writer's event")
+	if _, err := o.Store.Put(ctx, key, bytes.NewReader(other), int64(len(other)), objectstore.CreateOnly()); err != nil {
+		return "", err
+	}
+	return o.Store.Put(ctx, key, body, size, cond)
+}
+
+// A read-back that finds other bytes at the key doesn't count as the write.
+func TestWriteOtherBytes(t *testing.T) {
+	err := audit.NewWriter(occupied{fake.New(nil)}, signingtest.Signer(), clock).Write(t.Context(), event())
+	if !errors.Is(err, createonly.ErrExists) {
+		t.Fatalf("Write = %v, want ErrExists", err)
 	}
 }
 
