@@ -34,10 +34,14 @@ func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
 		h.fail(w, r, err)
 		return
 	}
-	h.write(w, r, http.StatusOK, &storageapiv1.VerifyReport{
+	report := &storageapiv1.VerifyReport{
 		Seq: v.seq, Entries: v.entries, Checkpoints: v.checkpoints,
 		Packs: v.packsRead, Bytes: v.bytes, Problems: v.problems,
-	})
+	}
+	if v.replay.stoppedAt != 0 {
+		report.ReplayStoppedAt = &v.replay.stoppedAt
+	}
+	h.write(w, r, http.StatusOK, report)
 }
 
 // claimed returns the ID of the repository in the path. It answers the
@@ -59,6 +63,7 @@ func (h *handler) claimed(w http.ResponseWriter, r *http.Request, c *call) (stri
 type check struct {
 	h      *handler
 	repoID string
+	replay replay
 
 	seq, entries, checkpoints, packsRead, bytes uint64
 	problems                                    []storageapiv1.Problem
@@ -91,6 +96,7 @@ func (v *check) run(ctx context.Context) error {
 		return err
 	}
 	v.seq = snap.Manifest.GetSeq()
+	v.replay = newReplay(snap.Manifest)
 	if err := v.chain(ctx, snap.Manifest); err != nil {
 		return err
 	}
@@ -98,8 +104,9 @@ func (v *check) run(ctx context.Context) error {
 }
 
 // chain reads every WAL entry from the manifest's seq down to 1, through the
-// checkpoint chain, as WAL read does. After a sequence break it goes on from
-// the entry it found, so one break doesn't hide the entries below it.
+// checkpoint chain, as WAL read does, and replays each one backward. After a
+// sequence break it goes on from the entry it found, so one break doesn't
+// hide the entries below it, and the replay stops.
 func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 	want := m.GetSeq()
 	holder := manifest.Key(v.repoID)
@@ -109,17 +116,25 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 			seq, err := entrySeq(v.repoID, descs[i])
 			if err != nil {
 				v.problem(holder, "%v", err)
+				v.replay.end()
 				continue
 			}
 			if seq != want {
 				v.problem(holder, "entry %d where %d belongs", seq, want)
+				v.replay.end()
 			}
 			want = seq - 1
-			_, _, err = wal.Read(ctx, v.h.Store, v.h.Verifier, v.repoID, descs[i])
-			if damage(err) {
+			_, e, err := wal.Read(ctx, v.h.Store, v.h.Verifier, v.repoID, descs[i])
+			switch {
+			case damage(err):
 				v.problem(descs[i].GetKey(), "%v", err)
-			} else if err != nil {
+				v.replay.end()
+			case err != nil:
 				return err
+			default:
+				if msg := v.replay.undo(e); msg != "" {
+					v.problem(descs[i].GetKey(), "replay: %s", msg)
+				}
 			}
 			v.entries++
 		}
@@ -130,6 +145,7 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 		if damage(err) {
 			// The entries below a damaged checkpoint can't be found.
 			v.problem(older.GetKey(), "%v", err)
+			v.replay.end()
 			return nil
 		} else if err != nil {
 			return err
@@ -141,6 +157,7 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 	if want != 0 {
 		v.problem(holder, "the chain ends above entry %d", want)
 	}
+	v.replay.end()
 	return nil
 }
 
