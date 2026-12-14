@@ -22,6 +22,7 @@ Each row is one requirement.
 - **Requirement.**
   The source line verbatim, without its list marker, with `|` escaped as `\|`.
   Specs and `architecture.md` put one sentence on each line, so a changed sentence no longer matches its row.
+  Relative links are rewritten to resolve from `docs/traceability/`.
   An invariant bullet with several claims gets one row per sentence that states a claim.
 - **Code.**
   The file and the function or method that implements the requirement.
@@ -42,6 +43,7 @@ Each row is one requirement.
 | external | The requirement binds the object store, the operator or a client, and margit doesn't enforce it. |
 
 A row with status no test, no code or disagrees links an issue.
+A row with another status links an issue when part of its requirement has no test or needs a decision.
 
 ## Verification
 
