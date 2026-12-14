@@ -1,6 +1,6 @@
 # 0042. Geometric repacking
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: Compaction, retention and GC (phase 1), upkeep in [#291](https://github.com/KimNorgaard/margit/issues/291)
 - Supersedes: the repack step and the 16-pack trigger in "Compaction" and "Maintenance" in [0029](0029-compaction-and-gc.md), and the "Geometric repacking" alternative there
