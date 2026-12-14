@@ -16,6 +16,7 @@ Each row is one requirement.
 - **ID.**
   The prefix of the file and a number in document order.
   IDs are never renumbered or reused.
+  A new requirement takes the next unused number, and its row sits at its place in document order.
   A row whose requirement is removed is deleted, and its ID stays unused.
 - **§.**
   The section number in the spec, or the invariant's bullet number.
@@ -24,11 +25,13 @@ Each row is one requirement.
   Specs and `architecture.md` put one sentence on each line, so a changed sentence no longer matches its row.
   Relative links are rewritten to resolve from `docs/traceability/`.
   An invariant bullet with several claims gets one row per sentence that states a claim.
+  A sentence that only gives the reason for another claim gets no row.
 - **Code.**
   The file and the function or method that implements the requirement.
   No line numbers, because they drift.
 - **Test.**
   The test file and the test function that fails when the requirement breaks.
+  In a row with status no test, it names the test that covers the rest of the mechanism, if one does.
 - **Status.**
   One of the values below.
 
