@@ -330,11 +330,11 @@ func TestFailingWebhookDelaysOnlyItself(t *testing.T) {
 }
 
 // A receiver URL can hold a token in its path, so a failed delivery logs the
-// webhook's name only.
+// webhook's name only, and never the secret or the body.
 func TestFailedDeliveryLogHidesURL(t *testing.T) {
 	e := newEnv(t)
 	e.push(create("refs/heads/main", oidA))
-	r := newReceiver(t, "s")
+	r := newReceiver(t, "s3cret-hook")
 	r.fail = 100
 	w := r.webhook("flux", "acme/app")
 	w.URL += "/hook/t0ken"
@@ -344,6 +344,9 @@ func TestFailedDeliveryLogHidesURL(t *testing.T) {
 	e.sweep(b)
 	if !strings.Contains(buf.String(), "flux") || strings.Contains(buf.String(), "t0ken") {
 		t.Fatalf("log = %q, want the webhook's name and not its URL", buf.String())
+	}
+	if strings.Contains(buf.String(), "s3cret-hook") || strings.Contains(buf.String(), oidA) {
+		t.Fatalf("log = %q, want neither the secret nor the body", buf.String())
 	}
 }
 
