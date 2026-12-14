@@ -675,6 +675,8 @@ func TestDiscoverRefused(t *testing.T) {
 	orig := maps.Clone(is.doc)
 	for name, f := range map[string]func(*Config){
 		"http issuer":         func(c *Config) { c.Issuer = "http" + c.Issuer[len("https"):] },
+		"other issuer":        func(*Config) { is.doc["issuer"] = is.URL + "/other" },
+		"issuer with slash":   func(*Config) { is.doc["issuer"] = is.URL + "/" },
 		"http jwks_uri":       func(*Config) { is.doc["jwks_uri"] = "http://example.com/keys" },
 		"http token endpoint": func(*Config) { is.doc["token_endpoint"] = "http://example.com/token" },
 		"http auth endpoint":  func(*Config) { is.doc["authorization_endpoint"] = "http://example.com/auth" },
