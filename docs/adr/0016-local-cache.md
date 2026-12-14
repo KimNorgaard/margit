@@ -1,6 +1,6 @@
 # 0016. Local cache and reconcile
 
-- Status: accepted, "Eviction" and the order of reconcile steps 5 and 6 superseded by [0037](0037-cache-eviction.md)
+- Status: accepted, "Eviction" and the order of reconcile steps 5 and 6 superseded by [0037](0037-cache-eviction.md), the `Read` signature and step 1 of `Read` superseded by [0045](0045-fetch-store-reads.md)
 - Date: 2026-12-11
 - Feature: Stateless pods, disposable cache (phase 1), [#13](https://github.com/KimNorgaard/margit/issues/13)
 

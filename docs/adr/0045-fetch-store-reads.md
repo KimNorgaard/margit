@@ -1,6 +1,6 @@
 # 0045. Reuse the lookup snapshot and cache name claims
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: Stateless pods, disposable cache (phase 1), upkeep in [#292](https://github.com/KimNorgaard/margit/issues/292)
 - Supersedes: the `Read` signature and step 1 of `Read` in [0016](0016-local-cache.md)
