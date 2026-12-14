@@ -31,6 +31,19 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"repositories":[`+repo+`,{"id":"01M","org":"acme","name":"web\u001b[31m","visibility":"public","default_branch":"refs/heads/dev"}]}`)
 	case r.URL.Path == "/-/api/v1/orgs/acme/repos", r.URL.Path == "/-/api/v1/repos/acme/app":
 		_, _ = io.WriteString(w, repo)
+	case r.URL.Path == "/-/api/v1/tokens":
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"token":"mgt_new\u001b]0;x\u0007","id":"01T","expires":"2026-12-15T00:00:00Z"}`)
+	case r.URL.Path == "/-/api/v1/revocations" && strings.Contains(string(b), "subject"):
+		_, _ = io.WriteString(w, `{"token_id":"","subject":"serviceaccount:ci","before":"2026-12-14T12:01:00Z"}`)
+	case r.URL.Path == "/-/api/v1/revocations":
+		_, _ = io.WriteString(w, `{"token_id":"01T","subject":"","before":null}`)
+	case r.URL.Path == "/-/api/v1/repos/acme/app/verify":
+		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[]}`)
+	case r.URL.Path == "/-/api/v1/repos/acme/bad/verify":
+		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[{"key":"repos/x/packs/p","message":"hash \u001b[2Jmismatch"}]}`)
+	case r.URL.Path == "/-/api/v1/repos/acme/app/usage":
+		_, _ = io.WriteString(w, `{"seq":2,"refs":1,"packs":1,"pack_bytes":90,"index_bytes":10,"pending_entries":2,"checkpointed":false}`)
 	case r.URL.Path == "/-/api/v1/orgs/evil":
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, `{"message":"no \u001b]0;pwned\u0007access","request_id":"01R"}`)
