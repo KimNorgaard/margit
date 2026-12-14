@@ -1,0 +1,581 @@
+# Deployment
+
+How to run margit's storage server on Kubernetes.
+margit is under development, and this describes what `main` builds today.
+The flags, defaults and metric names below come from the code.
+Where this guide and an ADR differ, the code and this guide are current.
+
+What margit doesn't suit is in [limitations.md](limitations.md).
+The measured limits behind the sizing advice are in [performance.md](performance.md).
+
+## Overview
+
+A deployment is one object store bucket and several identical `margit-store serve` pods.
+
+- The bucket holds every repository, the audit log, the public signing keys and the token revocations.
+  It is the only state.
+- Every pod serves every repository.
+  A pod keeps a local cache of the repositories it serves, rebuilt from the bucket as needed.
+- One pod at a time delivers webhooks and one at a time runs maintenance, each chosen by a lease in the bucket.
+  A holder that shuts down releases its lease, and another pod takes it within seconds.
+  After a crash, another pod takes it 30 to 40 seconds later, once the lease has gone 30 seconds without a renewal.
+- Pods share no volume and talk to each other only through the bucket.
+
+A pod needs:
+
+| Input | How it gets it |
+|---|---|
+| Bucket credentials | Workload identity, or environment variables |
+| Signing private keys | A Secret mounted at `-signing-key-dir` |
+| Token HMAC keys | A Secret mounted at `-token-key-dir` |
+| Cache volume | An `emptyDir` or a per-pod volume at `-cache-dir` |
+| OIDC client secret and scope map | A Secret and a ConfigMap, only with `-oidc-issuer` |
+| Webhook file and secrets | A Secret, only with `-webhooks` |
+
+## Image
+
+Releases publish `ghcr.io/kimnorgaard/margit-store:<tag>` for `linux/amd64` and `linux/arm64`.
+Releases are listed on [GitHub](https://github.com/KimNorgaard/margit/releases), and the first are pre-releases.
+
+- The image is Alpine with `git` and `tini`.
+- It runs as UID and GID 65532.
+- The entrypoint is `/sbin/tini -- /usr/local/bin/margit-store`, so the container's arguments start with the subcommand, such as `serve`.
+- `tini` runs as PID 1 and reaps `git` processes that are orphaned when a request's process group is killed ([#172](https://github.com/KimNorgaard/margit/issues/172)).
+  Keep it as the entrypoint.
+
+Verify an image before you deploy it:
+
+```sh
+gh attestation verify oci://ghcr.io/kimnorgaard/margit-store:<tag> -R KimNorgaard/margit
+```
+
+Pin the image by digest in the manifest.
+How releases are built and attested is in [ADR 0015](adr/0015-release-pipeline.md) and [ADR 0018](adr/0018-release-attestations.md).
+
+## Object store
+
+margit supports S3-compatible stores and Google Cloud Storage.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-store` | none, required | `s3` or `gcs` |
+| `-bucket` | none, required | Bucket name |
+| `-s3-endpoint` | the AWS endpoint | Endpoint URL of an S3-compatible store |
+| `-s3-path-style` | `false` | Path-style addressing, which most self-hosted stores need |
+
+`-s3-*` flags with `-store=gcs` are refused.
+
+### Conditional writes
+
+Every push is published by a conditional write on the repository's manifest, so the store must honor `If-None-Match: *` and `If-Match` on `PUT`, or the GCS generation preconditions.
+At startup each pod runs a probe of eight requests against a fresh `probe/<id>` key ([ADR 0007](adr/0007-cas-probe.md)).
+A pod whose probe fails logs the failing step and exits, and Kubernetes restarts it with backoff.
+The probe doesn't test concurrent writers, so a store that passes it can still lose races.
+
+### Tested stores
+
+| Store | Tested |
+|---|---|
+| versitygw | Every pull request |
+| fake-gcs-server | Every pull request |
+| SeaweedFS, RustFS | Pull requests that change the store code ([ADR 0006](adr/0006-backend-matrix.md)) |
+| AWS S3 | Not tested in CI |
+| Google Cloud Storage | Not tested in CI |
+
+AWS S3 is the reference for the conditional-write semantics that margit relies on, but no automated run covers it ([Spec 2](spec/02-object-store.md)).
+Garage and Ceph RGW are reported to ignore some conditional headers (unverified).
+MinIO's community edition was archived in 2026.
+
+### Credentials
+
+- **S3** uses the AWS SDK's default chain: environment variables, web identity (EKS IRSA), the container credentials endpoint (EKS Pod Identity), and the shared config files.
+  Set `AWS_REGION`.
+  For an S3-compatible store, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from a Secret.
+- **GCS** uses Application Default Credentials, such as GKE Workload Identity Federation, with the `devstorage.read_write` OAuth scope.
+
+The credentials need to get, put, list and delete objects in the bucket.
+Maintenance deletes objects, so read and write alone aren't enough.
+On S3 that is `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket`.
+On GCS, `roles/storage.objectUser` on the bucket covers it (not tested).
+
+Give the bucket to margit alone, with no lifecycle rule that expires current objects.
+Leave versioning off, or expire noncurrent versions, because otherwise the objects that GC deletes keep using space.
+Anyone with write access to it can change any repository, and anyone with read access can read every repository, private ones included.
+The key layout is in [Spec 3](spec/03-bucket-layout.md).
+
+## Keys and secrets
+
+margit uses two kinds of keys.
+Signing keys sign WAL entries, audit events and endorsements, and anyone can verify them from the public keys in the bucket.
+Token keys MAC access tokens, and only margit verifies them.
+Both kinds are identified by key IDs that are computed from the keys, never assigned.
+
+### Signing keys
+
+`-signing-key-dir` holds two PKCS#8 PEM files, `ml-dsa-87.pem` and `ecdsa-p384.pem` ([ADR 0012](adr/0012-signing.md)).
+Every pod uses the same pair.
+Generate them with OpenSSL 3.5 or later, because Go only parses seed-only ML-DSA keys:
+
+```sh
+openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only -out ml-dsa-87.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out ecdsa-p384.pem
+```
+
+Compute each key ID, the SHA-384 of the public key's DER:
+
+```sh
+openssl pkey -in ml-dsa-87.pem -pubout -outform DER | openssl dgst -sha384 -r | cut -d' ' -f1
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-signing-key-dir` | none, required | Directory with the two private keys |
+| `-trusted-key-ids` | none, required | Comma-separated key IDs whose signatures count, the pod's own included |
+| `-revoked-key-ids` | empty | Comma-separated key IDs of compromised keys, trusted only for endorsed messages |
+
+- A pod refuses to start if its own key IDs aren't in `-trusted-key-ids`, or if an ID is in both lists.
+- At startup a pod adds its public keys to `auth/signing-keys` in the bucket and records each key it adds in the audit log.
+- Keep a retired key's ID in `-trusted-key-ids` for as long as data it signed exists, which with today's retention is forever.
+
+Rotate signing keys in two rollouts ([Spec 7 §8](spec/07-signatures.md#8-rotation)):
+
+1. Add the new key IDs to `-trusted-key-ids` and roll out, with the old private keys still mounted.
+1. Replace the private keys in the Secret and roll out again.
+
+One rollout that does both lets a new pod sign entries that old pods don't trust yet, and the old pods reject those entries until they restart.
+
+A compromised key is revoked, not retired ([ADR 0031](adr/0031-signing-key-revocation.md), [Spec 7 §9](spec/07-signatures.md#9-revocation)):
+
+1. Rotate to new keys as above, so no pod signs with the compromised pair.
+1. In a pod, run `margit-store key revoke -key-ids <ml-dsa-id>,<ecdsa-id> -before <RFC 3339 time>` with the pod's store and key flags, and without `-write`.
+   It reports what the pair signed before and after `-before`.
+1. Choose `-before` from the report and run it again with `-write`.
+   It writes an audit event and the endorsements of the messages signed before that time.
+1. Move both IDs from `-trusted-key-ids` to `-revoked-key-ids` on every pod and roll out.
+
+### Token keys
+
+`-token-key-dir` holds HMAC keys, one per file, 32 to 128 bytes each ([ADR 0022](adr/0022-access-tokens.md)).
+Files whose names start with `.` are skipped, so a mounted Secret works as is.
+Every key in the directory verifies tokens, so the Secret is the trust list.
+
+```sh
+head -c 48 /dev/urandom > token-key-1
+{ printf 'margit.v1.TokenKeyID\0'; cat token-key-1; } | openssl dgst -sha384 -r | cut -d' ' -f1
+```
+
+The second command prints the key ID that `-token-issue-key-id` and `token issue -key-id` take.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-token-key-dir` | none, required | Directory with the HMAC keys |
+| `-token-issue-key-id` | empty | Key that signs human tokens and tokens issued through the Storage API |
+
+Without `-token-issue-key-id`, the Storage API answers token issue requests with 501.
+
+Rotate token keys like this:
+
+1. Add the new key to the Secret and roll out.
+1. Point `-token-issue-key-id` at it, and issue new service-account tokens with it.
+1. Remove the old key once every token it signed has expired or been replaced, at most 366 days later.
+
+Removing a key immediately invalidates every token it signed.
+
+## Cache volume
+
+Each pod keeps a bare copy of each repository it serves under `-cache-dir` ([ADR 0016](adr/0016-local-cache.md)).
+The cache is disposable: a pod deletes every cached repository at startup, because a crash can leave one half written.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-cache-dir` | `/var/lib/margit/repos` | Cache directory, the same path on every pod |
+| `-cache-max-bytes` | `0` | Budget for cached repositories, above which the least recently used are evicted, `0` for no eviction |
+| `-max-pushes` | `4` | Pushes that may run at once on this pod |
+
+### Volume type
+
+- Use an `emptyDir` with a `sizeLimit`, or a per-pod `ReadWriteOnce` volume from a StatefulSet's `volumeClaimTemplates`.
+- Never mount one volume in two pods, such as a `ReadWriteMany` volume.
+  Each pod deletes the whole cache at startup, and the repository lock that keeps git's files consistent is per pod.
+- A persistent volume adds capacity and nothing else, because the cache is emptied on every start.
+- Use the same `-cache-dir` on every pod.
+- The directory must be writable by UID 65532.
+  Set `fsGroup: 65532` for volumes that need it.
+
+### Sizing
+
+Set `-cache-max-bytes` in production.
+Without it the cache grows until the volume is full, and the kubelet evicts a pod whose `emptyDir` exceeds its `sizeLimit`.
+
+The budget counts cached repositories only.
+Spooled push bodies and the copy that compaction builds also live on the volume ([ADR 0037](adr/0037-cache-eviction.md)), so size the volume for all three:
+
+```text
+sizeLimit ≥ -cache-max-bytes + -max-pushes × 4 GiB + 2 × the largest repository
+```
+
+A push holds its spooled body of up to 2 GiB while git writes about as much into the repository, and compaction holds a copy of a repository plus the pack it builds.
+For example, a 20 GiB budget, the default 4 pushes and a largest repository of 1 GiB need a `sizeLimit` of at least 38 GiB.
+margit can't derive a default, because `statfs` on an `emptyDir` reports the node's filesystem.
+
+A budget smaller than the repositories a pod serves turns most requests into full downloads.
+`margit_cache_evictions_total` rising at close to the request rate shows that.
+A pod with an empty cache downloads a repository's whole pack set before its first answer, which [performance.md](performance.md#cold-cache) measures.
+
+```yaml
+containers:
+  - name: margit
+    args: [serve, -cache-max-bytes=21474836480, ...]
+    volumeMounts:
+      - name: cache
+        mountPath: /var/lib/margit/repos
+volumes:
+  - name: cache
+    emptyDir:
+      sizeLimit: 38Gi
+```
+
+## Networking
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-listen` | `:8080` | Git, the Storage API and OIDC login |
+| `-admin-listen` | `:8081` | Probes and metrics |
+| `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
+
+- Pods serve plain HTTP.
+  Terminate TLS at the ingress or gateway.
+- Clients address a repository at `/<org>/<repo>`, with or without `.git`.
+  The Storage API is under `/-/api/v1/`, and OIDC login under `/-/auth/`.
+- Route only `-listen` through the ingress.
+  The admin listener has no authentication, so restrict it to the scraper and the kubelet with a NetworkPolicy.
+- Allow request bodies of up to 2 GiB and request times long enough for the largest clone and push.
+  Git sends a push as one `POST`.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: margit
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: margit
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8081
+```
+
+In-cluster clients, such as Flux's source-controller, need a rule of their own if they reach the Service directly instead of through the ingress.
+Kubelet probes come from the node, and most network plugins allow them regardless of NetworkPolicy, but check yours.
+
+### Routing by repository
+
+Routing is optional.
+Any pod answers any request correctly, and a pod with a cold cache downloads the repository first.
+Sending each repository's requests to the same pod raises the cache hit rate, so each pod caches only its share of the repositories.
+
+The hash key must be the first two path segments, `/<org>/<repo>`.
+A fetch is a `GET .../info/refs` and a `POST .../git-upload-pack`, and hashing the full path or URI sends them to different pods.
+Strip `.git` from the key, or keep clients on one URL form, so that `/<org>/<repo>` and `/<org>/<repo>.git` land on the same pod.
+Use consistent hashing, so that scaling the Deployment moves only a share of the repositories.
+
+None of the configurations below have been tested against margit.
+
+| Implementation | Path prefix hashing | Source |
+|---|---|---|
+| ingress-nginx | With an `http-snippet` `map` and `upstream-hash-by` | [annotation](https://github.com/kubernetes/ingress-nginx/blob/main/internal/ingress/annotations/upstreamhashby/main.go), [balancer](https://github.com/kubernetes/ingress-nginx/blob/main/rootfs/etc/nginx/lua/util.lua) |
+| HAProxy | `balance uri depth 2` with `hash-type consistent` | [configuration.txt](https://github.com/haproxy/haproxy/blob/master/doc/configuration.txt) |
+| Envoy | Route `hash_policy` on `:path` with `regex_rewrite` | [route_components.proto](https://github.com/envoyproxy/envoy/blob/main/api/envoy/config/route/v3/route_components.proto) |
+| Envoy Gateway | Only through an `EnvoyPatchPolicy` with the Envoy config above | [loadbalancer_types.go](https://github.com/envoyproxy/gateway/blob/main/api/v1alpha1/loadbalancer_types.go) |
+| Istio | Only through an `EnvoyFilter` with the Envoy config above (unverified) | [DestinationRule](https://istio.io/latest/docs/reference/config/networking/destination-rule/) |
+| Traefik | No | [load balancing](https://doc.traefik.io/traefik/reference/routing-configuration/http/load-balancing/service/) |
+| Gateway API | No; `sessionPersistence` (GEP-1619) pins by cookie or header, not by request path | [GEP-1619](https://gateway-api.sigs.k8s.io/geps/gep-1619/) |
+
+**ingress-nginx** was retired in March 2026 and gets no further releases.
+Its `upstream-hash-by` annotation takes only variable names, so a `map` in the controller ConfigMap's `http-snippet` derives the key.
+nginx evaluates a `map` when the variable is read, so the Lua balancer sees the key (inferred from the source).
+Don't set `upstream-hash-by-subset`, which spreads each key over several pods.
+
+```yaml
+# ingress-nginx controller ConfigMap
+data:
+  http-snippet: |
+    map $uri $margit_repo {
+      "~^/(?<k>[^/]+/[^/]+?)(\.git)?/" $k;
+      default $uri;
+    }
+---
+# Ingress
+metadata:
+  annotations:
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$margit_repo"
+```
+
+**HAProxy** hashes the first two path segments, `/<org>/<repo>`, with `balance uri depth 2`, and ignores the query.
+It doesn't strip `.git`.
+Whether HAProxy Ingress's `balance-algorithm` key accepts `uri depth 2` is unverified.
+
+**Envoy** can hash a rewritten header, and `:path` is a header to it.
+That the lookup works on the `:path` pseudo-header is inferred, not tested:
+
+```yaml
+hash_policy:
+  - header:
+      header_name: ":path"
+      regex_rewrite:
+        pattern:
+          regex: '^/([^/]+)/([^/?]+?)(?:\.git)?(?:[/?].*)?$'
+        substitution: '\1/\2'
+```
+
+The route's cluster needs `lb_policy: RING_HASH` or `MAGLEV`.
+Envoy Gateway's `BackendTrafficPolicy` consistent hash takes a header, a cookie, a query parameter or the source IP, with no rewrite, so it can't express this without `EnvoyPatchPolicy`, which is off by default.
+
+## Probes and shutdown
+
+The admin listener serves `/livez`, `/readyz` and `/metrics` ([Spec 12](spec/12-operations.md)).
+It opens before startup and closes after the Git listener has drained.
+
+| Path | `200` | `503` |
+|---|---|---|
+| `/livez` | Always | Never |
+| `/readyz` | Startup has finished and the Git listener is open | Before that |
+
+- Startup checks the keys, empties the cache, probes the store, publishes the signing keys and creates the token revocations.
+  With `-oidc-issuer`, it first fetches the issuer's discovery document, so a pod can't start while the IdP is unreachable.
+  A pod that fails any step exits, so it never turns ready.
+- No probe reads the store.
+  A store outage leaves pods ready, and requests fail with errors that the store metrics explain, instead of every endpoint leaving the Service at once.
+- `/livez` passes while startup waits on the store, so no startup probe is needed.
+- On SIGTERM the pod stops accepting connections and waits for running requests to finish.
+  Set `terminationGracePeriodSeconds` to cover the longest clone or push.
+  The pod also releases any lease it holds, so the next holder takes over without waiting for the lease to expire.
+- `/readyz` doesn't change on SIGTERM.
+  Add a `preStop` sleep so the Git listener stays open until every proxy has dropped the pod.
+
+```yaml
+containers:
+  - name: margit
+    ports:
+      - name: http
+        containerPort: 8080
+      - name: admin
+        containerPort: 8081
+    livenessProbe:
+      httpGet:
+        path: /livez
+        port: admin
+    readinessProbe:
+      httpGet:
+        path: /readyz
+        port: admin
+    lifecycle:
+      preStop:
+        sleep:
+          seconds: 10
+terminationGracePeriodSeconds: 300
+```
+
+The `sleep` action needs Kubernetes 1.30 or later.
+
+## Metrics
+
+`/metrics` serves the Prometheus text format.
+No label carries a repository, organization, principal or URL, so the series count is small and fixed.
+
+| Metric | Type | Watch for |
+|---|---|---|
+| `margit_store_request_duration_seconds{method,code}` | histogram | `code="error"` and 5xx during a store outage, and `PUT` 412s on S3 as write conflicts |
+| `margit_pushes_total{result}` | counter | `conflict` from contention, `busy` when push slots run out, `unknown_outcome` and `error` |
+| `margit_cache_size_bytes` | gauge | Approaching the volume's `sizeLimit` |
+| `margit_cache_evictions_total` | counter | A rate close to the request rate |
+| `margit_cache_evicted_bytes_total` | counter | Bytes downloaded again after eviction |
+| `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing |
+| `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
+| `margit_compaction_duration_seconds` | histogram | Compactions approaching the 1-minute maintenance interval |
+
+Only the pod that holds the webhook lease reports `margit_webhook_backlog_entries`, so a dashboard takes the maximum over pods.
+
+Pods log JSON to stderr.
+
+## Pushes
+
+A pod runs at most `-max-pushes` pushes at once, and one push per repository at a time ([ADR 0030](adr/0030-push-concurrency-limit.md)).
+A push waits up to 30 seconds for a slot and then gets `429 Too Many Requests`.
+git shows that as `RPC failed; HTTP 429` and doesn't retry, so pipelines that push must retry with jitter.
+A push body that makes no progress for 60 seconds fails with `408`.
+
+Fetches aren't limited.
+Each push slot can use about 4 GiB of the cache volume, which is why `-max-pushes` is part of the volume sizing above.
+
+Pushes to one repository contend on its manifest whichever pod they reach.
+More pods don't raise one repository's push rate ([performance.md](performance.md#limits-for-operators)).
+
+## Authentication
+
+Every request is authenticated with a margit access token, sent as the Basic password or a Bearer token ([Spec 9](spec/09-auth.md)).
+A request without credentials is anonymous and can read only public repositories.
+
+### Service-account tokens
+
+Flux, Tekton and other automation use service-account tokens, which live up to 366 days.
+Issue them with the Storage API (`POST /-/api/v1/tokens`), which needs a `host:admin` token, or with `margit-store token issue` in a pod.
+
+### Human login
+
+`-oidc-issuer` turns on OIDC login for people ([ADR 0023](adr/0023-oidc-login.md)).
+Human tokens live 8 hours.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-oidc-issuer` | empty | Issuer URL, `https` only |
+| `-oidc-client-id` | empty | Confidential client for the browser flow |
+| `-oidc-client-secret-file` | empty | File with that client's secret |
+| `-oidc-cli-client-id` | empty | Public client for the CLI device flow, different from `-oidc-client-id` |
+| `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included |
+| `-oidc-groups-claim` | `groups` | ID token claim with the groups |
+| `-oidc-algorithms` | `RS256,RS384,RS512,PS256,PS384,PS512,ES384,ES512` | Accepted ID token signature algorithms |
+| `-oidc-scope-map` | empty | JSON file mapping group names to scopes |
+| `-token-issue-key-id` | empty | Token key that signs human tokens |
+
+With `-oidc-issuer`, every flag in the table except `-oidc-scopes`, `-oidc-groups-claim` and `-oidc-algorithms` is required, and so is `-public-url`.
+Register `<public-url>/-/auth/callback` as the browser client's redirect URI.
+The pods need HTTPS access to the issuer.
+
+The scope map gives each group's members those scopes:
+
+```json
+{
+  "platform": ["infra/*:admin"],
+  "developers": ["apps/*:write"]
+}
+```
+
+A scope is `<org>/<repo>:<action>` or `<org>/*:<action>`, where the action is `read`, `write` or `admin`, or `host:admin` for the host.
+`admin` implies `write`, and `write` implies `read`.
+Only an `<org>/*:admin` scope grants admin on the organization, which creating a repository needs.
+`host:admin` grants organization creation, token issue and revoke, the audit log, verify and usage, and no repository access of its own.
+A holder can still issue itself any repository scope, so treat it as full access.
+
+## Operator tasks
+
+### First steps
+
+A new deployment has no organizations, and only `host:admin` can create one.
+
+1. Issue a `host:admin` token in a pod.
+   The Storage API never issues `host:admin` ([ADR 0036](adr/0036-storage-api-admin.md)).
+1. Create an organization with `POST /-/api/v1/orgs`.
+1. Issue a token with `<org>/*:admin`, and create repositories with `POST /-/api/v1/orgs/<org>/repos`.
+   A new repository is private.
+1. Issue scoped service-account tokens for Flux and Tekton.
+
+The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
+
+### Commands in a pod
+
+`margit-store token issue`, `token revoke` and `key revoke` need the bucket and the signing private keys, so run them in a storage pod, which has both.
+They write audit events with the actor `operator` ([ADR 0026](adr/0026-audit-log.md)).
+Use them for the first `host:admin` token and when the Storage API is unavailable.
+Otherwise prefer the Storage API, whose audit events name the caller.
+
+```sh
+kubectl exec deploy/margit -- margit-store token issue \
+  -store=s3 -bucket=margit -s3-endpoint=https://s3.example.com -s3-path-style \
+  -signing-key-dir=/etc/margit/signing -token-key-dir=/etc/margit/tokens \
+  -key-id=<token key ID> -name=admin -scope=host:admin -ttl=24h
+```
+
+| Command | Flags besides the store and key flags |
+|---|---|
+| `token issue` | `-key-id`, `-name`, `-ttl` up to `8784h`, and `-scope`, repeatable |
+| `token revoke` | `-id <token ID>`, or `-subject <subject>` to revoke every token of the subject issued until now |
+| `key revoke` | See [Signing keys](#signing-keys) |
+
+Pass the same store flags as the pod's `serve`.
+`token issue` prints the token once.
+The token's subject is `serviceaccount:<name>`.
+A revocation reaches every pod within 10 seconds.
+
+The same tasks over HTTP, with a `host:admin` token:
+
+| Task | Route |
+|---|---|
+| Issue a service-account token, not `host:admin` | `POST /-/api/v1/tokens` |
+| Revoke a token or a subject | `POST /-/api/v1/revocations` |
+| Read the audit log | `GET /-/api/v1/audit` |
+| Verify a repository's signatures and packs | `POST /-/api/v1/repos/<org>/<repo>/verify` |
+| Read a repository's storage use | `GET /-/api/v1/repos/<org>/<repo>/usage` |
+
+## Webhooks
+
+`-webhooks` names a JSON file with the webhooks that receive push events ([ADR 0024](adr/0024-webhooks.md), [Spec 10](spec/10-webhooks.md)).
+It requires `-public-url`, which the payload's `clone_url` is built from.
+
+```json
+{
+  "webhooks": [
+    {
+      "name": "tekton",
+      "url": "http://el-margit.tekton-pipelines.svc:8080",
+      "repos": ["apps/*", "infra/cluster-config"],
+      "secret_file": "/etc/margit/webhooks/tekton"
+    }
+  ]
+}
+```
+
+- `name` is 1 to 63 characters of `a-z`, `0-9` and `-`, unique in the file.
+- `url` is `http` or `https`, with no user, query or fragment.
+  Plain `http` is allowed for in-cluster receivers.
+- `repos` holds `<org>/<repo>` and `<org>/*` patterns.
+- `secret_file` holds the HMAC secret.
+  Trailing whitespace is trimmed, and leading whitespace is kept.
+- An unknown field, a duplicate name or an empty secret stops the pod at startup.
+
+Delivery is at least once, so a receiver deduplicates by `X-GitHub-Delivery`, the event ID.
+Each request carries `X-Hub-Signature-256` and `X-Signature`, which Tekton's GitHub interceptor and Flux's `github` and `generic-hmac` receivers accept.
+Any answer other than 2xx is retried with backoff from 1 second up to 5 minutes, without end.
+Each webhook gets each repository's events in order.
+A sweep sends one request at a time, and each can wait up to 10 seconds, so a receiver that times out instead of refusing the connection slows delivery to every webhook.
+
+The pushing pod delivers the event right away when it can.
+Otherwise the pod that holds `events/lease` delivers it on its next sweep, every 10 seconds.
+Sweeps read one repository at a time, so with many repositories they take longer than 10 seconds and delay delivery ([performance.md](performance.md#many-repositories)).
+
+## Maintenance
+
+Every pod runs maintenance, and the holder of `maintenance/lease` does the work ([ADR 0029](adr/0029-compaction-and-gc.md)).
+It has no flags.
+
+- Every minute it reads each repository's manifest, and compacts a repository with 16 packs or more, or 256 WAL entries or more.
+- Once an hour it runs GC, which deletes replaced packs, orphan uploads and probe objects older than 7 days.
+- History is kept forever.
+  Compaction never drops an object.
+
+Compaction downloads the repository into the cache volume of the lease holder and uploads a new pack, so it needs the volume space in [Sizing](#sizing).
+Each compaction makes every pod that serves the repository download it again.
+
+## Sizing
+
+[performance.md](performance.md#limits-for-operators) lists the measured limits.
+The ones that shape a deployment are:
+
+- One branch takes about one update per second, and one repository about 2.6 pushes per second, regardless of the number of pods.
+- A pod with an empty cache downloads a repository's whole pack set before its first answer, after every start, eviction and compaction.
+- The webhook sweep takes longer than its 10-second interval above about 100 repositories, and the maintenance sweep longer than its 1-minute interval above about 1,000.
+
+The scale targets are 3 pods typically and 10 at most, and 1,000 repositories ([performance.md](performance.md#scale-targets)).
+Memory per pod in a real deployment hasn't been measured yet.
