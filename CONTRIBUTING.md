@@ -87,6 +87,10 @@ The rules are in [docs/principles.md](docs/principles.md#testing).
 - `just race` runs the unit tests with the race detector.
 - `just up` and `just e2e` run the tests against real servers.
   Run them when you change a path in the `paths` list of `.github/workflows/backends.yml`.
+  versitygw keeps its objects in the container's `/tmp`, which must not be on btrfs, the default filesystem on Fedora.
+  There `ConcurrentReaders` fails intermittently, because versitygw's LIST can miss an object while it is replaced ([Spec 2](docs/spec/02-object-store.md#72-tested-backends)).
+  colima's VM uses ext4, and the test passes on the GitHub runners.
+  On btrfs, give the service `tmpfs: [/tmp]`.
 
 ## Documentation
 

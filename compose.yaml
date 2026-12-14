@@ -3,6 +3,8 @@
 services:
   versitygw:
     image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    # /tmp must not be on btrfs, where LIST misses objects while they are
+    # replaced. See Spec 2 section 7.2.
     command: ["posix", "/tmp"]
     environment:
       ROOT_ACCESS_KEY: margit
