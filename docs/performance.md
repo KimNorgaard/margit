@@ -46,25 +46,26 @@ Each test prints its results as the Markdown tables below.
 ### Pushes on one repository
 
 `TestPerfPush`, one minute per row, with a fresh bucket and pods per row.
+Measured at commit `a9e5e0c` with git 2.56.1, otherwise as in [Setup](#setup).
 "Updates/s" counts the updates done within the minute.
 
-| Scenario | Bots | Updates/s | Attempts per update | p50 ms | p95 ms | max ms | Gave up | CAS conflicts | Store requests per update |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 pod, one branch | 1 | 0.78 | 1.00 | 1273 | 1337 | 1388 | 0 | 0 | 24.2 |
-| 1 pod, one branch | 2 | 0.88 | 1.40 | 1133 | 3632 | 19457 | 1 | 11 | 32.5 |
-| 1 pod, one branch | 5 | 1.00 | 2.32 | 1047 | 27407 | 37292 | 2 | 31 | 49.2 |
-| 1 pod, one branch | 10 | 0.98 | 3.91 | 1096 | 27474 | 40240 | 9 | 74 | 80.0 |
-| 1 pod, one branch | 20 | 0.38 | 8.74 | 20544 | 41241 | 49854 | 14 | 218 | 186.7 |
-| 3 pods, one branch | 1 | 0.78 | 1.00 | 1276 | 1341 | 1356 | 0 | 0 | 25.7 |
-| 3 pods, one branch | 2 | 0.88 | 1.51 | 1138 | 6013 | 11922 | 1 | 15 | 38.0 |
-| 3 pods, one branch | 5 | 1.05 | 2.43 | 962 | 16990 | 21272 | 5 | 43 | 57.5 |
-| 3 pods, one branch | 10 | 1.15 | 3.79 | 906 | 24526 | 33679 | 10 | 108 | 83.6 |
-| 3 pods, one branch | 20 | 1.12 | 6.43 | 2393 | 30016 | 31852 | 25 | 162 | 132.0 |
-| 3 pods, own branch | 1 | 0.78 | 1.00 | 1280 | 1333 | 1379 | 0 | 0 | 25.7 |
-| 3 pods, own branch | 2 | 1.78 | 1.03 | 1077 | 1131 | 4656 | 0 | 3 | 27.9 |
-| 3 pods, own branch | 5 | 2.67 | 1.47 | 1144 | 3772 | 18729 | 0 | 77 | 39.2 |
-| 3 pods, own branch | 10 | 2.63 | 2.22 | 2094 | 12473 | 28616 | 0 | 205 | 57.5 |
-| 3 pods, own branch | 20 | 2.63 | 2.52 | 4930 | 23554 | 35870 | 0 | 270 | 66.3 |
+| Scenario | Bots | Updates/s | Attempts per update | p50 ms | p95 ms | max ms | Gave up | 429 | CAS conflicts | Store requests per update |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 pod, one branch | 1 | 0.90 | 1.00 | 1105 | 1182 | 1226 | 0 | 0 | 0 | 24.1 |
+| 1 pod, one branch | 2 | 0.98 | 1.31 | 1025 | 1164 | 28001 | 1 | 0 | 9 | 30.8 |
+| 1 pod, one branch | 5 | 1.08 | 2.39 | 937 | 15393 | 28045 | 4 | 0 | 43 | 51.0 |
+| 1 pod, one branch | 10 | 0.98 | 3.82 | 1082 | 25559 | 30304 | 9 | 0 | 73 | 78.3 |
+| 1 pod, one branch | 20 | 0.55 | 7.22 | 14313 | 49127 | 56029 | 13 | 0 | 193 | 151.0 |
+| 3 pods, one branch | 1 | 0.90 | 1.00 | 1101 | 1147 | 1247 | 0 | 0 | 0 | 25.0 |
+| 3 pods, one branch | 2 | 0.95 | 1.39 | 1036 | 1168 | 4707 | 2 | 0 | 8 | 35.3 |
+| 3 pods, one branch | 5 | 1.10 | 2.33 | 909 | 18475 | 30376 | 5 | 0 | 45 | 55.9 |
+| 3 pods, one branch | 10 | 1.17 | 3.71 | 876 | 26115 | 32034 | 10 | 0 | 101 | 82.0 |
+| 3 pods, one branch | 20 | 1.08 | 6.78 | 2573 | 30266 | 39003 | 25 | 0 | 165 | 139.0 |
+| 3 pods, own branch | 1 | 0.88 | 1.00 | 1125 | 1182 | 1282 | 0 | 0 | 0 | 25.0 |
+| 3 pods, own branch | 2 | 1.95 | 1.00 | 1007 | 1147 | 1235 | 0 | 0 | 0 | 27.1 |
+| 3 pods, own branch | 5 | 3.97 | 1.00 | 1222 | 1608 | 2193 | 0 | 0 | 0 | 30.3 |
+| 3 pods, own branch | 10 | 3.87 | 1.00 | 2385 | 3873 | 5897 | 0 | 0 | 0 | 31.4 |
+| 3 pods, own branch | 20 | 4.97 | 1.00 | 3908 | 4923 | 5565 | 0 | 0 | 0 | 31.8 |
 
 Latency runs from a bot's first attempt at an update to the accepted push, fetch and commit included.
 "CAS conflicts" counts pushes that `pre-receive` refused because the manifest changed after the push read it (`margit_pushes_total{result="conflict"}`).
@@ -72,12 +73,14 @@ No push got a 429.
 
 - One branch takes about one update per second, whatever the number of pods.
   Each update needs a fetch, a commit and a push, and only one of the bots that started from the same tip can win.
-- Two bots on one branch already need 1.4 to 1.5 attempts per update, with p95 latency of 4 to 6 seconds and an occasional update that gives up.
+- Two bots on one branch already need 1.3 to 1.4 attempts per update, an occasional update gives up, and the slowest accepted one took 28 seconds.
 - With 5 or more bots on one branch, p95 latency exceeds 15 seconds and more updates give up.
 - One pod still has conflicts.
   `git push` reads the ref advertisement before the push takes the repository lock, so another push can land in between.
-- Bots on their own branches reach about 2.6 updates per second on 3 pods.
-  Their refs never overlap, yet from 5 bots on, a third to 60% of their attempts fail on the manifest CAS, because any write to the repository moves the manifest.
+- From 5 bots on their own branches, they reach about 4 to 5 updates per second on 3 pods, with one attempt per update and no CAS conflicts.
+  A push that loses the manifest CAS to a push on another ref commits again on the newer manifest, up to 5 times within 10 seconds ([ADR 0043](adr/0043-disjoint-cas-retry.md)).
+  Before that retry, at commit `4e79f71`, they reached about 2.6 updates per second, and from 5 bots on a third to 60% of their attempts failed on the manifest CAS.
+- Single-bot rows are about 15% faster than at `4e79f71`, where no retry can happen, so part of the other differences comes from git 2.56.1 or run-to-run variance (not separated).
 - A bot without jitter in its retries can lose every attempt to a bot that retries at the same moment.
 
 ### Refs
@@ -235,11 +238,10 @@ These hold on the setup above and are lower bounds for a real store.
 
 - **One branch takes about 1 update per second.**
   One bot per branch never retries.
-  Two bots add retries, p95 latency of several seconds and an occasional failed pipeline step.
+  Two bots add retries and an occasional failed pipeline step.
   From 5 on, expect p95 latency above 15 seconds and regular failed steps.
   Give each bot its own repository, or batch updates in one pipeline step.
-- **One repository takes about 2.6 pushes per second across pods**, even when every writer has its own branch.
-  More pods don't raise it.
+- **One repository takes about 4 to 5 pushes per second on 3 pods** when 5 or more writers each have their own branch.
 - **Bots must retry with jitter.**
   A rejected push needs a fetch and a new commit, and bots that retry in step starve each other.
 - **10,000 refs per repository** are fine.
@@ -254,7 +256,7 @@ These hold on the setup above and are lower bounds for a real store.
 
 Each changes an accepted ADR, so each is likely to need a new one.
 
-- Retry the manifest write when pushed refs don't overlap ([#290](https://github.com/KimNorgaard/margit/issues/290)).
+- Retry the manifest write when pushed refs don't overlap ([#290](https://github.com/KimNorgaard/margit/issues/290)), done in [ADR 0043](adr/0043-disjoint-cas-retry.md).
 - Repack busy repositories geometrically ([#291](https://github.com/KimNorgaard/margit/issues/291)), done in [ADR 0042](adr/0042-geometric-repacking.md).
 - Cut store reads on a fetch ([#292](https://github.com/KimNorgaard/margit/issues/292)).
 - Sweep repositories concurrently ([#293](https://github.com/KimNorgaard/margit/issues/293)), done in [ADR 0039](adr/0039-concurrent-sweeps.md).
