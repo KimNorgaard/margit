@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -377,7 +377,7 @@ Once verified, the pod maps the ID token to an 8-hour access token.
 ### 7.3. Token exchange
 
 `POST /-/auth/token` implements OAuth 2.0 Token Exchange (RFC 8693).
-A CLI client obtains an ID token directly from the IdP, for example through a device flow between the CLI and the IdP, and exchanges it here for a margit access token.
+A CLI client obtains an ID token directly from the IdP, for example through a device flow between the CLI and the IdP (Section 7.5), and exchanges it here for a margit access token.
 margit exposes no device-flow endpoint of its own.
 
 Every response from `POST /-/auth/token` MUST carry `Content-Type: application/json` and `Cache-Control: no-store`.
@@ -514,6 +514,52 @@ The login redirect sets only `Cache-Control: no-store`.
 
 No HTML page displays text returned by the IdP.
 Every error page includes a link back to `/-/auth/login`.
+
+### 7.5. CLI login and refresh
+
+The CLI logs a human in with the OAuth 2.0 device flow (RFC 8628), which it runs directly against the IdP.
+margit takes part only at the start, where `GET /-/auth/config` names the IdP, and at the end, where the token exchange in Section 7.3 turns the ID token into a margit token.
+The exchange refuses an ID token issued more than 10 minutes ago (Section 7.2), and a margit token lives 8 hours, so a CLI that wants to stay logged in keeps the IdP's refresh token and uses it for fresh ID tokens.
+
+A login runs these steps.
+
+1. `GET /-/auth/config` on the host.
+   The `issuer` MUST use `https` with a non-empty host, and `client_id` MUST be non-empty.
+1. GET of the issuer, with one trailing `/` removed, followed by `/.well-known/openid-configuration`.
+   The document's `issuer` MUST equal the configured issuer exactly, and `device_authorization_endpoint` and `token_endpoint` MUST use `https` with a non-empty host.
+1. Device authorization with the CLI client ID as a public client, sent as the `client_id` form parameter, and exactly the scopes from the config.
+   The CLI adds no scope of its own.
+   An IdP issues a refresh token only for the scopes it asks for, such as `offline_access`, and the operator lists them in the configured scopes.
+1. The CLI shows `verification_uri` and `user_code`.
+   It MUST refuse a `verification_uri` that isn't `https` with a non-empty host or that holds a control character, and it MUST remove control characters from `user_code` before showing it.
+1. The CLI polls the token endpoint as RFC 8628 section 3.5 requires.
+   It keeps polling on `authorization_pending`, adds 5 seconds to the interval on `slow_down`, and stops with an error on any other error code.
+1. The token response MUST hold an `id_token`, which the CLI exchanges at `POST /-/auth/token`.
+1. The CLI keeps the margit token, the refresh token if there is one, the issuer, the CLI client ID and the token endpoint, and drops whatever it kept from an earlier login to that host.
+
+Every request to the IdP uses a 10-second timeout, follows no redirects and carries no margit token, as the pod's IdP requests do.
+Requests to the host's `/-/auth/` endpoints follow no redirects either.
+An IdP error is reported by its `error` code alone, because `error_description` is text from the IdP.
+
+A CLI refreshes a host's token before use when it holds a refresh token and the margit token is missing or expires within 5 minutes.
+The refresh uses the issuer, client ID and token endpoint kept at login and never rereads `GET /-/auth/config`.
+A host whose configuration changed, or was tampered with, therefore can't send the refresh token to another IdP.
+To use a new configuration, the user logs in again.
+
+Many IdPs rotate refresh tokens and refuse a spent one.
+A refresh token that the IdP has rotated but the CLI has lost ends the session, so a refresh runs in this order.
+
+1. The CLI takes an exclusive lock on its token store and reads the host's tokens again.
+   If another process refreshed them while this one waited, it uses that token and stops.
+1. It confirms that the store can be written before the IdP sees the refresh token.
+1. It sends the refresh grant (RFC 6749 section 6) to the kept token endpoint with the kept client ID.
+1. It stores the new refresh token at once, before anything else can fail.
+   A response without a new refresh token keeps the old one.
+1. A response without an `id_token` ends the refresh, and the user logs in again.
+   Otherwise the CLI exchanges the ID token at `POST /-/auth/token` and stores the new margit token.
+
+When the IdP answers `invalid_grant`, the CLI drops the stored refresh token and asks the user to log in again.
+The second read in step 1 makes sure the refused token is the one stored.
 
 ## 8. Authorization
 
@@ -751,8 +797,6 @@ Leaving the cookie intact when `state` does not match prevents an attacker from 
 This document specifies token authentication, revocations, OIDC login and token exchange, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- OAuth 2.0 device flow is not specified yet.
-  CLI clients run device flow directly with the IdP and submit the resulting ID token to `POST /-/auth/token`, and margit provides no device-flow endpoint.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
@@ -774,6 +818,8 @@ This document relies on the specifications and companion documents below.
 - N. Sakimura, J. Bradley, and N. Agarwal, "Proof Key for Code Exchange by OAuth Public Clients", RFC 7636, September 2015.
 - J. Reschke, "The 'Basic' HTTP Authentication Scheme", RFC 7617, September 2015.
 - M. Jones, A. Nadalin, B. Campbell, J. Bradley, and C. Mortimore, "OAuth 2.0 Token Exchange", RFC 8693, January 2020.
+- W. Denniss, J. Bradley, M. Jones, and H. Tschofenig, "OAuth 2.0 Device Authorization Grant", RFC 8628, August 2019.
+- N. Sakimura, J. Bradley, M. Jones, and E. Jay, "OpenID Connect Discovery 1.0".
 - N. Sakimura, J. Bradley, M. Jones, B. de Medeiros, and C. Mortimore, "OpenID Connect Core 1.0".
 - [Spec 1, Overview and terminology](01-overview.md).
 - [Spec 3, Bucket layout](03-bucket-layout.md).

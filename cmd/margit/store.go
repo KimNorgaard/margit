@@ -237,6 +237,23 @@ func (d dockerHelper) get(ctx context.Context, host string) (secret, error) {
 	return s, nil
 }
 
+func (d dockerHelper) store(ctx context.Context, host string, s secret) error {
+	sb, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	in, err := json.Marshal(struct {
+		ServerURL string `json:"ServerURL"`
+		Username  string `json:"Username"`
+		Secret    string `json:"Secret"`
+	}{serverURL(host), "margit", string(sb)})
+	if err != nil {
+		return err
+	}
+	_, err = d.run(ctx, "store", in)
+	return err
+}
+
 // erase succeeds when the helper holds no secret for host.
 func (d dockerHelper) erase(ctx context.Context, host string) error {
 	if _, err := d.run(ctx, "erase", []byte(serverURL(host))); err != nil && !errors.Is(err, errNotFound) {

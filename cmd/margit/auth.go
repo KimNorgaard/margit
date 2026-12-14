@@ -44,7 +44,7 @@ func decodeToken(tok string) (*margitv1.AccessToken, error) {
 
 func authCmd(g *globals) *cobra.Command {
 	cmd := group("auth", "Log in to a host and show or remove its token")
-	cmd.AddCommand(authStatusCmd(g), authLogoutCmd(g))
+	cmd.AddCommand(authLoginCmd(g), authStatusCmd(g), authLogoutCmd(g))
 	return cmd
 }
 

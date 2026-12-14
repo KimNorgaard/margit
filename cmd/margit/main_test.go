@@ -69,8 +69,14 @@ func cli(t *testing.T, api *fakeAPI, vars map[string]string, args ...string) (co
 // directory dir.
 func runIn(t *testing.T, dir string, vars map[string]string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runIdP(t, dir, nil, vars, args...)
+}
+
+// runIdP is runIn with a transport for requests to the IdP.
+func runIdP(t *testing.T, dir string, idp http.RoundTripper, vars map[string]string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
-	e := env{&out, &errb, func(k string) string { return vars[k] }, func() (string, error) { return dir, nil }}
+	e := env{&out, &errb, func(k string) string { return vars[k] }, func() (string, error) { return dir, nil }, idp}
 	code = run(context.Background(), args, e)
 	return code, out.String(), errb.String()
 }
