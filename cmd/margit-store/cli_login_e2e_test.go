@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -145,6 +146,13 @@ func TestCLIGitCredential(t *testing.T) {
 	if out := runIn(home, nil, "git", "config", "--global", "--get-all", "credential."+host+".helper"); !strings.Contains(out, bin+"' auth git-credential") {
 		t.Errorf("helpers %q", out)
 	}
+	// A helper git reads after setup-git's entries still gets store.
+	stored := filepath.Join(home, "stored")
+	other := filepath.Join(home, "other-helper")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n[ \"$1\" = store ] && cat >> '"+stored+"'\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runIn(home, nil, "git", "config", "--global", "--add", "credential.helper", "!"+other)
 
 	clone := filepath.Join(t.TempDir(), "app")
 	runIn(home, nil, "git", "clone", host+"/acme/app.git", clone)
@@ -156,6 +164,20 @@ func TestCLIGitCredential(t *testing.T) {
 	// Without the helper, git has no credentials for the private repository.
 	if out, err := git(t, t.TempDir(), "ls-remote", host+"/acme/app.git"); err == nil {
 		t.Errorf("anonymous ls-remote of a private repository worked:\n%s", out)
+	}
+
+	var major, minor int
+	if _, err := fmt.Sscanf(runIn(home, nil, "git", "version"), "git version %d.%d", &major, &minor); err != nil {
+		t.Fatal(err)
+	}
+	if major < 2 || major == 2 && minor < 46 {
+		t.Skipf("git %d.%d doesn't offer the authtype capability", major, minor)
+	}
+	// The other helper gets the token only as an ephemeral credential
+	// (docs/adr/0046-ephemeral-git-credential.md).
+	got, err := os.ReadFile(stored)
+	if err != nil || !strings.Contains(string(got), "ephemeral=1\n") || strings.Contains(string(got), "password=") {
+		t.Errorf("the other helper stored %q, %v", got, err)
 	}
 }
 
