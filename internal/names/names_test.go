@@ -108,6 +108,10 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestInvalid(t *testing.T) {
+	// Spec 4 section 2.1 fixes the version writers set at 1.
+	if names.SchemaVersion != 1 {
+		t.Fatalf("SchemaVersion = %d, want 1", names.SchemaVersion)
+	}
 	tests := map[string]struct {
 		change func(*margitv1.NameClaim)
 		want   error
