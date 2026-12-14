@@ -187,6 +187,11 @@ func TestTree(t *testing.T) {
 		"/tree/do%00cs":    http.StatusNotFound,
 		"/tree/docs/../x":  http.StatusNotFound,
 		"/tree/d%2F..%2Fx": http.StatusNotFound,
+		"/tree/./docs":     http.StatusNotFound,
+		"/tree/docs/.":     http.StatusNotFound,
+		"/tree/%2E/docs":   http.StatusNotFound,
+		"/tree//docs":      http.StatusNotFound,
+		"/tree/docs//":     http.StatusNotFound,
 	} {
 		if r := b.do("GET", "/-/api/v1/repos/acme/app"+path, "appreader", ""); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", path, r.status, want, r.body)
