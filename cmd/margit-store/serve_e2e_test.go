@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +41,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
@@ -204,6 +207,19 @@ func TestServe(t *testing.T) {
 	// no repository name does.
 	adminGet(t, admin, "/readyz")
 	out := adminGet(t, admin, "/metrics")
+
+	// The Git listener doesn't serve the admin paths.
+	for _, path := range []string{"/livez", "/readyz", "/metrics"} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+path, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s on the Git listener = %d, want 404", path, resp.StatusCode)
+		}
+	}
 	for _, want := range []string{
 		`margit_store_request_duration_seconds_count{method="PUT",code="200"} `,
 		`margit_store_request_duration_seconds_count{method="PUT",code="412"} `,
@@ -220,6 +236,93 @@ func TestServe(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run = %v after shutdown", err)
+	}
+}
+
+// While a Git request drains after shutdown starts, the admin listener still
+// answers, and it closes once run returns.
+func TestServeAdminOutlivesGit(t *testing.T) {
+	admin := freeAddr(t)
+	addr, _, store, cancel, done := startServe(t, "-admin-listen="+admin)
+	signer, err := signing.LoadSigner(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := wal.NewWriter(store, signer, time.Now)
+	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := createrepo.Create(t.Context(), store, w, wal.Actor{}, "acme", "widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := manifest.Read(t.Context(), store, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.SetVisibility(t.Context(), wal.Actor{}, id, snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+		t.Fatal(err)
+	}
+
+	// net/http answers 100 Continue on the handler's first read of the body,
+	// so the fetch is running once it arrives.
+	const lsRefs = "0014command=ls-refs\n0000"
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	_, err = fmt.Fprintf(conn, "POST /acme/widgets/git-upload-pack HTTP/1.1\r\nHost: x\r\nGit-Protocol: version=2\r\n"+
+		"Content-Type: application/x-git-upload-pack-request\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", len(lsRefs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(conn)
+	if line, err := br.ReadString('\n'); err != nil || !strings.HasPrefix(line, "HTTP/1.1 100 ") {
+		t.Fatalf("first answer %q, %v, want 100 Continue", line, err)
+	}
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	// The Git listener refuses new connections once its shutdown has begun.
+	cancel()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+		if err != nil {
+			break
+		}
+		_ = c.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("the Git listener still accepts connections after shutdown began")
+		}
+	}
+	adminGet(t, admin, "/livez")
+	select {
+	case err := <-done:
+		t.Fatalf("run returned %v while a Git request was running", err)
+	default:
+	}
+
+	if _, err := io.WriteString(conn, lsRefs); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fetch = %d, want 200", resp.StatusCode)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("run = %v after shutdown", err)
+	}
+	if c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", admin); err == nil {
+		_ = c.Close()
+		t.Fatal("the admin listener accepts connections after run returned")
 	}
 }
 

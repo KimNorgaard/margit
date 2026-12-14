@@ -4,7 +4,7 @@ This file maps the requirements of [Spec 6, Names and repository creation](../sp
 
 | ID | § | Requirement | Code | Test | Status |
 |---|---|---|---|---|---|
-| NAME-1 | 1 | Repositories MUST be created explicitly before clients push to them. | `internal/transport/smarthttp/smarthttp.go` `(*handler).ServeHTTP` |  | no test ([#355](https://github.com/KimNorgaard/margit/issues/355)) |
+| NAME-1 | 1 | Repositories MUST be created explicitly before clients push to them. | `internal/transport/smarthttp/smarthttp.go` `(*handler).ServeHTTP` | `internal/transport/smarthttp/smarthttp_test.go` `TestNotFound` | verified |
 | NAME-2 | 1 | Any server operation that enumerates repositories, such as listing an organization's repositories, MUST list keys under `names/` (for example, prefix `names/<org>/`) and MUST NOT list `repos/`. | `internal/transport/storageapi/repos.go` `(*handler).listRepos` | `internal/transport/storageapi/storageapi_test.go` `TestListRepos` | covered ([#363](https://github.com/KimNorgaard/margit/issues/363)) |
 | NAME-3 | 2 | A server MUST validate organization names, repository names, and branch names against the rules below before reading or writing the bucket, and MUST refuse any input that fails. | `internal/names/names.go` `Read`<br>`internal/org/org.go` `Read`<br>`internal/usecases/createrepo/createrepo.go` `Create`<br>`internal/refname/refname.go` `CheckBranch` | `internal/names/names_test.go` `TestReadInvalidName`<br>`internal/usecases/createrepo/createrepo_test.go` `TestCreateRefused` | verified |
 | NAME-4 | 2 | \| Repository \| `^[a-z0-9][a-z0-9._-]{0,99}$` \| 1 to 100 bytes \| MUST NOT end in `.git`. \| | `internal/names/names.go` `CheckRepo` | `internal/names/names_test.go` `TestCheckRepo` | covered |

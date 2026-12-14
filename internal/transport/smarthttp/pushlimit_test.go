@@ -177,6 +177,58 @@ func TestPushTurns(t *testing.T) {
 	}
 }
 
+// A push that waits for a slot hasn't spooled its body.
+func TestPushSpoolsAfterSlot(t *testing.T) {
+	// The check of the POST is the handler's last step before it takes a
+	// slot. The principal tells the POST from the advertisement.
+	who := authnFunc(func(r *http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: r.Method}, nil
+	})
+	arrived := make(chan struct{})
+	var once sync.Once
+	signal := authz.Func(func(_ context.Context, p authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+		if p.Subject == http.MethodPost && res.Repo == "gadgets" {
+			once.Do(func() { close(arrived) })
+		}
+		return true, nil
+	})
+	e := newEnv(t, access{authn: who, authz: signal, admit: policy.New(allowAll), maxPushes: 1})
+	if _, err := createrepo.Create(t.Context(), e.s, e.w, wal.Actor{}, "acme", "gadgets", nil); err != nil {
+		t.Fatal(err)
+	}
+	gadgets := newWork(t, e.url+"/acme/gadgets")
+	finish := e.hold(nil)
+	res := pushAsync(t, gadgets)
+	defer func() {
+		finish()
+		if res != nil {
+			if err := <-res; err != nil {
+				t.Logf("push to gadgets: %v", err)
+			}
+		}
+	}()
+	select {
+	case <-arrived:
+	case err := <-res:
+		res = nil
+		t.Fatalf("the push to gadgets ended before its POST: %v", err)
+	}
+
+	for deadline := time.Now().Add(200 * time.Millisecond); ; time.Sleep(10 * time.Millisecond) {
+		if spools, _ := filepath.Glob(filepath.Join(e.run, "push-*")); len(spools) != 1 {
+			t.Fatalf("%d spool files while one push holds the only slot, want 1", len(spools))
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	finish()
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	res = nil
+}
+
 // A body that stalls gets 408 and frees its slot.
 func TestPushBodyIdle(t *testing.T) {
 	defer smarthttp.SetReadIdle(200 * time.Millisecond)()
