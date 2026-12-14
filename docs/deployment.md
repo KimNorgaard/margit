@@ -142,7 +142,7 @@ The probe doesn't test concurrent writers, so a store that passes it can still l
 AWS S3 is the reference for the conditional-write semantics that margit relies on, but no automated run covers it ([Spec 2](spec/02-object-store.md)).
 Garage and Ceph RGW are reported to ignore some conditional headers (unverified).
 MinIO's community edition was archived in 2026.
-versitygw's posix backend on btrfs can leave an object out of a listing while it is replaced, so keep its directory on ext4 ([Spec 2](spec/02-object-store.md#72-tested-backends)).
+versitygw's posix backend on btrfs can leave an object out of a listing while it is replaced, so keep its directory on ext4 or tmpfs ([Spec 2](spec/02-object-store.md#72-tested-backends)).
 
 ### Credentials
 

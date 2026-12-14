@@ -361,9 +361,11 @@ In particular, `versitygw` never emits S3's HTTP 409 status on concurrent condit
 
 `versitygw`'s posix backend replaces an object by renaming a temporary file over it, and it answers LIST by reading the directory.
 POSIX leaves it unspecified whether `readdir` returns a name that a rename replaces while the directory is being read.
-On btrfs it often doesn't, so a LIST can miss a key while it is being overwritten, which breaks Section 3.2.
-We measured this on Linux 6.8. With 20,000 overwrites of one key, 18% of concurrent directory reads on btrfs missed it, and none did on ext4 or tmpfs.
-The conformance test `ConcurrentReaders` catches it, so run `versitygw` with its directory on ext4 or tmpfs.
+On btrfs a LIST can therefore miss a key while it is being overwritten, which breaks Section 3.2.
+We measured this on Linux 6.8 with one key overwritten 20,000 times and two threads reading the directory.
+On btrfs, 18% of the reads missed the key, and none did on overlayfs over ext4 or on tmpfs.
+XFS is untested.
+In that setup the conformance test `ConcurrentReaders` fails intermittently on btrfs, so run `versitygw` with its directory on ext4 or tmpfs.
 
 Real AWS S3 is the reference for S3 conditional-write semantics and is not yet included in automated conformance runs.
 Real Google Cloud Storage is not yet verified against the conformance suite either, so GCS behavior beyond `fake-gcs-server` remains unverified.
