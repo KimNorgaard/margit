@@ -1,6 +1,7 @@
 package storageapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -670,5 +673,36 @@ func TestListReposFailures(t *testing.T) {
 	listing.s.Add(fake.Rule{Op: fake.OpList, Fault: fake.Fail(errors.New("store down"))})
 	if r := listing.do("GET", "/-/api/v1/orgs/acme/repos", "", ""); r.status != http.StatusInternalServerError {
 		t.Errorf("List error: status %d, want 500", r.status)
+	}
+}
+
+// A repository whose manifest has a newer schema version isn't served
+// (Spec 4 section 2.1).
+func TestNewerManifestRefused(t *testing.T) {
+	e := newEnv(t, builtin.New())
+	e.org("acme")
+	id := e.repo("acme", "app", true)
+	snap, err := manifest.Read(t.Context(), e.s, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := proto.CloneOf(snap.Manifest)
+	newer.SchemaVersion = manifest.SchemaVersion + 1
+	b, err := proto.Marshal(newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(id), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct{ method, path, token, body string }{
+		{"GET", "/-/api/v1/repos/acme/app", "appreader", ""},
+		{"GET", "/-/api/v1/repos/acme/app/refs", "appreader", ""},
+		{"GET", "/-/api/v1/repos/acme/app/wal", "appreader", ""},
+		{"PATCH", "/-/api/v1/repos/acme/app", "acmeadmin", `{"visibility": "private"}`},
+	} {
+		if got := e.do(r.method, r.path, r.token, r.body); got.status != http.StatusInternalServerError {
+			t.Errorf("%s %s: status %d, want 500: %s", r.method, r.path, got.status, got.body)
+		}
 	}
 }

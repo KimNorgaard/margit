@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
@@ -793,6 +795,44 @@ func TestGitFails(t *testing.T) {
 	resp, body = e.do(http.MethodPost, "/acme/widgets/git-upload-pack", post(), strings.NewReader(lsRefs))
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Errorf("upload-pack: status %d, body %q", resp.StatusCode, body)
+	}
+}
+
+// A repository whose manifest has a newer schema version isn't served, even
+// from a warm cache (Spec 4 section 2.1).
+func TestNewerManifestRefused(t *testing.T) {
+	e := newEnv(t, allow)
+	e.commit()
+	if resp, body := e.do(http.MethodPost, "/acme/widgets/git-upload-pack", post(), strings.NewReader(lsRefs)); !bytes.Contains(body, []byte(e.head)) {
+		t.Fatalf("ls-refs before: status %d, body %q", resp.StatusCode, body)
+	}
+	snap, err := manifest.Read(t.Context(), e.s, e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := proto.CloneOf(snap.Manifest)
+	newer.SchemaVersion = manifest.SchemaVersion + 1
+	b, err := proto.Marshal(newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.id), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range []struct {
+		method, path string
+		header       http.Header
+		body         string
+	}{
+		{http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil, ""},
+		{http.MethodGet, "/acme/widgets/info/refs?service=git-receive-pack", nil, ""},
+		{http.MethodPost, "/acme/widgets/git-upload-pack", post(), lsRefs},
+	} {
+		resp, body := e.do(r.method, r.path, r.header, strings.NewReader(r.body))
+		if resp.StatusCode != http.StatusInternalServerError || bytes.Contains(body, []byte(e.head)) {
+			t.Errorf("%s %s: status %d, body %q", r.method, r.path, resp.StatusCode, body)
+		}
 	}
 }
 

@@ -1,19 +1,26 @@
 package storageapi_test
 
 import (
+	"bytes"
+	"crypto/sha512"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -222,5 +229,54 @@ func TestWALDamage(t *testing.T) {
 				t.Errorf("%s on %s: status %d, want 500: %s", path, name, r.status, r.body)
 			}
 		}
+	}
+}
+
+// An entry whose body is a case no release defines is listed with none of
+// the body fields set, and the entries below it still list.
+func TestListWALUnknownBody(t *testing.T) {
+	e := newWALEnv(t)
+	snap := read(t, e.env, e.id)
+	next := proto.CloneOf(snap.Manifest)
+	next.Seq++
+	raw, err := proto.Marshal(&margitv1.Entry{Seq: next.GetSeq(), RepoId: e.id, Time: timestamppb.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = protowire.AppendBytes(protowire.AppendTag(raw, 97, protowire.BytesType), []byte("from a newer release"))
+	var bare margitv1.Entry
+	if err := proto.Unmarshal(raw, &bare); err != nil {
+		t.Fatal(err)
+	}
+	eb, err := wal.Encode(&bare, signingtest.Signer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("repos/%s/wal/%020d-%s", e.id, next.GetSeq(), ulid.New(time.Now()))
+	if _, err := e.s.Put(t.Context(), key, bytes.NewReader(eb), int64(len(eb)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	h := sha512.Sum384(eb)
+	next.Entries = append(next.Entries, &margitv1.ObjectRef{Key: key, Size: uint64(len(eb)), Sha384: h[:]})
+	mb, err := manifest.Encode(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.id), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+
+	var list storageapiv1.WALEntryList
+	e.do("GET", "/-/api/v1/repos/acme/app/wal?limit=2", "appreader", "").decode(t, http.StatusOK, &list)
+	if len(list.Entries) != 2 || list.Entries[0].Seq != 7 || list.Entries[1].Seq != 6 || list.Entries[1].SetVisibility == nil {
+		t.Fatalf("entries = %v, want 7 and 6", list.Entries)
+	}
+	if en := list.Entries[0]; en.Push != nil || en.CreateRepository != nil || en.SetDefaultBranch != nil || en.SetVisibility != nil || len(en.KeyIds) != 2 {
+		t.Errorf("entry 7 = %v, want no body and two keys", en)
+	}
+	var one storageapiv1.WALEntry
+	e.do("GET", "/-/api/v1/repos/acme/app/wal/7", "appreader", "").decode(t, http.StatusOK, &one)
+	if one.Seq != 7 {
+		t.Errorf("entry 7 = %v", &one)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,18 +18,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -559,4 +563,76 @@ func FuzzAtomicPush(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A push authenticated with a real token stores the token's ID in the WAL
+// entry and no part of the token, its MAC or the key (Spec 4 section 4.2).
+func TestPushEntryHoldsNoCredential(t *testing.T) {
+	secret := bytes.Repeat([]byte{0x5a}, 48)
+	k, err := token.NewKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tok, id, err := token.Issue(k, token.Claims{Subject: "serviceaccount:ci", Scopes: []string{"acme/widgets:write"}}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(tok, token.Prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed margitv1.SignedToken
+	if err := proto.Unmarshal(raw, &signed); err != nil {
+		t.Fatal(err)
+	}
+
+	s := fake.New(nil)
+	if err := token.EnsureRevocations(t.Context(), s, now); err != nil {
+		t.Fatal(err)
+	}
+	auth := &token.Authenticator{Keys: token.Keys{k.ID: k}, Revocations: token.NewRevocationCache(s, time.Now), Now: time.Now}
+	e := newEnv(t, access{authn: auth, authz: allowAll, admit: policy.New(allowAll)})
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "-c", "http.extraHeader=Authorization: Bearer "+tok, "push", "-q", "origin", "main")
+
+	var pushes int
+	for o, err := range e.s.List(t.Context(), "repos/"+e.id+"/wal/", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, err := e.s.Get(t.Context(), o.Key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(obj.Body)
+		_ = obj.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, entry, err := wal.Decode(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry.GetPush() == nil {
+			continue
+		}
+		pushes++
+		if entry.GetActor() != "serviceaccount:ci" || entry.GetActorTokenId() != id {
+			t.Errorf("actor %q with token %q, want serviceaccount:ci with %s", entry.GetActor(), entry.GetActorTokenId(), id)
+		}
+		for name, c := range map[string][]byte{
+			"token": []byte(tok), "encoded token": []byte(strings.TrimPrefix(tok, token.Prefix)),
+			"signed token": raw, "MAC": signed.GetMac().GetValue(), "key": secret,
+		} {
+			if bytes.Contains(b, c) {
+				t.Errorf("entry %s holds the %s", o.Key, name)
+			}
+		}
+	}
+	if pushes != 1 {
+		t.Errorf("%d push entries, want 1", pushes)
+	}
 }
