@@ -54,8 +54,9 @@ var (
 
 // Config holds what the handler needs.
 type Config struct {
-	// Store holds the name claims.
+	// Store holds the manifests.
 	Store objectstore.Getter
+	Names *names.Cache
 	Cache *cache.Cache
 	WAL   *wal.Writer
 	Hooks *hook.Server
@@ -184,15 +185,15 @@ func (b *eofBody) Read(p []byte) (int, error) {
 // name without a claim. A claim without a manifest is an error, because the
 // claim is written last. On an error, snap is zero, which reads as private.
 func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
-	claim, err := names.Read(r.Context(), h.Store, org, repo)
+	repoID, err = h.Names.Resolve(r.Context(), org, repo)
 	if err != nil {
 		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
 	}
-	snap, err = manifest.Read(r.Context(), h.Store, claim.GetRepoId())
+	snap, err = manifest.Read(r.Context(), h.Store, repoID)
 	if err != nil {
 		return "", manifest.Snapshot{}, false, err
 	}
-	return claim.GetRepoId(), snap, false, nil
+	return repoID, snap, false, nil
 }
 
 // authorize checks p's access to res. It answers the request and returns

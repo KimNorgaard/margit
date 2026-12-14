@@ -344,6 +344,9 @@ Names map to immutable ULIDs, so a rename or a transfer between organizations do
   A crash before the claim leaves a `repos/<id>/` that no name points at, and GC removes it.
 - A repository exists only while a name claim names it.
   Code that enumerates repositories lists `names/`, never `repos/`.
+- A pod keeps the repository ID of every claim its request handlers have read, and never reads that claim again ([ADR 0045](adr/0045-fetch-store-reads.md)).
+  This holds only while claims are never changed or deleted.
+  A feature that changes or deletes claims must first let a pod detect a stale ID from the manifest.
 - A rename or transfer is serialized through the repository's manifest:
   1. CAS the manifest to record the pending new name.
      A second rename of the same repository fails here.

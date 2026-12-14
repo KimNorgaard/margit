@@ -1,7 +1,7 @@
 # 6. Names and repository creation
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -143,6 +143,12 @@ Like `Organization`, a `NameClaim` is a contended object that MUST NOT be delete
 | `schema_version` | 1 | `uint32` | Format version, `1` in this specification. Readers MUST refuse `0` or any unknown version. |
 | `writer_token` | 2 | `bytes` | 16 random bytes, generated fresh on every write. |
 | `repo_id` | 3 | `string` | Immutable repository ULID assigned at creation and never changed. Readers MUST refuse an empty string or an invalid ULID. |
+
+A claim is written once and, in this specification, never changed or deleted.
+A pod that serves requests MAY therefore keep the `repo_id` of every claim it has read and resolve the name from memory on later requests, which saves a store request on each one.
+It MUST NOT remember that a claim was missing or unreadable, because a repository created on another pod has to resolve on the next request.
+A future revision that renames, transfers or deletes repositories MUST first give a pod a way to detect a remembered claim that is no longer current from the repository's manifest, which every request reads anyway.
+A pending name in the manifest is not enough, because a rename that has finished no longer shows one.
 
 Repository creation records its own origin in the repository's write-ahead log as a `margit.v1.CreateRepository` entry body (field 17 of `Entry`, [Spec 4, Data formats](04-formats.md)) at sequence number 1.
 Starting the log at sequence number 1 rather than an empty sequence 0 manifest puts creation inside the signed audit trail from the start.

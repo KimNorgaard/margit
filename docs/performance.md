@@ -129,23 +129,31 @@ On a real store, it adds the repository's size divided by the store's throughput
 ### Fetches
 
 `TestPerfFetch`, a 50 MiB repository, warm pods.
+Measured with git 2.54.0, otherwise as in [Setup](#setup), at commit `e8cc761` and with the changes of [ADR 0045](adr/0045-fetch-store-reads.md) (#292), in one session.
 
 | Clients | Clone s, p50 | Clone s, p95 | All served s |
 |---|---|---|---|
-| 10 on 1 pod | 1.5 | 1.5 | 1.5 |
-| 50 on 1 pod | 5.1 | 5.2 | 5.2 |
+| 10 on 1 pod | 1.3 | 1.3 | 1.3 |
+| 50 on 1 pod | 5.2 | 5.3 | 5.3 |
 
-| Pollers on 3 pods | Bot | Fetches/s | p50 ms | p95 ms | max ms | Store requests per fetch |
-|---|---|---|---|---|---|---|
-| 10 | none | 35.0 | 281 | 309 | 482 | 8.02 |
-| 50 | none | 50.5 | 965 | 1399 | 2225 | 8.02 |
-| 50 | 13 updates | 43.8 | 911 | 3048 | 9252 | 8.92 |
+| Code | Pollers on 3 pods | Bot | Fetches/s | p50 ms | p95 ms | max ms | Store requests per fetch |
+|---|---|---|---|---|---|---|---|
+| `e8cc761` | 10 | none | 33.8 | 291 | 333 | 480 | 8.02 |
+| ADR 0045 | 10 | none | 41.5 | 229 | 318 | 895 | 4.02 |
+| `e8cc761` | 50 | none | 48.2 | 1011 | 1460 | 2240 | 8.02 |
+| ADR 0045 | 50 | none | 48.5 | 996 | 1564 | 2447 | 4.02 |
+| `e8cc761` | 50 | 12 updates | 40.3 | 973 | 3256 | 10377 | 8.90 |
+| ADR 0045 | 50 | 11 updates | 44.9 | 877 | 2680 | 15371 | 4.53 |
 
 Pollers fetch in a loop without a pause.
 
-- A fetch that finds nothing new costs 8 store GETs, one after another.
-  Each of its two HTTP requests reads the name claim and the manifest to authorize the request, and the cache then reads the manifest again.
-  The fourth GET of each request wasn't traced.
+- `git fetch` sends three HTTP requests, because git sends the credentials in a remote URL only after a 401.
+  A fetch that finds nothing new now reads the manifest once per request, and once more after the upload-pack body, so it costs 4 store GETs.
+  Before, each request also read the name claim, and the two authorized requests read the manifest a second time.
+- With 10 pollers, the p50 fell by about 60 ms, three GETs of 20 ms.
+- With 50 pollers, throughput didn't change, so store reads aren't what limits it.
+  The limit wasn't traced.
+  Pods, git processes and the store share one machine here.
 - A push makes the next fetch on each pod reconcile under the exclusive lock, so fetches queue behind it.
 
 ### Compaction under load

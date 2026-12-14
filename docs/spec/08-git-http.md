@@ -68,7 +68,7 @@ Every request MUST pass these checks in order:
 1. Authenticate the request ([Spec 9, Authentication and authorization](09-auth.md)), which may read `auth/revocations` from the bucket when a token is presented.
    Credentials that fail verification MUST receive HTTP 401 with `WWW-Authenticate: Basic realm="margit"`, regardless of the repository.
    A non-credential authentication error, such as an unreadable revocations object, MUST receive HTTP 500.
-1. Read `names/<org>/<repo>` to resolve the repository ID ([Spec 6, Names and repository creation](06-names.md)), then read `repos/<id>/manifest` to learn the repository's visibility.
+1. Read `names/<org>/<repo>` to resolve the repository ID, or reuse a repository ID read earlier as Section 5 of [Spec 6, Names and repository creation](06-names.md) allows, then read `repos/<id>/manifest` to learn the repository's visibility.
    Any failure at this step, including a missing name claim or an unreadable manifest, MUST be treated as private during authorization and MUST NOT be returned until step 5.
 1. Authorize the principal ([Spec 9, Authentication and authorization](09-auth.md)).
    Both `git-upload-pack` routes MUST ask for read access, and both `git-receive-pack` routes MUST ask for write access.

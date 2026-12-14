@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -189,6 +189,7 @@ To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
 
 1. Issue a `GET` for `names/<org>/<repo>`, decode the `NameClaim`, and verify that its `repo_id` is a valid ULID.
    If the object is absent, the repository does not exist.
+   A pod MAY reuse a `repo_id` it read earlier instead, under the rules in Section 5 of [Spec 6, Names and repository creation](06-names.md).
 1. Issue a `GET` for `repos/<id>/manifest` and decode the `Manifest`.
 1. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
 1. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).

@@ -71,6 +71,8 @@ type store interface {
 // Config holds what the handler needs.
 type Config struct {
 	Store store
+	// Names resolves the repository routes' names.
+	Names *names.Cache
 	// Cache holds the git repositories that browse runs git against.
 	Cache *cache.Cache
 	// Verifier checks the signatures of WAL entries.
@@ -263,15 +265,15 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 // name without a claim. A claim without a manifest is an error, because the
 // claim is written last.
 func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
-	claim, err := names.Read(r.Context(), h.Store, org, repo)
+	repoID, err = h.Names.Resolve(r.Context(), org, repo)
 	if err != nil {
 		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
 	}
-	snap, err = manifest.Read(r.Context(), h.Store, claim.GetRepoId())
+	snap, err = manifest.Read(r.Context(), h.Store, repoID)
 	if err != nil {
 		return "", manifest.Snapshot{}, false, err
 	}
-	return claim.GetRepoId(), snap, false, nil
+	return repoID, snap, false, nil
 }
 
 // authorize checks p's access to res. It answers the request and returns
