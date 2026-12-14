@@ -327,14 +327,40 @@ func TestQuarantine(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		plant func(q string) error
+		ok    bool
 	}{
-		{"loose object", func(q string) error { return os.Mkdir(filepath.Join(q, "ab"), 0o700) }},
-		{"other pack file", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "pack-junk.tmp"), nil, 0o600) }},
+		{"loose object", func(q string) error { return os.Mkdir(filepath.Join(q, "ab"), 0o700) }, false},
+		{"other pack file", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "pack-junk.tmp"), nil, 0o600) }, false},
 		{"two packs", func(q string) error {
 			git(t, e.src, c2+"\n^"+c1+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 			return nil
-		}},
-		{"other file", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "junk"), nil, 0o600) }},
+		}, false},
+		{"other file", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "junk"), nil, 0o600) }, false},
+		{"stray index", func(q string) error { return os.WriteFile(filepath.Join(q, "pack", "pack-junk.idx"), nil, 0o600) }, false},
+		// The pack moves into the repository, so the pushed commit exists and only the index is left.
+		{"index without pack", func(q string) error {
+			packs, err := filepath.Glob(filepath.Join(q, "pack", "*.pack"))
+			if err != nil || len(packs) != 1 {
+				return fmt.Errorf("packs %v: %w", packs, err)
+			}
+			base := strings.TrimSuffix(packs[0], ".pack")
+			dst := filepath.Join(filepath.Dir(q), "pack", filepath.Base(base))
+			for _, ext := range []string{".pack", ".idx"} {
+				if err := os.Rename(base+ext, dst+ext); err != nil {
+					return err
+				}
+			}
+			return os.WriteFile(filepath.Join(q, "pack", "pack-junk.idx"), nil, 0o600)
+		}, false},
+		// Last, because it commits.
+		{"keep and rev", func(q string) error {
+			for _, ext := range []string{".keep", ".rev"} {
+				if err := os.WriteFile(filepath.Join(q, "pack", "pack-other"+ext), nil, 0o600); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, true},
 	} {
 		err := e.c.Write(t.Context(), e.id, func(gitDir string, snap manifest.Snapshot) error {
 			q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
@@ -351,8 +377,11 @@ func TestQuarantine(t *testing.T) {
 				Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 			})
 		})
-		if !errors.Is(err, push.ErrRefused) {
-			t.Errorf("%s: Commit = %v, want ErrRefused", tc.name, err)
+		switch {
+		case tc.ok && err != nil:
+			t.Errorf("%s: Commit = %v, want nil", tc.name, err)
+		case !tc.ok && (!errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "quarantine")):
+			t.Errorf("%s: Commit = %v, want a refusal for the quarantine", tc.name, err)
 		}
 	}
 }

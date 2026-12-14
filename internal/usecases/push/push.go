@@ -348,23 +348,33 @@ func findPack(quarantine string) (*wal.Pack, func(), error) {
 	} else if err != nil {
 		return nil, noop, err
 	}
-	var packs []string
+	var packs, indexes []string
 	for _, e := range entries {
 		name := e.Name()
 		switch ext := filepath.Ext(name); ext {
 		case ".pack":
 			packs = append(packs, strings.TrimSuffix(name, ext))
-		case ".idx", ".keep", ".rev":
+		case ".idx":
+			indexes = append(indexes, strings.TrimSuffix(name, ext))
+		case ".keep", ".rev":
 		default:
 			return nil, noop, refused("unexpected %q in quarantine", name)
 		}
 	}
 	switch len(packs) {
 	case 0:
+		if len(indexes) > 0 {
+			return nil, noop, refused("unexpected %q in quarantine", indexes[0]+".idx")
+		}
 		return nil, noop, nil
 	case 1:
 	default:
 		return nil, noop, refused("quarantine holds %d packs", len(packs))
+	}
+	for _, i := range indexes {
+		if i != packs[0] {
+			return nil, noop, refused("unexpected %q in quarantine", i+".idx")
+		}
 	}
 	base := filepath.Join(quarantine, quarantinePacks, packs[0])
 	data, err := os.Open(base + ".pack")
