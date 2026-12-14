@@ -61,6 +61,7 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
 - Webhooks are delivered at least once, for Tekton Triggers and Flux receivers.
 
 Details are in [docs/architecture.md](docs/architecture.md).
+How to deploy it is in [docs/deployment.md](docs/deployment.md).
 The feature list and phases are in [docs/features.md](docs/features.md).
 
 ## Not included
