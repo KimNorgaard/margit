@@ -47,6 +47,14 @@ type hidden struct {
 	*fake.Store
 	hide   map[string]bool
 	onList func(prefix string)
+	onGet  func(key string)
+}
+
+func (h *hidden) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	if h.onGet != nil {
+		h.onGet(key)
+	}
+	return h.Store.Get(ctx, key, ifNoneMatch)
 }
 
 func (h *hidden) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
@@ -170,7 +178,7 @@ func (e *env) check(want ...string) {
 // what it doesn't recognize or must never delete.
 func TestRun(t *testing.T) {
 	e := newEnv(t)
-	named, noSchema, broken, unnamed, youngUnnamed := e.id(), e.id(), e.id(), e.id(), e.id()
+	named, quiet, noSchema, broken, unnamed, youngUnnamed := e.id(), e.id(), e.id(), e.id(), e.id(), e.id()
 
 	// Everything below until the clock moves is older than the window.
 	livePack := e.pack(named)
@@ -187,6 +195,9 @@ func TestRun(t *testing.T) {
 	e.put("repos/"+named+"/wal/1-"+e.id(), []byte("x"))
 	e.put("repos/"+named+"/wal/"+strings.Repeat("x", 20)+"-"+e.id(), []byte("x"))
 	e.put("repos/"+named+"/wal/"+strings.Repeat("0", 20)+"-not-a-ulid", []byte("x"))
+
+	// A named repository's manifest is contended, however old.
+	e.manifest(quiet, &margitv1.Manifest{Seq: 1})
 
 	b, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.SchemaVersion + 1})
 	if err != nil {
@@ -211,6 +222,7 @@ func TestRun(t *testing.T) {
 		e.put(k, []byte("x"))
 	}
 	e.claim("named", named)
+	e.claim("quiet", quiet)
 	e.claim("noschema", noSchema)
 	e.claim("broken", broken)
 
@@ -378,5 +390,81 @@ func TestCutoffAtStart(t *testing.T) {
 	e.check()
 	if !e.keys()[pack.GetData().GetKey()] {
 		t.Fatal("GC judged age by a clock read after the run started")
+	}
+}
+
+// TestReadBeforeList checks that GC reads a named repository's manifest and
+// whole checkpoint chain before it lists the repository. A commit that lands
+// just before the listing drops an old pack, with no checkpoint whose age
+// would protect it, and the pack stays because the manifest GC read still
+// holds it.
+func TestReadBeforeList(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	retired := e.pack(named)
+	first := e.checkpoint(named, nil, nil, nil)
+	second := e.checkpoint(named, nil, nil, first)
+	e.manifest(named, &margitv1.Manifest{Seq: 1, Packs: []*margitv1.Pack{retired}, Checkpoint: second})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+
+	listed := false
+	e.s.onGet = func(key string) {
+		if listed && strings.HasPrefix(key, "repos/"+named+"/") {
+			t.Errorf("GC read %s after it listed the repository", key)
+		}
+	}
+	e.s.onList = func(prefix string) {
+		if prefix != "repos/"+named+"/" {
+			return
+		}
+		listed = true
+		snap, err := manifest.Read(t.Context(), e.s.Store, named)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap.Manifest.Packs = nil
+		b, err := manifest.Encode(snap.Manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.s.Put(t.Context(), manifest.Key(named), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.check()
+	if !listed {
+		t.Fatal("GC never listed the repository")
+	}
+}
+
+// TestUnnamedManifestUnread checks that GC deletes an unnamed repository
+// without reading its manifest, which a crashed creation may never have
+// written.
+func TestUnnamedManifestUnread(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(e *env, id string) []string
+	}{
+		{"missing", func(*env, string) []string { return nil }},
+		{"unreadable", func(e *env, id string) []string {
+			e.manifest(id, &margitv1.Manifest{Seq: 1})
+			e.s.Add(fake.Rule{Op: fake.OpGet, Key: manifest.Key(id), Fault: fake.Fail(errors.New("boom"))})
+			return []string{manifest.Key(id)}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			unnamed := e.id()
+			e.s.onGet = func(key string) {
+				if key == manifest.Key(unnamed) {
+					t.Errorf("GC read %s", key)
+				}
+			}
+			p := e.pack(unnamed)
+			want := append(tc.setup(e, unnamed), p.GetData().GetKey(), p.GetIndex().GetKey())
+			e.clock.add(gc.Retention + time.Second)
+			e.check(want...)
+		})
 	}
 }
