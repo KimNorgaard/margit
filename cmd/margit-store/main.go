@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 )
 
@@ -25,6 +26,12 @@ func main() {
 	// The hook keeps the default signal handling, so a signal ends it.
 	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
 		os.Exit(hook.Run(context.Background(), os.Stdin, os.Stderr, os.Getenv))
+	}
+	// git-sandbox replaces itself with git, so it returns only an error,
+	// which gitexec.Run shows to the server.
+	if len(os.Args) > 1 && os.Args[1] == "git-sandbox" {
+		_, _ = fmt.Fprintln(os.Stderr, gitexec.Sandbox(os.Args[2:]))
+		os.Exit(1)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -51,7 +58,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(stdout, "margit-store", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store token issue|revoke [flags]\n       margit-store key revoke [flags]\n       margit-store version\n       margit-store hook pre-receive")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store token issue|revoke [flags]\n       margit-store key revoke [flags]\n       margit-store version\n       margit-store hook pre-receive\n       margit-store git-sandbox [flags] -- git <args>")
 	return errUsage
 }
 
