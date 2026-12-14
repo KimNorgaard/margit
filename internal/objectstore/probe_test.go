@@ -36,6 +36,40 @@ func TestProbe(t *testing.T) {
 	}
 }
 
+// recording keeps the body of every Put.
+type recording struct {
+	*fake.Store
+	bodies []string
+}
+
+func (r *recording) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	r.bodies = append(r.bodies, string(b))
+	return r.Store.Put(ctx, key, strings.NewReader(string(b)), size, cond)
+}
+
+// The probe's bodies have one length and differ, so a store that derives
+// versions from size alone repeats one.
+func TestProbeBodies(t *testing.T) {
+	r := &recording{Store: fake.New(nil)}
+	if err := objectstore.Probe(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, b := range r.bodies {
+		if len(b) != len(r.bodies[0]) {
+			t.Errorf("bodies %q differ in length", r.bodies)
+		}
+		seen[b] = true
+	}
+	if len(seen) != 4 {
+		t.Errorf("bodies %q, want four different ones", r.bodies)
+	}
+}
+
 func TestProbeCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
