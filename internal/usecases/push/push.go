@@ -53,6 +53,9 @@ type Request struct {
 	Lines []byte
 	// Atomic is true when the client asked receive-pack for an atomic push.
 	Atomic bool
+	// Retried, if set, is called each time the push lost the manifest CAS to
+	// another write and is checked again on the newer manifest.
+	Retried func()
 }
 
 // Commit admits the push in req and commits it, with the pack in quarantine,
@@ -115,6 +118,9 @@ func Commit(ctx context.Context, req Request) error {
 func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
 	visibility := req.Snapshot.Manifest.GetVisibility()
 	return func(_, newer *margitv1.Manifest) error {
+		if req.Retried != nil {
+			req.Retried()
+		}
 		if newer.GetVisibility() != visibility {
 			return errors.New("visibility changed")
 		}

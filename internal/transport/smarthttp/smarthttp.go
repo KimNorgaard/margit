@@ -78,6 +78,11 @@ type Config struct {
 	// Pushes, if set, counts pushes by result, with one label: committed,
 	// conflict, denied, busy, unknown_outcome or error.
 	Pushes *metrics.Counter
+
+	// Retries, if set, counts pushes that lost the manifest CAS to a write
+	// on other refs and were checked again on the newer manifest. Retries
+	// hide contention from Pushes until they run out.
+	Retries *metrics.Counter
 }
 
 // pushResults are the values of the Pushes label.
@@ -102,6 +107,7 @@ func New(c Config) http.Handler {
 	for _, r := range pushResults {
 		c.Pushes.Add(0, r)
 	}
+	c.Retries.Add(0)
 	return &handler{Config: c, slots: make(chan struct{}, c.MaxPushes), turns: map[string]chan struct{}{}}
 }
 
@@ -424,7 +430,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 				WAL: h.WAL, Admit: h.Admit, Principal: p,
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
-				Atomic: atomic,
+				Atomic: atomic, Retried: func() { h.Retries.Inc() },
 			})
 		})
 		defer done()

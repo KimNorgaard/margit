@@ -62,6 +62,9 @@ type env struct {
 	// replaces it.
 	admit admitFunc
 
+	// retried, if set, is the pushes' Retried.
+	retried func()
+
 	// ctx is the context pushes run with, t.Context() unless a test
 	// replaces it.
 	ctx context.Context
@@ -458,6 +461,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			WAL: e.w, Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
+			Retried: e.retried,
 		})
 	})
 }
@@ -504,8 +508,13 @@ func TestRetry(t *testing.T) {
 			snap := e.manifest()
 			tc.other(e, c)
 			before := e.refs()
+			retried := 0
+			e.retried = func() { retried++ }
 
 			err := e.pushOn(snap, tc.lines(c), []string{c})
+			if retried != 1 {
+				t.Errorf("Retried called %d times, want 1", retried)
+			}
 			if !tc.want {
 				if !errors.Is(err, wal.ErrConflict) {
 					t.Fatalf("Commit = %v, want ErrConflict", err)
