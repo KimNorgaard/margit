@@ -1,6 +1,6 @@
 # 0052. Sign the repository state in each WAL entry
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: none, storage audit finding [#343](https://github.com/KimNorgaard/margit/issues/343), threat T3.7 in [threat-model.md](../threat-model.md)
 
