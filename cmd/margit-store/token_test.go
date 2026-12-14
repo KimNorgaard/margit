@@ -253,6 +253,7 @@ func TestAPITokens(t *testing.T) {
 	}{
 		"bad name":        {"Ci", nil, time.Hour},
 		"bad scope":       {"ci", []string{"acme/app:owner"}, time.Hour},
+		"host:admin":      {"ci", []string{"acme/*:read", "host:admin"}, time.Hour},
 		"zero ttl":        {"ci", nil, 0},
 		"negative ttl":    {"ci", nil, -time.Hour},
 		"too long":        {"ci", nil, token.MaxLifetime + time.Second},
