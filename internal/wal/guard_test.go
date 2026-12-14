@@ -1,0 +1,334 @@
+package wal_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"io"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const checkpointID = "01JF0000000000000000000001"
+
+// seeded creates the repository and pushes refs/heads/dev, so the manifest
+// is at seq 2 with two signed entries.
+func seeded(t *testing.T) (*fake.Store, *wal.Writer) {
+	t.Helper()
+	s := fake.New(nil)
+	w := wal.NewWriter(s, signingtest.Signer(), clock)
+	if _, err := w.Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Push(t.Context(), wal.Actor{}, repo, read(t, s), []*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: oidA}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	return s, w
+}
+
+func newGuard(t *testing.T, g objectstore.Getter) (*wal.Guard, *metrics.Counter) {
+	t.Helper()
+	guard := wal.NewGuard(g, signingtest.Verifier(t, fake.New(time.Now)))
+	guard.Refused = metrics.NewRegistry().Counter("margit_manifest_refused_total", "")
+	return guard, guard.Refused
+}
+
+// forge rewrites the stored manifest with edit, as a bucket writer can.
+func forge(t *testing.T, s *fake.Store, edit func(m *margitv1.Manifest)) {
+	t.Helper()
+	snap := read(t, s)
+	m := proto.CloneOf(snap.Manifest)
+	m.WriterToken = []byte("forged")
+	edit(m)
+	put(t, s, m, objectstore.IfMatch(snap.Version))
+}
+
+// fold moves the manifest's entries into a checkpoint, as compaction does.
+// An empty entries list writes a checkpoint that folds nothing.
+func fold(t *testing.T, s *fake.Store, id string, n int) {
+	t.Helper()
+	forge(t, s, func(m *margitv1.Manifest) {
+		b, err := checkpoint.Encode(&margitv1.Checkpoint{
+			SchemaVersion: checkpoint.SchemaVersion, RepoId: repo,
+			Entries: m.GetEntries()[:n], Previous: m.GetCheckpoint(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := checkpoint.Key(repo, id)
+		if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+			t.Fatal(err)
+		}
+		m.Checkpoint = descriptor(key, b)
+		m.Entries = m.GetEntries()[n:]
+	})
+}
+
+func descriptor(key string, b []byte) *margitv1.ObjectRef {
+	sum := sha512.Sum384(b)
+	return &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+}
+
+func TestGuardRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// before runs before the first Read, after between the two Reads.
+		before, after func(t *testing.T, s *fake.Store, w *wal.Writer)
+		refused       bool
+	}{
+		"unchanged": {},
+		"newer commit": {after: func(t *testing.T, s *fake.Store, w *wal.Writer) {
+			t.Helper()
+			if _, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, read(t, s), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"compaction at the same seq": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			rewrite(t, s)
+		}},
+		"head entry in a checkpoint": {before: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			fold(t, s, checkpointID, 2)
+		}},
+		"head entry behind an empty checkpoint": {before: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			fold(t, s, checkpointID, 2)
+			fold(t, s, "01JF0000000000000000000002", 0)
+		}},
+		"head entry without a hash": {before: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			unhashed(t, s)
+		}, after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Refs[0].Oid = oidC })
+		}},
+		"lower seq": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Seq = 1; m.Entries = m.GetEntries()[:1]; m.Refs = nil })
+		}, refused: true},
+		"changed ref": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Refs[0].Oid = oidC })
+		}, refused: true},
+		"changed visibility": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Visibility = margitv1.Visibility_VISIBILITY_PUBLIC })
+		}, refused: true},
+		"changed default branch at a higher seq": {after: func(t *testing.T, s *fake.Store, w *wal.Writer) {
+			t.Helper()
+			if _, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, read(t, s), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+				t.Fatal(err)
+			}
+			forge(t, s, func(m *margitv1.Manifest) { m.DefaultBranch = []byte("refs/heads/dev") })
+		}, refused: true},
+		"missing head entry": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Seq = 3 })
+		}, refused: true},
+		"head entry missing from the store": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Entries[1].Key += "X"; m.Refs[0].Oid = oidC })
+		}, refused: true},
+		"changed state with the head entry in a checkpoint": {before: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			fold(t, s, checkpointID, 2)
+		}, after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Refs[0].Oid = oidC })
+		}, refused: true},
+		"entry of another seq": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) {
+				// The bytes of the entry at seq 1 under a key for seq 2.
+				o, err := s.Get(t.Context(), m.GetEntries()[0].GetKey(), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := io.ReadAll(o.Body)
+				_ = o.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.Entries[1] = putEntry(t, s, 2, b)
+			})
+		}, refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, w := seeded(t)
+			if tc.before != nil {
+				tc.before(t, s, w)
+			}
+			g, refusals := newGuard(t, s)
+			if _, err := g.Read(t.Context(), repo); err != nil {
+				t.Fatalf("first Read: %v", err)
+			}
+			if tc.after != nil {
+				tc.after(t, s, w)
+			}
+			want := read(t, s)
+			got, err := g.Read(t.Context(), repo)
+			if tc.refused {
+				if !errors.Is(err, wal.ErrStateRefused) || refusals.Value() != 1 {
+					t.Fatalf("got %v with %v refusals, want ErrStateRefused counted once", err, refusals.Value())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if got.Version != want.Version || refusals.Value() != 0 {
+				t.Fatalf("got version %s with %v refusals, want %s", got.Version, refusals.Value(), want.Version)
+			}
+			if g.HighWater(repo) != want.Manifest.GetSeq() {
+				t.Fatalf("high-water seq %d, want %d", g.HighWater(repo), want.Manifest.GetSeq())
+			}
+		})
+	}
+}
+
+// unhashed replaces the head entry with one that has no state hash, as a pod
+// from before ADR 0052 wrote.
+func unhashed(t *testing.T, s *fake.Store) {
+	t.Helper()
+	forge(t, s, func(m *margitv1.Manifest) {
+		head := m.GetEntries()[len(m.GetEntries())-1]
+		_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.StateSha384 = nil
+		b, err := wal.Encode(e, signingtest.Signer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Entries[len(m.GetEntries())-1] = putEntry(t, s, e.GetSeq(), b)
+	})
+}
+
+// putEntry stores b as a WAL object at seq and returns its descriptor.
+func putEntry(t *testing.T, s *fake.Store, seq uint64, b []byte) *margitv1.ObjectRef {
+	t.Helper()
+	key := fmt.Sprintf("repos/%s/wal/%020d-01JF0000000000000000000009", repo, seq)
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	return descriptor(key, b)
+}
+
+// TestGuardSkipsAcceptedVersion checks that a version the guard accepted
+// needs no entry read.
+func TestGuardSkipsAcceptedVersion(t *testing.T) {
+	s, _ := seeded(t)
+	g, _ := newGuard(t, s)
+	if _, err := g.Read(t.Context(), repo); err != nil {
+		t.Fatal(err)
+	}
+	s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/" + repo + "/wal/*", Fault: fake.Fail(errors.New("entry read"))})
+	if _, err := g.Read(t.Context(), repo); err != nil {
+		t.Fatalf("Read of the accepted version: %v", err)
+	}
+}
+
+// TestGuardConcurrentCommit checks that a read which started before a commit
+// raised the high-water seq accepts the older manifest it got.
+func TestGuardConcurrentCommit(t *testing.T) {
+	s, _ := seeded(t)
+	var g *wal.Guard
+	g, refusals := newGuard(t, getterFunc(func(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+		if key == manifest.Key(repo) {
+			g.Committed(repo, 3)
+		}
+		return s.Get(ctx, key, v)
+	}))
+	if snap, err := g.Read(t.Context(), repo); err != nil || snap.Manifest.GetSeq() != 2 {
+		t.Fatalf("got seq %d, %v, want seq 2", snap.Manifest.GetSeq(), err)
+	}
+	if g.HighWater(repo) != 3 || refusals.Value() != 0 {
+		t.Fatalf("high-water seq %d with %v refusals, want 3 and none", g.HighWater(repo), refusals.Value())
+	}
+	if _, err := g.Read(t.Context(), repo); !errors.Is(err, wal.ErrStateRefused) {
+		t.Fatalf("got %v, want ErrStateRefused once seq 3 was committed", err)
+	}
+}
+
+func TestGuardCommitted(t *testing.T) {
+	s, _ := seeded(t)
+	g, _ := newGuard(t, s)
+	g.Committed(repo, 5)
+	g.Committed(repo, 4)
+	if g.HighWater(repo) != 5 {
+		t.Fatalf("high-water seq %d, want 5", g.HighWater(repo))
+	}
+	if _, err := g.Read(t.Context(), repo); !errors.Is(err, wal.ErrStateRefused) {
+		t.Fatalf("got %v, want ErrStateRefused below a committed seq", err)
+	}
+}
+
+// TestGuardStoreErrors checks that a failed read is returned as itself, so a
+// caller can retry it, and isn't counted.
+func TestGuardStoreErrors(t *testing.T) {
+	errStore := errors.New("store down")
+	for name, key := range map[string]string{
+		"manifest":   manifest.Key(repo),
+		"entry":      "repos/" + repo + "/wal/*",
+		"checkpoint": checkpoint.Key(repo, checkpointID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := seeded(t)
+			fold(t, s, checkpointID, 2)
+			g, refusals := newGuard(t, s)
+			s.Add(fake.Rule{Op: fake.OpGet, Key: key, Fault: fake.Fail(errStore)})
+			if _, err := g.Read(t.Context(), repo); !errors.Is(err, errStore) || errors.Is(err, wal.ErrStateRefused) || refusals.Value() != 0 {
+				t.Fatalf("got %v with %v refusals, want the store error alone", err, refusals.Value())
+			}
+		})
+	}
+}
+
+// TestGuardVerifyErrors checks that a head entry whose signatures don't
+// verify is a refusal, and that any other verifier error, such as a failed
+// key set read, is returned as itself.
+func TestGuardVerifyErrors(t *testing.T) {
+	errKeySet := errors.New("key set read failed")
+	for name, tc := range map[string]struct {
+		err     error
+		refused bool
+	}{
+		"bad signature": {fmt.Errorf("%w: untrusted key", signing.ErrSignature), true},
+		"key set read":  {errKeySet, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := seeded(t)
+			_, err := wal.NewGuard(s, failingVerifier{tc.err}).Read(t.Context(), repo)
+			if errors.Is(err, wal.ErrStateRefused) != tc.refused || !errors.Is(err, tc.err) {
+				t.Fatalf("got %v, want %v refused: %v", err, tc.err, tc.refused)
+			}
+		})
+	}
+}
+
+type failingVerifier struct{ err error }
+
+func (f failingVerifier) Verify(context.Context, string, []byte, []*margitv1.Signature) error {
+	return f.err
+}
+
+type getterFunc func(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error)
+
+func (f getterFunc) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	return f(ctx, key, v)
+}
