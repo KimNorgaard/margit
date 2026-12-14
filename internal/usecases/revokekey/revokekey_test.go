@@ -175,7 +175,7 @@ func TestRevoke(t *testing.T) {
 	if n := len(p.Endorse[signing.ScopeAudit]); n != 1 {
 		t.Errorf("audit: %d messages before the cut-off, want the organization event", n)
 	}
-	if len(p.Later) != 1 || p.Later[0].Key != e.late.GetKey() || !p.Later[0].LastModified.Equal(t0.Add(2*time.Hour)) {
+	if len(p.Later) != 1 || p.Later[0].Key != e.late.GetKey() || !p.Later[0].LastModified.Equal(t0.Add(2*time.Hour)) || p.Later[0].Newest {
 		t.Errorf("later = %+v, want only %s", p.Later, e.late.GetKey())
 	}
 	if got := keys(t, e.st, "auth/endorsements/"); len(got) != 0 {
@@ -212,6 +212,24 @@ func TestRevoke(t *testing.T) {
 	}
 	if revoked != 1 {
 		t.Errorf("%d SigningKeyRevoked events, want 1", revoked)
+	}
+}
+
+// A later message that is its repository's newest entry is marked, because
+// pods refuse the repository once the key is revoked.
+func TestFindMarksNewest(t *testing.T) {
+	e := newEnv(t)
+	e.now = t0.Add(4 * time.Hour)
+	head := e.setVisibility(t, e.old, margitv1.Visibility_VISIBILITY_PUBLIC)
+	p := e.find(t, e.config())
+	var newest []string
+	for _, m := range p.Later {
+		if m.Newest {
+			newest = append(newest, m.Key)
+		}
+	}
+	if len(p.Later) != 2 || !slices.Equal(newest, []string{head.GetKey()}) {
+		t.Errorf("later = %+v, want two with only %s newest", p.Later, head.GetKey())
 	}
 }
 

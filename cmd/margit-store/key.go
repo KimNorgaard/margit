@@ -147,7 +147,11 @@ func report(w io.Writer, p *revokekey.Plan) error {
 		if !m.LastModified.IsZero() {
 			lm = m.LastModified.UTC().Format(time.RFC3339)
 		}
-		fmt.Fprintf(&b, "not endorsed %s: %s, stored %s\n", m.Scope, m.Key, lm)
+		fmt.Fprintf(&b, "not endorsed %s: %s, stored %s", m.Scope, m.Key, lm)
+		if m.Newest {
+			b.WriteString(", newest entry: pods will refuse the repository")
+		}
+		b.WriteString("\n")
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.Done)) {
 		fmt.Fprintf(&b, "done %s\n", key)

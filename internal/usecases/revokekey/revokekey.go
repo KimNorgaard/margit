@@ -52,6 +52,11 @@ type Message struct {
 	// Key is the object that holds the message.
 	Key          string
 	LastModified time.Time
+
+	// Newest reports whether the message is its repository's newest WAL
+	// entry. Pods refuse a repository whose newest entry has no endorsement
+	// (ADR 0052), and only point-in-time restore brings it back.
+	Newest bool
 }
 
 // Plan is what Find found. Endorse holds, per scope, the digests of the
@@ -227,11 +232,12 @@ func (p *Plan) findRepo(ctx context.Context, st *pinned, v pairOnly, repoID stri
 		older = c.GetPrevious()
 	}
 	for _, ref := range refs {
-		se, _, err := wal.Read(ctx, st, v, repoID, ref)
+		se, entry, err := wal.Read(ctx, st, v, repoID, ref)
 		if err != nil {
 			return fmt.Errorf("revokekey: %w", err)
 		}
-		p.add(repoID, ref.GetKey(), lm, wal.Message(se.GetEntry()), se.GetSignatures())
+		newest := entry.GetSeq() == snap.Manifest.GetSeq()
+		p.add(Message{Scope: repoID, Key: ref.GetKey(), Newest: newest}, lm, wal.Message(se.GetEntry()), se.GetSignatures())
 	}
 	return nil
 }
@@ -246,7 +252,7 @@ func (p *Plan) findAudit(ctx context.Context, st *pinned, v pairOnly) error {
 		if err != nil {
 			return fmt.Errorf("revokekey: %w", err)
 		}
-		p.add(signing.ScopeAudit, key, lm, audit.Message(se.GetEvent()), se.GetSignatures())
+		p.add(Message{Scope: signing.ScopeAudit, Key: key}, lm, audit.Message(se.GetEvent()), se.GetSignatures())
 	}
 	return nil
 }
@@ -273,24 +279,26 @@ func (p *Plan) findEndorsements(ctx context.Context, st *pinned, v pairOnly, rev
 		if err != nil {
 			return fmt.Errorf("revokekey: %w", err)
 		}
-		p.add(signing.ScopeEndorsements, key, lm, signing.EndorsementMessage(se.GetEndorsement()), se.GetSignatures())
+		p.add(Message{Scope: signing.ScopeEndorsements, Key: key}, lm, signing.EndorsementMessage(se.GetEndorsement()), se.GetSignatures())
 	}
 	return nil
 }
 
 // add files msg under scope if a key in KeyIDs signed it.
-func (p *Plan) add(scope, key string, lm map[string]time.Time, msg []byte, sigs []*margitv1.Signature) {
+// add judges m, whose Scope and Key are set, against the cut-off.
+func (p *Plan) add(m Message, lm map[string]time.Time, msg []byte, sigs []*margitv1.Signature) {
 	if !signedBy(p.KeyIDs, sigs) {
 		return
 	}
 	// An object missing from the listing has no time to judge, so it isn't
 	// endorsed.
-	t, ok := lm[key]
+	t, ok := lm[m.Key]
 	if ok && t.Before(p.Before) {
-		p.Endorse[scope] = append(p.Endorse[scope], signing.Digest(msg))
+		p.Endorse[m.Scope] = append(p.Endorse[m.Scope], signing.Digest(msg))
 		return
 	}
-	p.Later = append(p.Later, Message{Scope: scope, Key: key, LastModified: t})
+	m.LastModified = t
+	p.Later = append(p.Later, m)
 }
 
 // checkExisting checks every object under the endorsements of key ID id. One
