@@ -52,7 +52,7 @@ func TestStateHash(t *testing.T) {
 // its entry commits.
 func TestEntryStateHash(t *testing.T) {
 	s := fake.New(nil)
-	w := wal.NewWriter(s, signingtest.Signer(), clock)
+	w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock)
 	check := func(op string) {
 		t.Helper()
 		m, e := entryAt(t, s)

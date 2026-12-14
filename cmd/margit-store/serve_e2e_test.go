@@ -34,6 +34,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing"
@@ -248,7 +249,7 @@ func TestServeAdminOutlivesGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := wal.NewWriter(store, signer, time.Now)
+	w := wal.NewWriter(store, guardFor(store, signer), signer, time.Now)
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +364,7 @@ func TestServeToken(t *testing.T) {
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
+	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, guardFor(store, signer), signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +456,7 @@ func TestServeWebhooks(t *testing.T) {
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil); err != nil {
+	if _, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, guardFor(store, signer), signer, time.Now), wal.Actor{}, "acme", "widgets", nil); err != nil {
 		t.Fatal(err)
 	}
 	var tok strings.Builder
@@ -597,7 +598,7 @@ func TestServeCompacts(t *testing.T) {
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
+	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, guardFor(store, signer), signer, time.Now), wal.Actor{}, "acme", "widgets", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,4 +707,13 @@ func TestServeAPI(t *testing.T) {
 		strings.Contains(out, "margit_cache_evicted_bytes_total 0\n") || !strings.Contains(out, "margit_cache_evicted_bytes_total ") {
 		t.Errorf("metrics lack an eviction:\n%s", out)
 	}
+}
+
+// guardFor returns a WAL guard that reads through st and trusts s's keys.
+func guardFor(st objectstore.Getter, s *signing.Signer) *wal.Guard {
+	ids := make([]string, 0, 2)
+	for _, k := range s.PublicKeys() {
+		ids = append(ids, signing.KeyID(k))
+	}
+	return wal.NewGuard(st, signing.NewVerifier(st, ids, nil))
 }

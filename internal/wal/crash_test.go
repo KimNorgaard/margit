@@ -160,7 +160,7 @@ func TestCrash(t *testing.T) {
 
 				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 				defer cancel()
-				_, err := wal.NewWriter(cs, signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
+				_, err := wal.NewWriter(cs, guard(t, cs), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
 					&wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}, nil)
 
 				casSent := step == "manifest"
@@ -180,7 +180,7 @@ func TestCrash(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, after, move(want, oidC), nil, nil); err != nil {
+				if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, after, move(want, oidC), nil, nil); err != nil {
 					t.Fatalf("push after the crash: %v", err)
 				}
 				if got := verify(t, s); got != oidC {
@@ -238,7 +238,7 @@ func TestCrashConcurrent(t *testing.T) {
 					t.Fatal(err)
 				}
 				cur := refOf(after.Manifest)
-				if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, after, move(cur, oidC), nil, nil); err != nil {
+				if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, after, move(cur, oidC), nil, nil); err != nil {
 					t.Fatalf("push after the crash: %v", err)
 				}
 				if got := verify(t, s); got != oidC {

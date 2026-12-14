@@ -139,7 +139,7 @@ func newEnv(t *testing.T, a access) *env {
 	t.Helper()
 	ctx := t.Context()
 	s := fake.New(nil)
-	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	if _, err := createorg.Create(ctx, s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +69,7 @@ func pushRef(ref, old string) func(*testing.T, *fake.Store) {
 	return func(t *testing.T, s *fake.Store) {
 		t.Helper()
 		u := []*margitv1.RefUpdate{{Ref: []byte(ref), OldOid: old, NewOid: oidC}}
-		if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, read(t, s), u, nil, nil); err != nil {
+		if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, read(t, s), u, nil, nil); err != nil {
 			t.Fatalf("rival push: %v", err)
 		}
 	}
@@ -115,7 +116,7 @@ func TestPushRetry(t *testing.T) {
 			write: func(t *testing.T, s *fake.Store) {
 				t.Helper()
 				pushRef("refs/heads/dev", "")(t, s)
-				if _, err := wal.NewWriter(s, signingtest.Signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, read(t, s), []byte("refs/heads/dev")); err != nil {
+				if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).SetDefaultBranch(t.Context(), wal.Actor{}, repo, read(t, s), []byte("refs/heads/dev")); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -142,7 +143,7 @@ func TestPushRetry(t *testing.T) {
 			if updates == nil {
 				updates = move(oidA, oidB)
 			}
-			got, err := wal.NewWriter(r, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, pack, tc.recheck)
+			got, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, pack, tc.recheck)
 			if tc.want == nil {
 				if !errors.Is(err, wal.ErrConflict) || errors.Is(err, wal.ErrStale) || errors.Is(err, errRecheck) {
 					t.Fatalf("got %v, want ErrConflict alone", err)
@@ -181,9 +182,10 @@ func TestPushRetry(t *testing.T) {
 					entries++
 				}
 			}
-			// Each case leaves as many entries as the final seq.
-			if packs != 1 || entries != int(tc.seq) {
-				t.Fatalf("%d packs and %d entries in the bucket, want 1 and %d", packs, entries, tc.seq)
+			// Each case leaves one entry per seq, setup's included, and the
+			// orphan.
+			if packs != 1 || entries != int(tc.seq)+1 {
+				t.Fatalf("%d packs and %d entries in the bucket, want 1 and %d", packs, entries, tc.seq+1)
 			}
 		})
 	}
@@ -204,7 +206,7 @@ func TestPushRetryBounds(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			r := &rival{writerStore: s, s: s, t: t, times: math.MaxInt, write: rewrite}
-			_, err := wal.NewWriter(r, signingtest.Signer(), tc.clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, noRecheck)
+			_, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), tc.clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, noRecheck)
 			if !errors.Is(err, wal.ErrConflict) {
 				t.Fatalf("got %v, want ErrConflict", err)
 			}
@@ -215,13 +217,48 @@ func TestPushRetryBounds(t *testing.T) {
 	}
 }
 
+// TestPushRetryForged checks that a CAS retry onto a forged manifest is
+// refused before it signs an entry, and that the refusal isn't read again.
+func TestPushRetryForged(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	forged := func(t *testing.T, s *fake.Store) {
+		t.Helper()
+		forge(t, s, func(m *margitv1.Manifest) { m.Seq = 2; m.Refs[0].Oid = oidC })
+	}
+	r := &rival{writerStore: s, s: s, t: t, times: 1, write: forged}
+	var gets atomic.Int32
+	g := guard(t, getterFunc(func(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+		if key == manifest.Key(repo) {
+			gets.Add(1)
+		}
+		return s.Get(ctx, key, v)
+	}))
+	_, err := wal.NewWriter(r, g, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, noRecheck)
+	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, wal.ErrStateRefused) {
+		t.Fatalf("got %v, want ErrUnknownOutcome and ErrStateRefused", err)
+	}
+	if gets.Load() != 1 {
+		t.Fatalf("%d manifest reads, want one", gets.Load())
+	}
+	var entries int
+	for _, k := range keys(t, s) {
+		if strings.Contains(k, "/wal/") {
+			entries++
+		}
+	}
+	if entries != 2 {
+		t.Fatalf("%d entries in the bucket, want setup's and the first attempt's", entries)
+	}
+}
+
 // TestPushRetryUnknownOutcome checks that an unknown outcome is never retried.
 func TestPushRetryUnknownOutcome(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 	called := false
-	_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil,
+	_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil,
 		func(_, _ *margitv1.Manifest) error { called = true; return nil })
 	if !errors.Is(err, wal.ErrUnknownOutcome) || called {
 		t.Fatalf("got %v, recheck called %v, want ErrUnknownOutcome without a recheck", err, called)
@@ -245,7 +282,7 @@ func TestCrashRetry(t *testing.T) {
 
 				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 				defer cancel()
-				_, err := wal.NewWriter(r, signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
+				_, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
 					&wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}, noRecheck)
 
 				casSent := step == "manifest"
@@ -263,7 +300,7 @@ func TestCrashRetry(t *testing.T) {
 					t.Fatalf("dev at %q, want the rival's %s", dev, oidC)
 				}
 
-				if _, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, read(t, s), move(want, oidC), nil, nil); err != nil {
+				if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, read(t, s), move(want, oidC), nil, nil); err != nil {
 					t.Fatalf("push after the crash: %v", err)
 				}
 				if got := verify(t, s); got != oidC {
@@ -380,7 +417,7 @@ func TestLinearizableRetry(t *testing.T) {
 	var wg sync.WaitGroup
 	for c := range writers {
 		wg.Go(func() {
-			w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+			w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), time.Now)
 			own := fmt.Sprintf("refs/heads/w%d", c)
 			for i := range pushes {
 				call := h.now()

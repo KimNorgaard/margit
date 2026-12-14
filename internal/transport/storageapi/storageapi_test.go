@@ -77,7 +77,7 @@ func newEnv(t *testing.T, az authz.Authorizer) *env {
 func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Config)) *env {
 	t.Helper()
 	s := fake.New(nil)
-	w := wal.NewWriter(s, signingtest.Signer(), time.Now)
+	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	c := cache.New(t.TempDir(), s, cache.Options{})
 	cfg := storageapi.Config{
 		Store: s, Cache: c, Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),

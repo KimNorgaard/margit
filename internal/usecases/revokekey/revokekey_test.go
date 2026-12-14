@@ -68,7 +68,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	var err error
-	if e.repoID, err = createrepo.Create(t.Context(), e.st, wal.NewWriter(e.st, e.old, clock), wal.Actor{}, "acme", "app", nil); err != nil {
+	if e.repoID, err = createrepo.Create(t.Context(), e.st, wal.NewWriter(e.st, e.guard(), e.old, clock), wal.Actor{}, "acme", "app", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.early = e.fold(t)
@@ -82,7 +82,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) setVisibility(t *testing.T, s *signing.Signer, v margitv1.Visibility) *margitv1.ObjectRef {
 	t.Helper()
-	w := wal.NewWriter(e.st, s, func() time.Time { return e.now })
+	w := wal.NewWriter(e.st, e.guard(), s, func() time.Time { return e.now })
 	if _, err := setvisibility.Set(t.Context(), e.st, w, wal.Actor{}, "acme", "app", v); err != nil {
 		t.Fatal(err)
 	}
@@ -596,4 +596,15 @@ func TestFindSkippedSignature(t *testing.T) {
 
 func hasKey(sigs []*margitv1.Signature, ids []string) bool {
 	return slices.ContainsFunc(sigs, func(s *margitv1.Signature) bool { return slices.Contains(ids, s.GetKeyId()) })
+}
+
+// guard returns a WAL guard that trusts the old and the current key.
+func (e *env) guard() *wal.Guard {
+	var ids []string
+	for _, s := range []*signing.Signer{e.old, e.cur} {
+		for _, k := range s.PublicKeys() {
+			ids = append(ids, signing.KeyID(k))
+		}
+	}
+	return wal.NewGuard(e.st, signing.NewVerifier(e.st, ids, nil))
 }

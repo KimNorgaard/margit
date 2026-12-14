@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/lease"
@@ -21,7 +23,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
-	"google.golang.org/protobuf/proto"
 )
 
 const repoID = "01JF8ZQ3V5X6Y7Z8A9B0C1D2E3"
@@ -134,7 +135,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, s: fake.New(nil), clock: &clock{t: time.Now()}, log: &lockedBuffer{}}
-	e.w = wal.NewWriter(e.s, signingtest.Signer(), time.Now)
+	e.w = wal.NewWriter(e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	e.addRepo(repoID, "app")
 	return e
 }

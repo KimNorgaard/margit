@@ -436,6 +436,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
 | `margit_compaction_duration_seconds` | histogram | Long compactions, which keep queued repositories waiting when every `-max-compactions` slot is busy |
+| `margit_manifest_refused_total` | counter | Any increase: a manifest written outside margit, or one restored from a backup ([ADR 0052](adr/0052-signed-state-hash.md)) |
 
 Only the pod that holds the webhook lease reports `margit_webhook_backlog_entries`, so a dashboard takes the maximum over pods.
 

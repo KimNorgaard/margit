@@ -107,26 +107,19 @@ type Pack struct {
 	Data, Index io.ReadSeeker
 }
 
-type store interface {
-	objectstore.Getter
-	objectstore.Putter
-}
-
 // Writer commits WAL entries. See docs/adr/0010-wal-write-path.md.
 type Writer struct {
-	s      store
+	s      objectstore.Putter
+	guard  *Guard
 	signer Signer
 	now    func() time.Time
 }
 
-// NewWriter returns a Writer that signs entries with signer. now sets entry
-// times and ULIDs.
-func NewWriter(s interface {
-	objectstore.Getter
-	objectstore.Putter
-}, signer Signer, now func() time.Time,
-) *Writer {
-	return &Writer{s: s, signer: signer, now: now}
+// NewWriter returns a Writer that writes to s, reads manifests back through
+// guard and signs entries with signer. now sets entry times and ULIDs. guard
+// must be the pod's one Guard, so readers see the seqs the Writer commits.
+func NewWriter(s objectstore.Putter, guard *Guard, signer Signer, now func() time.Time) *Writer {
+	return &Writer{s: s, guard: guard, signer: signer, now: now}
 }
 
 // Now returns the time on the writer's clock, for a caller that times its own
@@ -469,6 +462,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), cond)
 		cancel()
 		if err == nil {
+			w.guard.Committed(repoID, next.GetSeq())
 			return manifest.Snapshot{Manifest: next, Version: v}, nil
 		}
 		if !errors.Is(err, objectstore.ErrPreconditionFailed) && !errors.Is(err, objectstore.ErrUnknownOutcome) {
@@ -510,13 +504,15 @@ func holdsOther(m *margitv1.Manifest, prefix, own string) bool {
 	})
 }
 
-// readBack reads the manifest after a CAS, retrying failed reads with backoff
-// until ctx ends. Every error it returns wraps ErrUnknownOutcome.
+// readBack reads the manifest after a CAS through the guard, retrying failed
+// reads with backoff until ctx ends. A refused manifest ends it, so a retry
+// never rebases onto a forged state. Every error it returns wraps
+// ErrUnknownOutcome.
 func (w *Writer) readBack(ctx context.Context, repoID string, create bool) (manifest.Snapshot, error) {
 	backoff := 50 * time.Millisecond
 	for {
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
-		snap, err := manifest.Read(rctx, w.s, repoID)
+		snap, err := w.guard.Read(rctx, repoID)
 		cancel()
 		if err == nil {
 			return snap, nil
@@ -526,7 +522,7 @@ func (w *Writer) readBack(ctx context.Context, repoID string, create bool) (mani
 		if create && errors.Is(err, objectstore.ErrNotFound) {
 			return manifest.Snapshot{}, nil
 		}
-		if errors.Is(err, manifest.ErrSchemaVersion) {
+		if errors.Is(err, manifest.ErrSchemaVersion) || errors.Is(err, ErrStateRefused) {
 			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
 		}
 		t := time.NewTimer(backoff)
