@@ -133,7 +133,7 @@ mutate-report:
         pkg="$(basename "$f" .json)"
         jq -r --arg pkg "${pkg//.//}" '
             [.files[].mutations[].status] as $s
-            | "| `\($pkg)` | \(.mutants_killed) | \(.mutants_lived) | \($s | map(select(. == "TIMED OUT")) | length) | \(.mutants_not_covered) | \($s | map(select(. == "SKIPPED")) | length) | \(.test_efficacy * 100 | round / 100)% | 90% |"
+            | "| `\($pkg)` | \(.mutants_killed) | \(.mutants_lived) | \($s | map(select(. == "TIMED OUT")) | length) | \(.mutants_not_covered) | \($s | map(select(. == "SKIPPED")) | length) | \(if .mutants_killed + .mutants_lived == 0 then "n/a" else "\(.test_efficacy * 100 | round / 100)%" end) | 90% |"
         ' "$f"
     done
     lived="$(jq -r '.files[].mutations[] | select(.status == "LIVED") | "- `\(.id | split(":")[0]):\(.line)` \(.type)"' "${files[@]}")"
