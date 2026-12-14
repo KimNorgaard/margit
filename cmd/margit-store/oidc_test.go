@@ -94,7 +94,7 @@ func TestOIDCUsage(t *testing.T) {
 	if !strings.Contains(msg.String(), "-oidc-client-id needs -oidc-issuer") {
 		t.Errorf("empty issuer: %q", msg.String())
 	}
-	for name, args := range map[string][]string{
+	cases := map[string][]string{
 		"public URL without issuer": only(noOIDC, "public-url"),
 		"scopes without issuer":     append(only(noOIDC, ""), "-oidc-scopes=openid"),
 		"empty issuer":              append(only(noOIDC, "public-url"), "-oidc-issuer="),
@@ -120,11 +120,15 @@ func TestOIDCUsage(t *testing.T) {
 		"empty scope":               set(base, "oidc-scopes", "openid,"),
 		"repeated scope":            set(base, "oidc-scopes", "openid,groups,openid"),
 		"empty groups claim":        append(set(base, "oidc-groups-claim", ""), "-oidc-groups-claim="),
-		"groups claim sub":          set(base, "oidc-groups-claim", "sub"),
-		"groups claim aud":          set(base, "oidc-groups-claim", "aud"),
 		"HS256":                     set(base, "oidc-algorithms", "RS256,HS256"),
 		"empty algorithms":          append(set(base, "oidc-algorithms", ""), "-oidc-algorithms="),
-	} {
+	}
+
+	// Spec 9, section 7.1.
+	for _, c := range []string{"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "auth_time", "nonce", "acr", "amr", "azp"} {
+		cases["groups claim "+c] = set(base, "oidc-groups-claim", c)
+	}
+	for name, args := range cases {
 		err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0"}, args...), io.Discard, io.Discard)
 		if !errors.Is(err, errUsage) {
 			t.Errorf("%s: %v, want errUsage", name, err)
