@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"maps"
@@ -8,16 +9,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 func tokenKeyID(t *testing.T) string {
@@ -129,6 +135,60 @@ func TestPublishKeys(t *testing.T) {
 	failing.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: fake.Fail(boom)})
 	if err := publishKeys(t.Context(), failing, signer, audit.NewWriter(failing, signingtest.Signer(), time.Now)); !errors.Is(err, boom) {
 		t.Errorf("failing audit: %v, want %v", err, boom)
+	}
+}
+
+// Each case breaks one object prepareStore needs, and the pod refuses to start.
+func TestPrepareStoreRefused(t *testing.T) {
+	signer, err := signing.LoadSigner(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	marshal := func(m proto.Message) []byte {
+		b, err := proto.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, tc := range map[string]struct {
+		key  string
+		body []byte
+		rule fake.Rule
+		want error
+	}{
+		"clean store": {},
+		"revocations schema version": {
+			key: token.RevocationsKey, body: marshal(&margitv1.Revocations{SchemaVersion: 2}), want: token.ErrSchemaVersion,
+		},
+		"revocations unreadable": {
+			rule: fake.Rule{Op: fake.OpGet, Key: token.RevocationsKey, Fault: fake.Fail(boom)}, want: boom,
+		},
+		"revocations not created": {
+			rule: fake.Rule{Op: fake.OpPut, Key: token.RevocationsKey, Fault: fake.Fail(boom)}, want: boom,
+		},
+	} {
+		// The bubble's fake clock runs out publishTimeout at once when a
+		// refusal retries until its deadline.
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := fake.New(nil)
+				if tc.body != nil {
+					if _, err := st.Put(t.Context(), tc.key, bytes.NewReader(tc.body), int64(len(tc.body)), objectstore.CreateOnly()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.rule.Op != fake.OpAny {
+					st.Add(tc.rule)
+				}
+
+				err := prepareStore(t.Context(), st, signer, audit.NewWriter(st, signer, time.Now))
+				if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
+					t.Errorf("prepareStore = %v, want %v", err, tc.want)
+				}
+			})
+		})
 	}
 }
 

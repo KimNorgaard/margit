@@ -346,3 +346,62 @@ func TestSubjectBefore(t *testing.T) {
 		t.Error("a missing object answered")
 	}
 }
+
+// A pod refuses every token while the object has a schema version it doesn't
+// know, whether it starts on that version or a writer moves the object to it.
+func TestRevocationCacheSchemaVersion(t *testing.T) {
+	tok := claims(now.Add(-time.Hour), 2*time.Hour)
+
+	s := fake.New(clock)
+	put(t, s, &margitv1.Revocations{SchemaVersion: 2}, nil)
+	if revoked, err := NewRevocationCache(s, clock).Revoked(t.Context(), tok); !errors.Is(err, ErrSchemaVersion) {
+		t.Errorf("first read: %v, %v, want ErrSchemaVersion", revoked, err)
+	}
+
+	s = fake.New(clock)
+	if err := EnsureRevocations(t.Context(), s, now); err != nil {
+		t.Fatal(err)
+	}
+	at := now
+	c := NewRevocationCache(s, func() time.Time { return at })
+	if _, err := c.Revoked(t.Context(), tok); err != nil {
+		t.Fatal(err)
+	}
+	_, _, v := stored(t, s)
+	b, _ := proto.Marshal(&margitv1.Revocations{SchemaVersion: 2})
+	if _, err := s.Put(t.Context(), RevocationsKey, strings.NewReader(string(b)), int64(len(b)), objectstore.IfMatch(v)); err != nil {
+		t.Fatal(err)
+	}
+	at = now.Add(MaxStale)
+	if revoked, err := c.Revoked(t.Context(), tok); !errors.Is(err, ErrSchemaVersion) {
+		t.Errorf("after the upgrade: %v, %v, want ErrSchemaVersion", revoked, err)
+	}
+}
+
+// A rewrite keeps revocations up to 367 days old, which covers a token issued
+// with MaxLifetime that is still valid, and drops older ones.
+func TestRevokePruneAge(t *testing.T) {
+	s := fake.New(clock)
+	const day = 24 * time.Hour
+	kept, dropped := now.Add(-(367*day - time.Minute)), now.Add(-(367*day + time.Minute))
+	keptID, droppedID := ulid.New(kept), ulid.New(dropped)
+	put(t, s, &margitv1.Revocations{
+		SchemaVersion: RevocationsSchemaVersion,
+		TokenIds:      []string{keptID, droppedID},
+		Subjects: []*margitv1.SubjectRevocation{
+			{Subject: "kept", Before: timestamppb.New(kept)},
+			{Subject: "dropped", Before: timestamppb.New(dropped)},
+		},
+	}, nil)
+	id := ulid.New(now)
+	if err := RevokeID(t.Context(), s, id, now); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := stored(t, s)
+	if !slices.Equal(r.GetTokenIds(), []string{keptID, id}) {
+		t.Errorf("IDs %v, want %s and %s", r.GetTokenIds(), keptID, id)
+	}
+	if len(r.GetSubjects()) != 1 || r.GetSubjects()[0].GetSubject() != "kept" {
+		t.Errorf("subjects %v, want kept", r.GetSubjects())
+	}
+}
