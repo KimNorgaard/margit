@@ -426,6 +426,9 @@ type VerifyReport struct {
 	Packs    uint64    `json:"packs"`
 	Problems []Problem `json:"problems"`
 
+	// ReplayStoppedAt The seq of an entry of a type this server doesn't know, where the backward replay of the WAL stopped. Absent when the replay didn't stop at one.
+	ReplayStoppedAt *uint64 `json:"replay_stopped_at,omitempty"`
+
 	// Seq The manifest's sequence number.
 	Seq uint64 `json:"seq"`
 }

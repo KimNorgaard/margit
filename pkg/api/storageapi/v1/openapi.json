@@ -2279,6 +2279,12 @@
             "items": {
               "$ref": "#/components/schemas/Problem"
             }
+          },
+          "replay_stopped_at": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "The seq of an entry of a type this server doesn't know, where the backward replay of the WAL stopped. Absent when the replay didn't stop at one.",
+            "minimum": 1
           }
         },
         "required": [
