@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,6 +237,46 @@ func TestReadServesManifest(t *testing.T) {
 	name := "pack-" + strings.TrimSuffix(filepath.Base(e.snap.Manifest.GetPacks()[0].GetData().GetKey()), ".pack")
 	if got := e.packFiles(); len(got) != 2 || got[0] != name+".idx" || got[1] != name+".pack" {
 		t.Fatalf("pack files %v, want %s.{idx,pack}", got, name)
+	}
+}
+
+// An alternates file would let git serve objects from outside the
+// repository, so reconcile removes one.
+func TestReconcileRemovesAlternates(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	foreign := git(t, e.src, strings.NewReader("foreign"), "hash-object", "-w", "--stdin")
+	hasForeign := func(gitDir string) bool {
+		cmd := exec.CommandContext(t.Context(), "git", "--git-dir=.", "cat-file", "-e", foreign)
+		cmd.Dir = gitDir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		return cmd.Run() == nil
+	}
+
+	err := e.c.Write(t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		p := filepath.Join(gitDir, "objects", "info", "alternates")
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(filepath.Join(e.src, ".git", "objects")+"\n"), 0o600); err != nil {
+			return err
+		}
+		if !hasForeign(gitDir) {
+			return errors.New("the planted alternates file doesn't reach the foreign object")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e.read()
+	if _, err := os.Stat(filepath.Join(e.gitDir(), "objects", "info")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("objects/info survived reconcile: %v", err)
+	}
+	if hasForeign(e.gitDir()) {
+		t.Fatal("the cached repository still reads the foreign object")
 	}
 }
 

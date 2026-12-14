@@ -124,3 +124,48 @@ func waitFor(t *testing.T, cond func() bool) {
 		}
 	}
 }
+
+// git inherits only stdin, stdout and stderr, so it can't reach the server's
+// other files and sockets.
+func TestInheritsOnlyStdio(t *testing.T) {
+	f, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	out := filepath.Join(t.TempDir(), "fds")
+
+	// exec drops the shell's own descriptor for the script.
+	fakeGit(t, fmt.Sprintf("exec ls /dev/fd/ > '%s'\n", out))
+	list := func(run func(*exec.Cmd) error, cmd *exec.Cmd) []int {
+		t.Helper()
+		if err := run(cmd); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A CI runner can pass descriptors of its own to every child, and ls
+		// sorts names as text, so 142 would come before 2.
+		names := strings.Fields(string(b))
+		fds := make([]int, 0, len(names))
+		for _, f := range names {
+			n, err := strconv.Atoi(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fds = append(fds, n)
+		}
+		slices.Sort(fds)
+		return fds
+	}
+	got := list(gitexec.Run, gitexec.Command(t.Context(), nil, "version"))
+
+	// ls opens descriptors of its own to read the listing, one on Linux and
+	// two on macOS, so a bare child with only stdio gives the baseline.
+	want := list((*exec.Cmd).Run, exec.CommandContext(t.Context(), "git", "version"))
+	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []int{0, 1, 2}) {
+		t.Fatalf("git's open descriptors = %v, want %v", got, want)
+	}
+}

@@ -2,8 +2,10 @@ package eventbridge
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -112,5 +114,84 @@ func TestSendErrorHidesURL(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "t0ken") {
 			t.Errorf("%s: Send = %v, want an error without the URL", name, err)
 		}
+	}
+}
+
+// A receiver that never answers can't hold a delivery past SendTimeout.
+func TestSendTimeout(t *testing.T) {
+	// Spec 10 fixes the limit at GitHub's 10 seconds.
+	if got := NewSender("v1").client.Timeout; got != 10*time.Second {
+		t.Fatalf("client timeout = %v, want 10s", got)
+	}
+}
+
+// A receiver that streams an endless answer can't hold a delivery, and Send
+// reads at most maxResponse of it.
+func TestSendResponseCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := make([]byte, 32<<10)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	s := NewSender("v1")
+	var read atomic.Int64
+	s.client.Transport = countingTransport{http.DefaultTransport, &read}
+
+	// The deadline only keeps a failing test short.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	w := Webhook{Name: "endless", URL: srv.URL, secret: []byte("s")}
+	if err := s.Send(ctx, w, "id", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read.Load(); got != maxResponse {
+		t.Fatalf("Send read %d bytes of the answer, want %d", got, maxResponse)
+	}
+}
+
+// countingTransport counts the response body bytes its caller reads.
+type countingTransport struct {
+	rt http.RoundTripper
+	n  *atomic.Int64
+}
+
+func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := c.rt.RoundTrip(r)
+	if err == nil {
+		resp.Body = countingBody{resp.Body, c.n}
+	}
+	return resp, err
+}
+
+type countingBody struct {
+	io.ReadCloser
+	n *atomic.Int64
+}
+
+func (b countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n.Add(int64(n))
+	return n, err
+}
+
+// Delivery trusts only the system roots, so a receiver with a self-signed
+// certificate gets no event.
+func TestSendUntrustedCertificate(t *testing.T) {
+	var reached atomic.Bool
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	defer srv.Close()
+	w := Webhook{Name: "self-signed", URL: srv.URL, secret: []byte("s")}
+	err := NewSender("v1").Send(t.Context(), w, "id", []byte(`{}`))
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); !ok {
+		t.Fatalf("Send to an untrusted certificate = %v, want x509.UnknownAuthorityError", err)
+	}
+	if reached.Load() {
+		t.Fatal("the receiver got the event")
 	}
 }
