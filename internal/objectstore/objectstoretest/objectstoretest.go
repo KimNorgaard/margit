@@ -121,6 +121,12 @@ func testIfMatch(t *testing.T, s Store) {
 	}
 	_, err = put(t, s, "missing", "x", objectstore.IfMatch(v2))
 	wantErr(t, "IfMatch on a missing key", err, objectstore.ErrPreconditionFailed)
+	if o, err := s.Get(t.Context(), "missing", ""); !errors.Is(err, objectstore.ErrNotFound) {
+		if err == nil {
+			_ = o.Body.Close()
+		}
+		t.Errorf("Get after a failed IfMatch on a missing key: got error %v, want %v", err, objectstore.ErrNotFound)
+	}
 }
 
 func testInvalidCondition(t *testing.T, s Store) {
@@ -151,12 +157,20 @@ func testConditionalGet(t *testing.T, s Store) {
 	_, err := s.Get(t.Context(), "k", v1)
 	wantErr(t, "Get with the current version", err, objectstore.ErrNotModified)
 
-	mustPut(t, s, "k", "two", objectstore.IfMatch(v1))
+	// The bodies differ in length, so a stale Size shows.
+	v2 := mustPut(t, s, "k", "second", objectstore.IfMatch(v1))
 	o, err := s.Get(t.Context(), "k", v1)
 	if err != nil {
 		t.Fatalf("Get with a stale version: %v", err)
 	}
+	b, err := io.ReadAll(o.Body)
 	_ = o.Body.Close()
+	if err != nil {
+		t.Fatalf("read after Get with a stale version: %v", err)
+	}
+	if string(b) != "second" || o.Version != v2 || o.Size != int64(len("second")) {
+		t.Errorf("Get with a stale version = %q size %d version %q, want %q size %d version %q", b, o.Size, o.Version, "second", len("second"), v2)
+	}
 
 	_, err = s.Get(t.Context(), "missing", "")
 	wantErr(t, "Get on a missing key", err, objectstore.ErrNotFound)
