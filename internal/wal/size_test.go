@@ -76,7 +76,7 @@ func TestPushManifestSize(t *testing.T) {
 			if above := proto.Size(snap.Manifest) > wal.MaxManifestSize; above != (tc.size > wal.MaxManifestSize) {
 				t.Fatalf("stored manifest above the cap: %v", above)
 			}
-			_, err := wal.NewWriter(s, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, tc.updates, tc.pack, nil)
+			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, tc.updates, tc.pack, nil)
 			if err != tc.want { //nolint:errorlint // ErrManifestTooLarge is returned unwrapped.
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -100,11 +100,15 @@ func TestPushManifestSizeAfterRebase(t *testing.T) {
 		m := proto.CloneOf(back.Manifest)
 		m.Seq++
 		m.WriterToken = []byte("rival")
-		m.Entries = append(m.Entries, &margitv1.ObjectRef{Key: fmt.Sprintf("repos/%s/wal/%020d-rival", repo, m.GetSeq())})
 		grow(m, wal.MaxManifestSize-100)
+		b, err := wal.Encode(&margitv1.Entry{Seq: m.GetSeq(), RepoId: repo, StateSha384: wal.StateHash(m)}, signingtest.Signer())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Entries = append(m.Entries, putEntry(t, s, m.GetSeq(), b))
 		put(t, s, m, objectstore.IfMatch(back.Version))
 	}}
-	_, err := wal.NewWriter(r, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap,
+	_, err := wal.NewWriter(r, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap,
 		[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/new"), NewOid: oidB}}, pack(), noRecheck)
 	if err != wal.ErrManifestTooLarge { //nolint:errorlint // ErrManifestTooLarge is returned unwrapped.
 		t.Fatalf("got %v, want ErrManifestTooLarge", err)

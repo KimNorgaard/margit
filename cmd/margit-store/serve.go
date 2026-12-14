@@ -273,7 +273,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
 	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Now: time.Now}
-	walWriter := wal.NewWriter(st, signer, time.Now)
+	walWriter := wal.NewWriter(st, newGuard(st, c, reg, log), signer, time.Now)
 	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
@@ -299,6 +299,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	ready.Store(true)
 	api := storageapi.New(storageapi.Config{Store: st, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withAuth(h, auth), api)), writeIdle))
+}
+
+// newGuard returns the pod's one manifest guard.
+func newGuard(st store, c config, reg *metrics.Registry, log *slog.Logger) *wal.Guard {
+	g := wal.NewGuard(st, signing.NewVerifier(st, c.trusted, c.revoked))
+	g.Log = log
+	g.Refused = reg.Counter("margit_manifest_refused_total", "Manifests refused because their seq is below one the pod accepted or committed, or their state differs from the one the entry at their seq signs.")
+	g.Refused.Add(0)
+	return g
 }
 
 // loadLocal loads the keys and OIDC files and prepares the cache. None of it

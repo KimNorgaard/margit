@@ -177,7 +177,7 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 			if wrap != nil {
 				ws = wrap(c, s)
 			}
-			w := wal.NewWriter(ws, signingtest.Signer(), time.Now)
+			w := wal.NewWriter(ws, guard(t, ws), signingtest.Signer(), time.Now)
 			for i := range pushes {
 				if compacting {
 					// Paces the run past the compactor's fold age.

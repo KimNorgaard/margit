@@ -56,7 +56,7 @@ func (f *fleet) open(maxBytes int64, g objectstore.Getter) {
 func (f *fleet) repo(n int) string {
 	f.t.Helper()
 	id := ulid.New(time.Now())
-	w := wal.NewWriter(f.s, signingtest.Signer(), time.Now)
+	w := wal.NewWriter(f.s, wal.NewGuard(f.s, signingtest.Verifier(f.t, fake.New(time.Now))), signingtest.Signer(), time.Now)
 	snap, err := w.Create(f.t.Context(), wal.Actor{}, id, "org", strings.ToLower(id), []byte("refs/heads/main"))
 	if err != nil {
 		f.t.Fatal(err)

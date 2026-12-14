@@ -186,7 +186,7 @@ func (e *perfEnv) createRepo(name string) string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	id, err := createrepo.Create(e.t.Context(), e.store, wal.NewWriter(e.store, signer, time.Now), wal.Actor{}, "acme", name, nil)
+	id, err := createrepo.Create(e.t.Context(), e.store, wal.NewWriter(e.store, guardFor(e.store, signer), signer, time.Now), wal.Actor{}, "acme", name, nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -697,7 +697,7 @@ func TestPerfRepos(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				w := wal.NewWriter(e.store, signer, time.Now)
+				w := wal.NewWriter(e.store, guardFor(e.store, signer), signer, time.Now)
 				for i := range next {
 					if _, err := createrepo.Create(t.Context(), e.store, w, wal.Actor{}, "acme", fmt.Sprintf("idle-%05d", i), nil); err != nil {
 						t.Log(err)

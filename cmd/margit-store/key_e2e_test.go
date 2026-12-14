@@ -54,7 +54,7 @@ func TestRevokeKey(t *testing.T) {
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, old, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, old, time.Now), wal.Actor{}, "acme", "widgets", nil)
+	repoID, err := createrepo.Create(t.Context(), store, wal.NewWriter(store, guardFor(store, old), old, time.Now), wal.Actor{}, "acme", "widgets", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
