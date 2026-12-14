@@ -382,6 +382,7 @@ Otherwise the client must inspect the new remote state and push again.
 | Invalid hook callback (unknown push ID, second callback for the same push, or bad quarantine path) | `1` | `margit: push refused` | Unchanged, nothing written |
 | Hook cannot reach the pod, or ref update lines exceed 8 MiB | `1` | `margit: push refused, pre-receive couldn't reach the server` | Unchanged, nothing written |
 | Stale old OID, or CAS conflict without a retry that commits | `1` | `margit: the repository changed, so fetch and push again` | Unchanged by this writer (any uploaded pack or entry stays unreferenced) |
+| Push would grow the manifest past 2 MiB (Section 3.3 of Spec 5) | `1` | `margit: the push would grow the repository's manifest past 2 MiB` | Unchanged by this writer (any uploaded pack stays unreferenced) |
 | Unknown outcome after CAS | `1` | `margit: the push may have succeeded, so fetch to check` | Uncertain until the client fetches |
 | Other failure | `1` | `margit: the push failed` | Unchanged if failure preceded CAS (underlying error logged on the pod, not sent to the client) |
 

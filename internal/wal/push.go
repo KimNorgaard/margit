@@ -59,6 +59,11 @@ const (
 	retryWindow     = 10 * time.Second
 )
 
+// MaxManifestSize is the largest encoded manifest a push may grow, because
+// every pod reads the whole manifest on each request. See
+// docs/adr/0050-read-and-request-limits.md.
+const MaxManifestSize = 2 << 20
+
 var (
 	// ErrStale means an update's old OID doesn't match the snapshot, or a ref
 	// is updated twice. Push returns it before any write.
@@ -75,6 +80,11 @@ var (
 	// ErrCommitDelay means MaxCommitDelay passed before the commit point.
 	// Alone, it means no CAS was sent.
 	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
+
+	// ErrManifestTooLarge means the push would grow the manifest past
+	// MaxManifestSize. Push returns it unwrapped and before a CAS, so the push
+	// didn't commit, and fetching won't help.
+	ErrManifestTooLarge = errors.New("wal: manifest would grow past MaxManifestSize")
 )
 
 // Recheck checks a push again on a newer manifest before Push retries it. An
@@ -170,7 +180,7 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 	var first time.Time
 	e := &margitv1.Entry{Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}}}
 	for retries := 0; ; retries++ {
-		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, &first)
+		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, &first, true)
 		if recheck == nil || !errors.Is(err, ErrConflict) || retries == conflictRetries ||
 			ctx.Err() != nil || Elapsed(first, w.now()) >= retryWindow {
 			return got, err
@@ -180,6 +190,17 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 		}
 		snap = back
 	}
+}
+
+// checkSize refuses next when it is above MaxManifestSize and larger than
+// cur. A push that shrinks a manifest above the cap, such as one that deletes
+// refs, still commits. next must hold its entry, or a push that moves a ref
+// would grow the manifest by an entry each time.
+func checkSize(cur, next *margitv1.Manifest) error {
+	if n := proto.Size(next); n > MaxManifestSize && n > proto.Size(cur) {
+		return ErrManifestTooLarge
+	}
+	return nil
 }
 
 // rebase checks a push again on newer and returns the manifest to commit on
@@ -288,13 +309,14 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
-	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil)
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil, false)
 	return got, err
 }
 
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. firstCAS is passed to commit.
-func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, firstCAS *time.Time) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry.
+// capped applies MaxManifestSize, which only pushes do.
+func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId = a.Subject, a.TokenID, a.RequestID
@@ -310,6 +332,11 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 		return manifest.Snapshot{}, manifest.Snapshot{}, err
 	}
 	next.Entries = append(next.Entries, entry)
+	if capped {
+		if err := checkSize(snap.Manifest, next); err != nil {
+			return manifest.Snapshot{}, manifest.Snapshot{}, err
+		}
+	}
 	got, err = w.commit(ctx, repoID, snap, next, entry.GetKey(), start, firstCAS)
 	if errors.Is(err, ErrConflict) {
 		return manifest.Snapshot{}, got, err

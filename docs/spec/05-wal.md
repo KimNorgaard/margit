@@ -131,6 +131,21 @@ sequenceDiagram
     S-->>W: 200 OK (version v2)
 ```
 
+### 3.3. Manifest size cap
+
+Every pod reads the whole manifest on each request, so a manifest that grows without bound slows every request to the repository, on every pod.
+A push can add refs without limit, and long ref names grow the manifest as fast as many refs do, so the cap counts bytes, not refs.
+
+Before each manifest compare-and-swap of a push, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
+The writer measures the next manifest with its new pack and its new entry's `ObjectRef`.
+The entry counts, because otherwise a push that moves a ref would leave the refs the same size and add an entry each time.
+A push that shrinks a manifest already above the cap still commits, so a repository over the cap can always get back under it.
+It has to remove more bytes of refs than its entry's `ObjectRef` adds, about 140, so above the cap a push that deletes one short ref is refused, and one that deletes several commits.
+
+A refused push reports manifest too large and sends no further compare-and-swap.
+A pack or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
+10,000 refs of typical length encode to about 609 KiB, so the cap leaves room for about 33,000.
+
 ## 4. Time bounds
 
 A commit separates pack uploads from metadata writes because their transfer sizes differ by orders of magnitude.
@@ -240,7 +255,7 @@ sequenceDiagram
 
 ## 6. Outcomes reported to the caller
 
-Every commit attempt ends in one of five outcomes.
+Every commit attempt ends in one of six outcomes.
 Callers rely on the boundary between errors before the compare-and-swap and errors after it, because reporting an ambiguous result when no manifest write was ever attempted misleads users into thinking a rejected push might have landed ([Spec 8, Git over HTTP](08-git-http.md)).
 
 A writer MUST report unknown outcome only after it has sent a manifest compare-and-swap.
@@ -255,6 +270,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
+| Manifest too large | A push's next manifest was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
