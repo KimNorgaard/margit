@@ -155,6 +155,28 @@ func TestVerifyRefused(t *testing.T) {
 	}
 }
 
+// Verify checks the MAC before it decodes the body, so a forged token's body
+// never reaches the decoder or the claim checks.
+func TestVerifyMACFirst(t *testing.T) {
+	k, other := key(t, 1), key(t, 2)
+	expired, err := proto.Marshal(claims(now.Add(-time.Hour), time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string][]byte{
+		"not a protobuf": {0xff},
+		"expired":        expired,
+	} {
+		b, err := proto.Marshal(&margitv1.SignedToken{Token: body, Mac: &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: other.mac(body)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Verify(Keys{k.ID: k}, Prefix+encoding.EncodeToString(b), now); !errors.Is(err, ErrInvalid) || !strings.HasSuffix(err.Error(), ": MAC") {
+			t.Errorf("%s with a bad MAC: %v, want the MAC refused", name, err)
+		}
+	}
+}
+
 // A key in the directory verifies tokens it signed, and its removal makes
 // them fail.
 func TestRotation(t *testing.T) {
