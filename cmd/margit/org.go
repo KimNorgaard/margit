@@ -14,7 +14,7 @@ func orgCmd(g *globals) *cobra.Command {
 			Short: "Create an organization",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				c, err := g.client()
+				c, err := g.client(cmd.Context())
 				if err != nil {
 					return err
 				}
@@ -30,7 +30,7 @@ func orgCmd(g *globals) *cobra.Command {
 			Short: "View an organization",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				c, err := g.client()
+				c, err := g.client(cmd.Context())
 				if err != nil {
 					return err
 				}

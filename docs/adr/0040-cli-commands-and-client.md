@@ -1,6 +1,6 @@
 # 0040. CLI commands and client
 
-- Status: accepted
+- Status: accepted, the imports its depguard rule allows in `cmd/margit` and `MARGIT_TOKEN` for any chosen host superseded by [0041](0041-cli-login-and-git-credentials.md)
 - Date: 2026-12-14
 - Feature: CLI: auth, org, repo, admin (phase 1), [#30](https://github.com/KimNorgaard/margit/issues/30)
 - Supersedes: the part of [0026](0026-audit-log.md) that has operators issue and revoke tokens in a storage pod

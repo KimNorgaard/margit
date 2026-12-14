@@ -62,8 +62,16 @@ func cli(t *testing.T, api *fakeAPI, vars map[string]string, args ...string) (co
 	for k, v := range vars {
 		all[k] = v
 	}
+	return runIn(t, t.TempDir(), all, args...)
+}
+
+// runIn runs margit with args, the environment in vars and the user config
+// directory dir.
+func runIn(t *testing.T, dir string, vars map[string]string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	var out, errb bytes.Buffer
-	code = run(context.Background(), args, env{&out, &errb, func(k string) string { return all[k] }})
+	e := env{&out, &errb, func(k string) string { return vars[k] }, func() (string, error) { return dir, nil }}
+	code = run(context.Background(), args, e)
 	return code, out.String(), errb.String()
 }
 
@@ -180,8 +188,10 @@ func TestTarget(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			vars := map[string]string{"MARGIT_HOST": tt.envHost, "MARGIT_TOKEN": tt.envToken}
-			g := &globals{env: env{getenv: func(k string) string { return vars[k] }}, host: tt.flag}
-			host, token, err := g.target()
+			dir := t.TempDir()
+			g := &globals{env: env{getenv: func(k string) string { return vars[k] }, configDir: func() (string, error) { return dir, nil }}, host: tt.flag}
+			c, err := g.target(context.Background())
+			host, token := c.host, c.token
 			if tt.usage {
 				if !isUsage(err) {
 					t.Fatalf("err %v, want a usage error", err)

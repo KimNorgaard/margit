@@ -27,11 +27,12 @@ func usagef(format string, a ...any) error {
 type env struct {
 	stdout, stderr io.Writer
 	getenv         func(string) string
+	configDir      func() (string, error)
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], env{os.Stdout, os.Stderr, os.Getenv})
+	code := run(ctx, os.Args[1:], env{os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir})
 	stop()
 	os.Exit(code)
 }
@@ -81,6 +82,7 @@ func newRoot(e env, ran *bool) *cobra.Command {
 		orgCmd(g),
 		repoCmd(g),
 		adminCmd(g),
+		authCmd(g),
 	)
 	return root
 }
