@@ -49,3 +49,11 @@ This matrix maps each claim in the [storage invariants](../architecture.md#stora
 | INV-43 | 14 | A push that would break this fails before it uploads anything. | `internal/wal/push.go` `(*Writer).Push`<br>`internal/usecases/push/push.go` `checkNames` | `internal/wal/push_test.go` `TestPushInvalidRefs` | verified |
 | INV-44 | 15 | HEAD and the default branch come from the manifest. | `internal/cache/cache.go` `(*Cache).reconcile` | `internal/cache/cache_test.go` `TestDefaultBranchChange` | verified |
 | INV-45 | 15 | The cache rewrites its copy whenever it reads a new manifest version, before any git process runs against that version. | `internal/cache/cache.go` `(*Cache).Read`<br>`internal/cache/cache.go` `(*Cache).Write`<br>`internal/cache/cache.go` `(*Cache).reconcile` | `internal/cache/cache_test.go` `TestWriteForgets` | verified |
+
+## Not mapped
+
+These sentences explain an invariant instead of stating one, so they have no row.
+`just trace` fails when a sentence in the section has neither a row nor an entry here.
+
+- The key holds a fresh ULID, so it is the entry's writer token.
+- An audit event depends on no object but its signing keys, so listing `audit/` can't expose a partial write.

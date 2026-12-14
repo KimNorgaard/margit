@@ -41,6 +41,8 @@ jobs:
       # The Actions allowlist doesn't include the markdownlint action, so run its image.
       # Dependabot doesn't update images in run steps, so bump the digest by hand.
       - run: docker run --rm -v "$PWD:/workdir" davidanson/markdownlint-cli2:v0.24.2@sha256:c768e94d8bb161c449bde28f60656929ca1f02c3010a405f65c9cac71563a889 '**/*.md'
+      - uses: ./.github/actions/setup-just
+      - run: just trace
   lint:
     needs: changes
     # Skipped jobs pass required checks, so run unless changes positively said docs-only.
@@ -49,6 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -68,6 +71,9 @@ jobs:
           version: v2.15.0
           install-only: true
       - run: just lint
+
+      # HEAD^1 is the PR's base tip, or the previous commit on a push to main.
+      - run: just breaking HEAD^1
       - if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

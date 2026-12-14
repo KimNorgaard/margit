@@ -167,6 +167,51 @@ lint:
 mdlint:
     markdownlint $(git ls-files '*.md')
 
+# Check that protobuf changes since base keep the wire and JSON encodings compatible.
+breaking base=`git merge-base HEAD origin/main`:
+    {{ buf }} breaking --against ".git#ref=$(git rev-parse {{ base }})"
+
+# Check that each MUST line in docs/spec and each storage invariant has exactly one row in docs/traceability.
+trace:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    # Lines compare without indentation, list markers, \| escapes and link targets.
+    norm='{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); sub(/^(- |[0-9]+\. )/, ""); gsub(/\\\|/, "|"); gsub(/\]\([^)]*\)/, "]"); print }'
+    cells='/^\| [A-Z]+-[0-9]+ / { gsub(/\\\|/, "\001"); split($0, c, "|"); s = c[4]; gsub(/\001/, "|", s); print s }'
+    must='/^[ \t]*```/ { code = !code; next } !code && /(^|[^A-Za-z])MUST([^A-Za-z]|$)/ && !/are to be interpreted/'
+
+    fail=0
+    check() {
+        if ! diff <(sort "$2") <(sort "$3") > "$tmp/diff"; then
+            echo "$1" >&2
+            sed -n 's/^< /  no row: /p; s/^> /  no line: /p' "$tmp/diff" >&2
+            fail=1
+        fi
+    }
+
+    for spec in docs/spec/[0-9][0-9]-*.md; do
+        matrix="docs/traceability/${spec##*/}"
+        awk "$must" "$spec" | awk "$norm" > "$tmp/want"
+        : > "$tmp/have"
+        [[ -f "$matrix" ]] && awk "$cells" "$matrix" | awk "$norm" > "$tmp/have"
+        check "$matrix" "$tmp/want" "$tmp/have"
+    done
+    for matrix in docs/traceability/[0-9][0-9]-*.md; do
+        [[ -f "docs/spec/${matrix##*/}" ]] || { echo "$matrix: no spec of that name" >&2; fail=1; }
+    done
+
+    awk '/^### Storage invariants/ { on = 1; next } on && /^(#|##|###) / { exit } on && /^(- |  +[^ ])/' docs/architecture.md | awk "$norm" > "$tmp/want"
+    {
+        awk "$cells" docs/traceability/invariants.md
+        awk '/^## Not mapped/ { on = 1; next } on && /^#/ { exit } on && /^- /' docs/traceability/invariants.md
+    } | awk "$norm" > "$tmp/have"
+    check docs/traceability/invariants.md "$tmp/want" "$tmp/have"
+
+    exit "$fail"
+
 fmt:
     golangci-lint fmt
 
