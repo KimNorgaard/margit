@@ -208,14 +208,14 @@ Set `-cache-max-bytes` in production.
 Without it the cache grows until the volume is full, and the kubelet evicts a pod whose `emptyDir` exceeds its `sizeLimit`.
 
 The budget counts cached repositories only.
-Spooled push bodies and the copy that compaction builds also live on the volume ([ADR 0037](adr/0037-cache-eviction.md)), so size the volume for all three:
+Spooled push bodies and the copies that compactions build also live on the volume ([ADR 0037](adr/0037-cache-eviction.md), [ADR 0039](adr/0039-concurrent-sweeps.md)), so size the volume for all three:
 
 ```text
-sizeLimit ≥ -cache-max-bytes + -max-pushes × 4 GiB + 2 × the largest repository
+sizeLimit ≥ -cache-max-bytes + -max-pushes × 4 GiB + -max-compactions × 2 × the largest repository
 ```
 
-A push holds its spooled body of up to 2 GiB while git writes about as much into the repository, and compaction holds a copy of a repository plus the pack it builds.
-For example, a 20 GiB budget, the default 4 pushes and a largest repository of 1 GiB need a `sizeLimit` of at least 38 GiB.
+A push holds its spooled body of up to 2 GiB while git writes about as much into the repository, and each compaction holds a copy of a repository plus the pack it builds.
+For example, a 20 GiB budget, the default 4 pushes, the default 2 compactions and a largest repository of 1 GiB need a `sizeLimit` of at least 40 GiB.
 margit can't derive a default, because `statfs` on an `emptyDir` reports the node's filesystem.
 
 A budget smaller than the repositories a pod serves turns most requests into full downloads.
@@ -232,7 +232,7 @@ containers:
 volumes:
   - name: cache
     emptyDir:
-      sizeLimit: 38Gi
+      sizeLimit: 40Gi
 ```
 
 ## Networking
@@ -404,7 +404,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_cache_evicted_bytes_total` | counter | Bytes downloaded again after eviction |
 | `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
-| `margit_compaction_duration_seconds` | histogram | Compactions approaching the 1-minute maintenance interval |
+| `margit_compaction_duration_seconds` | histogram | Long compactions, which keep queued repositories waiting when every `-max-compactions` slot is busy |
 
 Only the pod that holds the webhook lease reports `margit_webhook_backlog_entries`, so a dashboard takes the maximum over pods.
 
@@ -564,10 +564,15 @@ More workers shorten the sweep and raise the peak rate of store requests.
 
 ## Maintenance
 
-Every pod runs maintenance, and the holder of `maintenance/lease` does the work ([ADR 0029](adr/0029-compaction-and-gc.md)).
-It has no flags.
+Every pod runs maintenance, and the holder of `maintenance/lease` does the work ([ADR 0029](adr/0029-compaction-and-gc.md), [ADR 0039](adr/0039-concurrent-sweeps.md)).
 
-- Every minute it reads each repository's manifest, and compacts a repository with 16 packs or more, or 256 WAL entries or more.
+| Flag | Default | Meaning |
+|---|---|---|
+| `-sweep-workers` | `16` | Manifests each sweep reads at once, shared with the webhook sweep |
+| `-max-compactions` | `2` | Compactions that run at once on the lease holder |
+
+- Every minute it reads each repository's manifest, and queues a repository with 16 packs or more, or 256 WAL entries or more, for compaction.
+  Up to `-max-compactions` compactions take repositories from the queue in order, so a long one delays no other.
 - Once an hour it runs GC, which deletes replaced packs, orphan uploads and probe objects older than 7 days.
 - History is kept forever.
   Compaction never drops an object.
@@ -582,7 +587,7 @@ The ones that shape a deployment are:
 
 - One branch takes about one update per second, and one repository about 2.6 pushes per second, regardless of the number of pods.
 - A pod with an empty cache downloads a repository's whole pack set before its first answer, after every start, eviction and compaction.
-- The webhook sweep takes longer than its 10-second interval above about 100 repositories, and the maintenance sweep longer than its 1-minute interval above about 1,000.
+- With the default `-sweep-workers`, the webhook sweep takes longer than its 10-second interval above about 1,300 repositories.
 
 The scale targets are 3 pods typically and 10 at most, and 1,000 repositories ([performance.md](performance.md#scale-targets)).
 Memory per pod in a real deployment hasn't been measured yet.

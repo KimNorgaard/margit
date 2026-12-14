@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/compact"
@@ -62,6 +63,12 @@ type Config struct {
 	// Now must carry a monotonic reading, as time.Now does. The fold age and
 	// the lease use only differences between its readings.
 	Now func() time.Time
+
+	// Workers is the number of repositories a sweep handles at once, and
+	// MaxCompactions the number of compactions that run at once. Below 1
+	// means 1.
+	Workers        int
+	MaxCompactions int
 }
 
 // Maintainer compacts repositories and runs GC while it holds the
@@ -70,6 +77,10 @@ type Maintainer struct {
 	cfg   Config
 	lease *lease.Lease
 
+	// mu guards ids, seen, queue and pending. It is never held across store
+	// I/O.
+	mu sync.Mutex
+
 	// ids caches name claims, whose repository IDs never change.
 	ids map[string]string
 
@@ -77,12 +88,23 @@ type Maintainer struct {
 	// when.
 	seen map[string][]reading
 
+	// queue holds the repositories due for compaction, first in, first out.
+	// pending holds the IDs that are queued or compacting, so a repository
+	// joins the queue again only after its compaction ends.
+	queue   []job
+	pending map[string]bool
+
+	// wake tells a compaction goroutine that the queue has work.
+	wake chan struct{}
+
 	// lastGC is when GC last started, or zero.
 	lastGC time.Time
 
 	// Tests shorten these.
 	sweepEvery, renewEvery, acquireEvery time.Duration
 }
+
+type job struct{ name, id string }
 
 type reading struct {
 	seq uint64
@@ -98,6 +120,8 @@ func New(cfg Config) *Maintainer {
 		lease:        lease.New(cfg.Store, LeaseKey, holder, cfg.Now),
 		ids:          map[string]string{},
 		seen:         map[string][]reading{},
+		pending:      map[string]bool{},
+		wake:         make(chan struct{}, 1),
 		sweepEvery:   SweepEvery,
 		renewEvery:   lease.RenewEvery / 2,
 		acquireEvery: lease.RenewEvery,
@@ -129,9 +153,10 @@ func (m *Maintainer) Run(ctx context.Context) {
 }
 
 // hold sweeps until the lease is lost or ctx ends. A goroutine renews the
-// lease, so a long repack doesn't outlast it, and cancels the sweep when the
-// lease is lost. It alone touches the lease until hold returns. The sweep
-// stops at the lease's deadline even when a renew hangs.
+// lease, so a long repack doesn't outlast it, and cancels the work when the
+// lease is lost. It alone touches the lease until hold returns. The work
+// stops at the lease's deadline even when a renew hangs. Compactions run on
+// their own goroutines, and hold returns only after they stop.
 func (m *Maintainer) hold(ctx context.Context) {
 	work, cancel := m.lease.Context(ctx)
 	defer cancel()
@@ -140,6 +165,14 @@ func (m *Maintainer) hold(ctx context.Context) {
 		defer close(renewed)
 		defer cancel()
 		m.renew(work)
+	}()
+
+	wait := m.startCompactors(work)
+
+	// Compactors stop only when work ends, so a panic must cancel first.
+	defer func() {
+		cancel()
+		wait()
 	}()
 
 	for work.Err() == nil {
@@ -186,8 +219,20 @@ func (m *Maintainer) renew(ctx context.Context) {
 	}
 }
 
-// sweep compacts each repository that needs it.
+// sweep reads every repository's manifest on cfg.Workers goroutines and
+// queues those due for compaction.
 func (m *Maintainer) sweep(ctx context.Context) {
+	repos := make(chan string)
+	var wg sync.WaitGroup
+	for range max(m.cfg.Workers, 1) {
+		wg.Go(func() {
+			for name := range repos {
+				m.check(ctx, name)
+			}
+		})
+	}
+	defer wg.Wait()
+	defer close(repos)
 	for e, err := range m.cfg.Store.List(ctx, "names/", "") {
 		if err != nil {
 			if ctx.Err() == nil {
@@ -198,51 +243,140 @@ func (m *Maintainer) sweep(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		org, repo := path.Split(strings.TrimPrefix(e.Key, "names/"))
-		name := strings.TrimSuffix(org, "/") + "/" + repo
-		id, ok := m.ids[name]
-		if !ok {
-			c, err := names.Read(ctx, m.cfg.Store, strings.TrimSuffix(org, "/"), repo)
-			if err != nil {
-				m.cfg.Log.ErrorContext(ctx, "read name claim", "repo", name, "error", err)
-				continue
-			}
-			id = c.GetRepoId()
-			m.ids[name] = id
-		}
-		m.maintain(ctx, name, id)
+		repos <- strings.TrimPrefix(e.Key, "names/")
 	}
 }
 
-// maintain records the manifest's seq and compacts the repository when it
-// lists RepackAt packs or more, or FoldAt entries or more that are old enough
-// to fold.
-func (m *Maintainer) maintain(ctx context.Context, name, id string) {
+// check records the manifest's seq of the repository name, org/repo, and
+// queues it when it lists RepackAt packs or more, or FoldAt entries or more
+// that are old enough to fold.
+func (m *Maintainer) check(ctx context.Context, name string) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	id, ok := m.ids[name]
+	m.mu.Unlock()
+	if !ok {
+		org, repo := path.Split(name)
+		c, err := names.Read(ctx, m.cfg.Store, strings.TrimSuffix(org, "/"), repo)
+		if err != nil {
+			m.cfg.Log.ErrorContext(ctx, "read name claim", "repo", name, "error", err)
+			return
+		}
+		id = c.GetRepoId()
+		m.mu.Lock()
+		m.ids[name] = id
+		m.mu.Unlock()
+	}
 	snap, err := manifest.Read(ctx, m.cfg.Store, id)
 	if err != nil {
 		m.cfg.Log.ErrorContext(ctx, "read manifest", "repo", name, "error", err)
 		return
 	}
-	foldTo := m.observe(id, snap.Manifest.GetSeq())
-	if !due(snap.Manifest, foldTo) {
+	if due(snap.Manifest, m.observe(id, snap.Manifest.GetSeq())) {
+		m.enqueue(job{name, id})
+	}
+}
+
+// startCompactors empties the queue and starts cfg.MaxCompactions goroutines
+// that compact what it holds until ctx ends. wait returns once they stop.
+func (m *Maintainer) startCompactors(ctx context.Context) (wait func()) {
+	m.mu.Lock()
+	m.queue, m.pending = nil, map[string]bool{}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for range max(m.cfg.MaxCompactions, 1) {
+		wg.Go(func() {
+			for j, ok := m.next(ctx); ok; j, ok = m.next(ctx) {
+				m.compact(ctx, j)
+			}
+		})
+	}
+	return wg.Wait
+}
+
+// enqueue adds j to the queue unless its repository is queued or compacting.
+func (m *Maintainer) enqueue(j job) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pending[j.id] {
 		return
 	}
+	m.pending[j.id] = true
+	m.queue = append(m.queue, j)
+	m.signal()
+}
+
+// signal wakes one waiting compaction goroutine. m.mu must be held.
+func (m *Maintainer) signal() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// next takes the oldest job from the queue, waiting for one until ctx ends.
+// It takes none once ctx has ended.
+func (m *Maintainer) next(ctx context.Context) (job, bool) {
+	for {
+		if ctx.Err() != nil {
+			return job{}, false
+		}
+		if j, ok := m.take(); ok {
+			return j, true
+		}
+		select {
+		case <-ctx.Done():
+			return job{}, false
+		case <-m.wake:
+		}
+	}
+}
+
+// take removes and returns the oldest job, if any.
+func (m *Maintainer) take() (job, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.queue) == 0 {
+		return job{}, false
+	}
+	j := m.queue[0]
+	m.queue = m.queue[1:]
+
+	// One wake may stand for several jobs.
+	if len(m.queue) > 0 {
+		m.signal()
+	}
+	return j, true
+}
+
+// compact compacts j's repository, folding the entries this process saw at
+// least FoldAge ago, and lets the repository join the queue again.
+func (m *Maintainer) compact(ctx context.Context, j job) {
+	defer func() {
+		m.mu.Lock()
+		delete(m.pending, j.id)
+		m.mu.Unlock()
+	}()
 	start := m.cfg.Now()
-	_, err = m.cfg.Compactor.Compact(ctx, id, foldTo)
+	_, err := m.cfg.Compactor.Compact(ctx, j.id, m.foldable(j.id))
 	switch {
 	case err == nil:
 		m.cfg.CompactSeconds.Observe(m.cfg.Now().Sub(start).Seconds())
-		m.cfg.Log.InfoContext(ctx, "compacted", "repo", name)
+		m.cfg.Log.InfoContext(ctx, "compacted", "repo", j.name)
 	case errors.Is(err, compact.ErrConflict):
-		m.cfg.Log.InfoContext(ctx, "compaction lost to another write", "repo", name, "error", err)
+		m.cfg.Log.InfoContext(ctx, "compaction lost to another write", "repo", j.name, "error", err)
 	case ctx.Err() == nil:
-		m.cfg.Log.ErrorContext(ctx, "compact", "repo", name, "error", err)
+		m.cfg.Log.ErrorContext(ctx, "compact", "repo", j.name, "error", err)
 	}
 }
 
 // observe records that id's manifest was at seq now, and returns the highest
 // seq it saw at least FoldAge ago, or 0.
 func (m *Maintainer) observe(id string, seq uint64) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	now := m.cfg.Now()
 	m.seen[id] = append(m.seen[id], reading{seq, now})
 	rs := m.seen[id]
@@ -257,6 +391,22 @@ func (m *Maintainer) observe(id string, seq uint64) uint64 {
 		}
 	}
 	m.seen[id] = rs[keep:]
+	return foldTo
+}
+
+// foldable returns the highest seq of id's manifest that this process saw at
+// least FoldAge ago, or 0. It reads the clock under m.mu, so it is never
+// earlier than an observe that already dropped the readings it would need.
+func (m *Maintainer) foldable(id string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.cfg.Now()
+	var foldTo uint64
+	for _, r := range m.seen[id] {
+		if now.Sub(r.at) >= FoldAge {
+			foldTo = r.seq
+		}
+	}
 	return foldTo
 }
 

@@ -236,6 +236,7 @@ The upgrade path is per-request ref views that share one object directory.
 
 - Every pod runs maintenance, and one lease, `maintenance/lease`, picks the pod that works.
   Every minute it compacts each repository that lists 16 packs or more, or 256 entries or more old enough to fold.
+  It reads up to `-sweep-workers` manifests at once and queues due repositories, first in, first out, for up to `-max-compactions` compactions at once, so a long repack delays no other repository ([ADR 0039](adr/0039-concurrent-sweeps.md)).
   It folds only entries up to the highest `seq` it read in a manifest at least 120 seconds earlier on its own monotonic clock.
   Compaction repacks the live packs into one pack that keeps every object, unreachable ones included, folds old entries into a checkpoint, and commits by CAS at the same `seq`.
   It merges a push that won first, refuses to merge over another checkpoint, and deletes nothing ([ADR 0029](adr/0029-compaction-and-gc.md)).

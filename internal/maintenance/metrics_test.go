@@ -62,10 +62,10 @@ func TestCompactSeconds(t *testing.T) {
 	m.cfg.CompactSeconds = reg.Histogram("compact_seconds", "h", []float64{1, 600})
 
 	e.push(FoldAt)
-	m.sweep(t.Context())
+	e.sweep(m)
 	e.clock.add(FoldAge)
 	e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(errors.New("boom"))})
-	m.sweep(t.Context())
+	e.sweep(m)
 	if e.snap().Manifest.GetCheckpoint() != nil {
 		t.Fatal("the compaction committed despite the failed write")
 	}
@@ -74,7 +74,7 @@ func TestCompactSeconds(t *testing.T) {
 	}
 
 	before := e.clock.now()
-	m.sweep(t.Context())
+	e.sweep(m)
 	if e.snap().Manifest.GetCheckpoint() == nil {
 		t.Fatal("no compaction")
 	}

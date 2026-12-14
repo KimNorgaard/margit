@@ -107,17 +107,32 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, s: fake.New(nil), clock: &clock{t: time.Now()}, log: &lockedBuffer{}}
 	e.w = wal.NewWriter(e.s, signingtest.Signer(), time.Now)
-	if _, err := e.w.Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
-		t.Fatal(err)
-	}
-	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: repoID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.s.Put(t.Context(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
-		t.Fatal(err)
-	}
+	e.addRepo(repoID, "app")
 	return e
+}
+
+// addRepo creates and names the repository acme/name with the ID id.
+func (e *env) addRepo(id, name string) {
+	e.t.Helper()
+	if _, err := e.w.Create(e.t.Context(), wal.Actor{}, id, "acme", name, []byte("refs/heads/main")); err != nil {
+		e.t.Fatal(err)
+	}
+	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: id})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := e.s.Put(e.t.Context(), names.Key("acme", name), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// sweep sweeps, then runs every compaction the sweep queued.
+func (e *env) sweep(m *Maintainer) {
+	e.t.Helper()
+	m.sweep(e.t.Context())
+	for j, ok := m.take(); ok; j, ok = m.take() {
+		m.compact(e.t.Context(), j)
+	}
 }
 
 func (e *env) maintainer() *Maintainer {
@@ -134,13 +149,18 @@ func (e *env) maintainer() *Maintainer {
 // push commits n ref updates without packs.
 func (e *env) push(n int) {
 	e.t.Helper()
+	e.pushTo(repoID, n)
+}
+
+func (e *env) pushTo(id string, n int) {
+	e.t.Helper()
 	for range n {
-		snap, err := manifest.Read(e.t.Context(), e.s, repoID)
+		snap, err := manifest.Read(e.t.Context(), e.s, id)
 		if err != nil {
 			e.t.Fatal(err)
 		}
 		oid := fmt.Sprintf("%040x", snap.Manifest.GetSeq())
-		if _, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/b" + oid[32:]), NewOid: oid}}, nil); err != nil {
+		if _, err := e.w.Push(e.t.Context(), wal.Actor{}, id, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/b" + oid[32:]), NewOid: oid}}, nil); err != nil {
 			e.t.Fatal(err)
 		}
 	}
@@ -148,7 +168,12 @@ func (e *env) push(n int) {
 
 func (e *env) snap() manifest.Snapshot {
 	e.t.Helper()
-	snap, err := manifest.Read(e.t.Context(), e.s, repoID)
+	return e.snapOf(repoID)
+}
+
+func (e *env) snapOf(id string) manifest.Snapshot {
+	e.t.Helper()
+	snap, err := manifest.Read(e.t.Context(), e.s, id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -164,20 +189,20 @@ func TestSweepFoldsSeenEntries(t *testing.T) {
 	e.push(FoldAt)
 	seen := e.snap().Manifest.GetSeq()
 
-	m.sweep(t.Context())
+	e.sweep(m)
 	if e.snap().Manifest.GetCheckpoint() != nil {
 		t.Fatal("the first sweep folded entries it had just seen")
 	}
 	e.clock.add(FoldAge - time.Nanosecond)
 	e.push(1)
-	m.sweep(t.Context())
+	e.sweep(m)
 	if e.snap().Manifest.GetCheckpoint() != nil {
 		t.Fatal("a sweep folded entries seen less than FoldAge ago")
 	}
 
 	e.clock.add(time.Nanosecond)
 	e.push(1)
-	m.sweep(t.Context())
+	e.sweep(m)
 	snap := e.snap()
 	if snap.Manifest.GetCheckpoint() == nil {
 		t.Fatal("no fold once the entries were seen FoldAge ago")
@@ -250,25 +275,30 @@ func TestHoldStopsWhenLeaseLost(t *testing.T) {
 		close(done)
 	}()
 
-	// Another pod takes the lease over, racing the renewals.
-	b, err := proto.Marshal(&margitv1.Lease{SchemaVersion: lease.SchemaVersion, WriterToken: []byte("other"), Holder: []byte("fedcba9876543210")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the takeover", func() bool {
-		o, err := e.s.Get(t.Context(), LeaseKey, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = o.Body.Close()
-		_, err = e.s.Put(t.Context(), LeaseKey, bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(o.Version))
-		return err == nil
-	})
+	takeOver(t, e.s)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("hold went on after the lease was lost")
 	}
+}
+
+// takeOver writes the lease to another pod, racing the holder's renewals.
+func takeOver(t *testing.T, s *fake.Store) {
+	t.Helper()
+	b, err := proto.Marshal(&margitv1.Lease{SchemaVersion: lease.SchemaVersion, WriterToken: []byte("other"), Holder: []byte("fedcba9876543210")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the takeover", func() bool {
+		o, err := s.Get(t.Context(), LeaseKey, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = o.Body.Close()
+		_, err = s.Put(t.Context(), LeaseKey, bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(o.Version))
+		return err == nil
+	})
 }
 
 // TestRunReleases checks that Run writes the lease free when it ends while
