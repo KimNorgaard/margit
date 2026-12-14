@@ -137,7 +137,7 @@ func TestInheritsOnlyStdio(t *testing.T) {
 
 	// exec drops the shell's own descriptor for the script.
 	fakeGit(t, fmt.Sprintf("exec ls /dev/fd/ > '%s'\n", out))
-	list := func(run func(*exec.Cmd) error, cmd *exec.Cmd) []string {
+	list := func(run func(*exec.Cmd) error, cmd *exec.Cmd) []int {
 		t.Helper()
 		if err := run(cmd); err != nil {
 			t.Fatal(err)
@@ -146,14 +146,26 @@ func TestInheritsOnlyStdio(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Fields(string(b))
+		// A CI runner can pass descriptors of its own to every child, and ls
+		// sorts names as text, so 142 would come before 2.
+		names := strings.Fields(string(b))
+		fds := make([]int, 0, len(names))
+		for _, f := range names {
+			n, err := strconv.Atoi(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fds = append(fds, n)
+		}
+		slices.Sort(fds)
+		return fds
 	}
 	got := list(gitexec.Run, gitexec.Command(t.Context(), nil, "version"))
 
 	// ls opens descriptors of its own to read the listing, one on Linux and
 	// two on macOS, so a bare child with only stdio gives the baseline.
 	want := list((*exec.Cmd).Run, exec.CommandContext(t.Context(), "git", "version"))
-	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []string{"0", "1", "2"}) {
+	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []int{0, 1, 2}) {
 		t.Fatalf("git's open descriptors = %v, want %v", got, want)
 	}
 }
