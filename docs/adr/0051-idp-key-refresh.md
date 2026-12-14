@@ -1,6 +1,6 @@
 # 0051. IdP key refresh
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Feature: OIDC login and access tokens (phase 1), upkeep in [#348](https://github.com/KimNorgaard/margit/issues/348)
 - Supersedes: in [0023](0023-oidc-login.md), the use of go-oidc for JWKS caching and rotation, and signature checks
