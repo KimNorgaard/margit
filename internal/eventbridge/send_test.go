@@ -98,3 +98,14 @@ func TestSendUnreachable(t *testing.T) {
 		t.Fatal("Send to a closed server succeeded")
 	}
 }
+
+// A receiver URL can hold a token in its path, as Flux's /hook/<token> does.
+func TestSendErrorHidesURL(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	w := Webhook{Name: "flux", URL: srv.URL + "/hook/t0ken", secret: []byte("s")}
+	err := NewSender("v1").Send(t.Context(), w, "id", nil)
+	if err == nil || strings.Contains(err.Error(), "t0ken") {
+		t.Fatalf("Send to a closed server = %v, want an error without the URL", err)
+	}
+}

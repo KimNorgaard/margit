@@ -328,6 +328,24 @@ func TestFailingWebhookDelaysOnlyItself(t *testing.T) {
 	}
 }
 
+// A receiver URL can hold a token in its path, so a failed delivery logs the
+// webhook's name only.
+func TestFailedDeliveryLogHidesURL(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/main", oidA))
+	r := newReceiver(t, "s")
+	r.fail = 100
+	w := r.webhook("flux", "acme/app")
+	w.URL += "/hook/t0ken"
+	b := e.bridge(w)
+	var buf bytes.Buffer
+	b.cfg.Log = slog.New(slog.NewTextHandler(&buf, nil))
+	e.sweep(b)
+	if !strings.Contains(buf.String(), "flux") || strings.Contains(buf.String(), "t0ken") {
+		t.Fatalf("log = %q, want the webhook's name and not its URL", buf.String())
+	}
+}
+
 func TestUnmatchedRepository(t *testing.T) {
 	e := newEnv(t)
 	e.push(create("refs/heads/main", oidA))

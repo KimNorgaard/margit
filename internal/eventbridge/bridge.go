@@ -474,7 +474,7 @@ func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
 			return false
 		case err != nil:
 			rt := b.backOff(rk)
-			log.WarnContext(ctx, "deliver", "webhook", w.Name, "url", w.URL, "retry_in", rt.delay, "error", err)
+			log.WarnContext(ctx, "deliver", "webhook", w.Name, "retry_in", rt.delay, "error", err)
 		default:
 			b.clearRetry(rk)
 		}

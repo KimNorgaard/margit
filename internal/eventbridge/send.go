@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -41,8 +42,8 @@ func NewSender(version string) *Sender {
 }
 
 // Send posts body to w as the event with ID id, signed with w's secret. Only a
-// 2xx answer is success. Errors name the webhook, never its secret or the
-// body.
+// 2xx answer is success. Errors name the webhook, never its URL, its secret or
+// the body.
 func (s *Sender) Send(ctx context.Context, w Webhook, id string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, bytes.NewReader(body))
 	if err != nil {
@@ -57,6 +58,10 @@ func (s *Sender) Send(ctx context.Context, w Webhook, id string, body []byte) er
 	req.Header.Set("X-Signature", sig)
 	resp, err := s.client.Do(req)
 	if err != nil {
+		// A url.Error quotes the URL, whose path may hold a receiver token.
+		if ue := (*url.Error)(nil); errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return fmt.Errorf("eventbridge: webhook %q: %w", w.Name, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
