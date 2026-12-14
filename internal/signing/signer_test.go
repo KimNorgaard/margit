@@ -1,6 +1,7 @@
 package signing_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/signing"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // Key IDs of testdata/valid, computed with
@@ -147,6 +149,27 @@ func TestSign(t *testing.T) {
 			t.Errorf("signature %s by %s, want the key of its algorithm", sig.GetAlgorithm(), sig.GetKeyId())
 		}
 	}
+
+	// Signing is randomized, so the same message signs differently.
+	again, err := s.Sign([]byte("message"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(mldsaValue(t, again), mldsaValue(t, sigs)) {
+		t.Errorf("two %s signatures of one message are equal", signing.MLDSA87)
+	}
+}
+
+// mldsaValue returns the value of the ML-DSA-87 signature in sigs.
+func mldsaValue(t *testing.T, sigs []*margitv1.Signature) []byte {
+	t.Helper()
+	for _, sig := range sigs {
+		if sig.GetAlgorithm() == signing.MLDSA87 {
+			return sig.GetValue()
+		}
+	}
+	t.Fatalf("no %s signature in %v", signing.MLDSA87, sigs)
+	return nil
 }
 
 func TestAlgorithm(t *testing.T) {
