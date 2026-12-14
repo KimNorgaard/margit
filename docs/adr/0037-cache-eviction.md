@@ -1,6 +1,6 @@
 # 0037. Local cache eviction
 
-- Status: accepted
+- Status: accepted, the compaction term of the `sizeLimit` rule superseded by [0039](0039-concurrent-sweeps.md)
 - Date: 2026-12-13
 - Feature: Stateless pods, disposable cache (phase 1), [#13](https://github.com/KimNorgaard/margit/issues/13), upkeep in [#214](https://github.com/KimNorgaard/margit/issues/214)
 - Supersedes: "Eviction" and the order of the download and delete steps in "Reconcile" in [0016](0016-local-cache.md)
