@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-14
 
 ## Abstract
 
@@ -334,6 +334,7 @@ The pod MUST run these steps in order:
 1. Run the commit protocol of [Spec 5, The write-ahead log and commit protocol](05-wal.md) against the snapshot obtained during reconciliation.
    Before uploading any object, the commit protocol checks every ref's old OID against the snapshot and refuses a stale push without writing to the bucket.
    Otherwise, when the push has a pack, it uploads `.pack` and `.idx` create-only, then uploads the signed WAL entry create-only and issues the manifest compare-and-swap.
+   When another write wins the compare-and-swap, the commit protocol may commit again on the newer manifest, after the pod checks the visibility, the ref names of step 3 and the deletes dropped in step 6 against it (Section 6.1 of Spec 5).
 
 The pod MUST reply with exit 0 only after the manifest compare-and-swap succeeds, or after a read-back following an ambiguous result confirms that the manifest lists this writer's own entry key (Invariant 7 of [Spec 1, Overview and terminology](01-overview.md)).
 On exit 0, `git receive-pack` moves the quarantined objects into the cache, updates local refs, and streams its status report to the client with `Content-Type: application/x-git-receive-pack-result`.
@@ -361,7 +362,8 @@ Git forwards stderr to the client as `remote:` lines and discards the quarantine
 
 Unknown outcome is reported only after a manifest compare-and-swap was actually sent and read-back could not determine whether it landed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 Every error before the compare-and-swap means the push definitely did not commit.
-A losing writer never retries a push on top of a newer manifest, because the client must inspect the new remote state and push again.
+A losing writer retries a push on top of a newer manifest only when the push means the same thing there (Section 6.1 of [Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+Otherwise the client must inspect the new remote state and push again.
 
 | Commit outcome | Hook exit | Message sent to client | Bucket state |
 | --- | --- | --- | --- |
@@ -372,7 +374,7 @@ A losing writer never retries a push on top of a newer manifest, because the cli
 | Refused by pre-commit checks | `1` | `margit: push refused: <reason>` | Unchanged, nothing written |
 | Invalid hook callback (unknown push ID, second callback for the same push, or bad quarantine path) | `1` | `margit: push refused` | Unchanged, nothing written |
 | Hook cannot reach the pod, or ref update lines exceed 8 MiB | `1` | `margit: push refused, pre-receive couldn't reach the server` | Unchanged, nothing written |
-| Stale old OID or CAS conflict | `1` | `margit: the repository changed, so fetch and push again` | Unchanged by this writer (any uploaded pack or entry stays unreferenced) |
+| Stale old OID, or CAS conflict without a retry that commits | `1` | `margit: the repository changed, so fetch and push again` | Unchanged by this writer (any uploaded pack or entry stays unreferenced) |
 | Unknown outcome after CAS | `1` | `margit: the push may have succeeded, so fetch to check` | Uncertain until the client fetches |
 | Other failure | `1` | `margit: the push failed` | Unchanged if failure preceded CAS (underlying error logged on the pod, not sent to the client) |
 
@@ -383,7 +385,9 @@ Concurrent pushes behave differently depending on whether they land on separate 
 When two pods push to the same repository at the same time, each reconciles its own cache to the current manifest, validates its push independently, uploads its pack and signed entry under fresh ULID keys, and races at the `If-Match` compare-and-swap on `repos/<id>/manifest`.
 The object store allows at most one compare-and-swap to succeed.
 The winning pod advances the manifest to `seq + 1`, exits 0 from `pre-receive`, and reports success to its client.
-The losing pod receives precondition failed, reads the manifest back ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), finds the winner's entry at `seq + 1`, and fails its hook with `margit: the repository changed, so fetch and push again`.
+The losing pod receives precondition failed, reads the manifest back ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), and finds the winner's entry at `seq + 1`.
+If the two pushes touched different refs and the loser's push passes the rechecks of Section 6.1 of Spec 5 on the winner's manifest, the loser commits again on top of it, within that section's bounds.
+Otherwise it fails its hook with `margit: the repository changed, so fetch and push again`.
 The loser deletes nothing from the bucket (Invariant 4 of [Spec 1, Overview and terminology](01-overview.md)), and its unreferenced pack and entry stay invisible to readers until garbage collection removes them after the retention window ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 On a single pod, the per-repository reader-writer lock serializes pushes and reconciles while letting fetches run in parallel under the shared lock.

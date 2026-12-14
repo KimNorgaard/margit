@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -433,5 +434,96 @@ func TestPushRecordsActor(t *testing.T) {
 	id := requestid.FromContext(e.ctx)
 	if entry.GetActor() != alice.Subject || entry.GetActorTokenId() != alice.TokenID || entry.GetRequestId() != id || id == "" {
 		t.Errorf("entry = %v, want actor %s, token %s and request %s", entry, alice.Subject, alice.TokenID, id)
+	}
+}
+
+// pushOn runs Commit for lines on snap, which may be older than the manifest,
+// so the push's CAS loses to the writes made since.
+func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error {
+	e.t.Helper()
+	return e.c.Write(e.t.Context(), e.id, func(gitDir string, _ manifest.Snapshot) error {
+		q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+		if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(q) }()
+		if len(revs) > 0 {
+			git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+		}
+		return push.Commit(e.ctx, push.Request{
+			WAL: e.w, Admit: e.admit, Principal: alice,
+			Org: "acme", Repo: "widgets", RepoID: e.id,
+			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
+		})
+	})
+}
+
+// TestRetry checks which writes since a push read the manifest let it commit
+// on the newer one. See docs/adr/0043-disjoint-cas-retry.md.
+func TestRetry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// other is the write made after the push read the manifest.
+		other func(e *env, c string)
+		// lines are the push's, and want is whether it commits.
+		lines func(c string) string
+		want  bool
+	}{
+		"other ref": {
+			other: func(e *env, c string) { e.mustPush(line(zero, c, "refs/heads/dev"), []string{c}) },
+			lines: func(c string) string { return line(zero, c, "refs/heads/main") },
+			want:  true,
+		},
+		"same ref": {
+			other: func(e *env, c string) { e.mustPush(line(zero, c, "refs/heads/main"), []string{c}) },
+			lines: func(c string) string { return line(zero, c, "refs/heads/main") },
+		},
+		"visibility": {
+			other: func(e *env, _ string) {
+				if _, err := e.w.SetVisibility(e.t.Context(), wal.Actor{}, e.id, e.manifest(), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
+					e.t.Fatal(err)
+				}
+			},
+			lines: func(c string) string { return line(zero, c, "refs/heads/main") },
+		},
+		"directory/file": {
+			other: func(e *env, c string) { e.mustPush(line(zero, c, "refs/heads/a"), []string{c}) },
+			lines: func(c string) string { return line(zero, c, "refs/heads/a/b") },
+		},
+		"dropped delete": {
+			other: func(e *env, c string) { e.mustPush(line(zero, c, "refs/heads/dev"), []string{c}) },
+			lines: func(c string) string { return line(zero, zero, "refs/heads/dev") + line(zero, c, "refs/heads/main") },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			c := e.commit()
+			snap := e.manifest()
+			tc.other(e, c)
+			before := e.refs()
+
+			err := e.pushOn(snap, tc.lines(c), []string{c})
+			if !tc.want {
+				if !errors.Is(err, wal.ErrConflict) {
+					t.Fatalf("Commit = %v, want ErrConflict", err)
+				}
+				if got := e.refs(); !maps.Equal(got, before) {
+					t.Fatalf("refs %v, want %v", got, before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Commit: %v", err)
+			}
+			if got := e.refs(); got["refs/heads/main"] != c || got["refs/heads/dev"] != c {
+				t.Fatalf("refs %v, want main and dev at %s", got, c)
+			}
+		})
+	}
+}
+
+func (e *env) mustPush(lines string, revs []string) {
+	e.t.Helper()
+	if err := e.push(lines, revs); err != nil {
+		e.t.Fatal(err)
 	}
 }
