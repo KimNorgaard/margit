@@ -11,6 +11,8 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | [02-object-store.md](02-object-store.md) | [Spec 2, The object store contract](../spec/02-object-store.md) | `STORE` |
 | [03-bucket-layout.md](03-bucket-layout.md) | [Spec 3, Bucket layout](../spec/03-bucket-layout.md) | `LAYOUT` |
 | [04-formats.md](04-formats.md) | [Spec 4, Data formats](../spec/04-formats.md) | `FMT` |
+| [05-wal.md](05-wal.md) | [Spec 5, The write-ahead log and commit protocol](../spec/05-wal.md) | `WAL` |
+| [07-signatures.md](07-signatures.md) | [Spec 7, Signatures](../spec/07-signatures.md) | `SIG` |
 
 ## Rows
 
