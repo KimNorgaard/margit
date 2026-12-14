@@ -440,6 +440,16 @@ The server sets no time bound on it, and the client sets its own timeout.
    Every sequence number from `seq` down to 1 MUST appear exactly once.
    A number in the wrong place, or a chain that ends above 1, is a problem keyed by the manifest or checkpoint that holds the break, and the walk goes on from the entry it found.
    A checkpoint that fails ends the walk, because the entries below it can't be found.
+1. During the walk, it replays the entries backward from the manifest's refs, default branch and visibility, undoing each entry ([ADR 0052](../adr/0052-signed-state-hash.md)).
+   Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
+   A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
+   `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
+   `CreateRepository` requires no refs, its default branch and private visibility.
+   A failed requirement is a problem keyed by the entry, and the replay stops.
+   The replay also stops at the first sequence break and at an entry it can't read, which the walk reports.
+   An entry of a type the server doesn't know counts as no change when it and the entry below it carry equal hashes.
+   Otherwise the replay stops at it without a problem, because a newer server may have written it, and the report names its `seq` in `replay_stopped_at`.
+   The replay holds one state, so its memory grows with the refs and not with the history.
 1. It reads each pack's data and index and compares the size and SHA-384 with the manifest.
    It reads at most one byte past the recorded size.
    If an object is missing, verify reads the manifest again and skips the object when the current manifest no longer names it, because GC deletes packs that the manifest no longer names, once they are older than its retention window ([Spec 3, Bucket layout](03-bucket-layout.md), section 7).
@@ -451,6 +461,7 @@ A server MUST NOT report a store failure as a problem, because an operator would
 Verify writes nothing.
 
 `VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and indexes, and `problems`, which is empty for a repository without damage.
+It has `replay_stopped_at` only when the replay stopped at an entry of an unknown type.
 
 ## 13. Usage
 

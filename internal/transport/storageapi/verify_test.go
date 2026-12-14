@@ -1,7 +1,9 @@
 package storageapi_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,7 +19,9 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -276,5 +280,104 @@ func TestVerifyRefused(t *testing.T) {
 	}
 	if r := v.do("POST", "/-/api/v1/repos/acme/ghost/verify", "acmeadmin", ""); r.status != http.StatusForbidden {
 		t.Errorf("missing repository without host:admin: status %d, want 403", r.status)
+	}
+}
+
+// putEntry writes e signed under a new key for its seq and returns the key's
+// descriptor.
+func (v *verifyEnv) putEntry(t *testing.T, e *margitv1.Entry) *margitv1.ObjectRef {
+	t.Helper()
+	e.RepoId = v.id
+	b, err := wal.Encode(e, signingtest.Signer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("repos/%s/wal/%020d-01JF000000000000000000000Z", v.id, e.GetSeq())
+	if _, err := v.s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha512.Sum384(b)
+	return &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+}
+
+// TestVerifyReplay changes the state of newVerifyEnv's repository, at seq 8,
+// in ways that no signed entry records, and checks what verify reports.
+func TestVerifyReplay(t *testing.T) {
+	const other = "2222222222222222222222222222222222222222"
+	for name, tc := range map[string]struct {
+		// change changes the manifest and returns the key of the entry
+		// that the problem names, or "".
+		change    func(t *testing.T, v *verifyEnv, m *margitv1.Manifest) string
+		stoppedAt uint64
+	}{
+		"ref": {change: func(_ *testing.T, _ *verifyEnv, m *margitv1.Manifest) string {
+			m.GetRefs()[0].Oid = other
+			return m.GetEntries()[len(m.GetEntries())-1].GetKey()
+		}},
+		"visibility": {change: func(_ *testing.T, _ *verifyEnv, m *margitv1.Manifest) string {
+			m.Visibility = margitv1.Visibility_VISIBILITY_PRIVATE
+			return m.GetEntries()[len(m.GetEntries())-1].GetKey()
+		}},
+		"default branch": {change: func(_ *testing.T, _ *verifyEnv, m *margitv1.Manifest) string {
+			m.DefaultBranch = []byte("refs/heads/main")
+			return m.GetEntries()[len(m.GetEntries())-1].GetKey()
+		}},
+		// A losing writer's entry 7 moves p1 elsewhere. Entry 8 holds
+		// across it, so only the replay finds it.
+		"swapped entry": {change: func(t *testing.T, v *verifyEnv, m *margitv1.Manifest) string {
+			t.Helper()
+			lost := proto.CloneOf(m)
+			lost.Refs = slices.DeleteFunc(slices.Clone(lost.GetRefs()), func(r *margitv1.Ref) bool { return string(r.GetName()) == "refs/heads/p2" })
+			for _, r := range lost.GetRefs() {
+				if string(r.GetName()) == "refs/heads/p1" {
+					r.Oid = other
+				}
+			}
+			d := v.putEntry(t, &margitv1.Entry{Seq: 7, StateSha384: wal.StateHash(lost), Body: &margitv1.Entry_Push{Push: &margitv1.Push{
+				Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/p1"), NewOid: other}},
+			}}})
+			m.GetEntries()[len(m.GetEntries())-2] = d
+			return d.GetKey()
+		}},
+		"unknown type": {change: func(t *testing.T, v *verifyEnv, m *margitv1.Manifest) string {
+			t.Helper()
+			m.Seq = 9
+			m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{Seq: 9, StateSha384: wal.StateHash(m)}))
+			return ""
+		}},
+		"unknown type that changes the state": {stoppedAt: 9, change: func(t *testing.T, v *verifyEnv, m *margitv1.Manifest) string {
+			t.Helper()
+			m.Seq = 9
+			m.Refs = append(m.GetRefs(), &margitv1.Ref{Name: []byte("refs/heads/zz"), Oid: other})
+			m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{Seq: 9, StateSha384: wal.StateHash(m)}))
+			return ""
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVerifyEnv(t)
+			m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+			key := tc.change(t, v, m)
+			v.putManifest(t, m)
+			rep := v.report(t)
+			var want []string
+			if key != "" {
+				want = []string{key}
+			}
+			if got := problems(rep); !slices.Equal(got, want) {
+				t.Errorf("problems %v, want %q", rep.Problems, want)
+			}
+			for _, p := range rep.Problems {
+				if !strings.HasPrefix(p.Message, "replay: ") {
+					t.Errorf("problem %q isn't the replay's", p.Message)
+				}
+			}
+			var stopped uint64
+			if rep.ReplayStoppedAt != nil {
+				stopped = *rep.ReplayStoppedAt
+			}
+			if stopped != tc.stoppedAt {
+				t.Errorf("replay stopped at %d, want %d", stopped, tc.stoppedAt)
+			}
+		})
 	}
 }
