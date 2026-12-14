@@ -20,13 +20,15 @@ type fakeIdP struct {
 	srv *httptest.Server
 
 	mu sync.Mutex
-	// issuer, verificationURI and tokenEndpoint replace the defaults.
-	issuer, verificationURI, tokenEndpoint string
+	// issuer, verificationURI, tokenEndpoint and deviceEndpoint replace the
+	// defaults.
+	issuer, verificationURI, tokenEndpoint, deviceEndpoint string
 	// deviceErrors are answered, in order, to device-code polls before a
 	// token.
 	deviceErrors     []string
 	noRefreshToken   bool
 	refreshNoIDToken bool
+	loginNoIDToken   bool
 	refreshToken     string
 	refreshes        int
 	scopes           string
@@ -49,7 +51,7 @@ func (f *fakeIdP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/.well-known/openid-configuration":
 		writeTestJSON(w, map[string]string{
 			"issuer":                        or(f.issuer, f.srv.URL),
-			"device_authorization_endpoint": f.srv.URL + "/device",
+			"device_authorization_endpoint": or(f.deviceEndpoint, f.srv.URL+"/device"),
 			"token_endpoint":                or(f.tokenEndpoint, f.srv.URL+"/token"),
 		})
 	case "/redirect/.well-known/openid-configuration":
@@ -81,7 +83,9 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 			fail(code)
 			return
 		}
-		resp["id_token"] = "idt-login"
+		if !f.loginNoIDToken {
+			resp["id_token"] = "idt-login"
+		}
 		if !f.noRefreshToken {
 			f.refreshToken = "r1"
 			resp["refresh_token"] = f.refreshToken
@@ -113,6 +117,7 @@ type fakeAuth struct {
 	mu sync.Mutex
 	// issuer replaces the IdP's URL in the config.
 	issuer       string
+	noClientID   bool
 	lifetime     time.Duration
 	failExchange bool
 	// badToken replaces the exchanged token.
@@ -143,7 +148,11 @@ func (a *fakeAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.configHits++
-		writeTestJSON(w, map[string]any{"issuer": or(a.issuer, a.idp.srv.URL), "client_id": "margit-cli", "scopes": []string{"openid", "offline_access"}})
+		clientID := "margit-cli"
+		if a.noClientID {
+			clientID = ""
+		}
+		writeTestJSON(w, map[string]any{"issuer": or(a.issuer, a.idp.srv.URL), "client_id": clientID, "scopes": []string{"openid", "offline_access"}})
 	case "/-/auth/token":
 		_ = r.ParseForm()
 		a.exchanged = append(a.exchanged, r.PostForm.Get("subject_token"))
@@ -270,6 +279,14 @@ func TestLoginRefuses(t *testing.T) {
 		"newline in token":         func(l *loginEnv) { l.host.badToken = "mgt_x\nusername=attacker" },
 		"verification URI no host": func(l *loginEnv) { l.idp.verificationURI = "https:/verify" },
 		"token endpoint only port": func(l *loginEnv) { l.idp.tokenEndpoint = "https://:8443/token" },
+		"empty client ID":          func(l *loginEnv) { l.host.noClientID = true },
+		"no ID token":              func(l *loginEnv) { l.idp.loginNoIDToken = true },
+		"http device endpoint": func(l *loginEnv) {
+			// The same IdP over plain http, so only the scheme check refuses it.
+			plain := httptest.NewServer(l.idp)
+			l.t.Cleanup(plain.Close)
+			l.idp.deviceEndpoint = plain.URL + "/device"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newLoginEnv(t)
