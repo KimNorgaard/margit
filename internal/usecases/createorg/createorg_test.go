@@ -1,8 +1,10 @@
 package createorg_test
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
@@ -143,6 +145,27 @@ func TestCreateUnknownOutcome(t *testing.T) {
 	if err := create(t, s, "acme"); !errors.Is(err, createorg.ErrUnknownOutcome) {
 		t.Fatalf("got %v, want ErrUnknownOutcome", err)
 	}
+}
+
+// TestCreateDeadline checks, on fake time, that the write and its read-backs
+// give up one minute after they start, though the caller allows an hour.
+func TestCreateDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "orgs/*/org", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		// Skip the existence check before the write.
+		s.Add(fake.Rule{Op: fake.OpGet, Key: "orgs/*/org", Skip: 1, Fault: fake.Delay(time.Hour)})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		_, err := createorg.Create(ctx, s, audit.NewWriter(s, signingtest.Signer(), time.Now), alice, "acme")
+		if !errors.Is(err, createorg.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want ErrUnknownOutcome", err)
+		}
+		if d := time.Since(start); d != time.Minute {
+			t.Fatalf("took %v, want 1m", d)
+		}
+	})
 }
 
 // The write landed but its reply was lost, and the read-back finds bytes this

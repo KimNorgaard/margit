@@ -87,6 +87,17 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
+// TestFoldAge pins FoldAge to the spec's 120 seconds, twice the commit bound,
+// so a writer's read-back still finds its entry.
+func TestFoldAge(t *testing.T) {
+	if FoldAge != 120*time.Second {
+		t.Errorf("FoldAge = %v, want 120s", FoldAge)
+	}
+	if FoldAge != 2*wal.CommitTimeout {
+		t.Errorf("FoldAge = %v, want twice wal.CommitTimeout %v", FoldAge, wal.CommitTimeout)
+	}
+}
+
 func TestObserve(t *testing.T) {
 	c := &clock{t: time.Now()}
 	m := New(Config{Store: fake.New(nil), Now: c.now})

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/clocktest"
@@ -217,15 +218,39 @@ func TestPutWallClockDeadline(t *testing.T) {
 	})
 }
 
-// A hung write times out on its own, leaving time for the read-back.
+// A hung write times out on its own after 10 seconds, on fake time, leaving
+// time for the read-back.
 func TestPutHungWrite(t *testing.T) {
-	s := fake.New(nil)
-	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.DelayReply(time.Hour)})
-	start := time.Now()
-	if err := createonly.Put(t.Context(), s, key, []byte("a"), mine([]byte("a"))); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	if d := time.Since(start); d > 15*time.Second {
-		t.Fatalf("Put took %v", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.DelayReply(time.Hour)})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		if err := createonly.Put(ctx, s, key, []byte("a"), mine([]byte("a"))); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if d := time.Since(start); d != 10*time.Second {
+			t.Fatalf("Put took %v, want 10s", d)
+		}
+	})
+}
+
+// A hung read-back times out on its own, on fake time, and the next one finds
+// the object missing, so Put resends.
+func TestPutHungRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		s.Add(fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Delay(time.Hour)})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		start := time.Now()
+		if err := createonly.Put(ctx, s, key, []byte("a"), mine([]byte("a"))); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if d, want := time.Since(start), 10*time.Second+50*time.Millisecond; d != want {
+			t.Fatalf("Put took %v, want %v", d, want)
+		}
+	})
 }
