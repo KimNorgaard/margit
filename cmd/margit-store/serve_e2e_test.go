@@ -81,10 +81,18 @@ func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.S
 	t.Helper()
 	isolate(t)
 	bucket, store = newBucket(t)
+	addr, stop, done = startPod(t, bucket, s3Endpoint(), extra...)
+	return addr, bucket, store, stop, done
+}
+
+// startPod runs serve with extra flags on bucket, reached at endpoint, until
+// it answers. Several pods can share one bucket.
+func startPod(t *testing.T, bucket, endpoint string, extra ...string) (addr string, stop context.CancelFunc, done <-chan error) {
+	t.Helper()
 	addr = freeAddr(t)
 	args := append([]string{
 		"serve", "-admin-listen=127.0.0.1:0", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
-		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + s3Endpoint(), "-s3-path-style",
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + endpoint, "-s3-path-style",
 	}, extra...)
 
 	// The cleanup waits for run to return, so serve is gone before the
@@ -121,7 +129,7 @@ func startServe(t *testing.T, extra ...string) (addr, bucket string, store *s3.S
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET / = %d, want 404", resp.StatusCode)
 	}
-	return addr, bucket, store, cancel, errc
+	return addr, cancel, errc
 }
 
 // adminGet returns the body of path on the admin listener, and fails the test

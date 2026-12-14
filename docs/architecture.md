@@ -229,7 +229,7 @@ margit runs `git receive-pack` with configuration that makes this hold:
   A request that finds its repository evicted reconciles it again.
 
 The per-pod lock means a long clone delays pushes to the same repository on the same pod.
-That is acceptable at the target scale.
+That is acceptable at the [target scale](performance.md#scale-targets).
 The upgrade path is per-request ref views that share one object directory.
 
 ### Compaction, retention and GC
@@ -263,8 +263,8 @@ The upgrade path is per-request ref views that share one object directory.
   History is kept, so no webhook falls behind the oldest entry and none needs a resync.
 - Webhooks are signed and delivered at least once, and every event has an ID consumers can dedupe on.
 
-The sweep costs one request per repository per interval.
-That is acceptable at the target scale.
+The sweep reads one matching repository at a time.
+At the [target scale](performance.md#scale-targets) of 1,000 repositories a sweep takes about 106 seconds, so delivery lags by up to 2 minutes ([#293](https://github.com/KimNorgaard/margit/issues/293)).
 The upgrade path is a change feed in the bucket.
 
 ### Storage invariants
