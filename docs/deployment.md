@@ -171,6 +171,7 @@ margit uses two kinds of keys.
 Signing keys sign WAL entries, audit events and endorsements, and anyone can verify them from the public keys in the bucket.
 Token keys MAC access tokens, and only margit verifies them.
 Both kinds are identified by key IDs that are computed from the keys, never assigned.
+[Cryptography](cryptography.md) lists every algorithm and key, and how to build for FIPS 140-3.
 
 ### Signing keys
 
