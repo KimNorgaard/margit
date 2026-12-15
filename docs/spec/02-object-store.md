@@ -174,6 +174,7 @@ A body whose length does not match the declared size is also caught before sendi
 | Store response or transport condition (S3) | Classified outcome |
 | --- | --- |
 | HTTP 200 with the returned ETag | Success with new version |
+| HTTP 200 without an ETag | Unknown outcome |
 | HTTP 412 (`PreconditionFailed`) | Precondition failed |
 | HTTP 409 (`ConditionalRequestConflict`) | Precondition failed |
 | S3 error code `NoSuchKey` on an `If-Match` PUT | Precondition failed |

@@ -3,6 +3,7 @@ package s3_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -60,6 +61,17 @@ func recordingStore(t *testing.T) (*s3.Store, *recorder) {
 		o.BaseEndpoint = aws.String(srv.URL)
 		o.UsePathStyle = true
 	}), rec
+}
+
+// Without its version, the caller can't replace the object it wrote. An
+// unknown outcome makes it read the object back.
+func TestPutWithoutETag(t *testing.T) {
+	s, rec := recordingStore(t)
+	rec.etag = ""
+	v, err := s.Put(t.Context(), "k", strings.NewReader("x"), 1, objectstore.CreateOnly())
+	if v != "" || !errors.Is(err, objectstore.ErrUnknownOutcome) {
+		t.Fatalf("Put = %q, %v, want ErrUnknownOutcome", v, err)
+	}
 }
 
 // Versions are opaque, so they go back to the store byte for byte, quotes and
