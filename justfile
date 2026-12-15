@@ -42,11 +42,12 @@ image-test:
     mkdir -p "$gocache" "$gomodcache"
 
     # Tests that expect unwritable files fail as root, so run as the caller.
+    # tini reaps the orphans that the process group tests wait for, as it does in the image.
     docker run --rm --user "$(id -u):$(id -g)" \
         -v "$PWD:$PWD" -w "$PWD" \
         -v "$goroot:$goroot:ro" -v "$gocache:$gocache" -v "$gomodcache:$gomodcache" \
         -e HOME=/tmp -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOCACHE="$gocache" -e GOMODCACHE="$gomodcache" \
-        --entrypoint "$goroot/bin/go" "$image" test ./...
+        --entrypoint /sbin/tini "$image" -- "$goroot/bin/go" test ./...
 
 # Run the load measurements against the local servers, which `just up` starts. They run without -race, which would distort the timings, and print their results as Markdown tables.
 perf run="^TestPerf" *args:
