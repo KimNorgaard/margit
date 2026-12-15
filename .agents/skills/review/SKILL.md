@@ -93,6 +93,9 @@ From `docs/architecture.md` and `docs/prior-art.md`:
 - A change to the WAL write path, the manifest CAS, leases or GC is covered by the linearizability and crash tests in `docs/principles.md`.
 - Secrets and tokens are never logged.
 - A schema version newer than the code knows is refused.
+- A new feature adds `margit.v1` message types or `Entry.body` cases and doesn't redefine existing ones.
+- A format change that an older reader can't handle safely by preserving unknown fields raises `schema_version`.
+- From `v0.1.0`, a new format, field or entry body type is read one release before any release writes it.
 - Workflow changes keep read-only permissions, SHA-pinned actions and `persist-credentials: false`.
 
 ### Spec or invariant change
