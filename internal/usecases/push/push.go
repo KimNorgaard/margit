@@ -196,6 +196,7 @@ func oid(b []byte) string {
 // it holds a ref and a ref under it, so a directory/file swap fails too.
 func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate, atomic bool) error {
 	refs := refSet(m)
+	under := newUnder(refs, updates)
 	seen := make(map[string]bool, len(updates))
 	for _, u := range updates {
 		name := string(u.GetRef())
@@ -209,13 +210,19 @@ func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate, atomic bool
 		}
 		seen[name] = true
 		if u.GetNewOid() == "" {
-			delete(refs, name)
+			if refs[name] {
+				delete(refs, name)
+				under.add(name, -1)
+			}
 			continue
 		}
-		if other, ok := conflict(refs, name); ok {
+		if other, ok := conflict(refs, under, name); ok {
 			return refused("%q conflicts with %q", name, other)
 		}
-		refs[name] = true
+		if !refs[name] {
+			refs[name] = true
+			under.add(name, 1)
+		}
 	}
 	if atomic {
 		for _, u := range updates {
@@ -247,14 +254,42 @@ func longComponent(name string) bool {
 	return false
 }
 
-// conflict returns a ref that is a directory of name, or under name.
-// ponytail: scans every ref per created ref, a sorted index if pushes create
-// many refs in repositories with many refs.
-func conflict(refs map[string]bool, name string) (string, bool) {
+// under counts the refs under each name that a push sets. It holds no other
+// directory, because a push can name millions of them.
+type under map[string]int
+
+func newUnder(refs map[string]bool, updates []*margitv1.RefUpdate) under {
+	u := make(under, len(updates))
+	for _, up := range updates {
+		if up.GetNewOid() != "" {
+			u[string(up.GetRef())] = 0
+		}
+	}
+	for r := range refs {
+		u.add(r, 1)
+	}
+	return u
+}
+
+// add adds n to the count of each counted directory of name.
+func (u under) add(name string, n int) {
+	for i := strings.IndexByte(name, '/'); i >= 0; i = next(name, i) {
+		if _, ok := u[name[:i]]; ok {
+			u[name[:i]] += n
+		}
+	}
+}
+
+// conflict returns a ref that is a directory of name, or under name. It scans
+// the refs only to name one that u has already counted, which ends the push.
+func conflict(refs map[string]bool, u under, name string) (string, bool) {
 	for i := strings.IndexByte(name, '/'); i >= 0; i = next(name, i) {
 		if refs[name[:i]] {
 			return name[:i], true
 		}
+	}
+	if u[name] == 0 {
+		return "", false
 	}
 	for r := range refs {
 		if strings.HasPrefix(r, name+"/") {
