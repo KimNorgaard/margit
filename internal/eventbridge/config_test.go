@@ -131,6 +131,13 @@ func FuzzLoadConfig(f *testing.F) {
 	f.Add(`{"webhooks": [{"name": "a", "url": "http://r.svc", "repos": ["o/*", "o/r"], "secret_file": "SECRET"}]}`)
 	f.Add(`{"webhooks": [{"name": "a", "name": "a"}]}`)
 	f.Add(`{"webhooks": null}`)
+	for _, u := range []string{"ftp://r.svc", "http://", "http://u:p@r.svc", "http://r.svc?q", "http://r.svc#f", "http://r.svc:port"} {
+		f.Add(`{"webhooks": [{"name": "a", "url": "` + u + `", "repos": ["o/r"], "secret_file": "SECRET"}]}`)
+	}
+	for _, rest := range []string{`"repos": []`, `"repos": ["o"]`, `"repos": ["o/r"]`, `"repos": ["o/r"], "secret_file": "/missing"`} {
+		f.Add(`{"webhooks": [{"name": "a", "url": "http://r.svc", ` + rest + `}]}`)
+	}
+	f.Add(`{"webhooks": [{"name": "a", "url": "http://r.svc", "repos": ["o/r"], "secret_file": "SECRET"}, {"name": "a"}]}`)
 	dir := f.TempDir()
 	sf := filepath.Join(dir, "secret")
 	if err := os.WriteFile(sf, []byte("s"), 0o600); err != nil {

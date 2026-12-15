@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"bytes"
+	"math"
 	"testing"
 )
 
@@ -48,6 +49,56 @@ func FuzzEntries(f *testing.F) {
 		}
 		for r := range bytes.SplitSeq(whole.buf, []byte{0}) {
 			_, _ = parseEntry(r)
+		}
+	})
+}
+
+// FuzzLogCursor checks that a cursor a client sends holds nothing but an
+// object ID and a bounded count, because both become git arguments.
+func FuzzLogCursor(f *testing.F) {
+	const oid = "1111111111111111111111111111111111111111"
+	for _, s := range []string{"", oid + ".1", oid + ".0", oid + ".-1", oid + ".99999999999", oid, "--all.1", oid + ".1.1"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		start, skip, ok := parseLogCursor(s)
+		if !ok || s == "" {
+			return
+		}
+		if !isOID(start) || skip < 1 || skip > math.MaxInt32-maxLimit {
+			t.Fatalf("%q gives %q and %d", s, start, skip)
+		}
+	})
+}
+
+// FuzzDiff feeds git diff output, cut at the cap or not, to the parsers of
+// the statuses and the line counts, and joins what they return.
+func FuzzDiff(f *testing.F) {
+	f.Add([]byte("M\x00a\x00R100\x00b\x00c\x00"), []byte("1\t2\ta\x00-\t-\t\x00b\x00c\x00"), false)
+	f.Add([]byte("A\x00a\x00D\x00b\x00"), []byte("1\t0\ta\x00"), true)
+	f.Add([]byte("A\x00a\x00"), []byte("1\t0\tb\x00"), false)
+	f.Add([]byte("A\x00a\x00"), []byte{}, false)
+	f.Add([]byte("R1\x00a\x00"), []byte("1\t0\t\x00a\x00"), true)
+	f.Add([]byte("X\x00a\x00"), []byte("x\t0\ta\x00"), false)
+	f.Add([]byte("\x00a\x00"), []byte("1\x00"), false)
+	f.Fuzz(func(t *testing.T, status, stat []byte, cut bool) {
+		s, n := capped{buf: status, over: cut}, capped{buf: stat, over: cut}
+		files, err := parseNameStatus(s.tokens())
+		counts, err2 := parseNumstat(n.tokens())
+		if err != nil || err2 != nil {
+			return
+		}
+		got, truncated, err := join(files, counts, cut)
+		if err != nil {
+			return
+		}
+		if len(got) > maxCompareFiles || (!truncated && len(got) != len(counts)) {
+			t.Fatalf("%d files from %d counts, truncated %v", len(got), len(counts), truncated)
+		}
+		for i, c := range got {
+			if !bytes.Equal(c.PathRaw, counts[i].path) {
+				t.Fatalf("file %d is %q with the count of %q", i, c.PathRaw, counts[i].path)
+			}
 		}
 	})
 }

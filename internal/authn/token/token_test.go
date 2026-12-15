@@ -262,6 +262,18 @@ func TestLoadKeysRefused(t *testing.T) {
 	}
 }
 
+// sign returns the encoded SignedToken of body with value as its MAC.
+func sign(tb testing.TB, k Key, body, value []byte) string {
+	tb.Helper()
+	b, err := proto.Marshal(&margitv1.SignedToken{Token: body, Mac: &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: value}})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return encoding.EncodeToString(b)
+}
+
+// FuzzVerify verifies each input as a token, and as the claims of a token
+// with a valid MAC, which no input could reach otherwise.
 func FuzzVerify(f *testing.F) {
 	k, err := NewKey(bytes.Repeat([]byte{1}, 48))
 	if err != nil {
@@ -274,10 +286,23 @@ func FuzzVerify(f *testing.F) {
 	f.Add(tok)
 	f.Add(Prefix)
 	f.Add("")
+	for _, at := range []*margitv1.AccessToken{
+		claims(now, time.Hour), claims(now.Add(-2*time.Hour), time.Hour), claims(now.Add(time.Hour), time.Hour), claims(now, 2*MaxLifetime),
+		{SchemaVersion: SchemaVersion},
+		{SchemaVersion: SchemaVersion + 1},
+	} {
+		b, err := proto.Marshal(at)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(string(b))
+	}
 	f.Fuzz(func(t *testing.T, s string) {
-		at, err := Verify(Keys{k.ID: k}, s, now)
-		if err == nil && (at.GetSubject() == "" || !ulid.Valid(at.GetId())) {
-			t.Fatalf("verified %v", at)
+		for _, tok := range []string{s, Prefix + sign(t, k, []byte(s), k.mac([]byte(s)))} {
+			at, err := Verify(Keys{k.ID: k}, tok, now)
+			if err == nil && (at.GetSubject() == "" || !ulid.Valid(at.GetId()) || !now.Before(at.GetExpiresAt().AsTime())) {
+				t.Fatalf("verified %v", at)
+			}
 		}
 	})
 }
