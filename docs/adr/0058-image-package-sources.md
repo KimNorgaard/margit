@@ -1,6 +1,6 @@
 # 0058. Licences and sources of image packages
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-15
 - Feature: none, this resolves an audit finding, [#494](https://github.com/KimNorgaard/margit/issues/494)
 
