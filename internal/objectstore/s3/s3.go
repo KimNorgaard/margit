@@ -104,7 +104,13 @@ func (s *Store) Put(ctx context.Context, key string, body io.ReadSeeker, size in
 	out, err := s.client.PutObject(ctx, in, func(o *s3.Options) { o.Retryer = aws.NopRetryer{} })
 	switch {
 	case err == nil:
-		return objectstore.Version(aws.ToString(out.ETag)), nil
+		// The write landed, but the caller can't replace or renew an object
+		// without its version.
+		v := objectstore.Version(aws.ToString(out.ETag))
+		if v == "" {
+			return "", fmt.Errorf("%w: %s: the reply has no ETag", objectstore.ErrUnknownOutcome, key)
+		}
+		return v, nil
 	// 409 is S3's answer to concurrent conditional writes, and NoSuchKey its
 	// answer to If-Match on a missing key. Neither write happened.
 	case status(err) == http.StatusPreconditionFailed, status(err) == http.StatusConflict,
