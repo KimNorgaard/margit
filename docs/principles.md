@@ -28,6 +28,7 @@ margit doesn't reinvent how Git works.
 
 - Standard library first: `net/http`, `log/slog`, `context`, `errors`.
   Add a dependency only when it replaces substantial code.
+  Vet it against the criteria in [dependencies.md](dependencies.md).
 - No frameworks and no DI containers.
   Wire dependencies explicitly in `main`.
 - Accept interfaces, return structs.
