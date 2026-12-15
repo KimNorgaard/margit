@@ -1,6 +1,6 @@
 # 0056. Formal model of the commit protocol
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-15
 - Feature: Formal model of the commit protocol (phase 2), [#447](https://github.com/KimNorgaard/margit/issues/447)
 
