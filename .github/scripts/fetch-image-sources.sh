@@ -21,6 +21,7 @@ sort -u "$tmp/packages" > "$sources/packages.txt"
 [ -s "$sources/packages.txt" ] || die "no packages in $db"
 
 # abuild tries this mirror first and then the upstream server.
+# shellcheck source=/dev/null
 . /etc/os-release
 export DISTFILES_MIRROR="https://distfiles.alpinelinux.org/distfiles/v${VERSION_ID%.*}"
 
