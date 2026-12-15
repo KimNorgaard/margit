@@ -1,6 +1,8 @@
 package s3_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -123,5 +125,40 @@ func TestNoChecksums(t *testing.T) {
 		if ce := h.Get("Content-Encoding"); strings.Contains(ce, "aws-chunked") {
 			t.Errorf("request %d sent Content-Encoding %q", i, ce)
 		}
+	}
+}
+
+// The SDK signs a body's hash only over plain HTTP. Over HTTPS the signature
+// covers the headers alone, and TLS protects the body.
+func TestPayloadSigning(t *testing.T) {
+	sum := sha256.Sum256([]byte("body"))
+	for name, tc := range map[string]struct {
+		start func(http.Handler) *httptest.Server
+		want  string
+	}{
+		"http":  {httptest.NewServer, hex.EncodeToString(sum[:])},
+		"https": {httptest.NewTLSServer, "UNSIGNED-PAYLOAD"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{etag: `"v"`}
+			srv := tc.start(rec)
+			defer srv.Close()
+			s := s3.New(aws.Config{
+				Region: "us-east-1", Credentials: credentials.NewStaticCredentialsProvider("key", "secret", ""), HTTPClient: srv.Client(),
+			}, "bucket", func(o *awss3.Options) {
+				o.BaseEndpoint = aws.String(srv.URL)
+				o.UsePathStyle = true
+			})
+			if _, err := s.Put(t.Context(), "k", strings.NewReader("body"), 4, objectstore.CreateOnly()); err != nil {
+				t.Fatal(err)
+			}
+			h := rec.last(t)
+			if got := h.Get("X-Amz-Content-Sha256"); got != tc.want {
+				t.Errorf("X-Amz-Content-Sha256 = %q, want %q", got, tc.want)
+			}
+			if auth := h.Get("Authorization"); !strings.Contains(auth, "x-amz-content-sha256") {
+				t.Errorf("the signature doesn't cover X-Amz-Content-Sha256: %q", auth)
+			}
+		})
 	}
 }
