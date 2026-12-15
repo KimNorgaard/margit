@@ -56,6 +56,10 @@ type Rule struct {
 	Times int
 
 	Fault Fault
+
+	// Held, if set, is called when Delay or DelayReply starts to hold a
+	// request. The hold starts once it returns, so a test can block in it.
+	Held func()
 }
 
 type kind int
@@ -119,6 +123,12 @@ type Request struct {
 
 	// ClientStatus is what the client got, or 0 when the connection was dropped.
 	ClientStatus int
+
+	// ETag is the store's, before any fault changed the reply.
+	ETag string
+
+	// Start is when the request arrived, and End when its outcome was decided.
+	Start, End time.Time
 }
 
 type rule struct {
@@ -162,7 +172,7 @@ func (p *Proxy) URL() string { return p.srv.URL }
 // Add appends a rule. The first matching rule decides what happens to a
 // request. A bad Key pattern, a negative Truncate, or Truncate or Corrupt on
 // an operation other than GET fails the test, because such a rule would never
-// fire.
+// fire. So does Held on a fault that holds nothing.
 func (p *Proxy) Add(r Rule) {
 	p.tb.Helper()
 	if _, err := path.Match(r.Key, ""); err != nil {
@@ -175,6 +185,10 @@ func (p *Proxy) Add(r Rule) {
 	}
 	if (r.Fault.kind == truncate || r.Fault.kind == corrupt) && r.Op != OpAny && r.Op != OpGet {
 		p.tb.Fatalf("faultproxy: Truncate and Corrupt act on GET only, not on Op %d", r.Op)
+		return
+	}
+	if r.Held != nil && r.Fault.kind != delay && r.Fault.kind != delayReply {
+		p.tb.Fatalf("faultproxy: Held needs Delay or DelayReply")
 		return
 	}
 	p.mu.Lock()
@@ -263,11 +277,12 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	e := Request{
 		Op: op, Key: key, Query: r.URL.RawQuery,
 		IfMatch: r.Header.Get("If-Match"), IfNoneMatch: r.Header.Get("If-None-Match"),
+		Start: time.Now(),
 	}
 	// done logs the request before the client sees the outcome, so a test that
 	// reads the log right after its call finds the entry.
 	done := func(clientStatus int) {
-		e.ClientStatus = clientStatus
+		e.ClientStatus, e.End = clientStatus, time.Now()
 		p.record(e)
 	}
 	rl := p.pick(op, key, cond)
@@ -289,7 +304,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if !sleep(r, f.d) {
+		if !rl.hold(r) {
 			done(0)
 			return
 		}
@@ -303,7 +318,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	e.StoreStatus = rep.status
+	e.StoreStatus, e.ETag = rep.status, rep.header.Get("ETag")
 	if rl != nil && !apply(f, rep) {
 		p.release(rl)
 		f = Fault{}
@@ -313,7 +328,7 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		drop(w)
 		return
 	}
-	if f.kind == delayReply && !sleep(r, f.d) {
+	if f.kind == delayReply && !rl.hold(r) {
 		done(0)
 		return
 	}
@@ -411,12 +426,22 @@ func s3Error(status int, code string) *reply {
 	return &reply{status: status, header: h, body: []byte(body)}
 }
 
+// hold calls Held and then waits out the rule's delay. It reports whether the
+// client is still there.
+func (r *rule) hold(req *http.Request) bool {
+	if r.Held != nil {
+		r.Held()
+	}
+	return sleep(req, r.Fault.d)
+}
+
 // sleep waits for d, or until the client goes away. It reports whether the
 // client is still there.
 func sleep(r *http.Request, d time.Duration) bool {
 	select {
 	case <-time.After(d):
-		return true
+		// Both cases can be ready, and select then picks either.
+		return r.Context().Err() == nil
 	case <-r.Context().Done():
 		return false
 	}

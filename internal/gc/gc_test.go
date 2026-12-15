@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha512"
 	"errors"
+	"fmt"
 	"iter"
 	"log/slog"
 	"maps"
@@ -320,6 +321,106 @@ func TestDeleteFails(t *testing.T) {
 	}
 	if keys := e.keys(); !keys[a] || keys[b] {
 		t.Fatalf("keys after Run = %v, want %s kept and %s deleted", slices.Collect(maps.Keys(keys)), a, b)
+	}
+}
+
+var errStopped = errors.New("stopped")
+
+// stopping is a store on which every call fails from the nth delete on, as for
+// a process that is gone. With applied set, that delete reaches the store.
+type stopping struct {
+	*hidden
+	n       int
+	applied bool
+	deletes int
+}
+
+func (s *stopping) stopped() bool { return s.deletes >= s.n }
+
+func (s *stopping) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	if s.stopped() {
+		return nil, errStopped
+	}
+	return s.hidden.Get(ctx, key, ifNoneMatch)
+}
+
+func (s *stopping) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
+	if s.stopped() {
+		return func(yield func(objectstore.Entry, error) bool) { yield(objectstore.Entry{}, errStopped) }
+	}
+	return s.hidden.List(ctx, prefix, delimiter)
+}
+
+func (s *stopping) Delete(ctx context.Context, key string) error {
+	if s.stopped() {
+		return errStopped
+	}
+	s.deletes++
+	if !s.stopped() {
+		return s.hidden.Delete(ctx, key)
+	}
+	if s.applied {
+		if err := s.hidden.Delete(ctx, key); err != nil {
+			return err
+		}
+	}
+	return errStopped
+}
+
+// TestStopped stops a run at each delete. What the manifests and the chain name
+// must remain, and the next run must delete the rest.
+func TestStopped(t *testing.T) {
+	// 2 packs of 2 objects and an entry in the named repository, a manifest and
+	// a pack in the unnamed one, and a probe.
+	const deletes = 9
+	for n := 1; n <= deletes; n++ {
+		for _, applied := range []bool{false, true} {
+			t.Run(fmt.Sprintf("delete %d applied=%v", n, applied), func(t *testing.T) {
+				e := newEnv(t)
+				named, unnamed := e.id(), e.id()
+				live, replaced := e.pack(named), e.pack(named)
+				folded, entry := e.entry(named, 1), e.entry(named, 2)
+				ref := e.checkpoint(named, []*margitv1.ObjectRef{folded}, []*margitv1.Pack{replaced}, nil)
+				e.manifest(named, &margitv1.Manifest{Seq: 2, Packs: []*margitv1.Pack{live}, Entries: []*margitv1.ObjectRef{entry}, Checkpoint: ref})
+				e.claim("named", named)
+				want := e.keys()
+				delete(want, replaced.GetData().GetKey())
+				delete(want, replaced.GetIndex().GetKey())
+
+				e.pack(named)
+				e.entry(named, 2)
+				e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+				e.pack(unnamed)
+				e.put("probe/"+strings.Repeat("ab", 16), []byte("x"))
+				before := len(e.keys())
+				e.clock.add(gc.Retention + time.Second)
+
+				s := &stopping{hidden: e.s, n: n, applied: applied}
+				if err := gc.New(s, e.clock.now, slog.New(slog.DiscardHandler)).Run(t.Context()); !errors.Is(err, errStopped) {
+					t.Fatalf("Run = %v, want the stop", err)
+				}
+				gone := n - 1
+				if applied {
+					gone = n
+				}
+				got := e.keys()
+				if len(got) != before-gone {
+					t.Fatalf("the stopped run deleted %d objects, want %d", before-len(got), gone)
+				}
+				for k := range want {
+					if !got[k] {
+						t.Fatalf("the stopped run deleted %s", k)
+					}
+				}
+
+				if err := e.run(); err != nil {
+					t.Fatalf("Run after the stop: %v", err)
+				}
+				if got := e.keys(); !maps.Equal(got, want) {
+					t.Fatalf("keys after the next run = %q, want %q", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+				}
+			})
+		}
 	}
 }
 

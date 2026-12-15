@@ -34,6 +34,7 @@ func (b *backend) serve(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.hosts = append(b.hosts, r.Host)
+	w.Header().Set("ETag", `"v"`)
 	switch {
 	case r.URL.Query().Get("list-type") == "2":
 		_, _ = io.WriteString(w, "<ListBucketResult/>")
@@ -178,6 +179,97 @@ func TestDelay(t *testing.T) {
 	}
 }
 
+// TestHeld checks that Held runs once per held request, before Delay forwards
+// it and after DelayReply did.
+func TestHeld(t *testing.T) {
+	for name, c := range map[string]struct {
+		fault  faultproxy.Fault
+		stored bool
+	}{
+		"Delay":      {faultproxy.Delay(0), false},
+		"DelayReply": {faultproxy.DelayReply(0), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b *backend
+			var held []bool
+			b, p := setup(t, faultproxy.Rule{Skip: 1, Times: 1, Fault: c.fault, Held: func() {
+				v, _ := b.stored()
+				held = append(held, v == "2")
+			}})
+			for _, v := range []string{"1", "2", "3"} {
+				if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", v); r.status != http.StatusOK {
+					t.Fatalf("PUT %s: %+v", v, r)
+				}
+			}
+			if len(held) != 1 || held[0] != c.stored {
+				t.Errorf("Held saw the write stored %v, want once with %v", held, c.stored)
+			}
+		})
+	}
+}
+
+// TestHeldClientLeft checks that a request whose client left while Held
+// blocked, as a killed process does, gets no reply, and that Delay drops it.
+func TestHeldClientLeft(t *testing.T) {
+	for name, c := range map[string]struct {
+		fault  faultproxy.Fault
+		stored bool
+	}{
+		"Delay":      {faultproxy.Delay(0), false},
+		"DelayReply": {faultproxy.DelayReply(0), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// With no delay left, a wrong choice shows up only some of the time.
+			for range 10 {
+				ctx, cancel := context.WithCancel(t.Context())
+				b, p := setup(t, faultproxy.Rule{Fault: c.fault, Held: func() {
+					cancel()
+
+					// The proxy learns of the closed connection a little later.
+					time.Sleep(50 * time.Millisecond)
+				}})
+				if r := do(ctx, http.MethodPut, p.URL()+"/bkt/k", "v"); r.err == nil {
+					t.Fatalf("got %+v, want a canceled request", r)
+				}
+				for deadline := time.Now().Add(5 * time.Second); len(p.Log()) == 0 && time.Now().Before(deadline); {
+					time.Sleep(10 * time.Millisecond)
+				}
+				if log := p.Log(); len(log) != 1 || log[0].ClientStatus != 0 || (log[0].StoreStatus != 0) != c.stored {
+					t.Fatalf("log = %+v, want one request without a reply, forwarded %v", log, c.stored)
+				}
+				if _, ok := b.stored(); ok != c.stored {
+					t.Fatalf("the store has the write: %v, want %v", ok, c.stored)
+				}
+			}
+		})
+	}
+}
+
+// TestLogTimesAndETag checks that the log holds the store's ETag even when the
+// client got another reply, and the time a request took.
+func TestLogTimesAndETag(t *testing.T) {
+	const wait = 20 * time.Millisecond
+	_, p := setup(t,
+		faultproxy.Rule{Times: 1, Fault: faultproxy.FailAfter(http.StatusServiceUnavailable, "SlowDown")},
+		faultproxy.Rule{Times: 1, Fault: faultproxy.DelayReply(wait)},
+	)
+	before := time.Now()
+	do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v")
+	do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", "v")
+	log := p.Log()
+	if len(log) != 2 {
+		t.Fatalf("log = %+v, want 2 requests", log)
+	}
+	for _, e := range log {
+		if e.ETag != `"v"` || e.Start.Before(before) || e.End.Before(e.Start) || e.End.After(time.Now()) {
+			t.Errorf("logged %+v, want the store's ETag and times within the test", e)
+		}
+	}
+	if d := log[1].End.Sub(log[1].Start); d < wait {
+		t.Errorf("the held request took %v in the log, want at least %v", d, wait)
+	}
+}
+
 func TestTruncateAndCorrupt(t *testing.T) {
 	b, p := setup(t,
 		faultproxy.Rule{Op: faultproxy.OpGet, Key: "t", Fault: faultproxy.Truncate(3)},
@@ -289,8 +381,9 @@ func TestAddRejectsRulesThatCantFire(t *testing.T) {
 	p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Fault: faultproxy.Corrupt()})
 	p.Add(faultproxy.Rule{Key: "repos/*", Fault: faultproxy.Truncate(0)})
 	p.Add(faultproxy.Rule{Op: faultproxy.OpGet, Fault: faultproxy.Corrupt()})
-	if len(tb.failed) != 3 {
-		t.Errorf("Add failed the test %d times, want 3: %q", len(tb.failed), tb.failed)
+	p.Add(faultproxy.Rule{Fault: faultproxy.DropResponse(), Held: func() {}})
+	if len(tb.failed) != 4 {
+		t.Errorf("Add failed the test %d times, want 4: %q", len(tb.failed), tb.failed)
 	}
 }
 
