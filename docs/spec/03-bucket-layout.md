@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -242,9 +242,14 @@ Garbage collection removes them once they are older than the retention window (S
 ## 7. Garbage collection
 
 Garbage collection deletes an object only when no current state references it and it is older than the retention window, 7 days.
-Inside the window, nothing that a manifest or the checkpoint chain ever named goes away, so a repository can be read back at any `seq` of the last week.
+Inside the window, nothing that a manifest or the checkpoint chain ever named goes away, so a repository can be read back at any `seq` of the last week, less the delays described below.
 The window also has to outlast every writer that might still commit an object it uploaded.
 No writer sends a commit point later than 1 day after its first upload ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), so an object 7 days old that nothing references never becomes live again.
+
+That conclusion assumes something about the network, because a writer controls when it sends a manifest compare-and-swap and not when the store applies it.
+If the store applied one 6 days after it was sent, the manifest could name a pack that garbage collection had already deleted.
+The time a request spends on its way to the store and the clock difference described below must therefore add up to less than 6 days.
+Each request times out after 10 seconds at the writer, but a proxy between the writer and the store could hold it for longer.
 
 Age comes from the store's `LastModified` in LIST results, compared with the pod's clock.
 A pod clock that runs ahead by minutes shortens the window by minutes, which the 6-day margin absorbs.
@@ -261,6 +266,8 @@ Correctness does not depend on the lease, because two runs at once delete only w
 
 A replaced pack counts its age from the checkpoint that replaced it, because that is when it stopped being live.
 A pod that read the previous manifest just before the compaction may still download it.
+The checkpoint is uploaded up to 60 seconds before the compare-and-swap that retires the pack is sent, and the store may apply that write later still.
+A replaced pack therefore stays readable for 7 days less those 60 seconds, the delivery delay and the clock difference.
 
 Garbage collection MUST follow these rules:
 

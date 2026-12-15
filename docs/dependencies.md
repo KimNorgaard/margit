@@ -191,6 +191,7 @@ Their licences are MIT, BSD or Apache-2.0.
 | `buf` | Lints, generates and checks protobuf | `.github/tools/Dockerfile` |
 | `gremlins` | Mutation testing | `.github/tools/Dockerfile` |
 | `golangci-lint` | Lints Go | `.github/tools/Dockerfile` |
+| TLC | Checks the TLA+ model, needs Java | `justfile`, by checksum |
 | `just` | Runs the recipes | `.github/actions/setup-just`, by checksum |
 | `syft` | SBOMs of the archives | `.github/tools/Dockerfile`, and by checksum in `.github/actions/setup-syft` |
 | GoReleaser | Builds the release | `.github/tools/Dockerfile` |
@@ -201,6 +202,7 @@ Dependabot sends no vulnerability alerts for images, so a security fix for one o
 Dependabot can't update these, so a person checks them at least once a month:
 
 - `just`, which publishes no image
+- TLC, which publishes no image
 - the checksum of `syft`, so its update pull request fails until someone adds the new one
 
 ### GitHub Actions

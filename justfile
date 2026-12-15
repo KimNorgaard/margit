@@ -158,6 +158,72 @@ mutate-report:
         printf '\nLived mutants:\n\n%s\n' "$lived"
     fi
 
+tla_version := "1.7.4"
+tla_sha256 := "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+# Check the TLA+ model in model/ with TLC, which needs Java. Without arguments, run every configuration and every variant in model/broken.txt, about 7 minutes.
+[positional-arguments]
+model *configs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    jar="model/.tools/tla2tools-{{ tla_version }}.jar"
+    if [[ ! -f "$jar" ]]; then
+        mkdir -p model/.tools
+        curl -fsSLo "$tmp/tla2tools.jar" "https://github.com/tlaplus/tlaplus/releases/download/v{{ tla_version }}/tla2tools.jar"
+        echo "{{ tla_sha256 }}  $tmp/tla2tools.jar" | sha -c - >/dev/null
+        mv "$tmp/tla2tools.jar" "$jar"
+    fi
+    echo "{{ tla_sha256 }}  $jar" | sha -c - >/dev/null
+
+    tlc() { java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -metadir "$tmp/states" -config "$1" model/Margit.tla > "$tmp/out" 2>&1; }
+
+    failed=()
+    if (( $# == 0 )); then
+        while read -r config property change; do
+            [[ -n "$config" && "$config" != "#" ]] || continue
+            name="${change%%=*}"
+
+            # The variant checks only the property it has to violate.
+            awk -v name="$name" -v value="${change#*=}" -v property="$property" '
+                /^INVARIANTS/ { print; print "  " property; exit }
+                $1 == name { print "  " name " = " value; next }
+                { print }
+            ' "model/$config.cfg" > "$tmp/variant.cfg"
+            status=0
+            tlc "$tmp/variant.cfg" || status=$?
+
+            # TLC exits with 12 when it finds a violated invariant.
+            if (( status == 12 )) && grep -q "^Error: Invariant $property is violated" "$tmp/out"; then
+                echo "ok    $config with $change violates $property"
+            else
+                echo "FAIL  $config with $change doesn't violate $property (TLC exited with $status)"
+                tail -n 20 "$tmp/out"
+                failed+=("$config with $change")
+            fi
+            rm -rf "$tmp/states"
+        done < model/broken.txt
+        set -- model/*.cfg
+    fi
+    for config in "$@"; do
+        config="$(basename "$config" .cfg)"
+        if tlc "model/$config.cfg"; then
+            echo "ok    $config, $(grep -o '[0-9]* distinct states found' "$tmp/out" | tail -n 1), $(grep -o '^Finished in [^ ]*' "$tmp/out")"
+        else
+            echo "FAIL  $config"
+            cat "$tmp/out"
+            failed+=("$config")
+        fi
+        rm -rf "$tmp/states"
+    done
+    if (( ${#failed[@]} )); then
+        printf 'failed: %s\n' "${failed[@]}" >&2
+        exit 1
+    fi
+
 # Start the local servers for `just e2e`.
 up:
     docker compose up -d --wait

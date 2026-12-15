@@ -19,12 +19,14 @@ They read like a series of RFCs written by a careful engineer, in the way Dennis
    A new area gets a new numbered spec, added to the series table in Spec 1.
 1. Set `Updated:` to today in every spec you change.
 1. Update the rows in the [traceability matrix](../../../docs/traceability/README.md) for every MUST or MUST NOT line you add, remove or rewrite.
+1. When the change alters a rule of the commit protocol, compaction, garbage collection or cache reads, update the model in [model/](../../../model/README.md) and run `just model`.
+   The ADR that introduced it lists what the model leaves out.
 1. Check each fact against the code before finishing.
    Leave out anything you couldn't check, and list it in the pull request body.
 1. Run `just mdlint`.
 
 When another model drafts the text, give it the sections from "Voice" to "Banned" and the facts you gathered, and ask for the Markdown document only.
-Steps 5 and 6 stay with you.
+Steps 5 to 7 stay with you.
 
 ## Voice
 
