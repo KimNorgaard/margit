@@ -53,6 +53,7 @@ All but the packages in the image need a pin by digest, checksum or module versi
   Security fixes skip the wait, and so do Alpine packages, because Alpine's index no longer offers the old version.
 - **Reachability.**
   `just vuln` reports whether margit calls the vulnerable Go code.
+  CI runs it on pull requests, on pushes to `main` and once a day.
   An advisory for a module that is neither linked into margit nor used in the release workflow has no deadline.
 
 Merging a fix doesn't release it.
@@ -243,7 +244,7 @@ Checked on 2026-12-15.
 |---|---|
 | Changes to `main` | By squashed pull request, with signed commits, linear history and seven required checks. No force push and no deletion |
 | Review | No approval required, because the project has one maintainer |
-| Bypass | Admins can bypass the rulesets for `main` and for `v*` tags |
+| Bypass | Nobody can bypass the ruleset for `main`, but an admin can edit it. Admins can bypass the one for `v*` tags, which is what lets only them create a release tag |
 | Release tags | Only admins create, move or delete `v*` tags |
 | Releases | Immutable once published |
 | Actions | Only allowlisted actions, pinned by SHA |
@@ -269,7 +270,7 @@ Three Scorecard alerts are open:
 | Alert | Decision |
 |---|---|
 | Code-Review | Accepted. One maintainer can't approve their own pull requests |
-| Branch-Protection | Approvals are accepted as missing for the same reason. The admin bypass is open in [#484](https://github.com/KimNorgaard/margit/issues/484) |
+| Branch-Protection | Accepted. The approvals are missing for the same reason. Branches don't have to be up to date with `main`, because every merge would then rerun the checks of every other open pull request |
 | Maintained | Accepted. The repository is less than 90 days old, so the alert closes with time |
 
 Require approvals when a second maintainer joins.
