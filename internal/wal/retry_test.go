@@ -371,7 +371,7 @@ var multiModel = porcupine.Model{
 		switch o.result {
 		case resOK:
 			return matches, encodeRefs(refs)
-		case resConflict:
+		case resConflict, resFailed:
 			return true, s
 		default:
 			if matches {
@@ -400,8 +400,8 @@ func addOp(h *history, op porcupine.Operation) {
 }
 
 // TestLinearizableRetry runs writers that push with retries, alternately to
-// their own ref and to main, with faults on the manifest CAS, and checks the
-// history against a ref map with a compare-and-set per push.
+// their own ref and to main, with faults on the entry upload and the manifest
+// CAS, and checks the history against a ref map with a compare-and-set per push.
 func TestLinearizableRetry(t *testing.T) {
 	const writers, pushes = 6, 12
 	s := fake.New(nil)
@@ -411,6 +411,12 @@ func TestLinearizableRetry(t *testing.T) {
 		fake.FailAfter(objectstore.ErrPreconditionFailed),
 		fake.FailAfter(objectstore.ErrUnknownOutcome),
 		fake.Fail(objectstore.ErrUnknownOutcome),
+		fake.DelayReply(time.Hour),
+		fake.Delay(time.Hour),
+	)
+	// Outlasts the push during its entry upload, with and without the entry
+	// landing.
+	chain(s, fake.Rule{Op: fake.OpPut, Key: "repos/*/wal/*", Skip: 10}, 1,
 		fake.DelayReply(time.Hour),
 		fake.Delay(time.Hour),
 	)
@@ -451,6 +457,9 @@ func TestLinearizableRetry(t *testing.T) {
 					res = resConflict
 				case errors.Is(err, wal.ErrUnknownOutcome):
 					res, ret = resUnknown, math.MaxInt64
+				case errors.Is(err, context.DeadlineExceeded):
+					// The push stopped in an upload, so it must have no effect.
+					res = resFailed
 				default:
 					t.Errorf("push: %v", err)
 					return
@@ -477,7 +486,7 @@ func TestLinearizableRetry(t *testing.T) {
 		t.Fatalf("history is %s, results %v", res, counts)
 	}
 	t.Logf("results %v", counts)
-	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 {
-		t.Fatalf("results %v, want commits, conflicts and unknown outcomes", counts)
+	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts[resFailed] == 0 {
+		t.Fatalf("results %v, want commits, conflicts, unknown outcomes and failed uploads", counts)
 	}
 }

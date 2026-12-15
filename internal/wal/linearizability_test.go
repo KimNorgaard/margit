@@ -142,7 +142,8 @@ type writerStore interface {
 // runWriters runs writers that each read the manifest and push a pack pushes
 // times, and checks the history for linearizability and the bucket for objects
 // that match their descriptors. It returns the count of each push result.
-// Faults may only hit manifest CAS requests, so any other failure is an error.
+// Faults may only hit manifest CAS requests, so any failure but a timeout in an
+// upload is an error.
 // With wrap set, writer c pushes through wrap(c, s). A writer whose store
 // crashed stops. With compacting set, the pushes carry no pack, a compactor
 // folds entries while the writers run, counted as "compact <result>", and GC
@@ -213,7 +214,7 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 					res = resConflict
 				case errors.Is(err, wal.ErrUnknownOutcome):
 					res, ret = resUnknown, math.MaxInt64
-				case errors.Is(err, errCrashed):
+				case errors.Is(err, errCrashed), errors.Is(err, context.DeadlineExceeded):
 					res = resFailed
 				default:
 					t.Errorf("push: %v", err)
