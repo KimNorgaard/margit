@@ -40,7 +40,8 @@ while read -r name version commit; do
   [ -f "$dir/APKBUILD" ] || die "$name: not in aports at $commit"
 
   # abuild checks each file against the SHA-512 in APKBUILD. -F lets it run as root.
-  (cd "$dir" && SRCDEST="$dir" abuild -F fetch verify && SRCDEST="$dir" abuild -F unpack) > "$tmp/log" 2>&1 || {
+  # It gets no input, or it could read the rest of the package list.
+  (cd "$dir" && SRCDEST="$dir" abuild -F fetch verify && SRCDEST="$dir" abuild -F unpack) < /dev/null > "$tmp/log" 2>&1 || {
     cat "$tmp/log" >&2
     die "$name: can't fetch its source"
   }
