@@ -2,6 +2,11 @@
 version: 2
 project_name: margit
 
+before:
+  hooks:
+    # The file is in .gitignore, because Go marks a build from a dirty checkout as modified.
+    - bash -c '.github/scripts/third-party-licences.sh > THIRD_PARTY_LICENSES.txt'
+
 builds:
   - &build
     id: margit
@@ -44,6 +49,8 @@ archives:
           mtime: "{{ .CommitDate }}"
       - src: README.md
         info: *info
+      - src: THIRD_PARTY_LICENSES.txt
+        info: *info
     builds_info: *info
 
 checksum:
@@ -63,6 +70,9 @@ dockers_v2:
     platforms:
       - linux/amd64
       - linux/arm64
+    extra_files:
+      - LICENSE
+      - THIRD_PARTY_LICENSES.txt
     sbom: true
     labels:
       org.opencontainers.image.source: https://github.com/KimNorgaard/margit

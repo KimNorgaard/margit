@@ -9,6 +9,7 @@ RUN apk upgrade --no-cache && apk add --no-cache 'git~2.56.1' tini && adduser -D
 FROM os
 ARG TARGETPLATFORM
 COPY $TARGETPLATFORM/margit-store /usr/local/bin/margit-store
+COPY LICENSE THIRD_PARTY_LICENSES.txt /usr/share/licenses/margit/
 USER 65532:65532
 # tini runs as PID 1 and reaps git processes orphaned when a request's
 # process group is killed.

@@ -311,6 +311,12 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o mar
 - The image has an SPDX document for each architecture, attached to its index.
   In `v0.0.0-alpha.1` it lists `git` and the other Alpine packages.
 
+### Licences
+
+Each archive holds margit's `LICENSE` and a `THIRD_PARTY_LICENSES.txt`, and the image has both in `/usr/share/licenses/margit/`.
+`third-party-licences.sh` writes the second file during the release build.
+It collects the licence, notice and patent files of Go and of every module linked into a binary, and it fails if a module has no licence.
+
 ### Verifying a release
 
 `gh attestation verify` checks that a file or image came from margit's release workflow.
