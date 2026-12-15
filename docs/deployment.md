@@ -139,8 +139,10 @@ The probe doesn't test concurrent writers, so a store that passes it can still l
 | fake-gcs-server | Every pull request |
 | SeaweedFS, RustFS | Pull requests that change the store code ([ADR 0006](adr/0006-backend-matrix.md)) |
 | AWS S3 | Not tested in CI |
-| Google Cloud Storage | Not tested in CI |
+| Google Cloud Storage | By hand on 2026-12-15, not in CI |
 
+Google Cloud Storage limits how often one object is written, so it takes fewer pushes per repository than S3.
+See [Sizing](#sizing) before you choose it for a busy repository.
 AWS S3 is the reference for the conditional-write semantics that margit relies on, but no automated run covers it ([Spec 2](spec/02-object-store.md)).
 Garage and Ceph RGW are reported to ignore some conditional headers (unverified).
 MinIO's community edition was archived in 2026.
@@ -760,6 +762,10 @@ Each compaction makes every pod that serves the repository download it again.
 The ones that shape a deployment are:
 
 - One branch takes about one update per second, and one repository about 2.6 pushes per second, regardless of the number of pods.
+- On Google Cloud Storage, plan for one push per second per repository, across all branches and pods.
+  GCS throttles faster writes to one object, and every push writes the repository's manifest.
+  Short bursts above that rate mostly succeed after resends, but a push can fail with an unknown outcome under sustained load ([#445](https://github.com/KimNorgaard/margit/issues/445)).
+  Spread busy bots over several repositories, or use S3.
 - A pod with an empty cache downloads a repository's whole pack set before its first answer, after every start, eviction and compaction.
 - With the default `-sweep-workers`, the webhook sweep takes longer than its 10-second interval above about 1,300 repositories.
 

@@ -1,7 +1,7 @@
 # 2. The object store contract
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -128,8 +128,12 @@ Garbage collection relies on accurate prefix listings when it compares bucket ke
 ### 3.3. Atomic conditional writes
 
 A store MUST evaluate a PUT precondition and apply the write as one atomic step.
-When `N` concurrent writers send `If-Match` writes against the same key and the same version `v`, at most one writer MUST succeed, and every other writer whose request reaches the store MUST receive precondition failed.
-When `N` concurrent writers send create-only writes against the same absent key, at most one writer MUST succeed, and every other writer MUST receive precondition failed.
+When `N` concurrent writers send `If-Match` writes against the same key and the same version `v`, at most one writer MUST succeed, and every other writer whose request the store evaluates MUST receive precondition failed.
+When `N` concurrent writers send create-only writes against the same absent key, at most one writer MUST succeed, and every other writer whose request the store evaluates MUST receive precondition failed.
+
+A store MAY refuse a write without evaluating its precondition because the key is written too often.
+Google Cloud Storage does this with HTTP 429 ([Appendix A.4](#a4-write-rate-per-object)).
+The writer then has an unknown outcome and reads the object back, as after any other failure.
 
 Manifest compare-and-swap is the single serialization point for a repository, and create-only name claims are the serialization point for repository creation ([Spec 6, Names and repository creation](06-names.md)).
 If two concurrent `If-Match` writers both succeed on the same manifest version, the second silently overwrites the first's ref updates, pack references, and WAL entry reference while both clients receive a success reply.
@@ -368,7 +372,10 @@ XFS is untested.
 In that setup the conformance test `ConcurrentReaders` fails intermittently on btrfs, so run `versitygw` with its directory on ext4 or tmpfs.
 
 Real AWS S3 is the reference for S3 conditional-write semantics and is not yet included in automated conformance runs.
-Real Google Cloud Storage is not yet verified against the conformance suite either, so GCS behavior beyond `fake-gcs-server` remains unverified.
+Real Google Cloud Storage is not part of automated runs either.
+We ran the suite, the startup probe and a lost-reply test by hand against a bucket in `us-central1` on 2026-12-15.
+The probe and the lost-reply test passed, and so did every conformance test except two that write one key faster than Google Cloud Storage allows.
+Those two passed when the test client sent each throttled write again.
 
 ## Appendix A. Google Cloud Storage mapping
 
@@ -412,7 +419,25 @@ On PUT, HTTP 412 MUST be classified as precondition failed.
 An HTTP 200 reply whose body lacks a parseable generation, and every other failure (including other 4xx responses, 5xx responses, timeouts, and dropped connections), MUST be classified as unknown outcome.
 GET, LIST, and DELETE MAY retry HTTP 429, HTTP 5xx, and connection errors (for example, three retries with exponential backoff starting at 100 ms).
 
-As stated in Section 7.2, this mapping has been verified against `fake-gcs-server` and has not yet been tested against real Google Cloud Storage.
+As stated in Section 7.2, this mapping is tested against `fake-gcs-server` on every run and was verified once by hand against real Google Cloud Storage.
+
+### A.4. Write rate per object
+
+Google Cloud Storage documents a limit of [one write per second to the same object name](https://cloud.google.com/storage/quotas), and answers HTTP 429 when a key is written faster.
+Every push to a repository replaces the same manifest, so this limit is also a limit on pushes per repository.
+Other repositories have their own manifests and are not affected.
+
+The limit is not strict.
+We measured one writer that sent compare-and-swap writes to one key for 30 to 45 seconds, and that read the key back and sent the write again after each HTTP 429.
+
+| Offered writes per second | Accepted per second | HTTP 429 replies | Writes |
+| --- | --- | --- | --- |
+| 1 | 0.99 | 0 | 30 |
+| 2 | 1.75 | 7 | 60 |
+| 4 | 2.64 | 32 | 120 |
+
+A client classifies HTTP 429 on a PUT as unknown outcome, like every other 4xx response.
+`fake-gcs-server` does not throttle, so automated runs never exercise this case.
 
 ## References
 
