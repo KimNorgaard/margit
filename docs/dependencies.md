@@ -2,7 +2,7 @@
 
 This is the policy for adding and updating dependencies, and the record of what margit depends on and why.
 It comes from the [storage audit](storage-audit.md#dependencies-and-supply-chain).
-Versions live in `go.mod`, `Dockerfile`, `compose.yaml`, the `justfile` and `.github/`, and this document doesn't repeat them.
+Versions live in `go.mod`, `Dockerfile`, `compose.yaml` and `.github/`, and this document doesn't repeat them.
 
 ## Adding a dependency
 
@@ -50,6 +50,7 @@ All but the packages in the image need a pin by digest, checksum or module versi
 
 - **Regular updates.**
   Take a version when it is at least 7 days old, so that a compromised release has time to be found.
+  Dependabot waits the 7 days before it proposes a version.
   Security fixes skip the wait, and so do Alpine packages, because Alpine's index no longer offers the old version.
 - **Reachability.**
   `just vuln` reports whether margit calls the vulnerable Go code.
@@ -187,12 +188,20 @@ Their licences are MIT, BSD or Apache-2.0.
 |---|---|---|
 | `oapi-codegen`, `protoc-gen-go` | Generate Go code from the API documents | `go.mod` |
 | `govulncheck` | Finds known vulnerabilities in Go code | `go.mod` |
-| `buf` | Lints, generates and checks protobuf | `justfile` |
-| `gremlins` | Mutation testing | `justfile` |
-| `golangci-lint` | Lints Go | `ci.yml` |
+| `buf` | Lints, generates and checks protobuf | `.github/tools/Dockerfile` |
+| `gremlins` | Mutation testing | `.github/tools/Dockerfile` |
+| `golangci-lint` | Lints Go | `.github/tools/Dockerfile` |
 | `just` | Runs the recipes | `.github/actions/setup-just`, by checksum |
-| `syft` | SBOMs of the archives | `.github/actions/setup-syft`, by checksum |
-| GoReleaser | Builds the release | `.github/actions/setup-release` |
+| `syft` | SBOMs of the archives | `.github/tools/Dockerfile`, and by checksum in `.github/actions/setup-syft` |
+| GoReleaser | Builds the release | `.github/tools/Dockerfile` |
+
+`.github/tools/Dockerfile` lists tools as images because Dependabot updates image references but not versions in scripts.
+It also pins the `markdownlint-cli2`, `binfmt` and `buildkit` images.
+Dependabot sends no vulnerability alerts for images, so a security fix for one of these arrives as a regular update.
+Dependabot can't update these, so a person checks them at least once a month:
+
+- `just`, which publishes no image
+- the checksum of `syft`, so its update pull request fails until someone adds the new one
 
 ### GitHub Actions
 
@@ -327,10 +336,3 @@ gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaa
 
 It works for the archives, their SBOM files and `checksums.txt`.
 The image's provenance covers its SBOMs, because they are part of the index.
-
-## Open findings
-
-- Releases ship no third-party licence notices ([#457](https://github.com/KimNorgaard/margit/issues/457)).
-- Dependabot doesn't track several pins ([#458](https://github.com/KimNorgaard/margit/issues/458)).
-- Admins can bypass the `main` ruleset ([#484](https://github.com/KimNorgaard/margit/issues/484)).
-- `govulncheck` doesn't run on a schedule ([#459](https://github.com/KimNorgaard/margit/issues/459)).

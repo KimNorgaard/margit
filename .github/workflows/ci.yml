@@ -39,8 +39,9 @@ jobs:
           persist-credentials: false
 
       # The Actions allowlist doesn't include the markdownlint action, so run its image.
-      # Dependabot doesn't update images in run steps, so bump the digest by hand.
-      - run: docker run --rm -v "$PWD:/workdir" davidanson/markdownlint-cli2:v0.24.2@sha256:c768e94d8bb161c449bde28f60656929ca1f02c3010a405f65c9cac71563a889 '**/*.md'
+      - run: |
+          image="$(.github/scripts/tool-image.sh markdownlint-cli2)"
+          docker run --rm -v "$PWD:/workdir" "$image" '**/*.md'
       - uses: ./.github/actions/setup-just
       - run: just trace
   lint:
@@ -66,9 +67,13 @@ jobs:
           key: go-lint-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-lint-${{ hashFiles('go.sum') }}-
       - uses: ./.github/actions/setup-just
+      - id: golangci-lint
+        run: |
+          version="$(.github/scripts/tool-image.sh --version golangci-lint)"
+          echo "version=v$version" >> "$GITHUB_OUTPUT"
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: ${{ steps.golangci-lint.outputs.version }}
           install-only: true
       - run: just lint
 
