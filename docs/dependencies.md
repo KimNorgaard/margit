@@ -28,7 +28,8 @@ Each record has one of three verdicts:
 - **Replace:** it fails a criterion that rejects, upstream is archived, or an advisory stays unfixed past the deadline in [Updating a dependency](#updating-a-dependency).
   An issue tracks its removal.
 
-Tools, GitHub Actions, container images and packages in the image need a purpose in the [inventory](#inventory) and a pin by digest, checksum or module version.
+Tools, GitHub Actions, container images and packages in the image need a purpose in the [inventory](#inventory).
+All but the packages in the image need a pin by digest, checksum or module version.
 
 ## Updating a dependency
 
@@ -38,8 +39,8 @@ Tools, GitHub Actions, container images and packages in the image need a purpose
   For a linked module that handles credentials, tokens or signatures, direct or indirect, read the diff.
 - **Security fixes.**
   The deadline counts from the upstream fix.
-  It applies when margit reaches the vulnerable code, the vulnerable package is in the image, or the vulnerable tool, action or image runs in the release workflow.
-  Image packages have no pin to update until [#449](https://github.com/KimNorgaard/margit/issues/449) decides on one, so today a rebuild of the image is what picks up their fixes.
+  It applies when margit reaches the vulnerable code, the vulnerable package is one that the [image package check](adr/0055-image-package-check.md) covers, or the vulnerable tool, action or image runs in the release workflow.
+  For an image package, the deadline counts from Alpine's fix and ends with a release, because the image gets the fix when it is built.
 
   | Severity | Merged within |
   |---|---|
@@ -49,7 +50,7 @@ Tools, GitHub Actions, container images and packages in the image need a purpose
 
 - **Regular updates.**
   Take a version when it is at least 7 days old, so that a compromised release has time to be found.
-  Security fixes skip the wait.
+  Security fixes skip the wait, and so do Alpine packages, because Alpine's index no longer offers the old version.
 - **Reachability.**
   `just vuln` reports whether margit calls the vulnerable Go code.
   An advisory for a module that is neither linked into margit nor used in the release workflow has no deadline.
@@ -217,8 +218,9 @@ The base has 16 packages, including `busybox`, `musl`, `libssl3` and `apk-tools`
 | `git` | Pack building, negotiation and object checks | `git-init-template`, `libcurl`, `libexpat`, `pcre2`, `brotli-libs`, `c-ares`, `libidn2`, `libpsl`, `libunistring`, `nghttp2-libs`, `zstd-libs` |
 | `tini` | Runs as PID 1 and reaps `git` processes | None |
 
-The added packages aren't pinned, so the image gets the version Alpine has on the day of the build.
-[#449](https://github.com/KimNorgaard/margit/issues/449) decides how to pin them and how to find outdated ones.
+`Dockerfile` pins `git` to one upstream version.
+The other packages get the version Alpine has on the day of the build.
+A daily workflow compares the newest release with a fresh build and fails when `git`, `pcre2`, `zlib`, `musl` or `ca-certificates-bundle` differ ([ADR 0055](adr/0055-image-package-check.md)).
 
 ### Container images in tests and builds
 

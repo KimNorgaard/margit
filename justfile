@@ -33,6 +33,21 @@ e2e:
     mkdir -p coverage
     go test -race -tags e2e -coverprofile=coverage/e2e.out ./...
 
+# Run tests against the git that the margit-store image ships. It needs a Linux host and a statically linked Go toolchain, like the official one.
+image-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    image="$(docker build -q --target os - < Dockerfile)"
+    goroot="$(go env GOROOT)" gocache="$(go env GOCACHE)" gomodcache="$(go env GOMODCACHE)"
+    mkdir -p "$gocache" "$gomodcache"
+
+    # Tests that expect unwritable files fail as root, so run as the caller.
+    docker run --rm --user "$(id -u):$(id -g)" \
+        -v "$PWD:$PWD" -w "$PWD" \
+        -v "$goroot:$goroot:ro" -v "$gocache:$gocache" -v "$gomodcache:$gomodcache" \
+        -e HOME=/tmp -e CGO_ENABLED=0 -e GOTOOLCHAIN=local -e GOCACHE="$gocache" -e GOMODCACHE="$gomodcache" \
+        --entrypoint "$goroot/bin/go" "$image" test ./...
+
 # Run the load measurements against the local servers, which `just up` starts. They run without -race, which would distort the timings, and print their results as Markdown tables.
 perf run="^TestPerf" *args:
     go test -count=1 -tags e2e,perf -run '{{ run }}' -timeout 4h -v {{ args }} ./cmd/margit-store/

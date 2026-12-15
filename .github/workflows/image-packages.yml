@@ -1,0 +1,43 @@
+---
+# Fails when the newest release has older Alpine packages than a fresh build.
+# See docs/adr/0055-image-package-check.md.
+name: image-packages
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/image-packages.yml
+      - .github/scripts/check-image-packages.sh
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Alpine publishes each architecture separately.
+        runner:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # This fails when the git pin no longer matches Alpine.
+      - run: docker build --no-cache --target os -t margit-os - < Dockerfile
+
+      # A pull request compares the fresh build with itself, so an outdated release doesn't block it.
+      - env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          released=margit-os
+          if [[ "$EVENT" != pull_request ]]; then
+            tag="$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')"
+            released="ghcr.io/kimnorgaard/margit-store:$tag"
+          fi
+          .github/scripts/check-image-packages.sh margit-os "$released"

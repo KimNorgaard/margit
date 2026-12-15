@@ -115,6 +115,29 @@ jobs:
           name: coverage-unit
           path: coverage/unit.out
           if-no-files-found: error
+  # Not a required check, because a new git in Alpine fails it for every pull request.
+  image:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: go-test-${{ hashFiles('go.sum') }}-
+      - uses: ./.github/actions/setup-just
+      - run: just image-test
   vuln:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
