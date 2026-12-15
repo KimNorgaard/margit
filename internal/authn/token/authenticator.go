@@ -39,7 +39,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (authn.Principal, error) {
 		_, tok, ok = r.BasicAuth()
 	}
 	if !ok {
-		return authn.Principal{}, fmt.Errorf("%w: Authorization is neither Bearer nor Basic", authn.ErrUnauthenticated)
+		return authn.Principal{}, fmt.Errorf("%w: Authorization is neither a Bearer token nor valid Basic credentials", authn.ErrUnauthenticated)
 	}
 	t, err := Verify(a.Keys, tok, a.Now())
 	if err != nil {
