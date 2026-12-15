@@ -33,7 +33,7 @@ func TestRevokeKey(t *testing.T) {
 	}))
 	t.Cleanup(recv.Close)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("s3cret\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("webhook secret only for testing!\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	config := `{"webhooks": [{"name": "tekton", "url": "` + recv.URL + `", "repos": ["acme/*"], "secret_file": "` + filepath.Join(dir, "secret") + `"}]}`

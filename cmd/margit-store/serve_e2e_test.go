@@ -439,7 +439,7 @@ func TestServeWebhooks(t *testing.T) {
 	}))
 	t.Cleanup(recv.Close)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("s3cret\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("webhook secret only for testing!\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	config := `{"webhooks": [{"name": "tekton", "url": "` + recv.URL + `", "repos": ["acme/*"], "secret_file": "` + filepath.Join(dir, "secret") + `"}]}`
@@ -474,7 +474,7 @@ func TestServeWebhooks(t *testing.T) {
 	select {
 	case r := <-got:
 		b := <-bodies
-		mac := hmac.New(sha256.New, []byte("s3cret"))
+		mac := hmac.New(sha256.New, []byte("webhook secret only for testing!"))
 		mac.Write(b)
 		if want := "sha256=" + hex.EncodeToString(mac.Sum(nil)); r.Header.Get("X-Hub-Signature-256") != want {
 			t.Errorf("X-Hub-Signature-256 = %q, want %q", r.Header.Get("X-Hub-Signature-256"), want)
@@ -520,7 +520,7 @@ func TestServeWebhooks(t *testing.T) {
 		strings.Contains(out, "margit_cache_size_bytes 0\n") || !strings.Contains(out, "margit_cache_size_bytes ") {
 		t.Errorf("metrics lack a sweep or a cache size:\n%s", out)
 	}
-	for _, secret := range []string{"acme", "widgets", strings.TrimPrefix(recv.URL, "http://"), "s3cret", strings.TrimSpace(tok.String())} {
+	for _, secret := range []string{"acme", "widgets", strings.TrimPrefix(recv.URL, "http://"), "webhook secret only for testing!", strings.TrimSpace(tok.String())} {
 		if strings.Contains(out, secret) {
 			t.Errorf("metrics contain %q:\n%s", secret, out)
 		}

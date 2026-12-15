@@ -21,7 +21,7 @@ import (
 func webhookArgs(t *testing.T, endpoint, config string) []string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("s3cret\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "secret"), []byte("webhook secret only for testing!\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, "webhooks.json")
