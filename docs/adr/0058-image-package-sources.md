@@ -1,4 +1,4 @@
-# 0057. Licences and sources of image packages
+# 0058. Licences and sources of image packages
 
 - Status: proposed
 - Date: 2026-12-15
