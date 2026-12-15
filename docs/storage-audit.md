@@ -42,7 +42,8 @@ Exit:
 - Every finding has an issue with a severity: critical, high, medium or low.
 - Critical and high findings are fixed and retested before phase 2 starts.
 - Medium and low findings are fixed or accepted, with the reason recorded in the issue.
-- The independent review's findings get the same treatment, and its fixes are retested by the reviewer where possible.
+
+The [independent review](#independent-review) is not part of the exit, and phase 2 doesn't wait for it.
 
 ## Order
 
@@ -50,8 +51,6 @@ Exit:
    The other areas use them to decide what to check.
 1. Run consistency, availability, security, dependency and code assurance work in any order.
 1. Fix critical and high findings from step 2.
-1. Bring in the independent reviewers with the results of steps 1 to 3.
-1. Fix and retest their findings.
 
 A finding that requires changing a storage invariant or an accepted ADR goes through a new ADR.
 New tools the audit adds, such as a formal model or a fault-testing harness, get a row in `features.md` first, as `AGENTS.md` requires.
@@ -300,7 +299,11 @@ Internal and agent-run reviews aren't independent, and independence is what a hi
 A third party reviews the threat model, the cryptography, the commit protocol with its formal model, and the implementation of the Git subprocess boundary, authorization and the object store backends.
 Trail of Bits, NCC Group and Cure53 do this kind of review.
 OSTIF arranges and funds audits for open-source projects.
-If no funded review is available, the plan needs a budget or a narrower scope, decided when the audit starts.
+margit has no budget for a paid review.
+It applies to OSTIF for a review of a later, more complete release, with the storage layer kept in the review's scope.
+Until then, the internal and agent-run reviews stand in, and margit doesn't call them independent.
+
+Each of the review's findings gets an issue with a severity, and the reviewer retests the fixes where possible.
 
 The reviewers get the threat model, the model-checking and fault-testing results and the traceability matrix before they start.
 The published report and margit's response to each finding go into the repository.
