@@ -3,6 +3,7 @@ package storageapi_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -70,7 +71,9 @@ func TestTurnedPrivate(t *testing.T) {
 			var src *source
 			var secret string
 			changed := false
+			var log lockedBuffer
 			e = newEnvWith(t, tc.az, func(cfg *storageapi.Config) {
+				cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
 				br := &beforeRead{Getter: cfg.Store, fn: func() {
 					snap, err := manifest.Read(t.Context(), e.s, src.id)
 					if err != nil {
@@ -103,6 +106,9 @@ func TestTurnedPrivate(t *testing.T) {
 			}
 			if r.status != tc.want {
 				t.Fatalf("status %d, want %d: %s", r.status, tc.want, r.body)
+			}
+			if got := strings.Contains(log.String(), "request denied"); got != (tc.want == http.StatusForbidden) {
+				t.Errorf("denial logged: %v", got)
 			}
 			switch tc.want {
 			case http.StatusUnauthorized:

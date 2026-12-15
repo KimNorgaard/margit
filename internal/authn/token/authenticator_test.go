@@ -135,8 +135,30 @@ func TestAuthenticateRevoked(t *testing.T) {
 	if err := RevokeID(t.Context(), s, id, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Authenticate(request(t, "Bearer "+tok)); !errors.Is(err, authn.ErrUnauthenticated) {
+	_, err = a.Authenticate(request(t, "Bearer "+tok))
+	if !errors.Is(err, authn.ErrUnauthenticated) {
 		t.Errorf("revoked: %v, want ErrUnauthenticated", err)
+	}
+	if e, ok := errors.AsType[*authn.RefusedError](err); !ok || *e != (authn.RefusedError{Subject: alice.Subject, TokenID: id, Reason: "is revoked"}) {
+		t.Errorf("revoked: %v, want the subject and token ID for the log", err)
+	}
+}
+
+// Only a token whose MAC verified names its subject in the log.
+func TestAuthenticateRefusedSubject(t *testing.T) {
+	a, _, k := authenticator(t)
+	tok, id, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	_, err = a.Authenticate(request(t, "Bearer "+tok))
+	if e, ok := errors.AsType[*authn.RefusedError](err); !ok || *e != (authn.RefusedError{Subject: alice.Subject, TokenID: id, Reason: "expired"}) {
+		t.Errorf("expired: %v, want the subject and token ID", err)
+	}
+	_, err = a.Authenticate(request(t, "Bearer "+flipLast(tok)))
+	if _, ok := errors.AsType[*authn.RefusedError](err); ok || !errors.Is(err, authn.ErrUnauthenticated) {
+		t.Errorf("bad MAC: %v, want no subject", err)
 	}
 }
 

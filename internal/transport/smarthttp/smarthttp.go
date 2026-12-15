@@ -105,7 +105,8 @@ var pushResults = []string{"committed", "conflict", "denied", "busy", "unknown_o
 
 type handler struct {
 	Config
-	slots chan struct{}
+	slots    chan struct{}
+	refusals *authn.RefusalLog
 
 	mu sync.Mutex
 	// turns lets one push per repository wait for or hold a slot. It only
@@ -126,7 +127,7 @@ func New(c Config) http.Handler {
 		c.Pushes.Add(0, r)
 	}
 	c.Retries.Add(0)
-	return &handler{Config: c, slots: make(chan struct{}, c.MaxPushes), turns: map[string]chan struct{}{}}
+	return &handler{Config: c, refusals: authn.NewRefusalLog(c.Log, time.Now), slots: make(chan struct{}, c.MaxPushes), turns: map[string]chan struct{}{}}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +143,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
+		h.refusals.Unauthenticated(r.Context(), r.URL.Path, err)
 		unauthorized(w)
 		return
 	} else if err != nil {
@@ -232,6 +234,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Prin
 	case p.Anonymous():
 		unauthorized(w)
 	default:
+		h.refusals.Denied(r.Context(), r.URL.Path, p)
 		forbidden(w)
 	}
 	return false
@@ -263,6 +266,7 @@ func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, 
 		case p.Anonymous():
 			return errUnauthorized
 		default:
+			h.refusals.Denied(r.Context(), r.URL.Path, p)
 			return errForbidden
 		}
 	}

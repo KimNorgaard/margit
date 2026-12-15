@@ -69,6 +69,9 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 	case errors.Is(err, errTurnedPrivate):
 		h.unauthorized(w, r)
 	case errors.As(err, &se):
+		if se.status == http.StatusForbidden {
+			h.refusals.Denied(r.Context(), r.URL.Path, c.principal)
+		}
 		h.error(w, r, se.status, se.Error())
 	case errors.Is(err, errRecheck):
 		h.fail(w, r, err)
