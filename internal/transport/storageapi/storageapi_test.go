@@ -87,7 +87,7 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 	c := cache.New(t.TempDir(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
 	cfg := storageapi.Config{
 		Store: s, Cache: c, Git: gitexectest.Runner(), Verifier: signingtest.Verifier(t, fake.New(nil)), WAL: w, Audit: audit.NewWriter(s, signingtest.Signer(), time.Now),
-		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler),
+		Authn: principals, Authz: az, Log: slog.New(slog.DiscardHandler), ReadSlots: make(chan struct{}, 16),
 	}
 	change(&cfg)
 	if cfg.Names == nil {
@@ -133,6 +133,8 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
+	// close says the server closes the connection after the response.
+	close bool
 }
 
 // do sends a request with token as the bearer token, if set, and a JSON body,
@@ -172,7 +174,7 @@ func (e *env) send(req *http.Request) response {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return response{res.StatusCode, res.Header, b}
+	return response{res.StatusCode, res.Header, b, res.Close}
 }
 
 // apiTime returns a time from a response, and fails the test for null.

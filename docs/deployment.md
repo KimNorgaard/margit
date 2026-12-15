@@ -259,6 +259,7 @@ The cache is disposable: a pod deletes every cached repository at startup, becau
 | `-cache-dir` | `/var/lib/margit/repos` | Cache directory, the same path on every pod |
 | `-cache-max-bytes` | `0` | Budget for cached repositories, above which the least recently used are evicted, `0` for no eviction |
 | `-max-pushes` | `4` | Pushes that may run at once on this pod |
+| `-max-reads` | `16` | git processes that fetches and Storage API browse requests may run at once on this pod |
 
 ### Volume type
 
@@ -490,11 +491,23 @@ A push waits up to 30 seconds for a slot and then gets `429 Too Many Requests`.
 git shows that as `RPC failed; HTTP 429` and doesn't retry, so pipelines that push must retry with jitter.
 A push body that makes no progress for 60 seconds fails with `408`.
 
-Fetches aren't limited.
 Each push slot can use about 4 GiB of the cache volume, which is why `-max-pushes` is part of the volume sizing above.
 
 Pushes to one repository contend on its manifest whichever pod they reach.
 More pods don't raise one repository's push rate ([performance.md](performance.md#limits-for-operators)).
+
+## Fetches
+
+A pod runs at most `-max-reads` git processes for fetches and Storage API browse requests at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
+A request takes a slot only while git runs, so requests waiting for a repository's lock or download hold none.
+A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests` with `Retry-After: 10`.
+git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
+The default of 16 serves 50 concurrent clones of a 50 MiB repository on one pod without a refusal, but 50 concurrent clones of a 1 GiB repository get some refused ([performance.md](performance.md#read-slots)).
+Raise `-max-reads` or add pods if such bursts are expected.
+A client that accepts no response bytes for 60 seconds is disconnected, and its git process stops.
+
+The pod limits nothing per client address, because behind an ingress it sees only the ingress's address.
+Set request rate and connection limits per address at the ingress.
 
 ## Authentication
 

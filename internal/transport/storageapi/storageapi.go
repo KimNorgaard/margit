@@ -135,6 +135,11 @@ type Config struct {
 	Authn  authn.Authenticator
 	Authz  authz.Authorizer
 	Log    *slog.Logger
+
+	// ReadSlots bounds the git processes that browse runs at once. main
+	// shares it with Smart HTTP. See
+	// docs/adr/0050-read-and-request-limits.md.
+	ReadSlots chan struct{}
 }
 
 // kind says which resource a route checks its action on.
@@ -216,8 +221,12 @@ type handler struct {
 	mux *http.ServeMux
 }
 
-// New returns the Storage API handler, for paths under /-/api/.
+// New returns the Storage API handler, for paths under /-/api/. It panics if
+// c.ReadSlots has no capacity, because no git command could run.
 func New(c Config) http.Handler {
+	if cap(c.ReadSlots) < 1 {
+		panic("storageapi: ReadSlots without capacity")
+	}
 	h := &handler{Config: c, mux: http.NewServeMux()}
 	for _, rt := range routes {
 		h.mux.Handle(rt.pattern, h.wrap(rt))

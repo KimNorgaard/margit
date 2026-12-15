@@ -125,6 +125,7 @@ func TestRunUsage(t *testing.T) {
 		"s3 path style with gcs": serve(append(gcs, "-s3-path-style=false")...),
 		"argument after flags":   serve(append(base, "-s3-path-style", "false")...),
 		"no push slots":          serve(append(base, "-max-pushes=0")...),
+		"no read slots":          serve(append(base, "-max-reads=0")...),
 		"no sweep workers":       serve(append(base, "-sweep-workers=0")...),
 		"no compactions":         serve(append(base, "-max-compactions=0")...),
 		"negative cache budget":  serve(append(base, "-cache-max-bytes=-1")...),
@@ -183,6 +184,23 @@ func TestMaxPushesFlag(t *testing.T) {
 		}
 		if c.maxPushes != tc.want {
 			t.Errorf("parseFlags(%q).maxPushes = %d, want %d", tc.args, c.maxPushes, tc.want)
+		}
+	}
+}
+
+func TestMaxReadsFlag(t *testing.T) {
+	isolate(t)
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(), "-trusted-key-ids=" + strings.Join(trustedIDs(t), ",")}
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{{base, 16}, {append(base, "-max-reads=2"), 2}} {
+		c, err := parseFlags(tc.args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.maxReads != tc.want {
+			t.Errorf("parseFlags(%q).maxReads = %d, want %d", tc.args, c.maxReads, tc.want)
 		}
 	}
 }

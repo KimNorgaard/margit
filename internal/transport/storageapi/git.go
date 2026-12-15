@@ -15,8 +15,17 @@ import (
 	"github.com/KimNorgaard/margit/internal/refname"
 )
 
-// gitTimeout bounds a request's git work, the cache's reconcile included.
-var gitTimeout = 30 * time.Second
+// Variables, so tests can lower them.
+var (
+	// gitTimeout bounds a request's git work, the cache's reconcile included.
+	gitTimeout = 30 * time.Second
+
+	// readWait bounds the wait for a read slot.
+	readWait = 30 * time.Second
+)
+
+// errBusy means no read slot came free within readWait.
+var errBusy = errors.New("no free read slot")
 
 // statusError is an answer a function running under the cache lock gives the
 // handler, which writes it once the lock is released.
@@ -46,12 +55,17 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 		if err := h.recheck(ctx, c, snap); err != nil {
 			return err
 		}
-		return fn(ctx, &git{run: h.Git, dir: gitDir, snap: snap})
+		return h.read(ctx, func() error { return fn(ctx, &git{run: h.Git, dir: gitDir, snap: snap}) })
 	})
 	var se *statusError
 	switch {
 	case err == nil:
 		return true
+	case errors.Is(err, errBusy):
+		h.Log.WarnContext(r.Context(), "storage api: read refused, no free read slot", "path", r.URL.Path)
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Retry-After", "10")
+		h.error(w, r, http.StatusTooManyRequests, "too many reads on this server, try again later")
 	case errors.Is(err, errTurnedPrivate):
 		h.unauthorized(w, r)
 	case errors.As(err, &se):
@@ -65,6 +79,33 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 		h.fail(w, r, err)
 	}
 	return false
+}
+
+// read runs fn while it holds a read slot, and returns errBusy if none came
+// free within readWait or before ctx's deadline. gitTimeout starts before the
+// wait, so it often ends the wait first. The caller holds the repository's
+// shared lock, so waiting for the lock and reconciling take no slot.
+func (h *handler) read(ctx context.Context, fn func() error) error {
+	// A free slot is taken before ctx is looked at, so a request whose
+	// timeout ran out before it got here answers 503, not 429.
+	select {
+	case h.ReadSlots <- struct{}{}:
+	default:
+		timer := time.NewTimer(readWait)
+		defer timer.Stop()
+		select {
+		case h.ReadSlots <- struct{}{}:
+		case <-timer.C:
+			return errBusy
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Errorf("%w: %w", errBusy, ctx.Err())
+			}
+			return ctx.Err()
+		}
+	}
+	defer func() { <-h.ReadSlots }()
+	return fn()
 }
 
 // recheck authorizes the read again, as private, when the cache serves a

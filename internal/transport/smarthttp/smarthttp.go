@@ -52,7 +52,13 @@ var (
 
 	// readIdle bounds the time a fetch or push body may make no progress.
 	readIdle = 60 * time.Second
+
+	// readWait bounds the wait for a read slot.
+	readWait = 30 * time.Second
 )
+
+// errBusy means no read slot came free within readWait.
+var errBusy = errors.New("smarthttp: no free read slot")
 
 // Config holds what the handler needs.
 type Config struct {
@@ -74,6 +80,11 @@ type Config struct {
 
 	// MaxPushes is the number of pushes that may run at once.
 	MaxPushes int
+
+	// ReadSlots bounds the git processes that fetches run at once. main
+	// shares it with the Storage API. See
+	// docs/adr/0050-read-and-request-limits.md.
+	ReadSlots chan struct{}
 
 	// Committed, if set, is called after a push commits. It must not block,
 	// because git is still waiting for the hook.
@@ -102,11 +113,14 @@ type handler struct {
 	turns map[string]chan struct{}
 }
 
-// New returns the Smart HTTP handler. It panics if c.MaxPushes is below 1,
-// because no push could run.
+// New returns the Smart HTTP handler. It panics if c.MaxPushes is below 1 or
+// c.ReadSlots has no capacity, because no push or fetch could run.
 func New(c Config) http.Handler {
 	if c.MaxPushes < 1 {
 		panic("smarthttp: MaxPushes below 1")
+	}
+	if cap(c.ReadSlots) < 1 {
+		panic("smarthttp: ReadSlots without capacity")
 	}
 	for _, r := range pushResults {
 		c.Pushes.Add(0, r)
@@ -318,9 +332,12 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 		if err := check(snap); err != nil {
 			return err
 		}
-		return h.git(r, gitDir, nil, &out, service, true, nil)
+		if service == receivePack {
+			return h.git(r, gitDir, nil, &out, service, true, nil)
+		}
+		return h.read(r, func() error { return h.git(r, gitDir, nil, &out, service, true, nil) })
 	})
-	if h.refused(w, r, err) {
+	if h.refused(w, r, err) || h.busy(w, r, err) {
 		return
 	} else if err != nil {
 		h.fail(w, r, err)
@@ -331,6 +348,39 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 		_, _ = io.WriteString(w, pktLine("# service=git-"+service+"\n")+"0000")
 	}
 	_, _ = w.Write(out.Bytes())
+}
+
+// read runs fn while it holds a read slot, and returns errBusy if none came
+// free within readWait. The caller holds the repository's shared lock, so
+// waiting for the lock and reconciling take no slot.
+func (h *handler) read(r *http.Request, fn func() error) error {
+	select {
+	case h.ReadSlots <- struct{}{}:
+	default:
+		timer := time.NewTimer(readWait)
+		defer timer.Stop()
+		select {
+		case h.ReadSlots <- struct{}{}:
+		case <-timer.C:
+			return errBusy
+		case <-r.Context().Done():
+			return r.Context().Err()
+		}
+	}
+	defer func() { <-h.ReadSlots }()
+	return fn()
+}
+
+// busy answers 429 when err is errBusy, as a refused push does.
+func (h *handler) busy(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, errBusy) {
+		return false
+	}
+	h.Log.WarnContext(r.Context(), "fetch refused, no free read slot", "path", r.URL.Path)
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Retry-After", "10")
+	http.Error(w, "too many reads on this server, try again later", http.StatusTooManyRequests)
+	return true
 }
 
 func pktLine(s string) string {
@@ -368,9 +418,11 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 		if err := check(snap); err != nil {
 			return err
 		}
-		return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
+		return h.read(r, func() error {
+			return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
+		})
 	})
-	if h.refused(w, r, err) {
+	if h.refused(w, r, err) || h.busy(w, r, err) {
 		return
 	}
 	h.finish(w, r, out, err)

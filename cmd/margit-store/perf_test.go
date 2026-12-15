@@ -524,19 +524,33 @@ func TestPerfCold(t *testing.T) {
 
 // Many clients clone one repository at once from a warm pod, and many pollers
 // fetch it in a loop as Flux does, with and without a bot pushing to it.
+// MARGIT_PERF_FETCH_MIB sets the repository's size, 50 by default, and
+// MARGIT_PERF_MAX_READS the pods' -max-reads. Pollers run only at the default
+// size, because each keeps a clone.
 func TestPerfFetch(t *testing.T) {
 	dur := perfDuration(t)
-	e := newPerfEnv(t, 3)
+	mib := 50
+	if v := os.Getenv("MARGIT_PERF_FETCH_MIB"); v != "" {
+		var err error
+		if mib, err = strconv.Atoi(v); err != nil {
+			t.Fatalf("MARGIT_PERF_FETCH_MIB: %v", err)
+		}
+	}
+	var extra []string
+	if v := os.Getenv("MARGIT_PERF_MAX_READS"); v != "" {
+		extra = append(extra, "-max-reads="+v)
+	}
+	e := newPerfEnv(t, 3, extra...)
 	repo := "fetch"
 	e.createRepo(repo)
 	src := t.TempDir()
-	fillRepo(t, src, 50)
+	fillRepo(t, src, mib)
 	mustGit(t, src, "push", "-q", e.url(0, repo), "HEAD:refs/heads/main")
 	for i := range e.pods {
 		mustGit(t, t.TempDir(), "clone", "-q", "--bare", e.url(i, repo), "c")
 	}
 
-	t.Logf("store delay %s, 50 MiB repository", storeDelay(t))
+	t.Logf("store delay %s, %d MiB repository, %v", storeDelay(t), mib, extra)
 	t.Logf("| Clients | Clone s, p50 | Clone s, p95 | All served s |")
 	t.Logf("|---|---|---|---|")
 	for _, n := range []int{10, 50} {
@@ -556,6 +570,9 @@ func TestPerfFetch(t *testing.T) {
 		all := time.Since(start)
 		slices.Sort(clones)
 		t.Logf("| %d on 1 pod | %.1f | %.1f | %.1f |", n, pct(clones, 0.5).Seconds(), pct(clones, 0.95).Seconds(), all.Seconds())
+	}
+	if mib != 50 {
+		return
 	}
 
 	t.Logf("| Pollers on 3 pods | Bot | Fetches/s | p50 ms | p95 ms | max ms | Store requests per fetch |")

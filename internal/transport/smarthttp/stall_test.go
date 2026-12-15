@@ -84,11 +84,12 @@ func bigRepo(t *testing.T, e *env) string {
 }
 
 // A client that stops reading a clone fails the server's write after the
-// deadline. git upload-pack exits and the shared lock is released, so a push
-// to the repository goes through.
+// deadline. git upload-pack exits and the shared lock and the read slot are
+// released, so a push to the repository goes through.
 func TestStalledClone(t *testing.T) {
+	reads := make(chan struct{}, 16)
 	e := newEnv(t, access{
-		authn: allow.authn, authz: allow.authz, admit: allow.admit,
+		authn: allow.authn, authz: allow.authz, admit: allow.admit, reads: reads,
 		wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, writeIdle) },
 	})
 	w := bigRepo(t, e)
@@ -126,6 +127,9 @@ func TestStalledClone(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("a push waits behind a stalled clone")
+	}
+	if n := len(reads); n != 0 {
+		t.Fatalf("%d read slots held after the stalled clone failed", n)
 	}
 }
 

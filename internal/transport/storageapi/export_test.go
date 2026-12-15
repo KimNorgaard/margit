@@ -16,3 +16,11 @@ func SetReadIdle(d time.Duration) (restore func()) {
 	readIdle = d
 	return func() { readIdle = old }
 }
+
+// SetReadWait changes the wait for a read slot until the returned function
+// runs.
+func SetReadWait(d time.Duration) (restore func()) {
+	old := readWait
+	readWait = d
+	return func() { readWait = old }
+}

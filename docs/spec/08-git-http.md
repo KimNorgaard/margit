@@ -221,7 +221,8 @@ Reading the body first keeps a slow client from holding the shared lock and allo
 While it reads, the pod MUST fail the request with HTTP 408 and close the connection when 60 seconds pass without any body bytes arriving.
 Fetches from public repositories need no credentials, so without this limit an anonymous client could send headers, stop, and hold a connection for as long as it stays open.
 The limit counts bytes as transmitted, so a gzip stream that stalls before its header fails the same way.
-A client that keeps sending a few bytes a minute still holds its connection, and per-client limits are not specified yet.
+A client that keeps sending a few bytes a minute still holds its connection, but it holds no read slot (Section 8.3) and no lock while it sends.
+Limits per client address are left to the ingress in front of the pods, because behind it the pod sees only the ingress's address.
 Once `git upload-pack` runs, the pod streams stdout directly to the HTTP response.
 If `git upload-pack` fails after response bytes have already been written, the pod cannot change the status code and MUST abort the HTTP connection so the client observes an interrupted stream rather than a clean response.
 
@@ -415,7 +416,8 @@ Pods share nothing, and a deployment that needs more pushes adds pods.
 Every `POST /<org>/<repo>/git-receive-pack` that passes authorization and the header checks (Section 3) MUST take a push slot before it reads its body, and MUST hold the slot until `git receive-pack` has exited.
 The slot covers spooling, reconciliation, `git receive-pack`, and the commit.
 The 4-byte probe that Git posts before a large push takes a slot like any other request, so a refused probe means the large body is never sent.
-Advertisement requests and fetches take no slot, and neither does a request refused before this step, so an anonymous client cannot use up the slots.
+Advertisement requests and fetches take no push slot, and neither does a request refused before this step, so an anonymous client cannot use up the slots.
+Fetches take read slots instead (Section 8.3).
 
 Before it waits for a slot, a push MUST first wait for its repository's turn on the pod, and at most one push per repository holds or waits for a slot.
 Pushes to one repository on one pod already run one at a time under the exclusive lock.
@@ -453,6 +455,28 @@ Reading the rest to reuse the connection would hold it, with no deadline, for a 
 The pod MUST close a keep-alive connection that sends no new request for 120 seconds.
 It sets no bound on a whole request, because a clone of a large repository over a slow link may take hours and still keep moving.
 
+### 8.3. Read slots
+
+A fetch costs a pod CPU and memory for `git upload-pack` and the `git pack-objects` it starts.
+Fetches from public repositories need no credentials, so without a bound any client could start as many of those processes as the pod will run.
+Each pod therefore runs at most a configured number of read git processes at once, 16 by default, and holds the rest in a short queue.
+The Storage API's browse routes ([Spec 13, Storage API](13-storage-api.md), section 8) share the same slots, because they run git against the same cache.
+
+A request MUST take a read slot while it runs `git upload-pack` for `GET /<org>/<repo>/info/refs?service=git-upload-pack` or `POST /<org>/<repo>/git-upload-pack`, and MUST release it when git exits.
+A request takes the slot after it holds the repository's shared lock and its copy is reconciled, and it holds no slot while it waits for the lock, reconciles or reads its body.
+Requests queued behind one repository's push or cold download would otherwise hold slots that fetches of other repositories could use.
+`GET /<org>/<repo>/info/refs?service=git-receive-pack` and `POST /<org>/<repo>/git-receive-pack` MUST NOT take a read slot.
+The first is the start of every push, and pushes have their own slots (Section 8.1).
+
+A request MUST wait no longer than 30 seconds for a read slot.
+After that the pod MUST answer HTTP 429 with `Retry-After: 10` and close the connection.
+While a request waits, it holds the repository's shared lock, so a push to the same repository on the pod waits too.
+Git retries a refused `GET` when `http.maxRetries` is set, and fails a refused `POST` with exit 1.
+
+The slots are per pod and shared by every principal.
+One principal can fill them, so a busy client can delay other clients' fetches on the same pod by up to the wait.
+Per-principal limits are not specified yet (Section 9).
+
 ## 9. Not specified yet
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
@@ -463,7 +487,8 @@ The capabilities below sit adjacent to Smart HTTP and are left for later specifi
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same local cache and `pre-receive` commit path as HTTP.
 - Push certificates are not specified yet.
   They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
-- Limits on concurrent fetches and per-principal limits on pushes are not specified yet.
+- Per-principal limits on fetches and pushes are not specified yet.
+  They will be part of quotas.
 - Git LFS is not specified yet.
   It will define large-object storage and transfer outside Git packfiles.
 

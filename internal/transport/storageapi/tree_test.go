@@ -124,7 +124,14 @@ const (
 
 func newBrowseEnv(t *testing.T) *browseEnv {
 	t.Helper()
-	e := newEnv(t, builtin.New())
+	return newBrowseEnvWith(t, func(*storageapi.Config) {})
+}
+
+// newBrowseEnvWith is newBrowseEnv with change applied to the handler's
+// Config.
+func newBrowseEnvWith(t *testing.T, change func(*storageapi.Config)) *browseEnv {
+	t.Helper()
+	e := newEnvWith(t, builtin.New(), change)
 	e.org("acme")
 	src := e.source(e.repo("acme", "app", false))
 	b := &browseEnv{env: e, src: src, readme: src.blob(readme)}
