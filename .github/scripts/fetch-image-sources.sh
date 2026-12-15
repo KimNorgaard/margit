@@ -20,6 +20,10 @@ awk -f "$(dirname "$0")/apk-sources.awk" "$db" > "$tmp/packages"
 sort -u "$tmp/packages" > "$sources/packages.txt"
 [ -s "$sources/packages.txt" ] || die "no packages in $db"
 
+# Alpine's own mirror of aports. Its GitLab refuses requests from GitHub's runners.
+git init -q "$tmp/aports"
+git -C "$tmp/aports" remote add origin https://github.com/alpinelinux/aports
+
 # abuild tries this mirror first and then the upstream server.
 # shellcheck source=/dev/null
 . /etc/os-release
@@ -30,14 +34,14 @@ while read -r name version commit; do
   dir="$sources/$name-$version"
   mkdir "$dir"
 
+  git -C "$tmp/aports" fetch -q --depth 1 --filter=blob:none origin "$commit" < /dev/null ||
+    die "$name: can't fetch aports commit $commit"
+
   # The database doesn't say which aports repository a package is from.
-  for repo in main community; do
-    url="https://gitlab.alpinelinux.org/alpine/aports/-/archive/$commit/aports-$commit.tar.gz?path=$repo/$name"
-    curl -fsSL --retry 3 -o "$tmp/aports.tar.gz" "$url" || continue
-    tar -xzf "$tmp/aports.tar.gz" -C "$dir" --strip-components=3
-    break
-  done
-  [ -f "$dir/APKBUILD" ] || die "$name: not in aports at $commit"
+  path="$(git -C "$tmp/aports" ls-tree -d --name-only "$commit" "main/$name" "community/$name")"
+  [ -n "$path" ] || die "$name: not in aports at $commit"
+  git -C "$tmp/aports" archive -o "$tmp/aports.tar" "$commit:$path" < /dev/null
+  tar -xf "$tmp/aports.tar" -C "$dir"
 
   # abuild checks each file against the SHA-512 in APKBUILD. -F lets it run as root.
   # It gets no input, or it could read the rest of the package list.
