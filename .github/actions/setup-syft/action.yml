@@ -7,9 +7,10 @@ runs:
     - name: Install syft
       shell: bash
       env:
-        SYFT_VERSION: 1.57.2
+        # The checksum belongs to the version in .github/tools/Dockerfile.
         SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
       run: |
+        SYFT_VERSION="$(.github/scripts/tool-image.sh --version syft)"
         f="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
         curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/$f"
         echo "${SYFT_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -

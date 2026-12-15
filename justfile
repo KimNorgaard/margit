@@ -1,7 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-buf := "go run github.com/bufbuild/buf/cmd/buf@v1.76.0"
-gremlins := "go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.8.0"
+# Versions come from .github/tools/Dockerfile.
+buf := "go run github.com/bufbuild/buf/cmd/buf@v" + `.github/scripts/tool-image.sh --version buf`
+gremlins := "go run github.com/go-gremlins/gremlins/cmd/gremlins@v" + `.github/scripts/tool-image.sh --version gremlins`
 
 default:
     @just --list

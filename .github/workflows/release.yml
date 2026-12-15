@@ -9,6 +9,7 @@ on:
       - .github/workflows/release.yml
       - .github/actions/**
       - .github/scripts/**
+      - .github/tools/**
       - .goreleaser.yaml
       - Dockerfile
       - justfile
