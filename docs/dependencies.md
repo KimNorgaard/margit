@@ -218,7 +218,7 @@ The base has 16 packages, including `busybox`, `musl`, `libssl3` and `apk-tools`
 | `tini` | Runs as PID 1 and reaps `git` processes | None |
 
 The added packages aren't pinned, so the image gets the version Alpine has on the day of the build.
-[#449](https://github.com/KimNorgaard/margit/issues/449) decides how to pin and scan them.
+[#449](https://github.com/KimNorgaard/margit/issues/449) decides how to pin them and how to find outdated ones.
 
 ### Container images in tests and builds
 

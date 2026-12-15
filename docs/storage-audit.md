@@ -250,7 +250,7 @@ Work:
   Decide which ones margit needs.
   STS stays if Kubernetes workload identity (EKS IRSA or Pod Identity) is supported, because the alternative is static keys.
 - **The image.**
-  `govulncheck` covers Go code only, so add a scanner for the image's OS packages.
+  `govulncheck` covers Go code only, so add a check that reports when Alpine has newer versions of the image's `git`, the libraries it links or the root certificates ([#449](https://github.com/KimNorgaard/margit/issues/449)).
   The image installs whatever `git` the Alpine release ships, which makes image builds unreproducible.
   Decide how margit pins `git`, tests against that version and follows git security advisories.
 - **Updates.**
