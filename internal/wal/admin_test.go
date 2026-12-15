@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -91,26 +92,30 @@ func TestCreateLanded(t *testing.T) {
 
 // A 5xx before the write leaves no manifest, so Create sends the write again.
 func TestCreateResends(t *testing.T) {
-	s := fake.New(nil)
-	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch); err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if m, _ := entryAt(t, s); m.GetSeq() != 1 {
-		t.Fatalf("manifest = %v", m)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		if m, _ := entryAt(t, s); m.GetSeq() != 1 {
+			t.Fatalf("manifest = %v", m)
+		}
+	})
 }
 
 func TestCreateResendsExhausted(t *testing.T) {
-	s := fake.New(nil)
-	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch)
-	if !errors.Is(err, wal.ErrUnknownOutcome) {
-		t.Fatalf("got %v, want ErrUnknownOutcome", err)
-	}
-	if _, err := manifest.Read(t.Context(), s, repo); !errors.Is(err, objectstore.ErrNotFound) {
-		t.Fatalf("manifest after exhausted resends: %v, want none", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Create(t.Context(), wal.Actor{}, repo, "acme", "app", mainBranch)
+		if !errors.Is(err, wal.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want ErrUnknownOutcome", err)
+		}
+		if _, err := manifest.Read(t.Context(), s, repo); !errors.Is(err, objectstore.ErrNotFound) {
+			t.Fatalf("manifest after exhausted resends: %v, want none", err)
+		}
+	})
 }
 
 // Another create with the same ID can't happen with fresh ULIDs, but if it

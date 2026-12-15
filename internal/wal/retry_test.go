@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anishathalye/porcupine"
@@ -254,15 +255,17 @@ func TestPushRetryForged(t *testing.T) {
 
 // TestPushRetryUnknownOutcome checks that an unknown outcome is never retried.
 func TestPushRetryUnknownOutcome(t *testing.T) {
-	s := fake.New(nil)
-	snap := setup(t, s)
-	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	called := false
-	_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil,
-		func(_, _ *margitv1.Manifest) error { called = true; return nil })
-	if !errors.Is(err, wal.ErrUnknownOutcome) || called {
-		t.Fatalf("got %v, recheck called %v, want ErrUnknownOutcome without a recheck", err, called)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		called := false
+		_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil,
+			func(_, _ *margitv1.Manifest) error { called = true; return nil })
+		if !errors.Is(err, wal.ErrUnknownOutcome) || called {
+			t.Fatalf("got %v, recheck called %v, want ErrUnknownOutcome without a recheck", err, called)
+		}
+	})
 }
 
 // TestCrashRetry stops a push at each Put of its retry: the entry and the

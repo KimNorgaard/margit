@@ -349,6 +349,37 @@ func TestLostReply(t *testing.T) {
 	}
 }
 
+// throttled refuses a manifest write within a second of the last accepted one,
+// as GCS does.
+type throttled struct {
+	*fake.Store
+	last time.Time
+}
+
+func (s *throttled) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if key != manifest.Key(repoID) {
+		return s.Store.Put(ctx, key, body, size, cond)
+	}
+	if time.Since(s.last) < time.Second {
+		return "", objectstore.ErrUnknownOutcome
+	}
+	s.last = time.Now()
+	return s.Store.Put(ctx, key, body, size, cond)
+}
+
+// TestThrottled checks that the resends wait long enough for a store that takes
+// one write per second to one object.
+func TestThrottled(t *testing.T) {
+	e := newEnv(t)
+	e.push()
+	synctest.Test(t, func(t *testing.T) {
+		s := &throttled{Store: e.s, last: time.Now()}
+		if _, err := compact.New(s, gitexectest.Runner(), t.TempDir(), func() time.Time { return e.now }).Compact(t.Context(), repoID, 2); err != nil {
+			t.Fatalf("Compact: %v", err)
+		}
+	})
+}
+
 func TestUnknownOutcome(t *testing.T) {
 	e := newEnv(t)
 	e.push()
