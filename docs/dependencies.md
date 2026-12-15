@@ -235,8 +235,101 @@ None of these ships in a release, but `binfmt` and `buildkit` run in the release
 | `tonistiigi/binfmt` | Emulates `arm64` for the image build |
 | `moby/buildkit` | Builds the image |
 
-### Open findings
+## CI and repository settings
+
+Checked on 2026-12-15.
+
+| Setting | State |
+|---|---|
+| Changes to `main` | By squashed pull request, with signed commits, linear history and seven required checks. No force push and no deletion |
+| Review | No approval required, because the project has one maintainer |
+| Bypass | Admins can bypass the rulesets for `main` and for `v*` tags |
+| Release tags | Only admins create, move or delete `v*` tags |
+| Releases | Immutable once published |
+| Actions | Only allowlisted actions, pinned by SHA |
+| Workflow token | Read-only by default, and workflows can't approve pull requests |
+| Fork pull requests | Every external contributor's run waits for approval |
+| Secrets | None in Actions or Dependabot |
+| Scanning | CodeQL, secret scanning with push protection, Dependabot alerts and security updates |
+| Vulnerability reports | Private reporting is on |
+
+No workflow uses a long-lived credential.
+These jobs have more than read access:
+
+| Workflow and job | Write permissions | Use |
+|---|---|---|
+| `release.yml`, `release` | `contents`, `packages` | Creates the draft release and pushes the image |
+| `release.yml`, `attest-files` | `id-token`, `attestations` | Signs the provenance of the files and stores it on GitHub |
+| `release.yml`, `attest-image` | `id-token`, `attestations`, `packages` | Signs the provenance of the image, stores it on GitHub and pushes it to GHCR |
+| `release.yml`, `publish` | `contents` | Publishes the draft |
+| `scorecard.yml`, `scorecard` | `id-token`, `security-events` | Publishes the Scorecard result |
+
+Three Scorecard alerts are open:
+
+| Alert | Decision |
+|---|---|
+| Code-Review | Accepted. One maintainer can't approve their own pull requests |
+| Branch-Protection | Approvals are accepted as missing for the same reason. The admin bypass is open in [#484](https://github.com/KimNorgaard/margit/issues/484) |
+| Maintained | Accepted. The repository is less than 90 days old, so the alert closes with time |
+
+Require approvals when a second maintainer joins.
+
+## Releases
+
+### SLSA
+
+The target is [SLSA](https://slsa.dev/spec/v1.0/levels) Build Level 2, as [ADR 0015](adr/0015-release-pipeline.md) decided.
+`release.yml` meets it:
+
+| Level | Requirement | How |
+|---|---|---|
+| 1 | Provenance exists and names the source, the builder and how it was built | `actions/attest` writes SLSA v1 provenance for every release file and for the image |
+| 2 | A hosted platform builds the release and signs the provenance | GitHub-hosted runners build it. Sigstore certificates issued to the workflow's identity sign the provenance |
+| 3 | The build is isolated, and its steps can't reach the signing identity | Not a target. The build job has no `id-token` permission, but the attest jobs sign whatever files and digest it hands them |
+
+Provenance therefore shows which workflow run built a release.
+It doesn't show that the tools in that run were honest, which is why they are pinned and why a rebuild is worth comparing.
+ADR 0015 describes the route to Level 3.
+
+### Reproducibility
+
+- **Binaries** are reproducible.
+  All four `margit` binaries and both `margit-store` binaries of `v0.0.0-alpha.1` were rebuilt on macOS from the tag and are identical to the released ones.
+- **The image** isn't.
+  Its layers have timestamps, and the version of an Alpine package depends on the day of the build.
+  The `margit-store` binary inside it can be compared with a rebuild.
+
+Rebuild a binary in a clean clone at the tag, with the Go version that `go version -m` prints for the released one:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o margit ./cmd/margit
+```
+
+### SBOM
+
+- Each archive has an SPDX file next to it, which lists the Go modules.
+- The image has an SPDX document for each architecture, attached to its index.
+  In `v0.0.0-alpha.1` it lists `git` and the other Alpine packages.
+
+### Verifying a release
+
+`gh attestation verify` checks that a file or image came from margit's release workflow.
+Name the workflow and the tag, because without them any workflow in the repository passes:
+
+```sh
+tag=<tag>
+gh attestation verify <file> -R KimNorgaard/margit \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml --source-ref "refs/tags/$tag"
+gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaard/margit \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml --source-ref "refs/tags/$tag"
+```
+
+It works for the archives, their SBOM files and `checksums.txt`.
+The image's provenance covers its SBOMs, because they are part of the index.
+
+## Open findings
 
 - Releases ship no third-party licence notices ([#457](https://github.com/KimNorgaard/margit/issues/457)).
 - Dependabot doesn't track several pins ([#458](https://github.com/KimNorgaard/margit/issues/458)).
+- Admins can bypass the `main` ruleset ([#484](https://github.com/KimNorgaard/margit/issues/484)).
 - `govulncheck` doesn't run on a schedule ([#459](https://github.com/KimNorgaard/margit/issues/459)).
