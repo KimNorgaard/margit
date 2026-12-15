@@ -1,0 +1,21 @@
+# Variants that must violate a property: configuration, property, and the constants to change.
+commit        LiveExists    Broken="deleteOn412"
+commit        FailedAbsent  Broken="foldIsConflict"
+same-ref      RefChain      Broken="noStaleCheck"
+same-ref      RefChain      Broken="noOldCheck"
+compact       OnePerSeq     Broken="mergeAnyCheckpoint"
+read-compact  CacheFresh    Broken="staleCache"
+gc            LiveExists    Broken="noCommitBound"
+gc            LiveExists    Broken="lateClock"
+gc            WindowKept    Broken="packOwnAge"
+gc-read       ReadInWindow  Broken="packOwnAge"
+gc            LiveExists    R=2
+gc            LiveExists    D=2
+gc            LiveExists    F=2
+gc            LiveExists    S=2
+bucket-writer NoRollback    Broken="noHighWater"
+bucket-writer NoForgery     Broken="noStateCheck"
+bucket-writer NoForgery     Broken="noHeadPasses"
+bucket-writer NoRollback    Broken="lowerHighWater"
+bucket-writer NoRollback    Broken="commitKeepsHighWater"
+read-compact  CacheFresh    Broken="commitKeepsHighWater"
