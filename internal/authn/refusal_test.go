@@ -39,7 +39,11 @@ func TestRefusalLog(t *testing.T) {
 	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], `msg="request denied" path=/a/b subject=alice token_id=T1`) {
 		t.Errorf("denied request: %q", got)
 	}
-	l.Unauthenticated(t.Context(), "/a/b", errors.Join(authn.ErrUnauthenticated, &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"}))
+	refused := &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"}
+	if got := refused.Error(); got != "token T1 is revoked" {
+		t.Errorf("error %q", got)
+	}
+	l.Unauthenticated(t.Context(), "/a/b", errors.Join(authn.ErrUnauthenticated, refused))
 	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], `msg="credentials refused" path=/a/b reason="is revoked" subject=alice token_id=T1`) {
 		t.Errorf("revoked token: %q", got)
 	}
