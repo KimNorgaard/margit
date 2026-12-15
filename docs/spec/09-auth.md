@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -394,7 +394,7 @@ The pod validates the request in the order below.
 
 1. If the query string is non-empty, return 400 with `invalid_request`.
 1. If the `Content-Type` media type is not `application/x-www-form-urlencoded` (media-type parameters are allowed), return 400 with `invalid_request`.
-1. If the request body exceeds 16384 bytes or fails to read, return 400 with `invalid_request`.
+1. If the request body exceeds 16384 bytes, fails to read, or stalls, return 400 with `invalid_request`.
 1. If the body is not valid URL-encoded form data, return 400 with `invalid_request`.
 1. If any form parameter appears more than once, return 400 with `invalid_request`.
 1. If `grant_type` is missing or empty, return 400 with `invalid_request`.
@@ -408,6 +408,11 @@ The pod validates the request in the order below.
    If issuing fails (for example, because the encoded token exceeds 4096 bytes), return 400 with `invalid_grant`.
 1. Write a `TokenIssued` audit event ([Spec 11, Audit log](11-audit-log.md)).
    If the write fails, return 500 with `server_error`, and the token is never sent.
+
+The endpoint takes requests from anyone, so a slow body must not hold a connection for long.
+While it reads the body, the pod MUST fail the read when 60 seconds pass without any body bytes arriving.
+When the pod answers without reading the whole body, such as a refused request or a body that stalled, it MUST NOT wait for more of the body, and closes the connection after the response unless the rest had already arrived.
+Reading the rest to reuse the connection would hold it, with no deadline, for a client that stopped sending.
 
 On success, the pod returns HTTP 200 with keys in sorted order and a trailing newline.
 
