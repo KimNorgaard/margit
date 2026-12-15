@@ -44,6 +44,18 @@ func TestRefusalLog(t *testing.T) {
 		t.Errorf("revoked token: %q", got)
 	}
 
+	// One token's flood leaves room for another token.
+	for range 100 {
+		l.Denied(t.Context(), "/a/b", authn.Principal{Subject: "bob", TokenID: "T2"})
+	}
+	if got := lines(); len(got) != 10 {
+		t.Errorf("%d lines for 100 requests with one token, want 10", len(got))
+	}
+	l.Denied(t.Context(), "/a/b", alice)
+	if got := lines(); len(got) != 1 || !strings.Contains(got[0], "subject=alice") {
+		t.Errorf("another token after a flood: %q", got)
+	}
+
 	now = now.Add(time.Minute)
 	for range 2 {
 		l.Unauthenticated(t.Context(), "/junk", junk)

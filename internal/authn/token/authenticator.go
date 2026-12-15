@@ -32,14 +32,14 @@ func (a *Authenticator) Authenticate(r *http.Request) (authn.Principal, error) {
 		return authn.Principal{}, nil
 	}
 	if len(h) > 1 || len(h[0]) > maxHeader {
-		return authn.Principal{}, authn.ErrUnauthenticated
+		return authn.Principal{}, fmt.Errorf("%w: several Authorization headers, or one that is too long", authn.ErrUnauthenticated)
 	}
 	tok, ok := bearer(h[0])
 	if !ok {
 		_, tok, ok = r.BasicAuth()
 	}
 	if !ok {
-		return authn.Principal{}, authn.ErrUnauthenticated
+		return authn.Principal{}, fmt.Errorf("%w: Authorization is neither Bearer nor Basic", authn.ErrUnauthenticated)
 	}
 	t, err := Verify(a.Keys, tok, a.Now())
 	if err != nil {

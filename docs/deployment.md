@@ -569,7 +569,7 @@ A pod logs a warning for each request it refuses:
 
 Both carry `path` and `request_id`.
 Anonymous requests aren't logged, because git sends its first request without credentials.
-Git and the Storage API each log at most 60 such lines a minute for credentials that don't verify, and 60 for tokens that margit signed.
+Git and the Storage API each log at most 60 such lines a minute for credentials that don't verify, and 60 for tokens that margit signed, of which 10 for each token.
 The first line after that has `suppressed`, the number of lines left out.
 
 ## Pushes
