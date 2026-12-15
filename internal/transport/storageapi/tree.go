@@ -17,6 +17,10 @@ import (
 const (
 	// maxEntries bounds the entries of one tree response.
 	maxEntries = 10000
+	// maxPage bounds the bytes of git output or WAL entries that one tree,
+	// log or WAL response is built from. Names and messages are the pusher's
+	// choice, so a count alone doesn't bound memory.
+	maxPage = 8 << 20
 	// sniffLen is how much of a blob decides its type, as in git's own
 	// binary test.
 	sniffLen = 8000
@@ -219,8 +223,9 @@ func parseEntry(rec []byte) (*storageapiv1.TreeEntry, error) {
 	return e, nil
 }
 
-// entries keeps the first maxEntries NUL-terminated records written to it
-// and discards the rest, so git runs to its end without filling memory.
+// entries keeps the first maxEntries NUL-terminated records written to it, up
+// to maxPage bytes, and discards the rest, so git runs to its end without
+// filling memory.
 type entries struct {
 	buf       []byte
 	n         int
@@ -235,6 +240,15 @@ func (e *entries) Write(p []byte) (int, error) {
 			break
 		}
 		i := bytes.IndexByte(p, 0)
+		size := i + 1
+		if i < 0 {
+			size = len(p)
+		}
+		if len(e.buf)+size > maxPage {
+			e.truncated = true
+			e.buf = e.buf[:bytes.LastIndexByte(e.buf, 0)+1]
+			break
+		}
 		if i < 0 {
 			e.buf = append(e.buf, p...)
 			break
