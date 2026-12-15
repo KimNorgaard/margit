@@ -81,7 +81,9 @@ A writer whose compare-and-swap succeeds raises the high-water `seq` to the `seq
 Read-back (Section 5) checks every manifest it reads.
 So does every read whose result a pod serves, authorizes on, or commits on top of.
 That covers the repository lookup and the upload-pack target of [Spec 8, Git over HTTP](08-git-http.md), section 3, the local cache's reconciliation ([Spec 8, Git over HTTP](08-git-http.md), section 4), the repository lookup of [Spec 13, Storage API](13-storage-api.md), section 4, and the read before a default-branch or visibility change.
-The local cache serves its copy only when that copy's `seq` is at or above the high-water `seq`, so a pod never serves a state older than one it has committed.
+The local cache notes the high-water `seq` while it handles a request, and serves its copy only when that copy's `seq` is at or above the noted value.
+A request therefore never gets a state older than one the pod had accepted or committed before the request arrived.
+Another request can raise the high-water `seq` right after it is noted, and the older copy is still a correct answer, because the two requests overlapped.
 Compaction, garbage collection, webhook delivery, and verify read the manifest without the check.
 Compaction writes no entry, so a manifest it rewrites from a forged state fails the check on every pod.
 
@@ -89,7 +91,7 @@ Compaction writes no entry, so a manifest it rewrites from a forged state fails 
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
 - A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
 - A pod MUST check every manifest whose refs, default branch, or visibility it serves, authorizes on, or commits on top of.
-- A pod MUST NOT serve a cached copy of a repository whose `seq` is below the high-water `seq`.
+- A pod MUST note the high-water `seq` after a request arrives and before it serves the request from a cached copy, and MUST NOT serve a copy whose `seq` is below the noted value.
 
 ## 3. Committing a change
 
