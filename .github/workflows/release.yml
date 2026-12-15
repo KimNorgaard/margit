@@ -12,6 +12,7 @@ on:
       - .github/tools/**
       - .goreleaser.yaml
       - Dockerfile
+      - go.mod
       - justfile
 permissions: {}
 
