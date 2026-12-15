@@ -44,11 +44,15 @@ func TestBacklog(t *testing.T) {
 	b := e.bridge(ok.webhook("ok", "acme/app"), down.webhook("down", "acme/app"), idle.webhook("idle", "other/*"))
 	r := withMetrics(b)
 
-	// The failing receiver lacks both pushes, and a backoff that skips it on
-	// the next sweep leaves its backlog as it was.
-	for range 2 {
+	// A sweep counts what each webhook lacks before it is delivered, which
+	// includes the entry that created the repository. A backoff that skips the
+	// failing receiver leaves its backlog as it was.
+	for _, want := range []map[string]float64{
+		{"ok": 3, "down": 3, "idle": 0},
+		{"ok": 0, "down": 2, "idle": 0},
+	} {
 		e.sweep(b)
-		for name, want := range map[string]float64{"ok": 0, "down": 2, "idle": 0} {
+		for name, want := range want {
 			if v, set := b.cfg.Backlog.Value(name); v != want || !set {
 				t.Errorf("backlog of %s = %v, %v, want %v", name, v, set, want)
 			}
@@ -58,25 +62,28 @@ func TestBacklog(t *testing.T) {
 		t.Fatalf("%s sweeps recorded, want 2", n)
 	}
 
-	// Once the receiver recovers, its backlog falls to 0.
+	// Once the receiver recovers, the sweep after its delivery counts 0.
 	down.mu.Lock()
 	down.fail = 0
 	down.mu.Unlock()
 	e.clock.add(minBackoff)
+	e.sweep(b)
 	e.sweep(b)
 	if v, _ := b.cfg.Backlog.Value("down"); v != 0 {
 		t.Fatalf("backlog of down = %v after it recovered, want 0", v)
 	}
 }
 
-// A sweep whose last delivery outlasts the lease sets no backlog and records
-// no duration.
+// A sweep that outlasts the lease sets no backlog and records no duration.
 func TestBacklogIncompleteSweep(t *testing.T) {
 	e := newEnv(t)
 	e.push(create("refs/heads/main", oidA))
-	r := newReceiver(t, "s")
-	r.onCall = func() { e.clock.add(lease.Validity) }
-	b := e.bridge(r.webhook("tekton", "acme/app"))
+	b := e.bridge(newReceiver(t, "s").webhook("tekton", "acme/app"))
+	b.cfg.Store = &hookStore{Store: e.s, onGet: func(key string) {
+		if strings.HasPrefix(key, "events/cursors/") {
+			e.clock.add(lease.Validity)
+		}
+	}}
 	reg := withMetrics(b)
 	e.sweep(b)
 	if _, set := b.cfg.Backlog.Value("tekton"); set {
@@ -134,6 +141,7 @@ func TestBacklogCursorWriteFails(t *testing.T) {
 	if len(r.got()) != 1 {
 		t.Fatalf("%d events, want 1", len(r.got()))
 	}
+	e.sweep(b)
 	if v, _ := b.cfg.Backlog.Value("tekton"); v != float64(seq) {
 		t.Fatalf("backlog = %v, want %d", v, seq)
 	}

@@ -211,20 +211,21 @@ The maintenance sweep is timed by the burst of manifest GETs that starts when th
 The event bridge sweep is the mean of `margit_eventbridge_sweep_duration_seconds` over its first three sweeps, with a webhook that matches every repository.
 
 Both sweeps handle 16 repositories at once, the default of `-sweep-workers` ([ADR 0039](adr/0039-concurrent-sweeps.md)).
-Measured with git 2.56.1, otherwise as in [Setup](#setup).
+Webhook deliveries run beside the sweep and aren't part of its time ([ADR 0057](adr/0057-webhook-queues.md)).
+Measured once on 2026-12-15 with the change that implements ADR 0057, otherwise as in [Setup](#setup).
 
 | Repositories | Maintenance sweep s | Event bridge sweep s | Manifest GETs per minute, both |
 |---|---|---|---|
-| 1,000 | 3.6 | 7.4 | 9,976 |
+| 1,000 | 3.3 | 5.7 | 12,471 |
 
-A first run gave 3.3 and 6.9 seconds.
-The run also aimed at 10,000 repositories, but about 3,700 creations failed and the pod's store requests failed to connect, because the test machine ran out of ephemeral ports.
+With deliveries inside the sweep, two runs gave 6.9 and 7.4 seconds for the event bridge.
+The run also aimed at 10,000 repositories, but about 3,200 creations failed and the pod's store requests failed to connect, because the test machine ran out of ephemeral ports.
 Docker on that machine reaches versitygw through an ssh port forward, and the busier sweeps open more connections through it.
 So the 10,000 row isn't reported.
-At the per-repository cost measured at 1,000, a sweep of 10,000 repositories would take about 36 seconds for maintenance and 74 for the event bridge (unverified).
+At the per-repository cost measured at 1,000, a sweep of 10,000 repositories would take about 33 seconds for maintenance and 57 for the event bridge (unverified).
 
-- Maintenance spends about 3.6 ms on each repository and the event bridge about 7.4 ms, 14 to 16 times less than sequential sweeps.
-- The event bridge sweep stays within its 10-second interval up to about 1,300 repositories, and the maintenance sweep within 1 minute up to about 16,000.
+- Maintenance spends about 3.3 ms on each repository and the event bridge about 5.7 ms, 17 to 19 times less than sequential sweeps.
+- The event bridge sweep stays within its 10-second interval up to about 1,700 repositories, and the maintenance sweep within 1 minute up to about 18,000, estimated from the cost per repository.
 - The GET rate is measured over the bridge's first three sweeps, which include one maintenance sweep, so it overstates the steady rate.
   Six bridge sweeps and one maintenance sweep a minute read about 7,000 manifests at 1,000 repositories, and the bridge reads as many cursors as manifests.
 - Compaction runs outside the sweep, so a long one delays neither the sweep nor more than the queued repositories behind it.
@@ -288,7 +289,7 @@ These hold on the setup above and are lower bounds for a real store.
   Plan for the repository size divided by the store's throughput on each pod start and on each eviction.
   A compaction costs a pod only the merged pack, unless it takes in the repository's largest pack.
 - **Repositories per deployment.**
-  With the default 16 sweep workers, the event bridge sweep stays within its 10-second interval up to about 1,300 repositories, and webhook delivery that relies on the sweep is delayed by the sweep's length beyond that.
+  With the default 16 sweep workers, the event bridge sweep stays within its 10-second interval up to about 1,700 repositories, and webhook delivery that relies on the sweep is delayed by the sweep's length beyond that.
   Idle repositories cost about 7 manifest GETs a minute each, and the event bridge reads as many cursors.
 
 ## Design changes

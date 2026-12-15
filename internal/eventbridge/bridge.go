@@ -19,7 +19,6 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/lease"
-	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -38,8 +37,9 @@ const (
 	// least this old, so adding a webhook replays at most this much.
 	startAge = time.Hour
 
-	// nudgeQueue bounds the nudges waiting for delivery.
-	nudgeQueue = 64
+	// turnTime is how long after its first send a turn may start another, so
+	// one repository's backlog can't hold a webhook's senders.
+	turnTime = 5 * time.Second
 
 	minBackoff = time.Second
 	maxBackoff = 5 * time.Minute
@@ -70,34 +70,39 @@ type Config struct {
 	// SweepSeconds, if set, records the duration of each full sweep.
 	SweepSeconds *metrics.Histogram
 
-	// Workers is the number of repositories a sweep handles at once. Below 1
-	// means 1.
+	// Workers is the number of repositories a sweep handles at once, and of
+	// repositories each webhook gets events of at once. Below 1 means 1.
 	Workers int
 }
 
-// errStopped means a pass stopped because the pod no longer holds the lease
-// or is shutting down. It is no delivery failure.
-var errStopped = errors.New("eventbridge: lease lost or shutting down")
+var (
+	// errStopped means work stopped because the pod no longer holds the lease
+	// or is shutting down. It is no delivery failure.
+	errStopped = errors.New("eventbridge: lease lost or shutting down")
+
+	// errTurnOver means a turn used its time with events left to send.
+	errTurnOver = errors.New("eventbridge: turn over")
+)
 
 type retryKey struct{ repoID, webhook string }
-
-type retry struct {
-	next  time.Time
-	delay time.Duration
-}
 
 // Bridge delivers push events from the WAL to the configured webhooks. Only
 // Run and Nudge are safe for concurrent use.
 type Bridge struct {
 	cfg Config
 
-	// leaseMu serializes keep, because a sweep's workers call it at once and
-	// Lease isn't safe for concurrent use.
+	// leaseMu guards every use of the lease, because the sweep's workers and
+	// the senders use it at once and Lease isn't safe for concurrent use. It
+	// is taken before mu.
 	leaseMu   sync.Mutex
 	lease     *lease.Lease
 	lastRenew time.Time
 
-	// mu guards ids and retries. It is never held across store I/O.
+	// holding is true from taking the lease until its loss is noticed.
+	holding bool
+
+	// mu guards the fields below, up to senders. It is never held across
+	// store I/O.
 	mu sync.Mutex
 
 	// A name claim's repository ID never changes, so it is read once.
@@ -105,7 +110,17 @@ type Bridge struct {
 
 	retries map[retryKey]retry
 
-	nudges chan target
+	// cursorLocks holds a one-slot channel for each repository ID, taken
+	// around each cursor write.
+	cursorLocks map[string]chan struct{}
+
+	queues map[string]*queue
+	jobs   map[retryKey]jobState
+
+	// sendCtx is the senders' context, nil while Run isn't running.
+	sendCtx context.Context //nolint:containedctx // enqueue starts senders on other goroutines than Run's
+
+	senders sync.WaitGroup
 
 	// writeTimeout bounds each cursor write. Tests shorten it.
 	writeTimeout time.Duration
@@ -124,10 +139,14 @@ func New(cfg Config) *Bridge {
 		lease:   lease.New(cfg.Store, LeaseKey, holder, cfg.Now),
 		ids:     map[string]string{},
 		retries: map[retryKey]retry{},
+		queues:  map[string]*queue{},
+
+		cursorLocks: map[string]chan struct{}{},
+
+		jobs: map[retryKey]jobState{},
 	}
 	b.sendEvent = cfg.Sender.Send
 	b.writeTimeout = lease.Validity
-	b.nudges = make(chan target, nudgeQueue)
 	return b
 }
 
@@ -139,9 +158,35 @@ func (b *Bridge) writeContext(ctx context.Context) (context.Context, context.Can
 	return context.WithTimeout(context.WithoutCancel(ctx), b.writeTimeout)
 }
 
+// lockCursor keeps this pod's writes of one cursor apart, so the webhooks of a
+// repository don't fail each other's conditional writes. It gives up when ctx
+// ends.
+func (b *Bridge) lockCursor(ctx context.Context, repoID string) (unlock func(), err error) {
+	b.mu.Lock()
+	l := b.cursorLocks[repoID]
+	if l == nil {
+		l = make(chan struct{}, 1)
+		b.cursorLocks[repoID] = l
+	}
+	b.mu.Unlock()
+	select {
+	case l <- struct{}{}:
+		return func() { <-l }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("eventbridge: wait to write cursor of %s: %w", repoID, ctx.Err())
+	}
+}
+
+// readContext bounds one store read. The senders keep the lease renewed, so
+// its deadline doesn't end a read that hangs.
+func (b *Bridge) readContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, lease.Validity)
+}
+
 // Run tries to take the lease every SweepEvery and sweeps while it holds it.
-// When ctx ends, it releases the lease and returns.
+// When ctx ends, it waits for the senders, releases the lease and returns.
 func (b *Bridge) Run(ctx context.Context) {
+	b.startSenders(ctx)
 	t := time.NewTicker(SweepEvery)
 	defer t.Stop()
 
@@ -153,15 +198,16 @@ func (b *Bridge) Run(ctx context.Context) {
 	due := true
 	for ctx.Err() == nil {
 		if due && b.hold(ctx) {
-			// A send or read that hangs stops at the lease's deadline.
-			sctx, cancel := b.lease.Context(ctx)
-			b.sweep(sctx)
+			sctx, cancel, held := b.leaseContext(ctx)
+			if held {
+				b.sweep(sctx)
+			}
 			cancel()
 		}
 
 		// Only the holder reports the backlog, so a pod drops it as soon as
-		// it finds the lease gone, in a sweep, a nudge or a failed take.
-		if !b.lease.Held() {
+		// it finds the lease gone, after a sweep, a renew or a failed take.
+		if !b.keepHeld() {
 			b.cfg.Backlog.Reset()
 		}
 		select {
@@ -170,14 +216,12 @@ func (b *Bridge) Run(ctx context.Context) {
 			due = true
 		case <-r.C:
 			due = false
-			if b.lease.Held() {
-				b.keep(ctx)
-			}
-		case n := <-b.nudges:
-			due = false
-			b.nudged(ctx, n)
+			b.keep(ctx)
 		}
 	}
+	b.stopSenders()
+	b.leaseMu.Lock()
+	defer b.leaseMu.Unlock()
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := b.lease.Release(rctx); err != nil {
@@ -192,28 +236,48 @@ func (b *Bridge) hold(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if b.lease.Held() {
+	if b.keepHeld() {
 		return b.keep(ctx)
 	}
+	b.leaseMu.Lock()
+	defer b.leaseMu.Unlock()
 	now := b.cfg.Now()
-	ok, err := b.lease.TryAcquire(ctx)
+
+	// A turn waits for leaseMu, so a take that hangs must not hold it.
+	tctx, cancel := b.readContext(ctx)
+	defer cancel()
+	ok, err := b.lease.TryAcquire(tctx)
 	if err != nil {
 		b.cfg.Log.WarnContext(ctx, "take event lease", "error", err)
 	}
 	if ok {
 		b.lastRenew = now
+		b.holding = true
 	}
 	return ok
 }
 
-// keep reports whether a sweep may go on, renewing the lease when it is due.
-// It never takes the lease, because a sweep that lost it works from a stale
-// snapshot. It is called before every repository and every event, so a renew
-// is never more than one delivery late.
+// holds reports whether the pod holds the lease, and empties the queues when
+// it finds the lease lost, because the new holder's sweep finds the same work.
+// The caller holds leaseMu.
+func (b *Bridge) holds() bool {
+	if b.lease.Held() {
+		return true
+	}
+	if b.holding {
+		b.holding = false
+		b.dropQueued()
+	}
+	return false
+}
+
+// keep reports whether work under the lease may go on, renewing the lease when
+// it is due. It never takes the lease, because work that lost it uses a stale
+// snapshot. It is called before every repository and every event.
 func (b *Bridge) keep(ctx context.Context) bool {
 	b.leaseMu.Lock()
 	defer b.leaseMu.Unlock()
-	if ctx.Err() != nil || !b.lease.Held() {
+	if ctx.Err() != nil || !b.holds() {
 		return false
 	}
 	if now := b.cfg.Now(); now.Sub(b.lastRenew) >= lease.RenewEvery/2 {
@@ -225,12 +289,11 @@ func (b *Bridge) keep(ctx context.Context) bool {
 			b.cfg.Log.WarnContext(ctx, "renew event lease", "error", err)
 		}
 	}
-	return b.lease.Held()
+	return b.holds()
 }
 
-// sweep lists every repository and delivers what its webhooks haven't got,
-// on cfg.Workers goroutines. One worker runs a repository's whole pass, so
-// each webhook still gets each repository's events in order. A sweep that
+// sweep lists every repository and queues a job for each webhook that lacks
+// entries, on cfg.Workers goroutines. It waits for no delivery. A sweep that
 // reaches the end sets the backlog and records its duration.
 func (b *Bridge) sweep(ctx context.Context) {
 	start := b.cfg.Now()
@@ -251,8 +314,7 @@ func (b *Bridge) sweep(ctx context.Context) {
 	close(jobs)
 	wg.Wait()
 
-	// A failed listing, a read that shutdown cut short, or a delivery that
-	// outlasted the lease leaves the counts incomplete.
+	// A failed listing, shutdown or a lost lease leaves the counts incomplete.
 	if !listed || stopped.Load() || ctx.Err() != nil || !b.keepHeld() {
 		return
 	}
@@ -265,7 +327,14 @@ func (b *Bridge) sweep(ctx context.Context) {
 // list hands each repository that a webhook matches to jobs, until the
 // listing ends or a worker stops. It reports whether the listing succeeded.
 func (b *Bridge) list(ctx context.Context, jobs chan<- target, backlog *tally, stopped *atomic.Bool) bool {
-	for e, err := range b.cfg.Store.List(ctx, "names/", "") {
+	lctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// The timer runs only while the loop waits for the listing.
+	wait := time.AfterFunc(lease.Validity, cancel)
+	defer wait.Stop()
+	for e, err := range b.cfg.Store.List(lctx, "names/", "") {
+		wait.Stop()
 		if err != nil {
 			b.cfg.Log.ErrorContext(ctx, "list repositories", "error", err)
 			return false
@@ -279,12 +348,14 @@ func (b *Bridge) list(ctx context.Context, jobs chan<- target, backlog *tally, s
 		if hooks := b.matching(org, repo); len(hooks) > 0 {
 			jobs <- target{org: org, repo: repo, hooks: hooks, backlog: backlog}
 		}
+		wait.Reset(lease.Validity)
 	}
 	return true
 }
 
-// sweepRepo resolves t's repository ID and delivers to it. It returns false
-// when the sweep must stop.
+// sweepRepo resolves t's repository ID, writes start values for webhooks its
+// cursor doesn't hold, and queues a job for each webhook that lacks entries
+// and isn't backing off. It returns false when the sweep must stop.
 func (b *Bridge) sweepRepo(ctx context.Context, t target) bool {
 	if !b.keep(ctx) {
 		return false
@@ -294,7 +365,9 @@ func (b *Bridge) sweepRepo(ctx context.Context, t target) bool {
 	id, ok := b.ids[name]
 	b.mu.Unlock()
 	if !ok {
-		c, err := names.Read(ctx, b.cfg.Store, t.org, t.repo)
+		rctx, cancel := b.readContext(ctx)
+		c, err := names.Read(rctx, b.cfg.Store, t.org, t.repo)
+		cancel()
 		if err != nil {
 			b.cfg.Log.ErrorContext(ctx, "read name claim", "repo", name, "error", err)
 			return true
@@ -305,14 +378,36 @@ func (b *Bridge) sweepRepo(ctx context.Context, t target) bool {
 		b.mu.Unlock()
 	}
 	t.id = id
-	return b.deliver(ctx, t, func() bool { return b.keep(ctx) })
+	p, c, err := b.snapshot(ctx, t)
+	if err != nil {
+		b.cfg.Log.ErrorContext(ctx, "read repository state", "repo", name, "error", err)
+		return true
+	}
+	p.keep = func() bool { return b.keep(ctx) }
+	c, hooks, ok := p.startNew(ctx, c, t.hooks)
+	if !ok {
+		return false
+	}
+	for _, w := range hooks {
+		j := job{target: target{id: t.id, org: t.org, repo: t.repo}, hook: w}
+		from := c.GetDelivered()[w.Name]
+		if from >= p.seq {
+			b.forgetIdle(j.key())
+			continue
+		}
+		t.backlog.add(w.Name, p.seq-from)
+		if b.due(j.key()) && !b.enqueueHeld(j) {
+			return false
+		}
+	}
+	return true
 }
 
 // keepHeld reports whether the lease is held, under leaseMu.
 func (b *Bridge) keepHeld() bool {
 	b.leaseMu.Lock()
 	defer b.leaseMu.Unlock()
-	return b.lease.Held()
+	return b.holds()
 }
 
 // tally counts the entries each webhook lacks, from several workers.
@@ -338,50 +433,20 @@ func (b *Bridge) matching(org, repo string) []Webhook {
 }
 
 // Nudge tells the bridge that a push to the repository just committed. It
-// never blocks. When the queue is full it drops the nudge, and the next sweep
-// delivers the push.
+// waits for no delivery. Without the lease the pod sends the push only to
+// webhooks that lack nothing else, and the holder's sweep does the rest.
 func (b *Bridge) Nudge(repoID, org, repo string) {
-	select {
-	case b.nudges <- target{id: repoID, org: org, repo: repo, next: true}:
-	default:
+	for _, w := range b.matching(org, repo) {
+		b.enqueue(job{target: target{id: repoID, org: org, repo: repo}, hook: w})
 	}
 }
 
-// nudged delivers a nudged repository's newest entry when it is the only one
-// any matching webhook lacks. This pod may not hold the lease, so the pass
-// renews the lease only if held, and anything else waits for the sweep.
-func (b *Bridge) nudged(ctx context.Context, t target) {
-	if t.hooks = b.matching(t.org, t.repo); len(t.hooks) == 0 {
-		return
-	}
-	b.deliver(ctx, t, func() bool {
-		if b.lease.Held() {
-			b.keep(ctx)
-		}
-		return ctx.Err() == nil
-	})
-}
-
-// target is a repository and the webhooks that match it.
+// target is a repository. A sweep adds the webhooks that match it and the
+// tally of what they lack.
 type target struct {
 	id, org, repo string
 	hooks         []Webhook
-
-	// next limits delivery to a nudge's case, where the newest entry is the
-	// only one any matching webhook lacks.
-	next bool
-
-	// backlog, if set, gains the entries each webhook still lacks after the
-	// pass. A repository whose state can't be read adds nothing.
-	backlog *tally
-}
-
-// count adds the entries up to seq that a webhook lacks after done to the
-// backlog.
-func (t target) count(webhook string, seq, done uint64) {
-	if t.backlog != nil && seq > done {
-		t.backlog.add(webhook, seq-done)
-	}
+	backlog       *tally
 }
 
 // writeCursor raises webhook's cursor value on repoID to last and logs a
@@ -389,121 +454,15 @@ func (t target) count(webhook string, seq, done uint64) {
 func (b *Bridge) writeCursor(ctx context.Context, log *slog.Logger, repoID, webhook string, last uint64) error {
 	wctx, cancel := b.writeContext(ctx)
 	defer cancel()
-	_, err := advance(wctx, b.cfg.Store, repoID, map[string]uint64{webhook: last})
+	unlock, err := b.lockCursor(wctx, repoID)
+	if err == nil {
+		_, err = advance(wctx, b.cfg.Store, repoID, map[string]uint64{webhook: last})
+		unlock()
+	}
 	if err != nil {
 		log.ErrorContext(ctx, "write cursor", "webhook", webhook, "error", err)
 	}
 	return err
-}
-
-// deliver sends each webhook the events of t above its cursor value, in
-// sequence order, from one manifest snapshot. A webhook whose delivery fails
-// waits for its backoff, and delays no other webhook. keep reports whether to
-// go on, and is called before every delivery. deliver returns false when keep
-// did.
-func (b *Bridge) deliver(ctx context.Context, t target, keep func() bool) bool {
-	log := b.cfg.Log.With("repo", t.org+"/"+t.repo)
-	snap, err := manifest.Read(ctx, b.cfg.Store, t.id)
-	if err != nil {
-		log.ErrorContext(ctx, "read manifest", "error", err)
-		return true
-	}
-	c, _, err := readCursor(ctx, b.cfg.Store, t.id)
-	switch {
-	case errors.Is(err, objectstore.ErrNotFound):
-		c = &margitv1.Cursor{}
-	case err != nil:
-		log.ErrorContext(ctx, "read cursor", "error", err)
-		return true
-	}
-	if t.next {
-		for _, w := range t.hooks {
-			if v, ok := c.GetDelivered()[w.Name]; !ok || v+1 != snap.Manifest.GetSeq() {
-				return true
-			}
-		}
-	}
-	entries, err := sortedEntries(t.id, snap.Manifest.GetEntries(), snap.Manifest.GetSeq())
-	if err != nil {
-		log.ErrorContext(ctx, "manifest entries", "error", err)
-		return true
-	}
-	p := &pass{
-		b: b,
-		repo: Repo{
-			ID: t.id, Org: t.org, Name: t.repo,
-			DefaultBranch: snap.Manifest.GetDefaultBranch(),
-			Private:       !manifest.Public(snap.Manifest.GetVisibility()),
-			PublicURL:     b.cfg.PublicURL,
-		},
-		seq:     snap.Manifest.GetSeq(),
-		entries: entries,
-		older:   snap.Manifest.GetCheckpoint(),
-		read:    map[uint64]*margitv1.Entry{},
-		keep:    keep,
-	}
-
-	c, hooks, ok := p.startNew(ctx, c, t.hooks)
-	if !ok {
-		return false
-	}
-
-	now := b.cfg.Now()
-	for _, w := range hooks {
-		rk := retryKey{t.id, w.Name}
-		from := c.GetDelivered()[w.Name]
-		if rt, ok := b.retry(rk); ok && now.Before(rt.next) {
-			t.count(w.Name, p.seq, from)
-			continue
-		}
-		last, err := p.safeSend(ctx, w, from)
-		done := from
-		if last > from {
-			b.clearRetry(rk)
-			switch werr := b.writeCursor(ctx, log, t.id, w.Name, last); {
-			case errors.Is(werr, ErrCursorSchemaVersion):
-				return true
-			case werr == nil:
-				done = last
-			}
-		}
-		t.count(w.Name, p.seq, done)
-		switch {
-		case errors.Is(err, errStopped) || ctx.Err() != nil:
-			// A send cut short by shutdown is no failure of the receiver.
-			return false
-		case err != nil:
-			rt := b.backOff(rk)
-			log.WarnContext(ctx, "deliver", "webhook", w.Name, "retry_in", rt.delay, "error", err)
-		default:
-			b.clearRetry(rk)
-		}
-	}
-	return true
-}
-
-func (b *Bridge) retry(rk retryKey) (retry, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rt, ok := b.retries[rk]
-	return rt, ok
-}
-
-// backOff doubles rk's retry delay, within its bounds, and returns it.
-func (b *Bridge) backOff(rk retryKey) retry {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rt := b.retries[rk]
-	rt.delay = min(max(2*rt.delay, minBackoff), maxBackoff)
-	rt.next = b.cfg.Now().Add(rt.delay)
-	b.retries[rk] = rt
-	return rt
-}
-
-func (b *Bridge) clearRetry(rk retryKey) {
-	b.mu.Lock()
-	delete(b.retries, rk)
-	b.mu.Unlock()
 }
 
 // startNew records a start value for each webhook of hooks that c doesn't
@@ -531,7 +490,12 @@ func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook
 			missing[name] = s
 		}
 		wctx, cancel := p.b.writeContext(ctx)
-		next, err := start(wctx, p.b.cfg.Store, p.repo.ID, missing)
+		var next *margitv1.Cursor
+		unlock, err := p.b.lockCursor(wctx, p.repo.ID)
+		if err == nil {
+			next, err = start(wctx, p.b.cfg.Store, p.repo.ID, missing)
+			unlock()
+		}
 		cancel()
 		if err == nil {
 			return next, hooks, true
@@ -549,8 +513,8 @@ func (p *pass) startNew(ctx context.Context, c *margitv1.Cursor, hooks []Webhook
 	}), true
 }
 
-// pass is one delivery pass over one repository's manifest snapshot. It reads
-// each entry once, however many webhooks need it.
+// pass is one sweep's or one turn's work on one repository's manifest
+// snapshot.
 type pass struct {
 	b    *Bridge
 	repo Repo
@@ -561,7 +525,7 @@ type pass struct {
 	entries []seqRef
 	older   *margitv1.ObjectRef
 
-	read map[uint64]*margitv1.Entry
+	// keep reports whether to go on, and is called before every delivery.
 	keep func() bool
 }
 
@@ -576,7 +540,9 @@ func (p *pass) extend(ctx context.Context, seq uint64) error {
 		if !p.keep() {
 			return errStopped
 		}
-		c, err := checkpoint.Read(ctx, p.b.cfg.Store, p.repo.ID, p.older)
+		rctx, cancel := p.b.readContext(ctx)
+		c, err := checkpoint.Read(rctx, p.b.cfg.Store, p.repo.ID, p.older)
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -595,15 +561,10 @@ func (p *pass) extend(ctx context.Context, seq uint64) error {
 }
 
 func (p *pass) entry(ctx context.Context, sr seqRef) (*margitv1.Entry, error) {
-	if e, ok := p.read[sr.seq]; ok {
-		return e, nil
-	}
-	_, e, err := wal.Read(ctx, p.b.cfg.Store, p.b.cfg.Verifier, p.repo.ID, sr.ref)
-	if err != nil {
-		return nil, err
-	}
-	p.read[sr.seq] = e
-	return e, nil
+	rctx, cancel := p.b.readContext(ctx)
+	defer cancel()
+	_, e, err := wal.Read(rctx, p.b.cfg.Store, p.b.cfg.Verifier, p.repo.ID, sr.ref)
+	return e, err
 }
 
 // safeSend is send, with a panic turned into an error. Delivery runs in the
@@ -622,7 +583,8 @@ func (p *pass) safeSend(ctx context.Context, w Webhook, from uint64) (last uint6
 }
 
 // send delivers the entries above from to w and returns the last sequence
-// number it delivered in full.
+// number it delivered in full. Once turnTime has passed since its first send,
+// it stops before the next one with errTurnOver, even inside an entry.
 func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error) {
 	last := from
 	if from < p.seq && (len(p.entries) == 0 || p.entries[0].seq > from+1) {
@@ -636,15 +598,28 @@ func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error)
 			return last, fmt.Errorf("eventbridge: entry %d is missing", from+1)
 		}
 	}
+	rk := retryKey{p.repo.ID, w.Name}
+	var first time.Time
+	over := func() bool { return !first.IsZero() && p.b.cfg.Now().Sub(first) >= turnTime }
 	for _, sr := range p.entries {
 		if sr.seq <= from {
 			continue
+		}
+		if over() {
+			return last, errTurnOver
 		}
 		e, err := p.entry(ctx, sr)
 		if err != nil {
 			return last, err
 		}
-		for _, u := range e.GetPush().GetUpdates() {
+		skip := p.b.accepted(rk, sr.seq)
+		for i, u := range e.GetPush().GetUpdates() {
+			if i < skip {
+				continue
+			}
+			if over() {
+				return last, errTurnOver
+			}
 			body, err := Payload(p.repo, u)
 			if err != nil {
 				return last, err
@@ -652,9 +627,13 @@ func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error)
 			if !p.keep() {
 				return last, errStopped
 			}
+			if first.IsZero() {
+				first = p.b.cfg.Now()
+			}
 			if err := p.b.sendEvent(ctx, w, EventID(p.repo.ID, sr.seq, u.GetRef()), body); err != nil {
 				return last, err
 			}
+			p.b.setAccepted(rk, sr.seq, i+1)
 		}
 		last = sr.seq
 	}

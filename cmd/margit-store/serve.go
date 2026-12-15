@@ -103,7 +103,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	addGitFlags(fs, &c.git)
 	fs.IntVar(&c.maxPushes, "max-pushes", 4, "`number` of pushes that may run at once on this pod")
 	fs.IntVar(&c.maxReads, "max-reads", 16, "`number` of git processes that fetches and Storage API reads may run at once on this pod")
-	fs.IntVar(&c.sweepWorkers, "sweep-workers", 16, "`number` of repositories each sweep handles at once")
+	fs.IntVar(&c.sweepWorkers, "sweep-workers", 16, "`number` of repositories each sweep handles, and each webhook gets events of, at once")
 	fs.IntVar(&c.compactions, "max-compactions", 2, "`number` of compactions that may run at once on the maintenance lease holder")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
@@ -377,7 +377,7 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 		Log:       log,
 		Now:       time.Now,
 		Backlog: reg.Gauge("margit_webhook_backlog_entries",
-			"WAL entries above each webhook's cursor, summed over its repositories, after the last full sweep.", "webhook"),
+			"WAL entries above each webhook's cursor, summed over its repositories, as the last full sweep read them.", "webhook"),
 		SweepSeconds: reg.Histogram("margit_eventbridge_sweep_duration_seconds",
 			"Duration of each full event bridge sweep.", []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 60}),
 		Workers: c.sweepWorkers,
