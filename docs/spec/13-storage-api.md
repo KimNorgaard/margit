@@ -294,6 +294,7 @@ The paths follow the rules for ref names in section 7.
 
 A request whose `Accept` header lists `text/plain` gets the patch from the merge base to `head` instead, as `text/plain; charset=utf-8`, in git's patch format with renames found.
 A patch over 10 MiB is 422.
+A server MAY treat a large file as binary, in the file list and in the patch, so that comparing it doesn't hold both versions in memory.
 The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
 
 ### 8.7. Limits

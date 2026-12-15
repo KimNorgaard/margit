@@ -49,7 +49,14 @@ func TestEnvironment(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"EXTRA=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1", "PATH=" + os.Getenv("PATH")}
+	want := []string{
+		"EXTRA=1",
+		"GIT_CONFIG_COUNT=3", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_KEY_0=core.bigFileThreshold", "GIT_CONFIG_KEY_1=pack.windowMemory", "GIT_CONFIG_KEY_2=pack.threads",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_VALUE_0=50m", "GIT_CONFIG_VALUE_1=100m", "GIT_CONFIG_VALUE_2=4",
+		"GIT_NO_REPLACE_OBJECTS=1", "PATH=" + os.Getenv("PATH"),
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("git environment = %q, want %q", got, want)
 	}
