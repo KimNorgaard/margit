@@ -99,6 +99,8 @@ It can read and run files under `/usr`, `/bin`, `/lib`, `/lib64`, the hooks dire
 - Mount the key Secrets outside `/usr`, `/bin`, `/lib` and `/lib64`, which a sandboxed `git` can read.
 - Set the pod's memory limit.
   Each `git` process gets its own `-git-max-memory`, so `upload-pack` and the `pack-objects` it starts can each use that much.
+  margit limits git's delta search to 4 threads of 100 MiB each, and git stores a file over 50 MiB without a delta.
+  A push can still use more than the size of its largest file, up to `-git-max-memory`, because git checks each pushed object whole.
   The rlimits stop an honest `git` that a hostile pack drives into a loop or a large allocation.
   A compromised `git` can fork or use shared memory that `RLIMIT_DATA` doesn't count, so only the pod's memory and pids limits bound it.
 

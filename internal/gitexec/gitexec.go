@@ -20,6 +20,18 @@ const maxStderr = 64 << 10
 // ErrNotRegular is returned by Open for a path that isn't a regular file.
 var ErrNotRegular = errors.New("gitexec: not a regular file")
 
+// memoryConfig bounds the memory of git's delta search. Without it, a clone of
+// a repository whose packs hold versions of one large compressible file takes
+// gigabytes. git neither deltifies nor diffs a file above bigFileThreshold.
+// windowMemory is per thread, and git starts one thread per core of the node,
+// whatever the pod's CPU limit is. Gitaly sets the same three keys.
+var memoryConfig = []string{
+	"GIT_CONFIG_COUNT=3",
+	"GIT_CONFIG_KEY_0=core.bigFileThreshold", "GIT_CONFIG_VALUE_0=50m",
+	"GIT_CONFIG_KEY_1=pack.windowMemory", "GIT_CONFIG_VALUE_1=100m",
+	"GIT_CONFIG_KEY_2=pack.threads", "GIT_CONFIG_VALUE_2=4",
+}
+
 // waitDelay bounds how long Wait waits for git's pipes to close after git
 // exits or ctx ends. A process that escaped the group can hold them forever.
 // It is long because git can exit while a slow client still drains the last
@@ -78,7 +90,7 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 	case NoAccess:
 	}
 	cmd := exec.CommandContext(ctx, r.Exe, append(append(sandbox, "--", "git"), args...)...) //nolint:gosec // Exe is margit-store, set by serve.
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}, env...)
+	cmd.Env = slices.Concat([]string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}, memoryConfig, env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = waitDelay
