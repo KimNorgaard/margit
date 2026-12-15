@@ -786,6 +786,42 @@ func TestCredentialsNotLogged(t *testing.T) {
 	}
 }
 
+// Refused tokens and denied requests are logged with the token's subject, ID
+// and path. Anonymous requests aren't.
+func TestRefusalsLogged(t *testing.T) {
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice", TokenID: "T1"}, nil
+	})
+	revoked := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"})
+	})
+	for _, tc := range []struct {
+		name  string
+		authn authn.Authenticator
+		want  string
+	}{
+		{"anonymous", authn.Anonymous, ""},
+		{"revoked token", revoked, `level=WARN msg="credentials refused" path=PATH reason="is revoked" subject=alice token_id=T1`},
+		{"denied", alice, `level=WARN msg="request denied" path=PATH subject=alice token_id=T1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log lockedBuffer
+			logger := slog.New(slog.NewTextHandler(&log, nil))
+			e := newEnvWith(t, authz.DenyAll, func(c *storageapi.Config) {
+				c.Authn = tc.authn
+				c.Log = logger
+			})
+			const path = "/-/api/v1/repos/acme/app"
+			e.do("GET", path, "", "")
+			got := log.String()
+			want := strings.ReplaceAll(tc.want, "PATH", path)
+			if want == "" && got != "" || !strings.Contains(got, want) || strings.Count(got, "\n") != min(len(want), 1) {
+				t.Errorf("log %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // lockedBuffer is a log destination that the test reads while the handler
 // writes.
 type lockedBuffer struct {

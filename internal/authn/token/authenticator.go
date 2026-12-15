@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // maxHeader caps the Authorization header, so a huge one fails before any
@@ -48,16 +49,20 @@ func (a *Authenticator) Authenticate(r *http.Request) (authn.Principal, error) {
 	// Human subjects name their issuer now. An oidc: subject came from a pod
 	// that couldn't tell two issuers apart. See ADR 0025.
 	if strings.HasPrefix(t.GetSubject(), "oidc:") {
-		return authn.Principal{}, fmt.Errorf("%w: token %s has a legacy OIDC subject", authn.ErrUnauthenticated, t.GetId())
+		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, refusedToken(t, "has a legacy OIDC subject"))
 	}
 	revoked, err := a.Revocations.Revoked(r.Context(), t)
 	if err != nil {
 		return authn.Principal{}, err
 	}
 	if revoked {
-		return authn.Principal{}, fmt.Errorf("%w: token %s is revoked", authn.ErrUnauthenticated, t.GetId())
+		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, refusedToken(t, "is revoked"))
 	}
 	return authn.Principal{Subject: t.GetSubject(), Groups: t.GetGroups(), Scopes: t.GetScopes(), TokenID: t.GetId()}, nil
+}
+
+func refusedToken(t *margitv1.AccessToken, reason string) error {
+	return &authn.RefusedError{Subject: t.GetSubject(), TokenID: t.GetId(), Reason: reason}
 }
 
 // bearer returns the token of a Bearer header. The scheme is case-insensitive.

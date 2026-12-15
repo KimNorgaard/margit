@@ -218,7 +218,8 @@ var routes = []route{
 
 type handler struct {
 	Config
-	mux *http.ServeMux
+	mux      *http.ServeMux
+	refusals *authn.RefusalLog
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
@@ -227,7 +228,7 @@ func New(c Config) http.Handler {
 	if cap(c.ReadSlots) < 1 {
 		panic("storageapi: ReadSlots without capacity")
 	}
-	h := &handler{Config: c, mux: http.NewServeMux()}
+	h := &handler{Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now)}
 	for _, rt := range routes {
 		h.mux.Handle(rt.pattern, h.wrap(rt))
 	}
@@ -269,6 +270,7 @@ func (h *handler) wrap(rt route) http.Handler {
 		}
 		p, err := h.Authn.Authenticate(r)
 		if errors.Is(err, authn.ErrUnauthenticated) {
+			h.refusals.Unauthenticated(r.Context(), r.URL.Path, err)
 			h.unauthorized(w, r)
 			return
 		} else if err != nil {
@@ -353,6 +355,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Prin
 	case p.Anonymous():
 		h.unauthorized(w, r)
 	default:
+		h.refusals.Denied(r.Context(), r.URL.Path, p)
 		h.error(w, r, http.StatusForbidden, "forbidden")
 	}
 	return false

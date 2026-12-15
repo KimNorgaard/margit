@@ -562,6 +562,16 @@ Only the pod that holds the webhook lease reports `margit_webhook_backlog_entrie
 
 Pods log JSON to stderr.
 
+A pod logs a warning for each request it refuses:
+
+- `credentials refused` gives the reason, and the subject and token ID when margit signed the token.
+- `request denied` gives the subject and token ID of a valid token without access.
+
+Both carry `path` and `request_id`.
+Anonymous requests aren't logged, because git sends its first request without credentials.
+Git and the Storage API each log at most 60 such lines a minute for credentials that don't verify, and 60 for tokens that margit signed.
+The first line after that has `suppressed`, the number of lines left out.
+
 ## Pushes
 
 A pod runs at most `-max-pushes` pushes at once, and one push per repository at a time ([ADR 0030](adr/0030-push-concurrency-limit.md)).

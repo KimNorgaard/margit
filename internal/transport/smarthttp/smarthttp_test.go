@@ -500,6 +500,39 @@ func TestCredentialsNotLogged(t *testing.T) {
 	}
 }
 
+// Refused tokens and denied requests are logged with the token's subject, ID
+// and path. Anonymous requests aren't.
+func TestRefusalsLogged(t *testing.T) {
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice", TokenID: "T1"}, nil
+	})
+	revoked := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"})
+	})
+	for _, tc := range []struct {
+		name  string
+		authn authn.Authenticator
+		want  string
+	}{
+		{"anonymous", authn.Anonymous, ""},
+		{"revoked token", revoked, `level=WARN msg="credentials refused" path=PATH reason="is revoked" subject=alice token_id=T1`},
+		{"denied", alice, `level=WARN msg="request denied" path=PATH subject=alice token_id=T1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log lockedBuffer
+			logger := slog.New(slog.NewTextHandler(&log, nil))
+			e := newEnv(t, access{authn: tc.authn, authz: authz.DenyAll, admit: policy.New(authz.DenyAll), log: logger})
+			const path = "/acme/widgets/info/refs"
+			e.do(http.MethodGet, path+"?service=git-upload-pack", nil, nil)
+			got := log.String()
+			want := strings.ReplaceAll(tc.want, "PATH", path)
+			if want == "" && got != "" || !strings.Contains(got, want) || strings.Count(got, "\n") != min(len(want), 1) {
+				t.Errorf("log %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // lockedBuffer is a log destination that the test reads while the handler
 // writes.
 type lockedBuffer struct {
@@ -1083,6 +1116,8 @@ func TestTurnedPrivate(t *testing.T) {
 		{"receive-pack advertisement, authorizer error", broken, http.MethodGet, pushRefs, http.StatusInternalServerError, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var log lockedBuffer
+			tc.a.log = slog.New(slog.NewTextHandler(&log, nil))
 			e := newEnv(t, tc.a)
 			e.commit()
 			if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, e.snap, margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
@@ -1131,6 +1166,9 @@ func TestTurnedPrivate(t *testing.T) {
 			<-changed
 			if resp.StatusCode != tc.want {
 				t.Errorf("status %d, want %d", resp.StatusCode, tc.want)
+			}
+			if got := strings.Contains(log.String(), "request denied"); got != (tc.want == http.StatusForbidden) {
+				t.Errorf("denial logged: %v", got)
 			}
 			if tc.want == http.StatusOK {
 				if !strings.Contains(string(got), secret) {

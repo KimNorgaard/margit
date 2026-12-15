@@ -231,11 +231,11 @@ func Verify(keys Keys, tok string, now time.Time) (*margitv1.AccessToken, error)
 	issued, expires := ulid.Time(t.GetId()), t.GetExpiresAt().AsTime()
 	switch {
 	case !now.Before(expires):
-		return nil, fmt.Errorf("%w: expired", ErrInvalid)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, refusedToken(&t, "expired"))
 	case issued.After(now.Add(MaxSkew)):
-		return nil, fmt.Errorf("%w: issued in the future", ErrInvalid)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, refusedToken(&t, "issued in the future"))
 	case expires.Sub(issued) > MaxLifetime:
-		return nil, fmt.Errorf("%w: lifetime over %v", ErrInvalid, MaxLifetime)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, refusedToken(&t, "has a lifetime over "+MaxLifetime.String()))
 	}
 	return &t, nil
 }
