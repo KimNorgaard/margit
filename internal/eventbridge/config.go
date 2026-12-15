@@ -43,6 +43,10 @@ func (w Webhook) Matches(org, repo string) bool {
 	return false
 }
 
+// minSecret is the least bytes of a webhook secret. Anyone who sees one
+// delivery has a body and its HMAC, and can guess a short secret offline.
+const minSecret = 32
+
 type fileConfig struct {
 	Webhooks []struct {
 		Name       string   `json:"name"`
@@ -96,8 +100,8 @@ func LoadConfig(path string) ([]Webhook, error) {
 		if err != nil {
 			return nil, fmt.Errorf("eventbridge: webhook %q secret: %w", w.Name, err)
 		}
-		if w.secret = bytes.TrimRight(s, " \t\r\n"); len(w.secret) == 0 {
-			return nil, fmt.Errorf("%w: webhook %q secret file %s is empty", ErrConfig, w.Name, f.SecretFile)
+		if w.secret = bytes.TrimRight(s, " \t\r\n"); len(w.secret) < minSecret {
+			return nil, fmt.Errorf("%w: webhook %q secret file %s has %d bytes, need at least %d", ErrConfig, w.Name, f.SecretFile, len(w.secret), minSecret)
 		}
 		hooks = append(hooks, w)
 	}

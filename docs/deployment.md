@@ -802,9 +802,9 @@ It requires `-public-url`, which the payload's `clone_url` is built from.
 - `url` is `http` or `https`, with no user, query or fragment.
   Plain `http` is allowed for in-cluster receivers.
 - `repos` holds `<org>/<repo>` and `<org>/*` patterns.
-- `secret_file` holds the HMAC secret.
+- `secret_file` holds the HMAC secret, at least 32 bytes, for example from `openssl rand -hex 32`.
   Trailing whitespace is trimmed, and leading whitespace is kept.
-- An unknown field, a duplicate name or an empty secret stops the pod at startup.
+- An unknown field, a duplicate name or a short secret stops the pod at startup.
 
 Delivery is at least once, so a receiver deduplicates by `X-GitHub-Delivery`, the event ID.
 Each request carries `X-Hub-Signature-256` and `X-Signature`, which Tekton's GitHub interceptor and Flux's `github` and `generic-hmac` receivers accept.

@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// testSecret has the least length LoadConfig accepts.
+const testSecret = "webhook secret only for testing!"
+
 // writeConfig writes a secret file and a config whose secret_file values
 // SECRET stands for, and returns the config path.
 func writeConfig(t *testing.T, config, secret string) string {
@@ -28,7 +31,7 @@ func TestLoadConfig(t *testing.T) {
 	p := writeConfig(t, `{"webhooks": [
 		{"name": "tekton", "url": "http://el-push.ci.svc:8080", "repos": ["acme/*", "infra/fleet"], "secret_file": "SECRET"},
 		{"name": "flux", "url": "https://flux.example.com/hook/abc", "repos": ["infra/fleet"], "secret_file": "SECRET"}
-	]}`, "s3cret\n")
+	]}`, testSecret+"\n")
 	hooks, err := LoadConfig(p)
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +39,7 @@ func TestLoadConfig(t *testing.T) {
 	if len(hooks) != 2 || hooks[0].Name != "tekton" || hooks[1].URL != "https://flux.example.com/hook/abc" {
 		t.Fatalf("hooks = %+v", hooks)
 	}
-	if string(hooks[0].secret) != "s3cret" {
+	if string(hooks[0].secret) != testSecret {
 		t.Fatalf("secret = %q, want trailing whitespace trimmed", hooks[0].secret)
 	}
 	for _, c := range []struct {
@@ -88,7 +91,7 @@ func TestLoadConfigRefuses(t *testing.T) {
 		"no secret file":    hook(`"name": "a", "url": "http://r.svc", "repos": ["o/r"]`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := LoadConfig(writeConfig(t, config, "s")); !errors.Is(err, ErrConfig) {
+			if _, err := LoadConfig(writeConfig(t, config, testSecret)); !errors.Is(err, ErrConfig) {
 				t.Fatalf("LoadConfig = %v, want ErrConfig", err)
 			}
 		})
@@ -103,7 +106,7 @@ func TestLoadConfigHidesURL(t *testing.T) {
 		"http://user:t0ps3cret@r.svc:badport",
 	} {
 		config := `{"webhooks": [{"name": "a", "url": "` + u + `", "repos": ["o/r"], "secret_file": "SECRET"}]}`
-		_, err := LoadConfig(writeConfig(t, config, "s"))
+		_, err := LoadConfig(writeConfig(t, config, testSecret))
 		if !errors.Is(err, ErrConfig) || strings.Contains(err.Error(), "t0ps3cret") {
 			t.Errorf("LoadConfig(%s) = %v, want ErrConfig without the URL", u, err)
 		}
@@ -112,10 +115,13 @@ func TestLoadConfigHidesURL(t *testing.T) {
 
 func TestLoadConfigSecretFile(t *testing.T) {
 	const config = `{"webhooks": [{"name": "a", "url": "http://r.svc", "repos": ["o/r"], "secret_file": "SECRET"}]}`
-	if _, err := LoadConfig(writeConfig(t, config, " \n")); !errors.Is(err, ErrConfig) {
-		t.Fatalf("empty secret: %v, want ErrConfig", err)
+	for _, secret := range []string{" \n", testSecret[1:] + "\n"} {
+		_, err := LoadConfig(writeConfig(t, config, secret))
+		if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), `webhook "a"`) || !strings.Contains(err.Error(), "at least 32") {
+			t.Errorf("secret %q: %v, want ErrConfig with the webhook and the limit", secret, err)
+		}
 	}
-	p := writeConfig(t, config, "s")
+	p := writeConfig(t, config, testSecret)
 	if err := os.Remove(filepath.Join(filepath.Dir(p), "secret")); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +146,7 @@ func FuzzLoadConfig(f *testing.F) {
 	f.Add(`{"webhooks": [{"name": "a", "url": "http://r.svc", "repos": ["o/r"], "secret_file": "SECRET"}, {"name": "a"}]}`)
 	dir := f.TempDir()
 	sf := filepath.Join(dir, "secret")
-	if err := os.WriteFile(sf, []byte("s"), 0o600); err != nil {
+	if err := os.WriteFile(sf, []byte(testSecret), 0o600); err != nil {
 		f.Fatal(err)
 	}
 	p := filepath.Join(dir, "webhooks.json")
@@ -154,7 +160,7 @@ func FuzzLoadConfig(f *testing.F) {
 		}
 		seen := map[string]bool{}
 		for _, w := range hooks {
-			if !webhookName.MatchString(w.Name) || seen[w.Name] || checkURL(w.URL) != nil || len(w.Repos) == 0 || len(w.secret) == 0 {
+			if !webhookName.MatchString(w.Name) || seen[w.Name] || checkURL(w.URL) != nil || len(w.Repos) == 0 || len(w.secret) < minSecret {
 				t.Fatalf("LoadConfig accepted %+v", w)
 			}
 			seen[w.Name] = true

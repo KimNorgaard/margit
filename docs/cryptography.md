@@ -80,7 +80,7 @@ The connections are listed in [Deployment](deployment.md#networking).
 | Signing private keys, one ML-DSA-87 and one ECDSA P-384 | Operator, with OpenSSL 3.5 or later | Secret at `-signing-key-dir` | At startup | [Two rollouts](deployment.md#signing-keys), or revocation after a compromise |
 | Signing public keys | Derived from the private keys | `auth/signing-keys` in the bucket, trusted when `-trusted-key-ids` names them, and for endorsed messages only when `-revoked-key-ids` does | When an unknown key ID is needed | Never removed |
 | Token keys, 32 to 128 bytes | Operator, from a random source | Secret at `-token-key-dir` | At startup | [Add, switch, remove](deployment.md#token-keys), at most 366 days |
-| Webhook secrets, any length but empty ([#467](https://github.com/KimNorgaard/margit/issues/467)) | Operator | File named by `secret_file` | At startup | Change the file and the receiver, then restart. Only one secret is active, so deliveries fail and are retried until both sides match. |
+| Webhook secrets, at least 32 bytes | Operator | File named by `secret_file` | At startup | Change the file and the receiver, then restart. Only one secret is active, so deliveries fail and are retried until both sides match. |
 | OIDC client secret | Identity provider | `-oidc-client-secret-file` | At startup | Change the file and restart |
 | Identity provider's public keys | Identity provider | Memory only | From its JWKS, kept at most 15 minutes ([ADR 0051](adr/0051-idp-key-refresh.md)) | By the identity provider |
 | Object store credentials | Operator or cloud provider | Environment, file or metadata service | By the AWS SDK or `golang.org/x/oauth2` | By the provider |
@@ -135,8 +135,8 @@ With the v1.26.0 module:
   margit checks each pack it reads from the bucket against the SHA-384 in the manifest, which is itself unsigned ([B3](threat-model.md#b3-pod-to-object-store)).
   Whether git's SHA-1 is acceptable is for the deployer's assessor to decide.
 - `GODEBUG=fips140=only` makes Go refuse other algorithms.
-  There, `crypto/hmac` also panics on a key under 14 bytes, so give webhooks longer secrets.
-  An S3 secret access key under 10 bytes fails the same way, because Signature Version 4 puts `AWS4` in front of it.
+  There, `crypto/hmac` also panics on a key under 14 bytes.
+  An S3 secret access key under 10 bytes fails this way, because Signature Version 4 puts `AWS4` in front of it.
 
 The tests of the signing, token, OIDC, webhook, WAL, audit, cache and object store packages pass with `GOFIPS140=v1.26.0`.
 With `GODEBUG=fips140=only`, the token, webhook and S3 packages fail on short HMAC keys in the test data, and the panics hide the tests after them.
