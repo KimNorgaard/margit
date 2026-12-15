@@ -171,6 +171,12 @@ Fuzz every parser at a trust boundary: pkt-line, Git protocol v2 commands and ca
 Scheduled fuzzing exists (`fuzz.yml`).
 The audit sets coverage and run-time targets for each fuzz target and checks them.
 
+- **Run time.** Every target runs 5 minutes a day.
+- **Coverage.** The inputs a target has found cover at least 90% of the statements of its parser that an input can reach.
+  All targets met this on 2026-12-15, after 20 to 45 seconds each.
+  Statements that no input can reach are request validation, connection errors and retries in the two `FuzzReplies` targets, and the missing `refs/` prefix in the two refname targets, which always add it.
+  To measure it, copy the target's directory under `$(go env GOCACHE)/fuzz` to the package's `testdata/fuzz/`, and run the target with `go test -run` and `-coverprofile`.
+
 ### Git subprocess boundary
 
 `git upload-pack` and `git receive-pack` parse attacker-controlled packs in the same pod that holds signing keys, token secrets, object store credentials and other tenants' cache.

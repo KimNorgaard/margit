@@ -114,6 +114,8 @@ func TestOpenLoginRefused(t *testing.T) {
 	}
 }
 
+// FuzzOpenLogin opens each input as a cookie, and as the login state of a
+// cookie with a valid MAC, which no input could reach otherwise.
 func FuzzOpenLogin(f *testing.F) {
 	k, err := NewKey(make([]byte, 48))
 	if err != nil {
@@ -125,10 +127,21 @@ func FuzzOpenLogin(f *testing.F) {
 	}
 	f.Add(s)
 	f.Add("")
+	for _, ls := range []*margitv1.LoginState{
+		login(now.Add(time.Minute)), login(now), login(now.Add(2 * LoginLifetime)), {SchemaVersion: LoginSchemaVersion}, {SchemaVersion: LoginSchemaVersion + 1},
+	} {
+		b, err := proto.Marshal(ls)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(string(b))
+	}
 	f.Fuzz(func(t *testing.T, s string) {
-		ls, err := OpenLogin(Keys{k.ID: k}, s, now)
-		if err == nil && (ls.GetState() == "" || ls.GetNonce() == "" || ls.GetCodeVerifier() == "") {
-			t.Fatalf("opened %v", ls)
+		for _, cookie := range []string{s, sign(t, k, []byte(s), k.macWith(loginPrefix, []byte(s)))} {
+			ls, err := OpenLogin(Keys{k.ID: k}, cookie, now)
+			if err == nil && (ls.GetState() == "" || ls.GetNonce() == "" || ls.GetCodeVerifier() == "" || !now.Before(ls.GetExpiresAt().AsTime())) {
+				t.Fatalf("opened %v", ls)
+			}
 		}
 	})
 }
