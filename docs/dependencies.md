@@ -270,7 +270,7 @@ Three Scorecard alerts are open:
 | Alert | Decision |
 |---|---|
 | Code-Review | Accepted. One maintainer can't approve their own pull requests |
-| Branch-Protection | Accepted. The approvals are missing for the same reason |
+| Branch-Protection | Accepted. The approvals are missing for the same reason. Branches don't have to be up to date with `main`, because every merge would then rerun the checks of every other open pull request |
 | Maintained | Accepted. The repository is less than 90 days old, so the alert closes with time |
 
 Require approvals when a second maintainer joins.
