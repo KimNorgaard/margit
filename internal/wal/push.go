@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,9 @@ const (
 	casResends = 3
 
 	maxBackoff = 2 * time.Second
+
+	// resendBackoff is the longest wait before the first resend.
+	resendBackoff = 500 * time.Millisecond
 
 	// conflictRetries and retryWindow bound Push's retries on a newer
 	// manifest. The window keeps a push's pod turn well inside the 30 second
@@ -488,6 +492,9 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 			if resends == casResends {
 				return manifest.Snapshot{}, fmt.Errorf("%w: manifest unchanged after %d resends", ErrUnknownOutcome, casResends)
 			}
+			if err := WaitResend(ctx, resends); err != nil {
+				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
+			}
 		case back.Manifest.GetSeq() == snap.Manifest.GetSeq(),
 			holdsOther(back.Manifest, entryPrefix(repoID, next.GetSeq()), entryKey):
 			// A changed version means IfMatch(snap.Version) can never succeed,
@@ -497,6 +504,23 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 			// The entry at this seq may have been folded into a checkpoint.
 			return manifest.Snapshot{}, fmt.Errorf("%w: no entry at seq %d in the manifest", ErrUnknownOutcome, next.GetSeq())
 		}
+	}
+}
+
+// WaitResend waits before a manifest CAS is sent again on an unchanged
+// manifest, where resends counts the resends already made. GCS throttles writes
+// to one object above about one per second, so resends without a wait can all
+// be throttled. Half of the wait is random, so throttled writers spread out. It
+// returns ctx's error if ctx ends first.
+func WaitResend(ctx context.Context, resends int) error {
+	half := resendBackoff << resends / 2
+	t := time.NewTimer(half + mrand.N(half)) //nolint:gosec // Jitter needs no secure randomness.
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
 }
 

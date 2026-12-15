@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -232,6 +232,8 @@ Once the writer reads and decodes the manifest, it applies the rules below in or
 1. The read-back version equals the snapshot version.
    The compare-and-swap did not land.
    The writer sends the exact same manifest compare-and-swap again, at most 3 times.
+   It SHOULD wait before each resend, because the store may be throttling writes to the manifest ([Spec 2, Appendix A.4](02-object-store.md#a4-write-rate-per-object)), and resends sent at once are then refused too.
+   margit waits at most 500 ms, then 1 s, then 2 s, and picks each wait at random from the upper half of that range so that throttled writers spread out.
    After 3 resends without landing or seeing another version, the writer MUST stop and report unknown outcome.
    If a resend fails with an error before sending, the writer MUST report unknown outcome, because an earlier compare-and-swap may still land.
    For repository creation at `seq` 1, where the first manifest is written create-only, finding no manifest on read-back counts as unchanged and resends the create-only write under the same 3-resend limit.

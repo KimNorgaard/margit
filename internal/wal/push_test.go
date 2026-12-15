@@ -426,29 +426,97 @@ func TestPushReadBackSnapshot(t *testing.T) {
 // A 5xx before the write leaves the version unchanged, so Push sends the same
 // CAS again.
 func TestPushResends(t *testing.T) {
-	s := fake.New(nil)
-	snap := setup(t, s)
-	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil); err != nil {
-		t.Fatalf("Push: %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 3, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+		if got := mainAt(t, s); got != oidB {
+			t.Fatalf("main at %s", got)
+		}
+	})
+}
+
+// throttled refuses a manifest write within a second of the last accepted one,
+// as GCS does.
+type throttled struct {
+	*fake.Store
+	last time.Time
+}
+
+func (s *throttled) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if key != manifest.Key(repo) {
+		return s.Store.Put(ctx, key, body, size, cond)
 	}
-	if got := mainAt(t, s); got != oidB {
-		t.Fatalf("main at %s", got)
+	if time.Since(s.last) < time.Second {
+		return "", objectstore.ErrUnknownOutcome
 	}
+	s.last = time.Now()
+	return s.Store.Put(ctx, key, body, size, cond)
+}
+
+// TestPushThrottled checks that the resends wait long enough for a store that
+// takes one write per second to one object.
+func TestPushThrottled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := fake.New(nil)
+		snap := setup(t, f)
+		s := &throttled{Store: f, last: time.Now()}
+		if _, err := wal.NewWriter(s, guard(t, f), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil); err != nil {
+			t.Fatalf("Push: %v", err)
+		}
+	})
+}
+
+func TestWaitResend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for resends, most := range []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second} {
+			start := time.Now()
+			if err := wal.WaitResend(t.Context(), resends); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d < most/2 || d > most {
+				t.Errorf("wait after %d resends took %v, want %v to %v", resends, d, most/2, most)
+			}
+		}
+	})
+}
+
+// A push whose context ends while it waits to resend has sent a CAS, so its
+// outcome is unknown.
+func TestPushDeadlineDuringWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
+		if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want ErrUnknownOutcome and DeadlineExceeded", err)
+		}
+		if got := mainAt(t, s); got != oidA {
+			t.Fatalf("main at %s, want no resend", got)
+		}
+	})
 }
 
 func TestPushResendsExhausted(t *testing.T) {
-	s := fake.New(nil)
-	snap := setup(t, s)
-	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
-	if !errors.Is(err, wal.ErrUnknownOutcome) {
-		t.Fatalf("got %v, want ErrUnknownOutcome", err)
-	}
-	// The fifth CAS would have succeeded, so a fourth resend would show here.
-	if got := mainAt(t, s); got != oidA {
-		t.Fatalf("main at %s, want no fourth resend", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		snap := setup(t, s)
+		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
+		if !errors.Is(err, wal.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want ErrUnknownOutcome", err)
+		}
+		// The fifth CAS would have succeeded, so a fourth resend would show here.
+		if got := mainAt(t, s); got != oidA {
+			t.Fatalf("main at %s, want no fourth resend", got)
+		}
+	})
 }
 
 func TestPushConflict(t *testing.T) {
@@ -847,8 +915,14 @@ func TestCommitBounds(t *testing.T) {
 					if (err == nil) != tc.ok {
 						t.Fatalf("got %v, want success %v", err, tc.ok)
 					}
-					if d := time.Since(start); d != tc.took {
-						t.Fatalf("took %v, want %v", d, tc.took)
+					// A commit that succeeds here sent its CAS twice, after a
+					// wait of up to half a second.
+					var wait time.Duration
+					if tc.ok {
+						wait = 500 * time.Millisecond
+					}
+					if d := time.Since(start); d < tc.took || d > tc.took+wait {
+						t.Fatalf("took %v, want %v and a wait of at most %v", d, tc.took, wait)
 					}
 				})
 			})

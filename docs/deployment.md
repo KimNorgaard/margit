@@ -764,7 +764,8 @@ The ones that shape a deployment are:
 - One branch takes about one update per second, and one repository about 2.6 pushes per second, regardless of the number of pods.
 - On Google Cloud Storage, plan for one push per second per repository, across all branches and pods.
   GCS throttles faster writes to one object, and every push writes the repository's manifest.
-  Short bursts above that rate mostly succeed after resends, but a push can fail with an unknown outcome under sustained load ([#445](https://github.com/KimNorgaard/margit/issues/445)).
+  A throttled push waits and sends its write again up to three times, which takes up to 3.5 seconds.
+  After that it fails with an unknown outcome, so sustained load above the rate still fails pushes.
   Spread busy bots over several repositories, or use S3.
 - A pod with an empty cache downloads a repository's whole pack set before its first answer, after every start, eviction and compaction.
 - With the default `-sweep-workers`, the webhook sweep takes longer than its 10-second interval above about 1,300 repositories.

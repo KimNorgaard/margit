@@ -394,10 +394,12 @@ func (c *Compactor) commit(ctx context.Context, p *plan, base manifest.Snapshot)
 			return manifest.Snapshot{}, fmt.Errorf("%w: %s after %d merges", ErrConflict, p.repoID, merges)
 		}
 
-		// A CAS on an older version can never land, because writer tokens
-		// make versions unique.
 		if back.Version != base.Version {
+			// A CAS on an older version can never land, because writer tokens
+			// make versions unique.
 			sent = false
+		} else if err := wal.WaitResend(ctx, attempt); err != nil {
+			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
 		}
 		base = back
 	}
