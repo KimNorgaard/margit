@@ -1,6 +1,6 @@
 # 0057. Delivery queues per webhook
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-15
 - Feature: none, storage audit finding [#462](https://github.com/KimNorgaard/margit/issues/462)
 - Supersedes: the nudge rule in "Event bridge" in [0024](0024-webhooks.md), and delivery inside the sweep and nudges on the `Run` goroutine in "Event bridge" in [0039](0039-concurrent-sweeps.md)
