@@ -1,6 +1,6 @@
 # 0059. Crash failpoints
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-15
 - Feature: Crash failpoints (phase 2), [#448](https://github.com/KimNorgaard/margit/issues/448)
 
