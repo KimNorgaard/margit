@@ -37,7 +37,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Traceability drift check | All | 2 | CI fails when a MUST line in `docs/spec/` or a storage invariant has no matching row in `docs/traceability/` | [#369](https://github.com/KimNorgaard/margit/issues/369) |
 | Formal model of the commit protocol | Storage | 2 | TLA+ or P model of commit, compaction, retention, GC and cache reconcile, with and without a bucket writer, checked against histories from the Go code | [#447](https://github.com/KimNorgaard/margit/issues/447) |
 | Crash failpoints | Storage | 2 | Failpoints between the steps of push, compaction and GC, a kill at each one, readers never see a partial state, restart recovers | [#448](https://github.com/KimNorgaard/margit/issues/448) |
-| Image OS package scanner | All | 2 | Scans the `margit-store` image's Alpine packages, `git` included, which `govulncheck` doesn't cover | [#449](https://github.com/KimNorgaard/margit/issues/449) |
+| Image package check | All | 2 | Pins `git` in the `margit-store` image, tests against it, and reports daily when Alpine has newer versions of `git`, the libraries it links or the root certificates | [#449](https://github.com/KimNorgaard/margit/issues/449) |
 | ReBAC via OpenFGA | Policy | 2 | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
 | Organization members and teams | Policy | 2 | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
 | Repository rename and transfer | Storage | 2 | Serialized through the manifest, redirects on the old name | [#33](https://github.com/KimNorgaard/margit/issues/33) |
