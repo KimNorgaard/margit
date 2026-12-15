@@ -276,6 +276,11 @@ These hold on the setup above and are lower bounds for a real store.
   From 5 on, expect p95 latency above 15 seconds and regular failed steps.
   Give each bot its own repository, or batch updates in one pipeline step.
 - **One repository takes about 4 to 5 pushes per second on 3 pods** when 5 or more writers each have their own branch.
+- **On GCS, plan for 1 push per second on one repository.**
+  GCS documents a limit of one write per second to the same object name, and every push writes the manifest.
+  On a real bucket, one writer that offered 4 manifest-style writes per second got 2.64 per second accepted, with 32 replies of 429 for 120 writes ([Spec 2](spec/02-object-store.md#a4-write-rate-per-object)).
+  That measured the store alone.
+  Real pushes on GCS, and the target of 20 concurrent writers in a burst, weren't measured.
 - **Bots must retry with jitter.**
   A rejected push needs a fetch and a new commit, and bots that retry in step starve each other.
 - **10,000 refs per repository** are fine.

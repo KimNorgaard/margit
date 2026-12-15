@@ -91,6 +91,13 @@ The rules are in [docs/principles.md](docs/principles.md#testing).
   There `ConcurrentReaders` fails intermittently, because versitygw's LIST can miss an object while it is replaced ([Spec 2](docs/spec/02-object-store.md#72-tested-backends)).
   colima's VM uses ext4, and the test passes on the GitHub runners.
   On btrfs, give the service `tmpfs: [/tmp]`.
+- The GCS store's tests run against a real bucket when `MARGIT_TEST_GCS_BUCKET` names one, with your Application Default Credentials.
+  They delete every object in it, so use a bucket made for this, with `test` as a word in its name, such as `margit-test`.
+  `ListPaging` alone sends about 1,000 requests and leaves 1,001 objects, which the next run deletes.
+
+  ```sh
+  MARGIT_TEST_GCS_BUCKET=<bucket> go test -count=1 -tags e2e -v -skip TestContract/ListPaging ./internal/objectstore/gcs
+  ```
 
 ## Documentation
 
