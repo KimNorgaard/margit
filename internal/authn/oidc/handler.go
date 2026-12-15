@@ -18,6 +18,10 @@ import (
 // TokenLifetime is how long a human's margit token lives.
 const TokenLifetime = 8 * time.Hour
 
+// readIdle bounds the time the exchange body may make no progress. A
+// variable, so tests can lower it.
+var readIdle = 60 * time.Second
+
 const (
 	grantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
 	typeIDToken        = "urn:ietf:params:oauth:token-type:id_token"
@@ -68,7 +72,57 @@ func NewHandler(cfg HandlerConfig) http.Handler {
 	mux.HandleFunc("POST /-/auth/token", h.exchange)
 	mux.HandleFunc("GET /-/auth/login", h.login)
 	mux.HandleFunc("GET /-/auth/callback", h.callback)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength == 0 {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		body := &eofBody{ReadCloser: r.Body}
+		r.Body = body
+		mux.ServeHTTP(w, r)
+		h.closeUnread(w, r, body)
+	})
+}
+
+// closeUnread stops net/http from waiting for a body the handler left unread.
+// net/http would read the rest, with no deadline, to reuse the connection,
+// and a client that stopped sending would hold it. With the deadline passed,
+// the read fails and the connection closes, unless the rest of the body had
+// already arrived.
+func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofBody) {
+	if body.eof {
+		return
+	}
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+		h.Log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+	}
+}
+
+// eofBody records whether the request body was read to its end.
+type eofBody struct {
+	io.ReadCloser
+	eof bool
+}
+
+func (b *eofBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.eof = true
+	}
+	return n, err
+}
+
+// idleReader fails a read when no body bytes arrive for readIdle.
+type idleReader struct {
+	r  io.Reader
+	rc *http.ResponseController
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	if err := i.rc.SetReadDeadline(time.Now().Add(readIdle)); err != nil {
+		return 0, err
+	}
+	return i.r.Read(p)
 }
 
 // config tells the CLI which issuer and client to run the device flow with.
@@ -130,8 +184,8 @@ func (h *handler) exchange(w http.ResponseWriter, r *http.Request) {
 }
 
 // readForm reads the urlencoded body, at most maxForm bytes. It refuses a
-// query string, another content type, a body over the limit, or a repeated
-// parameter. Its errors never hold a parameter value, which may be a token.
+// query string, another content type, a body over the limit or stalled for
+// readIdle, or a repeated parameter. Its errors never hold a parameter value, which may be a token.
 func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	if r.URL.RawQuery != "" {
 		return nil, errors.New("query string")
@@ -139,9 +193,16 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/x-www-form-urlencoded" {
 		return nil, errors.New("content type isn't application/x-www-form-urlencoded")
 	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxForm))
+	rc := http.NewResponseController(w)
+	b, err := io.ReadAll(http.MaxBytesReader(w, io.NopCloser(&idleReader{r.Body, rc}), maxForm))
 	if err != nil {
 		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	// A deadline left set would cancel the request when net/http's background
+	// read hits it while the exchange still runs.
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("clear read deadline: %w", err)
 	}
 	form, err := url.ParseQuery(string(b))
 	if err != nil {

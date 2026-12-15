@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -72,12 +73,18 @@ func (e *exchangeEnv) post(t *testing.T, target, contentType, body string) *http
 	r.Header.Set("Content-Type", contentType)
 	r.Header.Set("Authorization", "Bearer mgt_expired")
 	w := httptest.NewRecorder()
-	e.handler.ServeHTTP(w, r)
+	e.handler.ServeHTTP(deadlineRecorder{w}, r)
 	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
 		t.Errorf("Cache-Control %q, Content-Type %q", w.Header().Get("Cache-Control"), w.Header().Get("Content-Type"))
 	}
 	return w
 }
+
+// deadlineRecorder lets readForm set read deadlines, which a recorder has no
+// connection for.
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
 
 func form(kv ...string) string {
 	v := url.Values{}

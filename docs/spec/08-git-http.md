@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -449,7 +449,7 @@ When a write of `git upload-pack` or `git receive-pack` output fails, the pod MU
 git would notice the closed pipe only at its next write, and `pack-objects` can go a long time without one, holding the repository's lock.
 An advertisement is buffered until git exits (Section 5), so its git process is gone before the pod writes anything.
 
-When the pod answers a request without reading its whole body, such as a refused request or a `GET` that carries a body, it MUST close the connection after the response instead of reading the rest.
+When the pod answers a request without reading its whole body, such as a refused request or a `GET` that carries a body, it MUST NOT wait for more of the body, and closes the connection after the response unless the rest had already arrived.
 Reading the rest to reuse the connection would hold it, with no deadline, for a client that stopped sending, and the response would wait behind that read.
 
 The pod MUST close a keep-alive connection that sends no new request for 120 seconds.

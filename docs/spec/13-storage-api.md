@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -50,7 +50,7 @@ A visibility is the string `public` or `private`, and a default branch is the fu
 A request with a body MUST carry `Content-Type: application/json`, parameters allowed.
 A server MUST refuse any other content type with 415, and a body over 64 KiB with 413.
 While it reads a body, a server MUST answer 408 and close the connection when 60 seconds pass without any body bytes arriving, so a client that sends headers and stops doesn't hold its connection.
-When it answers a request without reading its whole body, such as a refused request, a server MUST close the connection after the response instead of reading the rest, for the same reason.
+When it answers a request without reading its whole body, such as a refused request, a server MUST NOT wait for more of the body, and closes the connection after the response unless the rest had already arrived, for the same reason.
 It MUST refuse with 400 malformed JSON, a body that isn't an object, an unknown or repeated field, and data after the object.
 Field names match exactly, so `defaultBranch` and `Name` are unknown fields.
 Refusing unknown fields means a misspelled field fails loudly instead of doing nothing.
