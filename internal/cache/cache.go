@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/KimNorgaard/margit/internal/failpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -325,6 +326,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	if err := prune(dir, packs); err != nil {
 		return manifest.Snapshot{}, err
 	}
+	failpoint.Hit("cache-pruned")
 	c.measure(id, r)
 	var need int64
 	for name, p := range packs {
@@ -345,15 +347,19 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	for _, ref := range snap.Manifest.GetRefs() {
 		fmt.Fprintf(&refs, "%s %s\n", ref.GetOid(), ref.GetName())
 	}
-	for name, data := range map[string][]byte{
-		"config":      []byte(config),
-		"packed-refs": refs.Bytes(),
-		"HEAD":        fmt.Appendf(nil, "ref: %s\n", snap.Manifest.GetDefaultBranch()),
+	for _, f := range []struct {
+		name, point string
+		data        []byte
+	}{
+		{"config", "cache-rename-config", []byte(config)},
+		{"packed-refs", "cache-rename-packed-refs", refs.Bytes()},
+		{"HEAD", "cache-rename-HEAD", fmt.Appendf(nil, "ref: %s\n", snap.Manifest.GetDefaultBranch())},
 	} {
-		if err := writeFile(filepath.Join(dir, name), bytes.NewReader(data), nil); err != nil {
+		if err := writeFile(filepath.Join(dir, f.name), bytes.NewReader(f.data), nil, f.point); err != nil {
 			return manifest.Snapshot{}, err
 		}
 	}
+	failpoint.Hit("cache-written")
 	r.snap = &snap
 	return snap, nil
 }
@@ -373,7 +379,7 @@ func Fetch(ctx context.Context, g objectstore.Getter, id, gitDir string, packs [
 		}
 	}
 	for name, data := range map[string][]byte{"config": []byte(config), "HEAD": []byte("ref: refs/heads/main\n")} {
-		if err := writeFile(filepath.Join(gitDir, name), bytes.NewReader(data), nil); err != nil {
+		if err := writeFile(filepath.Join(gitDir, name), bytes.NewReader(data), nil, ""); err != nil {
 			return err
 		}
 	}
@@ -407,10 +413,10 @@ func downloadPack(ctx context.Context, g objectstore.Getter, packDir, name strin
 	if onDisk(packDir, name) {
 		return nil
 	}
-	if err := download(ctx, g, p.GetData(), filepath.Join(packDir, name+".pack")); err != nil {
+	if err := download(ctx, g, p.GetData(), filepath.Join(packDir, name+".pack"), "cache-rename-pack"); err != nil {
 		return err
 	}
-	return download(ctx, g, p.GetIndex(), filepath.Join(packDir, name+".idx"))
+	return download(ctx, g, p.GetIndex(), filepath.Join(packDir, name+".idx"), "cache-rename-idx")
 }
 
 // onDisk reports whether both files of a pack exist.
@@ -423,20 +429,20 @@ func onDisk(packDir, name string) bool {
 	return true
 }
 
-func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef, dst string) error {
+func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef, dst, point string) error {
 	o, err := g.Get(ctx, ref.GetKey(), "")
 	if err != nil {
 		return fmt.Errorf("cache: download %s: %w", ref.GetKey(), err)
 	}
 	defer func() { _ = o.Body.Close() }()
 	// One byte past the size shows a body that is too long.
-	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref) //nolint:gosec // sizes come from a decoded manifest and fit in int64
+	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref, point) //nolint:gosec // sizes come from a decoded manifest and fit in int64
 }
 
 // writeFile writes src to a temporary file next to dst and renames it into
 // place, so dst never holds a partial file. When want isn't nil, the content
-// must match its size and SHA-384.
-func writeFile(dst string, src io.Reader, want *margitv1.ObjectRef) error {
+// must match its size and SHA-384. point names the failpoint before the rename.
+func writeFile(dst string, src io.Reader, want *margitv1.ObjectRef, point string) error {
 	f, err := os.CreateTemp(filepath.Dir(dst), "tmp-")
 	if err != nil {
 		return fmt.Errorf("cache: %w", err)
@@ -453,6 +459,7 @@ func writeFile(dst string, src io.Reader, want *margitv1.ObjectRef) error {
 	if want != nil && (uint64(n) != want.GetSize() || !bytes.Equal(h.Sum(nil), want.GetSha384())) { //nolint:gosec // n from io.Copy is never negative
 		return fmt.Errorf("%w: %s", ErrCorrupt, want.GetKey())
 	}
+	failpoint.Hit(point)
 	if err := os.Rename(f.Name(), dst); err != nil {
 		return fmt.Errorf("cache: %w", err)
 	}
