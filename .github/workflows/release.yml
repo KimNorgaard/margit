@@ -8,6 +8,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/actions/**
+      - .github/licences/**
       - .github/scripts/**
       - .github/tools/**
       - .goreleaser.yaml
@@ -36,7 +37,13 @@ jobs:
           persist-credentials: false
       - run: .github/scripts/check-tag-name_test.sh
       - uses: ./.github/actions/setup-release
+      - run: just image-sources
       - run: just release --snapshot
+      - run: |
+          tag="$(jq -r .tag dist/metadata.json)"
+          for arch in amd64 arm64; do
+            .github/scripts/check-image-sources.sh "ghcr.io/$IMAGE:$tag-$arch" "linux/$arch" "image-sources/linux_$arch/packages.txt"
+          done
 
   verify:
     if: github.event_name == 'push'
@@ -97,6 +104,9 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-release
       - run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+      # Before the release, so a failed download stops it while nothing is public.
+      - run: just image-sources
+
       # Without GORELEASER_CURRENT_TAG, GoReleaser picks the highest of all tags on HEAD.
       - run: just release
         env:
@@ -107,6 +117,14 @@ jobs:
           digest="$(jq -r '.[] | select(.type == "Docker Image") | .extra.Digest' dist/artifacts.json)"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            .github/scripts/check-image-sources.sh "ghcr.io/$IMAGE@$DIGEST" "linux/$arch" "image-sources/linux_$arch/packages.txt"
+            tar -czf "dist/margit-store_${VERSION}_linux_${arch}_sources.tar.gz" --owner=0 --group=0 -C "image-sources/linux_$arch" .
+          done
 
       # if-no-files-found only fails when no pattern matches, so check every expected file.
       - env:
@@ -115,6 +133,10 @@ jobs:
           for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
             archive="dist/margit_${VERSION}_${target}.tar.gz"
             [[ -f "$archive" && -f "$archive.sbom.json" ]] || { echo "missing $archive or its SBOM" >&2; exit 1; }
+          done
+          for arch in amd64 arm64; do
+            sources="dist/margit-store_${VERSION}_linux_${arch}_sources.tar.gz"
+            [[ -f "$sources" ]] || { echo "missing $sources" >&2; exit 1; }
           done
           [[ -f dist/checksums.txt ]] || { echo "missing dist/checksums.txt" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -169,7 +191,7 @@ jobs:
           push-to-registry: true
           create-storage-record: false
 
-  # The release stays a draft until its provenance bundle is attached.
+  # The release stays a draft until its provenance bundle and the image's sources are attached.
   publish:
     needs:
       - release
@@ -187,9 +209,13 @@ jobs:
         with:
           name: provenance-bundle
           path: bundle
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: files
       - run: |
           bundles=(bundle/*)
           [[ ${#bundles[@]} == 1 ]]
           mv "${bundles[0]}" "margit_${VERSION}_provenance.sigstore.json"
-          gh release upload -R "$GITHUB_REPOSITORY" --clobber "$TAG" "margit_${VERSION}_provenance.sigstore.json"
+          gh release upload -R "$GITHUB_REPOSITORY" --clobber "$TAG" "margit_${VERSION}_provenance.sigstore.json" files/margit-store_*_sources.tar.gz
           gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --draft=false

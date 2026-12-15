@@ -7,3 +7,5 @@ coverage/
 mutation/
 THIRD_PARTY_LICENSES.txt
 model/.tools/
+||||||| parent of 0d21d70 (build: publish the sources of image packages)
+image-sources/
