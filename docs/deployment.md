@@ -354,6 +354,79 @@ spec:
 In-cluster clients, such as Flux's source-controller, need a rule of their own if they reach the Service directly instead of through the ingress.
 Kubelet probes come from the node, and most network plugins allow them regardless of NetworkPolicy, but check yours.
 
+### Ports and outbound connections
+
+The diagram shows which side opens each connection.
+The [threat model](threat-model.md#data-flow) describes the trust boundaries they cross.
+
+```mermaid
+flowchart LR
+    client[git, margit CLI, browser]
+    idp[Identity provider]
+    ingress[Ingress]
+    scraper[Scraper, kubelet]
+    subgraph pod[Storage pod]
+        main["-listen :8080"]
+        admin["-admin-listen :8081"]
+        serve[margit-store serve]
+    end
+    store[Object store]
+    creds[Cloud credential endpoint]
+    recv[Webhook receivers]
+
+    client -- HTTPS --> ingress
+    ingress -- HTTP --> main
+    scraper -- HTTP --> admin
+    client -- HTTPS --> idp
+    main --- serve
+    admin --- serve
+    serve -- HTTPS --> store
+    serve -- "HTTP or HTTPS" --> creds
+    serve -- HTTPS --> idp
+    serve -- "HTTP or HTTPS" --> recv
+```
+
+A pod listens on two TCP ports, and neither uses TLS.
+
+| Port | Flag | Opened by | Authentication |
+|---|---|---|---|
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none. |
+| 8081 | `-admin-listen` | Kubelet, scraper | None |
+
+The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
+Pods open no connections to each other and coordinate through the object store.
+
+A pod opens these connections:
+
+| Destination | Port | Protocol | When |
+|---|---|---|---|
+| S3 | 443, or the port in the endpoint URL | HTTPS. An endpoint URL can also be `http`, so give it an `https` one. | Always with `-store=s3` |
+| `storage.googleapis.com` | 443 | HTTPS | Always with `-store=gcs` |
+| AWS STS | 443 | HTTPS | S3 with web identity (EKS IRSA) |
+| `169.254.170.23` or `fd00:ec2::23` | 80 | HTTP, link-local | S3 with EKS Pod Identity |
+| `169.254.169.254`, or `fd00:ec2::254` with the AWS SDK in IPv6 mode | 80 | HTTP, link-local | GCS with credentials from the metadata server, and S3 when no other AWS credentials are configured |
+| Google token endpoint, such as `oauth2.googleapis.com` | 443 | HTTPS | GCS with a credentials file |
+| OIDC issuer, and the token and JWKS endpoints its discovery document names | 443, or the port in the URL | HTTPS only | With `-oidc-issuer`: discovery at startup, the token endpoint at each browser login, and the JWKS at a login when the cached keys are over 15 minutes old or don't match |
+| Webhook receivers | The port in each `url` | HTTP or HTTPS | With `-webhooks`: after a push, and on retries |
+| Cluster DNS | 53 | UDP and TCP | To resolve the names above |
+
+- The S3 endpoint URL comes from `-s3-endpoint`, then from the AWS SDK's own settings, such as `AWS_ENDPOINT_URL_S3` and `AWS_ENDPOINT_URL`.
+  `AWS_ENDPOINT_URL` moves STS too.
+- The token and JWKS endpoints can be on other hosts than the issuer.
+  Read them from `<issuer>/.well-known/openid-configuration`.
+- margit follows no redirect from the IdP or a webhook receiver.
+- HTTPS connections verify the server's certificate, by default against the system's root certificates.
+- The connections honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, apart from those to the GCP metadata server.
+  With a proxy set, list the AWS link-local addresses and in-cluster receivers in `NO_PROXY`.
+- `git` processes can open no network socket ([Git sandbox](#git-sandbox)).
+- `margit-store token` and `margit-store key revoke` open the object store connections only.
+- The `margit` CLI connects to margit and, for login and token refresh, to the IdP.
+  Both use HTTPS, except that the CLI accepts `http` for a margit host on a loopback address.
+
+The NetworkPolicy above restricts ingress only.
+To restrict egress as well, add `Egress` to its `policyTypes` and allow the rows that apply.
+A NetworkPolicy matches addresses and not host names, and network plugins differ in how they treat link-local addresses, so check yours.
+
 ### Routing by repository
 
 Routing is optional.
