@@ -1,6 +1,6 @@
 # 0055. Image package check
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-15
 - Feature: Image package check (phase 2), [#449](https://github.com/KimNorgaard/margit/issues/449)
 
