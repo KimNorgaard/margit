@@ -81,6 +81,7 @@ A 401 response carries `WWW-Authenticate: Bearer realm="margit"`.
 A list takes `limit`, from 1 to 100 with a default of 30, and an opaque `cursor`.
 Any other `limit` is 422.
 A query string that doesn't parse as `application/x-www-form-urlencoded`, including one with `;` separators, is 400 on every route.
+A page can hold fewer items than `limit` even when more follow, because some lists also bound a page's size in bytes.
 When more items follow, the response carries a `Link` header with `rel="next"` and a path-absolute URI for the next page.
 A client MUST follow that URI and MUST NOT build a cursor itself.
 There are no page numbers and no totals, because counting the items would mean reading all of them.
@@ -234,7 +235,8 @@ Each `TreeEntry` has `name`, `name_raw`, `type`, `mode`, `oid` and `size`.
 `size` is the blob's length in bytes, and 0 for other types.
 
 Entries are in the order git stores them.
-A response holds at most 10,000 entries, and `truncated` is true when the tree has more.
+A response holds at most 10,000 entries and at most 8 MiB of them, as `git ls-tree -l -z` prints them, and `truncated` is true when the tree has more.
+The count alone doesn't bound the response, because a name can be 4,096 bytes long.
 A tree path that names anything but a tree is 404.
 
 ### 8.4. Files
@@ -265,6 +267,9 @@ If reading the file fails after the headers are sent, the server MUST close the 
 The list walks the history of `ref` (section 8.1) in git's default order, newest first, and takes `limit` and `cursor` (section 3.4).
 With `path`, it returns only the commits that change that path.
 `path` is a literal relative path, and a server MUST refuse with 422 a `path` that holds NUL, starts or ends with `/`, or has an empty, `.` or `..` name.
+A page holds at most 8 MiB of commits, because git doesn't limit the length of a message.
+A commit larger than that is 422, on its own and as the first of a page.
+A client can read past it by starting a new list at one of its parents.
 A page's `Link` names the commit the walk started at, so a ref that moves between pages doesn't change the pages that follow.
 
 `{oid}` MUST be a 40-character lowercase hex object ID, and is otherwise 422.
@@ -277,7 +282,7 @@ Commits with no common ancestor are 404.
 
 `Comparison` has `merge_base`, `ahead_by`, `behind_by`, `commits`, `files` and `truncated`.
 `ahead_by` counts the commits in `head` that aren't in `base`, and `behind_by` the commits in `base` that aren't in `head`.
-`commits` holds the commits ahead, newest first, at most 250.
+`commits` holds the commits ahead, newest first, at most 250 and at most 8 MiB of them.
 `files` holds the files that differ between the merge base and `head`, in path order, at most 300, with renames found.
 `truncated` is true when either list holds fewer than there are.
 
@@ -316,6 +321,7 @@ The list starts at the manifest the request read and returns entries newest firs
 It walks the manifest's entries, then the checkpoint chain, because compaction moves entries into checkpoints and keeps every one ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 It takes `limit` and `cursor` (section 3.4).
 The cursor is the decimal sequence number to continue below, so a page is the same whether or not a compaction ran since the last one.
+A page ends before the entry that would take the stored size of its entries past 8 MiB, but it always holds at least one, because one push can update tens of thousands of refs.
 A cursor that isn't an integer from 1 to the manifest's `seq` is 422.
 In the single-entry path, `{seq}` is a decimal from 1 to the manifest's `seq`, and anything else is 404.
 
@@ -502,6 +508,7 @@ Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries an
 | The organization or repository doesn't exist, for a caller who may know | 404 |
 | A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
 | A compare patch is over 10 MiB | 422 |
+| A commit is over 8 MiB (section 8.5) | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | A browse request runs past the server's bound | 503 |
 | A browse request gets no read slot in time (section 8.7) | 429 |

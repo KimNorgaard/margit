@@ -19,6 +19,8 @@ import (
 const (
 	logFormat = "--format=%H%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B"
 	logFields = 9
+
+	commitTooLarge = "the commit is larger than 8 MiB"
 )
 
 // listCommits answers a page of the history of ref, or of the commits in it
@@ -50,6 +52,7 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	var list *storageapiv1.CommitList
 	var commit string
+	var cut bool
 	ok = h.browse(w, r, c, func(ctx context.Context, g *git) error {
 		var err error
 		if commit, err = g.commit(ctx, rev); err != nil {
@@ -59,19 +62,23 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 		if p != "" {
 			args = append(args, "--", p)
 		}
-		list, err = g.log(ctx, args...)
+		list, cut, err = g.log(ctx, args...)
 		return err
 	})
 	if !ok {
 		return
 	}
-	if len(list.Commits) > limit {
-		list.Commits = list.Commits[:limit]
+	if cut && len(list.Commits) == 0 {
+		h.error(w, r, http.StatusUnprocessableEntity, commitTooLarge)
+		return
+	}
+	if cut || len(list.Commits) > limit {
+		list.Commits = list.Commits[:min(limit, len(list.Commits))]
 		q := url.Values{}
 		if p != "" {
 			q.Set("path", p)
 		}
-		setNext(w, r, limit, commit+"."+strconv.Itoa(skip+limit), q)
+		setNext(w, r, limit, commit+"."+strconv.Itoa(skip+len(list.Commits)), q)
 	}
 	h.write(w, r, http.StatusOK, list)
 }
@@ -85,6 +92,7 @@ func (h *handler) getCommit(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	var list *storageapiv1.CommitList
+	var cut bool
 	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
 		commit, err := g.commit(ctx, oid)
 		if err != nil {
@@ -93,10 +101,14 @@ func (h *handler) getCommit(w http.ResponseWriter, r *http.Request, c *call) {
 		if commit != oid {
 			return notFound("commit not found")
 		}
-		list, err = g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count=1", "--end-of-options", commit)
+		list, cut, err = g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count=1", "--end-of-options", commit)
 		return err
 	})
 	if !ok {
+		return
+	}
+	if cut {
+		h.error(w, r, http.StatusUnprocessableEntity, commitTooLarge)
 		return
 	}
 	if len(list.Commits) != 1 {
@@ -131,13 +143,33 @@ func validLogPath(p string) bool {
 }
 
 // log runs git log with args, which must print logFormat with -z and
-// --date=raw, and parses its output.
-func (g *git) log(ctx context.Context, args ...string) (*storageapiv1.CommitList, error) {
-	out, err := g.output(ctx, args...)
+// --date=raw, and parses its output. cut is true when the output passed
+// maxPage, and the list then holds only the commits before that point.
+func (g *git) log(ctx context.Context, args ...string) (list *storageapiv1.CommitList, cut bool, err error) {
+	out, err := g.capture(ctx, maxPage, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return parseLog(out)
+	if out.over {
+		out.buf = wholeCommits(out.buf)
+	}
+	list, err = parseLog(out.buf)
+	return list, out.over, err
+}
+
+// wholeCommits returns the part of b, output of git log with logFormat and
+// -z, that ends with its last complete commit.
+func wholeCommits(b []byte) []byte {
+	end, fields := 0, 0
+	for i, c := range b {
+		if c != 0 {
+			continue
+		}
+		if fields++; fields%logFields == 0 {
+			end = i + 1
+		}
+	}
+	return b[:end]
 }
 
 // parseLog parses the output of git log with logFormat, -z and --date=raw.

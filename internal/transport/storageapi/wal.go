@@ -38,7 +38,7 @@ func (h *handler) listWAL(w http.ResponseWriter, r *http.Request, c *call) {
 		h.fail(w, r, err)
 		return
 	}
-	if n := len(entries); n == limit && entries[n-1].Seq > 1 {
+	if n := len(entries); n > 0 && entries[n-1].Seq > 1 {
 		setNext(w, r, limit, strconv.FormatUint(entries[n-1].Seq, 10), nil)
 	}
 	h.write(w, r, http.StatusOK, &storageapiv1.WALEntryList{Entries: entries})
@@ -59,7 +59,8 @@ func (h *handler) getWAL(w http.ResponseWriter, r *http.Request, c *call) {
 	h.write(w, r, http.StatusOK, &entries[0])
 }
 
-// walEntries reads up to n entries from seq from down, newest first. It
+// walEntries reads up to n entries from seq from down, newest first. It stops
+// early before an entry that would pass maxPage, but reads at least one. It
 // walks the manifest's entries, then the checkpoint chain, from the head, so
 // a gap above from fails the request too. A gap is damage, because every
 // committed entry stays on the chain.
@@ -94,7 +95,11 @@ func (h *handler) walEntries(ctx context.Context, c *call, from uint64, n int) (
 		descs, older = cp.GetEntries(), cp.GetPrevious()
 	}
 	out := make([]storageapiv1.WALEntry, 0, len(refs))
+	var size uint64
 	for _, ref := range refs {
+		if size += ref.GetSize(); size > maxPage && len(out) > 0 {
+			break
+		}
 		se, e, err := wal.Read(ctx, h.Store, h.Verifier, c.repoID, ref)
 		if err != nil {
 			return nil, err

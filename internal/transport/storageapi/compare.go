@@ -133,11 +133,12 @@ func (g *git) comparison(ctx context.Context, base, head, mb string) (*storageap
 		return nil, fmt.Errorf("storageapi: rev-list printed %q", out)
 	}
 	cmp.BehindBy, cmp.AheadBy = b, a
-	list, err := g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count="+strconv.Itoa(maxCompareCommits+1), "--end-of-options", base+".."+head)
+	list, cut, err := g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count="+strconv.Itoa(maxCompareCommits+1), "--end-of-options", base+".."+head)
 	if err != nil {
 		return nil, err
 	}
 	commits := list.Commits
+	cmp.Truncated = cut
 	if len(commits) > maxCompareCommits {
 		commits, cmp.Truncated = commits[:maxCompareCommits], true
 	}
