@@ -83,6 +83,10 @@ func TestPushDeepTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// So many loose objects start a background repack, which would still write
+	// while the test removes the directory.
+	git(t, w, "config", "maintenance.auto", "false")
+
 	// A git process per level would take a minute.
 	oid := writeTree(t, w, "100644 b\x00"+string(blob))
 	for range 5000 {
