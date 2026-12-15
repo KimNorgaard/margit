@@ -237,6 +237,7 @@ A daily workflow compares the newest release with a fresh build and fails when `
 ### Container images in tests and builds
 
 None of these ships in a release, but `binfmt` and `buildkit` run in the release job.
+The image build also runs Alpine's `abuild` in a stage that doesn't ship, to collect the sources of the packages.
 
 | Image | Purpose |
 |---|---|
@@ -273,7 +274,7 @@ These jobs have more than read access:
 | `release.yml`, `release` | `contents`, `packages` | Creates the draft release and pushes the image |
 | `release.yml`, `attest-files` | `id-token`, `attestations` | Signs the provenance of the files and stores it on GitHub |
 | `release.yml`, `attest-image` | `id-token`, `attestations`, `packages` | Signs the provenance of the image, stores it on GitHub and pushes it to GHCR |
-| `release.yml`, `publish` | `contents` | Publishes the draft |
+| `release.yml`, `publish` | `contents` | Adds the provenance and the image's sources to the draft and publishes it |
 | `scorecard.yml`, `scorecard` | `id-token`, `security-events` | Publishes the Scorecard result |
 
 Three Scorecard alerts are open:
@@ -323,11 +324,19 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o mar
 - The image has an SPDX document for each architecture, attached to its index.
   In `v0.0.0-alpha.1` it lists `git` and the other Alpine packages.
 
-### Licences
+### Licences and sources
 
 Each archive holds margit's `LICENSE` and a `THIRD_PARTY_LICENSES.txt`, and the image has both in `/usr/share/licenses/margit/`.
 `third-party-licences.sh` writes the second file during the release build.
 It collects the licence, notice and patent files of Go and of every module linked into a binary, and it fails if a module has no licence.
+
+The image also holds the licence texts of its Alpine packages, in `/usr/share/licenses/<source package>/`.
+Each release has their sources, in `margit-store_<version>_linux_<arch>_sources.tar.gz` ([ADR 0058](adr/0058-image-package-sources.md)).
+The build fails if a package has no licence file.
+Then read the package's licence, and add it to the exceptions in `fetch-image-sources.sh`.
+
+Never delete the source files of a release while its image is public, because GPL-2.0 requires both.
+`v0.0.0-alpha.1` has neither the licence texts nor the sources.
 
 ### Verifying a release
 
@@ -342,5 +351,5 @@ gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaa
   --signer-workflow KimNorgaard/margit/.github/workflows/release.yml --source-ref "refs/tags/$tag"
 ```
 
-It works for the archives, their SBOM files and `checksums.txt`.
+It works for the archives, their SBOM files, the source files and `checksums.txt`.
 The image's provenance covers its SBOMs, because they are part of the index.

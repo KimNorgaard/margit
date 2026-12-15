@@ -15,6 +15,11 @@ build:
 release *args:
     goreleaser release --clean {{ args }}
 
+# Write the sources of the image's Alpine packages to image-sources/. A release build on the same buildx builder then uses the same packages.
+image-sources:
+    rm -rf image-sources
+    docker buildx build --platform linux/amd64,linux/arm64 --target sources --output type=local,dest=image-sources .
+
 # Run one binary, for example `just run margit-store`.
 [positional-arguments]
 run name *args:
