@@ -145,6 +145,40 @@ A store that accepts a connection and then stops answering fails requests instea
   When that takes more than 10 seconds, every request that presents a token and waits for it fails.
 - A request for cloud credentials fails after 30 seconds.
 
+#### Timeouts and retries
+
+Every store request ends after 60 seconds without progress, or earlier when its operation has a shorter limit.
+The table lists those limits.
+"Idle only" means that just the 60 seconds apply.
+
+| Operation | One request | Whole operation | Retries |
+|---|---|---|---|
+| Pack download, for a fetch, a push or a repack | Idle only | None | Like every read, 2 on S3 and 3 on GCS, until the download starts |
+| Pack upload | Idle only | None, but the push fails to commit 24 hours after it started | None |
+| Push commit | 10 s | 60 s | The manifest write up to 3 times while the manifest is unchanged. After another push won, up to 5 times, the last one started within 10 s |
+| Compaction commit | 10 s | 60 s | The manifest write up to 3 times, then the next sweep |
+| Maintenance sweep and GC | Idle only | Until the lease is lost | The next sweep after a minute, the next GC after an hour |
+| Event bridge reads | 20 s | 20 s | The next sweep after 10 s |
+| Webhook cursor write | 20 s | 20 s | Until the limit |
+| Lease acquire, maintenance | Idle only | None | Every 10 s |
+| Lease acquire, event bridge | 20 s | 20 s | Every 10 s |
+| Lease renewal | What is left of the lease, at most 20 s | The same | Every 5 s for maintenance and 2.5 s for the event bridge |
+| Lease release | 5 s | 5 s | None, and the lease expires after 30 s |
+| Repository creation | 10 s | 60 s | Each write up to 3 times |
+| Organization creation | 10 s | 60 s for the audit event, then 60 s for the organization | Each write up to 3 times |
+| Audit event | 10 s | 60 s, or the limit of its operation | Up to 3 times |
+| Token revocation | 30 s | 30 s | Until the limit |
+| Token revocation refresh | 10 s | 10 s | The next request with a token |
+| Signing key revocation | 10 s | 30 s for each object | Each write up to 3 times |
+| Storage API browse and download | 30 s | 30 s | None beyond those of every read |
+| Startup: store probe, signing keys, token revocations | 30 s | 30 s each | The pod exits, and Kubernetes restarts it |
+
+- Retries count the requests after the first.
+- After a write with an unknown outcome, margit reads the object back before it writes again.
+  It repeats that read until the limit of the whole operation, waiting 50 ms at first and at most 2 s.
+- A fetch or push has no limit of its own while it downloads a repository.
+  It ends when the client disconnects or a store request fails.
+
 ### Tested stores
 
 | Store | Tested |
