@@ -429,13 +429,14 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v an
 // room, because b would stay in memory meanwhile.
 func (h *handler) send(w http.ResponseWriter, r *http.Request, status int, contentType string, b []byte) {
 	if n := int64(len(b)); n > smallResponse {
-		defer h.waiting.Add(-n)
 		if h.waiting.Add(n) > maxWaiting {
+			h.waiting.Add(-n)
 			h.Log.WarnContext(r.Context(), "storage api: response refused, too many wait for their clients", "path", r.URL.Path, "bytes", n)
 			w.Header().Del("Link")
 			h.busy(w, r, "too many large responses on this server, try again later")
 			return
 		}
+		defer h.waiting.Add(-n)
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
