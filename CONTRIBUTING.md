@@ -91,6 +91,19 @@ The rules are in [docs/principles.md](docs/principles.md#testing).
   There `ConcurrentReaders` fails intermittently, because versitygw's LIST can miss an object while it is replaced ([Spec 2](docs/spec/02-object-store.md#72-tested-backends)).
   colima's VM uses ext4, and the test passes on the GitHub runners.
   On btrfs, give the service `tmpfs: [/tmp]`.
+- The tests of a full cache disk need a filesystem of about 64 MiB, and skip unless `MARGIT_TEST_SMALL_DISK` names its mount point.
+  CI mounts one.
+
+  ```sh
+  # macOS
+  diskutil erasevolume HFS+ margitsmall $(hdiutil attach -nomount ram://131072)
+  MARGIT_TEST_SMALL_DISK=/Volumes/margitsmall go test -count=1 -tags e2e -run TestFullDisk ./cmd/margit-store
+
+  # Linux
+  sudo mount -t tmpfs -o size=64m,mode=1777 tmpfs /mnt
+  MARGIT_TEST_SMALL_DISK=/mnt go test -count=1 -tags e2e -run TestFullDisk ./cmd/margit-store
+  ```
+
 - The GCS store's tests run against a real bucket when `MARGIT_TEST_GCS_BUCKET` names one, with your Application Default Credentials.
   They delete every object in it, so use a bucket made for this, with `test` as a word in its name, such as `margit-test`.
   `ListPaging` alone sends about 1,000 requests and leaves 1,001 objects, which the next run deletes.

@@ -341,6 +341,16 @@ A push holds its spooled body of up to 2 GiB while git writes about as much into
 For example, a 20 GiB budget, the default 4 pushes, the default 2 compactions and a largest repository of 1 GiB need a `sizeLimit` of at least 40 GiB.
 margit can't derive a default, because `statfs` on an `emptyDir` reports the node's filesystem.
 
+When the volume is full:
+
+- A pod keeps serving the repositories it has cached and stays ready.
+- A fetch of a repository that doesn't fit fails with `500`.
+- A push fails, either with `500` or with `unpacker error`, and changes nothing.
+  It works again once there is room.
+- With a budget below the volume's size, the next download evicts what it needs.
+  Without one, nothing makes room, and packs from a download that failed halfway stay.
+  Restart the pod, which empties the cache.
+
 A budget smaller than the repositories a pod serves turns most requests into full downloads.
 `margit_cache_evictions_total` rising at close to the request rate shows that.
 A pod with an empty cache downloads a repository's whole pack set before its first answer, which [performance.md](performance.md#cold-cache) measures.
