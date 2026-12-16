@@ -20,7 +20,7 @@ The targets come from the GitOps case: many pipeline bots writing to one reposit
 
 A run against these targets passes when:
 
-- push p95 is under 5 seconds at the burst target of 20 concurrent writers,
+- push p95 is under 5 seconds at the burst target of 20 concurrent writers, each on its own branch,
 - goroutines and open file descriptors stay flat after the first hour,
 - `/readyz` answers 200 within 60 seconds of a pod's start with an empty cache.
 
