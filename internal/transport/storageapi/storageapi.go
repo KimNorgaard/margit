@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sync/atomic"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
@@ -35,6 +36,15 @@ import (
 
 // maxBody bounds a request body.
 const maxBody = 64 << 10
+
+// smallResponse is the largest response that maxWaiting doesn't count, so
+// errors and short answers always go out.
+const smallResponse = 64 << 10
+
+// maxWaiting bounds the bytes of finished responses above smallResponse that
+// wait in memory for their clients. It is an eighth of the 2 GiB pod that
+// docs/performance.md plans for. Tests lower it.
+var maxWaiting int64 = 256 << 20
 
 // closeUnread makes the connection close when the handler left the body
 // unread. Otherwise net/http would read the rest of it, with no deadline, to
@@ -220,6 +230,9 @@ type handler struct {
 	Config
 	mux      *http.ServeMux
 	refusals *authn.RefusalLog
+
+	// waiting is the sum that maxWaiting bounds.
+	waiting atomic.Int64
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
@@ -408,11 +421,35 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v an
 		h.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	h.send(w, r, status, "application/json", b)
+}
+
+// send writes a finished response. It answers 429 instead when b would take
+// the responses waiting for their clients past maxWaiting. It doesn't wait for
+// room, because b would stay in memory meanwhile.
+func (h *handler) send(w http.ResponseWriter, r *http.Request, status int, contentType string, b []byte) {
+	if n := int64(len(b)); n > smallResponse {
+		if h.waiting.Add(n) > maxWaiting {
+			h.waiting.Add(-n)
+			h.Log.WarnContext(r.Context(), "storage api: response refused, too many wait for their clients", "path", r.URL.Path, "bytes", n)
+			w.Header().Del("Link")
+			h.busy(w, r, "too many large responses on this server, try again later")
+			return
+		}
+		defer h.waiting.Add(-n)
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
-	if _, err := w.Write(b); err != nil { //nolint:gosec,nolintlint // G705: JSON sent as application/json with nosniff. gosec reports it on some runs only.
+	if _, err := w.Write(b); err != nil { //nolint:gosec,nolintlint // G705: JSON or text/plain, with nosniff and CSP sandbox. gosec reports it on some runs only.
 		h.Log.DebugContext(r.Context(), "write response", "error", err)
 	}
+}
+
+// busy answers 429 and closes the connection.
+func (h *handler) busy(w http.ResponseWriter, r *http.Request, msg string) {
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Retry-After", "10")
+	h.error(w, r, http.StatusTooManyRequests, msg)
 }
 
 func (h *handler) error(w http.ResponseWriter, r *http.Request, status int, msg string) {

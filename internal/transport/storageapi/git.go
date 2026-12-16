@@ -63,9 +63,7 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 		return true
 	case errors.Is(err, errBusy):
 		h.Log.WarnContext(r.Context(), "storage api: read refused, no free read slot", "path", r.URL.Path)
-		w.Header().Set("Connection", "close")
-		w.Header().Set("Retry-After", "10")
-		h.error(w, r, http.StatusTooManyRequests, "too many reads on this server, try again later")
+		h.busy(w, r, "too many reads on this server, try again later")
 	case errors.Is(err, errTurnedPrivate):
 		h.unauthorized(w, r)
 	case errors.As(err, &se):

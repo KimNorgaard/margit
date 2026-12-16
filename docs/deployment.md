@@ -604,6 +604,12 @@ A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests
 git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
 The default of 16 serves 50 concurrent clones of a 50 MiB repository on one pod without a refusal, but 50 concurrent clones of a 1 GiB repository get some refused ([performance.md](performance.md#read-slots)).
 Raise `-max-reads` or add pods if such bursts are expected.
+
+Storage API responses over 64 KiB that wait for slow clients hold at most 256 MiB of a pod's memory.
+Past that, a large response is refused with `429` and `Retry-After: 10`, and the pod logs `response refused, too many wait for their clients`.
+Git traffic and small responses are unaffected.
+Connection limits per address at the ingress keep one client from using it all.
+
 A client that accepts no response bytes for 60 seconds is disconnected, and its git process stops.
 
 The pod limits nothing per client address, because behind an ingress it sees only the ingress's address.
