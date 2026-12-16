@@ -95,7 +95,7 @@ func startPod(t *testing.T, bucket, endpoint string, extra ...string) (addr stri
 	t.Helper()
 	addr = freeAddr(t)
 	args := append([]string{
-		"serve", "-admin-listen=127.0.0.1:0", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+		"serve", "-admin-listen=127.0.0.1:0", "-listen=" + addr, "-store=s3", "-bucket=" + bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + shortDir(t),
 		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + endpoint, "-s3-path-style",
 	}, extra...)
 
