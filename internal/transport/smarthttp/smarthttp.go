@@ -24,6 +24,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/failpoint"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
@@ -499,7 +500,9 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 			})
 		})
 		defer done()
-		return h.git(r.WithContext(ctx), gitDir, spool, out, receivePack, false, env)
+		err := h.git(r.WithContext(ctx), gitDir, spool, out, receivePack, false, env)
+		failpoint.Hit("push-received")
+		return err
 	})
 	h.finish(w, r, out, err)
 }
@@ -599,6 +602,7 @@ func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
 	repoID := req.RepoID
 	switch {
 	case err == nil:
+		failpoint.Hit("push-committed")
 		h.Pushes.Inc("committed")
 		if h.Committed != nil {
 			h.Committed(repoID, req.Org, req.Repo)
