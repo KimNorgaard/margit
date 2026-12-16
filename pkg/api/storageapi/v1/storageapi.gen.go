@@ -545,6 +545,9 @@ type NotImplemented = Error
 // PayloadTooLarge The body of every error response.
 type PayloadTooLarge = Error
 
+// TooManyRequests The body of every error response.
+type TooManyRequests = Error
+
 // Unauthorized The body of every error response.
 type Unauthorized = Error
 

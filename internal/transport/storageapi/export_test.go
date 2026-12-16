@@ -24,3 +24,11 @@ func SetReadWait(d time.Duration) (restore func()) {
 	readWait = d
 	return func() { readWait = old }
 }
+
+// SetMaxWaiting changes the bound on the responses that wait for their clients
+// until the returned function runs.
+func SetMaxWaiting(n int64) (restore func()) {
+	old := maxWaiting
+	maxWaiting = n
+	return func() { maxWaiting = old }
+}

@@ -67,11 +67,7 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	if patch {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write(diff.buf); err != nil { //nolint:gosec,nolintlint // G705: sent as text/plain with nosniff and CSP sandbox. gosec reports it on some runs only.
-			h.Log.DebugContext(r.Context(), "write response", "error", err)
-		}
+		h.send(w, r, http.StatusOK, "text/plain; charset=utf-8", diff.buf)
 		return
 	}
 	h.write(w, r, http.StatusOK, cmp)
