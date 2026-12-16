@@ -325,6 +325,12 @@ const (
 	backoffCap  = 8 * time.Second
 )
 
+// noDetach, set to false, makes git finish the maintenance of a clone before
+// the command that started it returns. In the background, the maintenance of a
+// fetch and of the commit after it can overlap, and git 2.54 then deletes
+// objects that the clone needs.
+const noDetach = "maintenance.autoDetach"
+
 // runBot updates its own file on branch until stop reports true, as a GitOps
 // bot does. Each attempt fetches the branch, commits on top of it and pushes.
 // each, if not nil, gets every update's latency, or false when it gave up. It
@@ -342,7 +348,7 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 		}
 		return err == nil
 	}
-	if !step("init", "-q") || !step("remote", "add", "origin", url) {
+	if !step("init", "-q") || !step("config", noDetach, "false") || !step("remote", "add", "origin", url) {
 		return r
 	}
 	for n := 0; !stop(); n++ {
@@ -1053,7 +1059,7 @@ func TestPerfSoak(t *testing.T) {
 	}
 	for i := range 10 {
 		dir := t.TempDir()
-		mustGit(t, dir, "clone", "-q", "--bare", e.url(i%3, repo), "c")
+		mustGit(t, dir, "clone", "-q", "--bare", "-c", noDetach+"=false", e.url(i%3, repo), "c")
 		wg.Go(func() {
 			for !until(deadline)() {
 				s := time.Now()
