@@ -605,7 +605,9 @@ func TestConcurrent(t *testing.T) {
 func runConcurrent(t *testing.T, maxBytes int64) {
 	t.Helper()
 	e := newEnv(t)
-	e.c = cache.New(e.dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: maxBytes})
+	e.c = cache.New(e.dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: maxBytes, OnCorrupt: func(_, file string) {
+		t.Errorf("Check reported %s", file)
+	}})
 	c1 := e.commit()
 	e.push("refs/heads/main", "", c1, c1)
 	type push struct {
@@ -687,6 +689,11 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 			}
 		})
 	}
+	wg.Go(func() {
+		for !done.Load() {
+			e.c.Check(t.Context())
+		}
+	})
 	wg.Wait()
 	close(errs)
 	for err := range errs {

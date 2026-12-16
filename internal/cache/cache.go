@@ -50,6 +50,12 @@ const config = `[core]
 	auto = false
 `
 
+// The extensions of a pack's two files.
+const (
+	packExt = ".pack"
+	idxExt  = ".idx"
+)
+
 // Options sets the cache's size budget. See docs/adr/0037-cache-eviction.md.
 type Options struct {
 	// MaxBytes is the budget for the repositories on disk. 0 turns eviction
@@ -58,6 +64,10 @@ type Options struct {
 
 	// OnEvict, when set, is called with the bytes of each evicted repository.
 	OnEvict func(bytes int64)
+
+	// OnCorrupt, when set, is called with each file that Check finds changed,
+	// relative to the repository's directory.
+	OnCorrupt func(repoID, file string)
 }
 
 // Cache holds the repositories under one directory.
@@ -79,6 +89,14 @@ type repo struct {
 
 	// snap is the snapshot the files on disk match, or nil.
 	snap *manifest.Snapshot
+
+	// packs has the last reconcile's packs by local name. It outlives snap,
+	// because a pack file never changes under its name.
+	packs map[string]*margitv1.Pack
+
+	// bad names the packs that Check found changed. Reconcile doesn't trust
+	// their files, in case Check couldn't delete them.
+	bad map[string]bool
 
 	// Guarded by Cache.mu. size is the last walk plus any reservation for
 	// downloads in progress, lastUse orders calls, and pins counts calls in
@@ -310,6 +328,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
+	r.packs = packs
 	dir := c.gitDir(id)
 	packDir := filepath.Join(dir, "objects", "pack")
 
@@ -326,6 +345,12 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	if err := prune(dir, packs); err != nil {
 		return manifest.Snapshot{}, err
 	}
+	for name := range r.bad {
+		if err := removePack(packDir, name); err != nil {
+			return manifest.Snapshot{}, err
+		}
+	}
+	r.bad = nil
 	failpoint.Hit("cache-pruned")
 	c.measure(id, r)
 	var need int64
@@ -342,19 +367,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 		}
 	}
 
-	var refs bytes.Buffer
-	refs.WriteString("# pack-refs with: sorted \n")
-	for _, ref := range snap.Manifest.GetRefs() {
-		fmt.Fprintf(&refs, "%s %s\n", ref.GetOid(), ref.GetName())
-	}
-	for _, f := range []struct {
-		name, point string
-		data        []byte
-	}{
-		{"config", "cache-rename-config", []byte(config)},
-		{"packed-refs", "cache-rename-packed-refs", refs.Bytes()},
-		{"HEAD", "cache-rename-HEAD", fmt.Appendf(nil, "ref: %s\n", snap.Manifest.GetDefaultBranch())},
-	} {
+	for _, f := range metaFiles(snap.Manifest) {
 		if err := writeFile(filepath.Join(dir, f.name), bytes.NewReader(f.data), nil, f.point); err != nil {
 			return manifest.Snapshot{}, err
 		}
@@ -362,6 +375,26 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	failpoint.Hit("cache-written")
 	r.snap = &snap
 	return snap, nil
+}
+
+type metaFile struct {
+	name, point string
+	data        []byte
+}
+
+// metaFiles returns the files next to the packs, in the order reconcile
+// writes them.
+func metaFiles(m *margitv1.Manifest) []metaFile {
+	var refs bytes.Buffer
+	refs.WriteString("# pack-refs with: sorted \n")
+	for _, ref := range m.GetRefs() {
+		fmt.Fprintf(&refs, "%s %s\n", ref.GetOid(), ref.GetName())
+	}
+	return []metaFile{
+		{"config", "cache-rename-config", []byte(config)},
+		{"packed-refs", "cache-rename-packed-refs", refs.Bytes()},
+		{"HEAD", "cache-rename-HEAD", fmt.Appendf(nil, "ref: %s\n", m.GetDefaultBranch())},
+	}
 }
 
 // Fetch writes a bare repository at gitDir that holds only the given packs of
@@ -413,15 +446,25 @@ func downloadPack(ctx context.Context, g objectstore.Getter, packDir, name strin
 	if onDisk(packDir, name) {
 		return nil
 	}
-	if err := download(ctx, g, p.GetData(), filepath.Join(packDir, name+".pack"), "cache-rename-pack"); err != nil {
+	if err := download(ctx, g, p.GetData(), filepath.Join(packDir, name+packExt), "cache-rename-pack"); err != nil {
 		return err
 	}
-	return download(ctx, g, p.GetIndex(), filepath.Join(packDir, name+".idx"), "cache-rename-idx")
+	return download(ctx, g, p.GetIndex(), filepath.Join(packDir, name+idxExt), "cache-rename-idx")
+}
+
+// removePack deletes both files of a pack, if they exist.
+func removePack(packDir, name string) error {
+	for _, ext := range []string{packExt, idxExt} {
+		if err := os.Remove(filepath.Join(packDir, name+ext)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("cache: %w", err)
+		}
+	}
+	return nil
 }
 
 // onDisk reports whether both files of a pack exist.
 func onDisk(packDir, name string) bool {
-	for _, ext := range []string{".pack", ".idx"} {
+	for _, ext := range []string{packExt, idxExt} {
 		if _, err := os.Stat(filepath.Join(packDir, name+ext)); err != nil {
 			return false
 		}
@@ -479,7 +522,7 @@ func prune(dir string, packs map[string]*margitv1.Pack) error {
 	}
 	packFiles := map[string]bool{}
 	for name := range packs {
-		packFiles[name+".pack"], packFiles[name+".idx"] = true, true
+		packFiles[name+packExt], packFiles[name+idxExt] = true, true
 	}
 	for d, keep := range map[string]map[string]bool{
 		dir:                                   set("config", "HEAD", "packed-refs", "refs", "objects"),

@@ -236,6 +236,9 @@ margit runs `git receive-pack` with configuration that makes this hold:
   Eviction picks a repository larger than the budget first, then the least recently used.
   It never picks a repository with a call in progress, and it removes one only under its exclusive lock, so no git process loses a file.
   A request that finds its repository evicted reconciles it again.
+- Once an hour a pod compares every cached file with the manifest it was reconciled to ([ADR 0061](adr/0061-cache-checks.md)).
+  It drops a pack that changed on disk and forgets the snapshot, so the next request downloads the pack again.
+  Until then a changed index can make the Storage API return the wrong object, because git doesn't hash objects when it reads them.
 
 The per-pod lock means a long clone delays pushes to the same repository on the same pod.
 That is acceptable at the [target scale](performance.md#scale-targets).

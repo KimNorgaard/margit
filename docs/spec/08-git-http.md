@@ -167,6 +167,20 @@ When an HTTP client disconnects, the pod MUST kill the entire Git process group 
 The pod MUST also kill the group after the Git process exits on its own, before releasing the lock.
 If the OOM killer takes `git upload-pack`, `git pack-objects` keeps running, and the next reconciliation would delete packs it is still reading.
 
+### 4.4. Checking cached files
+
+A file can change on the pod's disk after its download was verified.
+Git does not hash objects when it reads them, so a changed pack index can make it return another object without an error.
+Each pod therefore checks its cache in the background, starting a pass one hour after the last one ended ([ADR 0061](../adr/0061-cache-checks.md)).
+
+- A pass MUST compare every cached pack and index with the size and SHA-384 in the manifest that the cache was last reconciled to.
+- A pass MUST compare `config`, `packed-refs` and `HEAD` with what reconciliation writes for the cached snapshot, unless the snapshot was forgotten.
+- A pod MUST NOT serve from a file that failed this check, so it deletes a pack that differs together with its index, and forgets the snapshot.
+
+The next request then reconciles and downloads or writes the file again.
+If the pod could not delete the pack, reconciliation tries again and fails the request when it still cannot.
+Hashing holds no repository lock and is limited to 50 MiB per second.
+
 ## 5. Fetch
 
 A clone or fetch uses two stateless HTTP requests, an advertisement `GET` followed by one or more negotiation `POST` requests that stream pack bytes back to the client.

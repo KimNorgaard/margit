@@ -609,6 +609,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_cache_size_bytes` | gauge | Approaching the volume's `sizeLimit` |
 | `margit_cache_evictions_total` | counter | A rate close to the request rate |
 | `margit_cache_evicted_bytes_total` | counter | Bytes downloaded again after eviction |
+| `margit_cache_corrupt_total` | counter | Any increase: a cached file changed on the pod's disk, so check the node. The pod fetches the file again ([ADR 0061](adr/0061-cache-checks.md)) |
 | `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing or slower than the pushes |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
 | `margit_compaction_duration_seconds` | histogram | Long compactions, which keep queued repositories waiting when every `-max-compactions` slot is busy |

@@ -282,7 +282,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
-	repos, claims := newCache(cacheDir, st, guard, c.cacheMax, reg), names.NewCache(st)
+	repos, claims := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log)), names.NewCache(st)
+	defer startCacheChecks(ctx, repos)()
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(smarthttp.Config{
 		Guard: guard, Names: claims,
@@ -505,16 +506,47 @@ func withAPI(next, api http.Handler) http.Handler {
 	})
 }
 
-// newCache returns the repository cache, with its eviction counters in reg.
-func newCache(dir string, g objectstore.Getter, guard *wal.Guard, maxBytes int64, reg *metrics.Registry) *cache.Cache {
+// cacheCheckEvery is the pause between two checks of the cache, see
+// docs/adr/0061-cache-checks.md. It is a variable so tests can lower it.
+var cacheCheckEvery = time.Hour
+
+// startCacheChecks checks c again and again until the returned func stops it.
+func startCacheChecks(ctx context.Context, c *cache.Cache) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c.Check(ctx)
+			select {
+			case <-time.After(cacheCheckEvery):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// cacheOptions returns the options of the repository cache, with its counters
+// in reg.
+func cacheOptions(maxBytes int64, reg *metrics.Registry, log *slog.Logger) cache.Options {
 	evictions := reg.Counter("margit_cache_evictions_total", "Repositories evicted from the cache to stay under -cache-max-bytes.")
 	evicted := reg.Counter("margit_cache_evicted_bytes_total", "Bytes of the repositories evicted from the cache.")
+	corrupt := reg.Counter("margit_cache_corrupt_total", "Cached files that no longer matched the manifest and were dropped.")
 	evictions.Add(0)
 	evicted.Add(0)
-	return cache.New(dir, g, guard, cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
+	corrupt.Add(0)
+	return cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
 		evictions.Inc()
 		evicted.Add(float64(n))
-	}})
+	}, OnCorrupt: func(repoID, file string) {
+		log.Error("cached file changed on disk, fetching it again", "repo", repoID, "file", file)
+		corrupt.Inc()
+	}}
 }
 
 // runDir holds the hook, its socket and spooled push bodies.

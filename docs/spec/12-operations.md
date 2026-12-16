@@ -95,6 +95,7 @@ A counter's series for a fixed label value SHOULD exist with the value 0 before 
 | `margit_cache_size_bytes` | gauge | none |
 | `margit_cache_evictions_total` | counter | none |
 | `margit_cache_evicted_bytes_total` | counter | none |
+| `margit_cache_corrupt_total` | counter | none |
 | `margit_webhook_backlog_entries` | gauge | `webhook` |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | none |
 | `margit_compaction_duration_seconds` | histogram | none |
@@ -148,6 +149,9 @@ An eviction rate close to the request rate means most requests download their re
 
 The budget counts cached repositories only.
 Spooled push bodies and the repository a compaction builds can't be removed, so `margit_cache_size_bytes` can exceed the budget.
+
+`margit_cache_corrupt_total` counts the cached files that no longer matched the manifest when the pod checked them ([Spec 8, Git over HTTP](08-git-http.md), section 4.4).
+The pod fetches such a file again, but any increase means that the node's disk or filesystem returned changed data.
 
 ### 5.6. Webhook backlog and sweeps
 
