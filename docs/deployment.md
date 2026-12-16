@@ -141,7 +141,8 @@ A store that accepts a connection and then stops answering fails requests instea
   A large pack that keeps moving has no time limit.
   Reads are retried, up to 3 attempts on S3 and 4 on GCS, so a read that hangs each time fails after 3 to 4 minutes.
   Writes are not retried this way.
-- A request that presents a token fails after 10 seconds when the pod can't refresh its copy of the revocations, which it does every 10 seconds.
+- A pod refreshes its copy of the token revocations when it is 10 seconds old.
+  When that takes more than 10 seconds, every request that presents a token and waits for it fails.
 - A request for cloud credentials fails after 30 seconds.
 
 ### Tested stores

@@ -407,43 +407,83 @@ func TestRevokePruneAge(t *testing.T) {
 	}
 }
 
-// hungGetter answers no read before its context ends.
-type hungGetter struct{ gets atomic.Int32 }
-
-func (g *hungGetter) Get(ctx context.Context, _ string, _ objectstore.Version) (*objectstore.Object, error) {
-	g.gets.Add(1)
-	<-ctx.Done()
-	return nil, ctx.Err()
+// hungGetter answers no read that starts before until, and slow ones after it.
+type hungGetter struct {
+	objectstore.Getter
+	until time.Time
+	gets  atomic.Int32
 }
 
+func (g *hungGetter) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	g.gets.Add(1)
+	if time.Now().Before(g.until) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	select {
+	case <-time.After(30 * time.Millisecond):
+		return g.Getter.Get(ctx, key, v)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// TestRevocationCacheHungStore sends a request every 7 ms, so none lands on
+// the deadline, while the store hangs and after it answers again. Requests during the hang fail together,
+// and later ones must not inherit the queue.
 func TestRevocationCacheHungStore(t *testing.T) {
+	s := fake.New(clock)
+	if err := EnsureRevocations(t.Context(), s, now); err != nil {
+		t.Fatal(err)
+	}
 	synctest.Test(t, func(t *testing.T) {
-		g := &hungGetter{}
-		c := NewRevocationCache(g, time.Now)
 		start := time.Now()
+		g := &hungGetter{Getter: s, until: start.Add(refreshTimeout)}
+		c := NewRevocationCache(g, time.Now)
 		var wg sync.WaitGroup
-		for range 20 {
+		for range 1600 {
+			at := time.Since(start)
 			wg.Go(func() {
-				if _, err := c.Revoked(t.Context(), &margitv1.AccessToken{}); !errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("Revoked = %v, want a deadline error", err)
+				_, err := c.Revoked(t.Context(), &margitv1.AccessToken{})
+				if hung := at < refreshTimeout; hung != errors.Is(err, context.DeadlineExceeded) || !hung && err != nil {
+					t.Errorf("request at %v: %v", at, err)
+				}
+				if end := time.Since(start); at < refreshTimeout && end != refreshTimeout {
+					t.Errorf("request at %v ended at %v, want %v", at, end, refreshTimeout)
 				}
 			})
+			synctest.Wait()
+			time.Sleep(7 * time.Millisecond)
 		}
-		synctest.Wait()
-
-		// A waiter's own deadline ends its wait for the lock.
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		if _, _, err := c.SubjectBefore(ctx, "s"); !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("SubjectBefore = %v, want a deadline error", err)
-		}
-		if d := time.Since(start); d != time.Second {
-			t.Errorf("SubjectBefore returned after %v, want 1s", d)
-		}
-
 		wg.Wait()
-		if d := time.Since(start); d != refreshTimeout {
-			t.Errorf("the last request returned after %v, want %v", d, refreshTimeout)
+		if n := g.gets.Load(); n != 2 {
+			t.Errorf("%d reads, want 2", n)
+		}
+	})
+}
+
+// A request's own end neither waits for the shared read nor ends it.
+func TestRevocationCacheCallerEnds(t *testing.T) {
+	s := fake.New(clock)
+	if err := EnsureRevocations(t.Context(), s, now); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		c := NewRevocationCache(&hungGetter{Getter: s}, time.Now)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		other := make(chan error, 1)
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			_, _, err := c.SubjectBefore(t.Context(), "s")
+			other <- err
+		}()
+		start := time.Now()
+		if _, err := c.Revoked(ctx, &margitv1.AccessToken{}); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 10*time.Millisecond {
+			t.Errorf("Revoked = %v after %v, want its own deadline", err, time.Since(start))
+		}
+		if err := <-other; err != nil {
+			t.Errorf("the other request failed: %v", err)
 		}
 	})
 }
