@@ -69,7 +69,7 @@ func newCrashSeed(t *testing.T) *crashSeed {
 	}
 	s := &crashSeed{signer: signer, objects: map[string][]byte{}, work: t.TempDir()}
 	holdMaintenance(t, store)
-	addr, stop, done := startPod(t, bucket, s3Endpoint(), "-cache-dir="+shortDir(t))
+	addr, stop, done := startPod(t, bucket, s3Endpoint())
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
