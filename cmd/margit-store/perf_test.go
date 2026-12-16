@@ -357,6 +357,7 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 				return r
 			}
 			if !step("add", file) || !step("commit", "-q", "-m", file) {
+				keepClone(t, dir)
 				return r
 			}
 			out, err := git(t, dir, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
@@ -381,6 +382,21 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 		}
 	}
 	return r
+}
+
+// keepClone logs what git finds wrong in a bot's clone, and moves the clone to
+// the test's artifacts, which go test -artifacts keeps.
+func keepClone(t *testing.T, dir string) {
+	t.Helper()
+	out, err := git(t, dir, "fsck", "--full", "--no-dangling")
+	t.Logf("%s: fsck: %v\n%s", time.Now().Format(time.TimeOnly), err, out)
+	to, err := os.MkdirTemp(t.ArtifactDir(), "clone") //nolint:usetesting // The artifacts outlive the test.
+	if err == nil {
+		err = os.Rename(dir, filepath.Join(to, "repo"))
+	}
+	if err != nil {
+		t.Logf("keep the clone: %v", err)
+	}
 }
 
 // Many bots push to one repository at once, on one or several pods, to the
