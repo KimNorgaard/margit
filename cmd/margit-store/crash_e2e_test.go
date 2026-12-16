@@ -10,6 +10,9 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -27,13 +30,16 @@ import (
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/faultproxy"
+	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -185,11 +191,15 @@ type crashEnv struct {
 	// second is the address of the second pod.
 	second string
 
-	// child runs at addr and reaches the store through proxy.
-	child    *exec.Cmd
+	// child is the process to kill. It reaches the store through proxy, and
+	// serves at addr when it is a pod.
+	child    *process
 	addr     string
 	proxy    *faultproxy.Proxy
 	cacheDir string
+
+	// proxies has every process's proxy, by the name of the process.
+	proxies map[string]*faultproxy.Proxy
 
 	// held receives when the proxy holds the request to kill the child at.
 	held chan struct{}
@@ -199,11 +209,11 @@ type crashEnv struct {
 	point, heldFile string
 }
 
-// newCrashEnv copies the seed to a new bucket, starts both pods, and fills
-// the child's cache.
+// newCrashEnv copies the seed to a new bucket and starts the second pod.
 func newCrashEnv(t *testing.T, seed *crashSeed, point string) *crashEnv {
 	t.Helper()
-	e := &crashEnv{T: t, seed: seed, held: make(chan struct{}, 1), point: point, cacheDir: shortDir(t)}
+	e := &crashEnv{T: t, seed: seed, held: make(chan struct{}, 1), point: point, cacheDir: shortDir(t), proxies: map[string]*faultproxy.Proxy{}}
+	t.Cleanup(e.keepLog)
 	e.heldFile = filepath.Join(t.TempDir(), "armed", "held")
 	e.bucket, e.store = newBucket(t)
 	for k, b := range seed.objects {
@@ -212,39 +222,52 @@ func newCrashEnv(t *testing.T, seed *crashSeed, point string) *crashEnv {
 		}
 	}
 	holdMaintenance(t, e.store)
-	_, e.second = e.serve("", s3Endpoint(), shortDir(t))
-	e.start()
-	e.clone(e.addr, seed.base)
+	_, e.second = e.serve("", e.newProxy("second pod").URL(), shortDir(t))
 	return e
 }
 
-// start starts the child, with a fault proxy of its own.
+// start starts a pod as the child.
 func (e *crashEnv) start() {
 	e.Helper()
-	proxy := faultproxy.New(e, s3Endpoint(), e.bucket)
-	e.proxy = proxy
-	e.child, e.addr = e.serve(e.point, proxy.URL(), e.cacheDir)
-	pid := e.child.Process.Pid
-	e.Cleanup(func() {
-		if e.Failed() {
-			e.keep(fmt.Sprintf("requests-%d.json", pid), proxy.Log())
-		}
-	})
+	e.proxy = e.newProxy("child")
+	e.child, e.addr = e.serve(e.point, e.proxy.URL(), e.cacheDir)
 }
 
-// serve runs margit-store serve in a process of its own until it listens, and
-// returns its address. It stops at the failpoint point, if any.
-func (e *crashEnv) serve(point, endpoint, cacheDir string) (*exec.Cmd, string) {
+// startFilled starts a pod as the child and fills its cache.
+func (e *crashEnv) startFilled() {
 	e.Helper()
-	log := filepath.Join(e.TempDir(), "stderr")
-	stderr, err := os.Create(log)
+	e.start()
+	e.clone(e.addr, e.seed.base)
+}
+
+// newProxy returns a fault proxy for one process.
+func (e *crashEnv) newProxy(process string) *faultproxy.Proxy {
+	e.Helper()
+	p := faultproxy.New(e, s3Endpoint(), e.bucket)
+	e.proxies[fmt.Sprintf("%d %s", len(e.proxies)+1, process)] = p
+	return p
+}
+
+// process is a process of the test binary. done is closed once it exited, with
+// err set.
+type process struct {
+	pid  int
+	log  string
+	done chan struct{}
+	err  error
+}
+
+// spawn starts the test binary with args. It stops at the failpoint point, if
+// any.
+func (e *crashEnv) spawn(point string, args ...string) *process {
+	e.Helper()
+	p := &process{log: filepath.Join(e.TempDir(), "stderr"), done: make(chan struct{})}
+	stderr, err := os.Create(p.log)
 	if err != nil {
 		e.Fatal(err)
 	}
 	defer func() { _ = stderr.Close() }()
-	cmd := exec.Command(os.Args[0], "serve", "-admin-listen=127.0.0.1:0", "-listen=127.0.0.1:0", "-store=s3", "-bucket="+e.bucket, //nolint:noctx // The test kills it.
-		"-signing-key-dir="+keyDir, "-token-key-dir="+tokenKeyDir, "-cache-dir="+cacheDir, "-trusted-key-ids="+strings.Join(trustedIDs(e.T), ","),
-		"-s3-endpoint="+endpoint, "-s3-path-style")
+	cmd := exec.Command(os.Args[0], args...) //nolint:noctx // The test kills it.
 	cmd.Env = append(os.Environ(), "MARGIT_FAILPOINT="+point, "MARGIT_FAILPOINT_HELD="+e.heldFile)
 
 	// git processes inherit it, so a pipe would keep Wait from returning.
@@ -252,23 +275,35 @@ func (e *crashEnv) serve(point, endpoint, cacheDir string) (*exec.Cmd, string) {
 	if err := cmd.Start(); err != nil {
 		e.Fatal(err)
 	}
+	p.pid = cmd.Process.Pid
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
 	e.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			killTree(e.T, cmd)
-		}
-		if b, err := os.ReadFile(log); err == nil && e.Failed() {
-			e.Logf("stderr of process %d:\n%s", cmd.Process.Pid, b)
+		p.kill(e.T)
+		if b, err := os.ReadFile(p.log); err == nil && e.Failed() {
+			e.Logf("stderr of margit-store %s, process %d:\n%s", args[0], p.pid, b)
 		}
 	})
+	return p
+}
+
+// serve runs margit-store serve until it listens, and returns its address.
+func (e *crashEnv) serve(point, endpoint, cacheDir string) (*process, string) {
+	e.Helper()
+	p := e.spawn(point, "serve", "-admin-listen=127.0.0.1:0", "-listen=127.0.0.1:0", "-store=s3", "-bucket="+e.bucket,
+		"-signing-key-dir="+keyDir, "-token-key-dir="+tokenKeyDir, "-cache-dir="+cacheDir, "-trusted-key-ids="+strings.Join(trustedIDs(e.T), ","),
+		"-s3-endpoint="+endpoint, "-s3-path-style")
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		b, err := os.ReadFile(log)
+		b, err := os.ReadFile(p.log)
 		if err != nil {
 			e.Fatal(err)
 		}
 		for line := range bytes.Lines(b) {
 			var l struct{ Msg, Addr string }
 			if json.Unmarshal(line, &l, json.MatchCaseInsensitiveNames(true)) == nil && l.Msg == "serving" {
-				return cmd, l.Addr
+				return p, l.Addr
 			}
 		}
 	}
@@ -276,51 +311,69 @@ func (e *crashEnv) serve(point, endpoint, cacheDir string) (*exec.Cmd, string) {
 	return nil, ""
 }
 
-// keep writes a process's store requests to the test's artifacts, which go
-// test -artifacts keeps.
-func (e *crashEnv) keep(name string, log []faultproxy.Request) {
+// keepLog writes the store requests of every process, ordered by their start,
+// to a failed test's artifacts, which go test -artifacts keeps.
+func (e *crashEnv) keepLog() {
+	if !e.Failed() {
+		return
+	}
+	type request struct {
+		Process string
+		faultproxy.Request
+	}
+	var log []request
+	for name, p := range e.proxies {
+		for _, r := range p.Log() {
+			log = append(log, request{name, r})
+		}
+	}
+	slices.SortFunc(log, func(a, b request) int { return a.Start.Compare(b.Start) })
 	b, err := json.Marshal(log)
 	if err == nil {
-		err = os.WriteFile(filepath.Join(e.ArtifactDir(), name), b, 0o600)
+		err = os.WriteFile(filepath.Join(e.ArtifactDir(), "requests.json"), b, 0o600)
 	}
 	if err != nil {
-		e.Logf("keep %s: %v", name, err)
+		e.Logf("keep the requests: %v", err)
 	}
 }
 
-// killTree kills a process and every descendant, as the exit of a container
+// kill kills the process and every descendant, as the exit of a container
 // does. git runs in process groups of its own, so it outlives its parent.
-func killTree(t *testing.T, cmd *exec.Cmd) {
+func (p *process) kill(t *testing.T) {
 	t.Helper()
-	pid := cmd.Process.Pid
+	select {
+	case <-p.done:
+		return
+	default:
+	}
 
 	// A stopped process starts no more children while they are listed.
-	_ = syscall.Kill(pid, syscall.SIGSTOP)
+	_ = syscall.Kill(p.pid, syscall.SIGSTOP)
 	out, err := exec.Command("ps", "-axo", "pid=,ppid=").Output() //nolint:noctx // It must run after the test's context ended too.
 	if err != nil {
 		t.Errorf("ps: %v", err)
 	}
 	children := map[int][]int{}
 	for line := range strings.Lines(string(out)) {
-		var p, parent int
-		if _, err := fmt.Sscan(line, &p, &parent); err == nil {
-			children[parent] = append(children[parent], p)
+		var pid, parent int
+		if _, err := fmt.Sscan(line, &pid, &parent); err == nil {
+			children[parent] = append(children[parent], pid)
 		}
 	}
-	tree := []int{pid}
+	tree := []int{p.pid}
 	for i := 0; i < len(tree); i++ {
 		tree = append(tree, children[tree[i]]...)
 	}
-	for _, p := range tree {
-		_ = syscall.Kill(p, syscall.SIGKILL)
+	for _, pid := range tree {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
-	_ = cmd.Wait()
+	<-p.done
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if !slices.ContainsFunc(tree[1:], func(p int) bool { return syscall.Kill(p, 0) == nil }) {
+		if !slices.ContainsFunc(tree[1:], func(pid int) bool { return syscall.Kill(pid, 0) == nil }) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Errorf("descendants of %d still run", pid)
+			t.Errorf("descendants of %d still run", p.pid)
 			return
 		}
 	}
@@ -369,7 +422,7 @@ func (e *crashEnv) crashDuring(op func()) {
 			e.Fatal("the crash point wasn't reached in a minute")
 		}
 	}
-	killTree(e.T, e.child)
+	e.child.kill(e.T)
 	<-ended
 }
 
@@ -395,20 +448,34 @@ func (e *crashEnv) manifest() manifest.Snapshot {
 	return snap
 }
 
+// ref returns the object a branch is at in the manifest, or nothing.
+func (e *crashEnv) ref(branch string) string {
+	e.Helper()
+	for _, r := range e.manifest().Manifest.GetRefs() {
+		if string(r.GetName()) == "refs/heads/"+branch {
+			return r.GetOid()
+		}
+	}
+	return ""
+}
+
+// checkRival checks that the rival push is in the manifest. A clone and its
+// fsck show that its objects are there.
+func (e *crashEnv) checkRival() {
+	e.Helper()
+	if got := e.ref("rival"); got != e.seed.last {
+		e.Fatalf("the manifest has rival at %q, want %s", got, e.seed.last)
+	}
+}
+
 // verify checks that main is at want, that the log has each seq up to the
 // manifest's once, and that everything the manifest and the chain name exists
 // and matches its descriptor. Replaced packs may be gone.
 func (e *crashEnv) verify(want string) {
 	e.Helper()
 	m := e.manifest().Manifest
-	main := ""
-	for _, r := range m.GetRefs() {
-		if string(r.GetName()) == "refs/heads/main" {
-			main = r.GetOid()
-		}
-	}
-	if main != want {
-		e.Fatalf("the manifest has main at %s, want %s", main, want)
+	if main := e.ref("main"); main != want {
+		e.Fatalf("the manifest has main at %q, want %s", main, want)
 	}
 	entries := m.GetEntries()
 	for ref := m.GetCheckpoint(); ref != nil; {
@@ -442,15 +509,11 @@ func (e *crashEnv) verify(want string) {
 	}
 }
 
-// recover checks every state a crash could have damaged, with main expected at
-// want, and restarts the child.
-func (e *crashEnv) recover(want string) {
+// checkCache reconciles a copy of the killed pod's cache and checks that main
+// is at want. serve empties its cache at startup, so only a cache opened
+// without that shows that reconcile trusts no partial file.
+func (e *crashEnv) checkCache(want string) {
 	e.Helper()
-	e.verify(want)
-	e.clone(e.second, want)
-
-	// serve empties its cache at startup, so only a cache opened without that
-	// shows that reconcile trusts no partial file.
 	dir := e.TempDir()
 	name := e.seed.repoID + ".git"
 	if err := os.CopyFS(filepath.Join(dir, name), os.DirFS(filepath.Join(e.cacheDir, name))); err != nil {
@@ -466,7 +529,14 @@ func (e *crashEnv) recover(want string) {
 	}); err != nil {
 		e.Fatalf("reconcile the killed process's cache: %v", err)
 	}
+}
 
+// recover checks the bucket and the second pod with main expected at want. It
+// then starts a pod on the killed process's cache directory and pushes to it.
+func (e *crashEnv) recover(want string) {
+	e.Helper()
+	e.verify(want)
+	e.clone(e.second, want)
 	e.point = ""
 	e.start()
 	e.clone(e.addr, want)
@@ -490,13 +560,13 @@ func skip(r faultproxy.Rule, n int) faultproxy.Rule {
 	return r
 }
 
-// rival pushes another ref through the second pod while the child's first CAS
+// rival pushes another ref and a pack through the second pod while the child's first CAS
 // waits, so the child loses that CAS.
 func (e *crashEnv) rival() faultproxy.Rule {
 	r := manifestCAS
 	r.Times, r.Fault = 1, faultproxy.Delay(0)
 	r.Held = func() {
-		if out, err := git(e.T, e.seed.work, "push", "-q", e.seed.url(e.second), e.seed.base+":refs/heads/rival"); err != nil {
+		if out, err := git(e.T, e.seed.work, "push", "-q", e.seed.url(e.second), e.seed.last+":refs/heads/rival"); err != nil {
 			e.Errorf("rival push: %v\n%s", err, out)
 		}
 	}
@@ -510,6 +580,8 @@ func TestCrash(t *testing.T) {
 	seed := newCrashSeed(t)
 	crashPush(t, seed)
 	crashReconcile(t, seed)
+	crashCompact(t, seed)
+	crashGC(t, seed)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
@@ -566,6 +638,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 		t.Run("push "+p.name, func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, p.hit)
+			e.startFilled()
 			before := e.manifest()
 			if p.rules != nil {
 				for _, r := range p.rules(e) {
@@ -583,6 +656,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			}
 			if p.rival {
 				seq++
+				e.checkRival()
 			}
 			after := e.manifest()
 			if got := after.Manifest.GetSeq(); got != seq {
@@ -591,7 +665,11 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			if !p.landed && !p.rival && after.Version != before.Version {
 				t.Fatal("the manifest changed without a commit")
 			}
+			e.checkCache(want)
 			e.recover(want)
+			if p.rival {
+				e.checkRival()
+			}
 		})
 	}
 }
@@ -613,6 +691,7 @@ func crashReconcile(t *testing.T, seed *crashSeed) {
 		t.Helper()
 		t.Parallel()
 		e := newCrashEnv(t, seed, hit)
+		e.startFilled()
 		_, err := compact.New(e.store, gitexectest.Runner(), t.TempDir(), time.Now).Compact(t.Context(), seed.repoID, e.manifest().Manifest.GetSeq())
 		if err != nil {
 			t.Fatal(err)
@@ -626,6 +705,7 @@ func crashReconcile(t *testing.T, seed *crashSeed) {
 		}
 		dir := t.TempDir()
 		e.crashDuring(func() { _, _ = git(t, dir, "clone", "-q", seed.url(e.addr), "clone") })
+		e.checkCache(seed.next)
 		e.recover(seed.next)
 	}
 	for name, r := range reads {
@@ -636,6 +716,262 @@ func crashReconcile(t *testing.T, seed *crashSeed) {
 		"cache-rename-packed-refs", "cache-rename-HEAD", "cache-written",
 	} {
 		t.Run("reconcile "+hit, func(t *testing.T) { crash(t, hit, nil) })
+	}
+}
+
+func init() {
+	crashCommands["crash-compact"] = crashCompactCmd
+	crashCommands["crash-gc"] = crashGCCmd
+}
+
+// crashStore opens the store that args, an endpoint and a bucket, name.
+func crashStore(args []string) (store, error) {
+	return newStore(context.Background(), storeConfig{store: storeS3, s3Endpoint: args[0], bucket: args[1], s3PathStyle: true}, metrics.NewRegistry().Histogram("h", "h", metrics.DefBuckets, "method", "code"))
+}
+
+// crashCompactCmd compacts a repository once. serve would fold no entry in its
+// first two minutes.
+func crashCompactCmd(args []string) error {
+	st, err := crashStore(args)
+	if err != nil {
+		return err
+	}
+	_, err = compact.New(st, gitexectest.Runner(), args[2], time.Now).Compact(context.Background(), args[3], math.MaxUint64)
+	return err
+}
+
+// crashGCCmd runs GC once with a clock past the retention window.
+func crashGCCmd(args []string) error {
+	st, err := crashStore(args)
+	if err != nil {
+		return err
+	}
+	now := func() time.Time { return time.Now().Add(gc.Retention + 24*time.Hour) }
+	return gc.New(st, now, slog.New(slog.NewJSONHandler(os.Stderr, nil))).Run(context.Background())
+}
+
+// crashCommand kills the crash command name with args at the rules' hold.
+func (e *crashEnv) crashCommand(rules []faultproxy.Rule, name string, args ...string) {
+	e.Helper()
+	e.proxy = e.newProxy(name)
+	for _, r := range rules {
+		e.proxy.Add(r)
+	}
+	e.child = e.spawn("", append([]string{name, e.proxy.URL(), e.bucket}, args...)...)
+	e.crashDuring(func() { <-e.child.done })
+}
+
+// command runs the crash command name with args to its end.
+func (e *crashEnv) command(name string, args ...string) {
+	e.Helper()
+	p := e.spawn("", append([]string{name, e.newProxy(name).URL(), e.bucket}, args...)...)
+	<-p.done
+	if p.err != nil {
+		e.Fatalf("%s: %v", name, p.err)
+	}
+}
+
+// crashCompact kills a compaction around every store request. It merges every
+// pack and folds every entry.
+func crashCompact(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	type point struct {
+		name          string
+		rules         func(e *crashEnv) []faultproxy.Rule
+		landed, rival bool
+	}
+	checkpointPut := faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/checkpoints/*"}
+	points := []point{{name: "read-back", landed: true, rules: func(e *crashEnv) []faultproxy.Rule {
+		lost := manifestCAS
+		lost.Times, lost.Fault = 1, faultproxy.DropResponse()
+
+		// The compaction reads the manifest once before its CAS.
+		return []faultproxy.Rule{lost, e.hold(skip(manifestGet, 1), true)}
+	}}}
+	for name, r := range map[string]faultproxy.Rule{
+		"first manifest": manifestGet,
+		"pack download":  {Op: faultproxy.OpGet, Key: "repos/*/packs/*.pack"},
+		"index download": {Op: faultproxy.OpGet, Key: "repos/*/packs/*.idx"},
+	} {
+		points = append(points, point{name: name, rules: func(e *crashEnv) []faultproxy.Rule { return []faultproxy.Rule{e.hold(r, true)} }})
+	}
+	for _, applied := range []bool{false, true} {
+		when := map[bool]string{false: "before ", true: "after "}[applied]
+		for name, r := range map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "checkpoint": checkpointPut, "manifest": manifestCAS} {
+			points = append(points, point{name: when + name, landed: applied && name == "manifest", rules: func(e *crashEnv) []faultproxy.Rule {
+				return []faultproxy.Rule{e.hold(r, applied)}
+			}})
+		}
+		points = append(points,
+			point{name: when + "resent manifest", landed: applied, rules: func(e *crashEnv) []faultproxy.Rule {
+				throttled := manifestCAS
+				throttled.Times, throttled.Fault = 1, faultproxy.Fail(http.StatusServiceUnavailable, "SlowDown")
+				return []faultproxy.Rule{throttled, e.hold(manifestCAS, applied)}
+			}},
+			point{name: when + "merged manifest", landed: applied, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
+				return []faultproxy.Rule{e.rival(), e.hold(manifestCAS, applied)}
+			}},
+		)
+	}
+	for _, p := range points {
+		t.Run("compact "+p.name, func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			e.clone(e.second, seed.base)
+			before := e.manifest()
+			run := filepath.Join(e.cacheDir, runDir)
+			if err := os.Mkdir(run, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e.crashCommand(p.rules(e), "crash-compact", run, seed.repoID)
+
+			after := e.manifest()
+			seq := before.Manifest.GetSeq()
+			if p.rival {
+				seq++
+				e.checkRival()
+			}
+			if got := after.Manifest.GetSeq(); got != seq {
+				t.Fatalf("seq is %d after the crash, want %d", got, seq)
+			}
+			if !p.landed && !p.rival && after.Version != before.Version {
+				t.Fatal("the manifest changed without a commit")
+			}
+			packs := len(before.Manifest.GetPacks())
+			if p.landed {
+				packs = 1
+			}
+
+			// The rival's pack is newer than what the compaction merges.
+			if p.rival {
+				packs++
+			}
+			if got := after.Manifest; len(got.GetPacks()) != packs || (got.GetCheckpoint() != nil) != p.landed {
+				t.Fatalf("the manifest has %d packs and checkpoint %v, want %d packs and a checkpoint %v", len(got.GetPacks()), got.GetCheckpoint(), packs, p.landed)
+			}
+			e.verify(seed.base)
+			e.clone(e.second, seed.base)
+
+			e.command("crash-compact", run, seed.repoID)
+			if got := e.manifest().Manifest; compact.Rollup(got.GetPacks()) != nil || got.GetCheckpoint() == nil {
+				t.Fatalf("the next compaction left %d packs and checkpoint %v", len(got.GetPacks()), got.GetCheckpoint())
+			}
+			e.recover(seed.base)
+			if p.rival {
+				e.checkRival()
+			}
+			if left, err := filepath.Glob(filepath.Join(run, "compact-*")); err != nil || len(left) > 0 {
+				t.Fatalf("the pod left %v, %v", left, err)
+			}
+		})
+	}
+}
+
+// keys returns every key in the bucket but the maintenance lease and the
+// probes, which the pods write.
+func (e *crashEnv) keys() map[string]bool {
+	e.Helper()
+	keys := map[string]bool{}
+	for o, err := range e.store.List(e.Context(), "", "") {
+		if err != nil {
+			e.Fatal(err)
+		}
+		if o.Key != maintenance.LeaseKey && !strings.HasPrefix(o.Key, "probe/") {
+			keys[o.Key] = true
+		}
+	}
+	return keys
+}
+
+// crashGC kills a GC run around its reads and deletes. The bucket holds
+// replaced packs, an orphaned pack and a repository that no name claims.
+func crashGC(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	const (
+		// Each of the seed's packs was replaced, and one more is orphaned.
+		namedDeletes = 2 * (compact.RepackAt + 1)
+
+		// A manifest and a pack.
+		unnamedDeletes = 3
+	)
+
+	// Sorts after the seed's repository, so GC reaches it last.
+	unnamed := ulid.New(time.Now().Add(time.Minute))
+	type point struct {
+		rule    faultproxy.Rule
+		applied bool
+		deleted int
+	}
+	points := map[string]point{}
+	for name, r := range map[string]faultproxy.Rule{
+		"list names":              {Op: faultproxy.OpList, Key: "names/"},
+		"list repositories":       {Op: faultproxy.OpList, Key: "repos/"},
+		"list named repository":   {Op: faultproxy.OpList, Key: "repos/" + seed.repoID + "/"},
+		"list unnamed repository": {Op: faultproxy.OpList, Key: "repos/" + unnamed + "/"},
+		"list probes":             {Op: faultproxy.OpList, Key: "probe/"},
+		"claim":                   {Op: faultproxy.OpGet, Key: "names/*/*"},
+		"manifest":                manifestGet,
+		"checkpoint":              {Op: faultproxy.OpGet, Key: "repos/*/checkpoints/*"},
+	} {
+		p := point{rule: r, applied: true}
+		switch name {
+		case "list unnamed repository":
+			p.deleted = namedDeletes
+		case "list probes":
+			p.deleted = namedDeletes + unnamedDeletes
+		}
+		points[name] = p
+	}
+	for name, n := range map[string]int{
+		"first named": 0, "middle named": namedDeletes / 2, "last named": namedDeletes - 1,
+		"first unnamed": namedDeletes, "middle unnamed": namedDeletes + 1, "last unnamed": namedDeletes + 2,
+	} {
+		del := faultproxy.Rule{Op: faultproxy.OpDelete, Skip: n}
+		points["before "+name+" delete"] = point{rule: del, deleted: n}
+		points["after "+name+" delete"] = point{rule: del, applied: true, deleted: n + 1}
+	}
+	for name, p := range points {
+		t.Run("gc "+name, func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			garbage := map[string]bool{}
+			for _, p := range e.manifest().Manifest.GetPacks() {
+				garbage[p.GetData().GetKey()], garbage[p.GetIndex().GetKey()] = true, true
+			}
+			e.command("crash-compact", t.TempDir(), seed.repoID)
+			orphan := "repos/" + seed.repoID + "/packs/" + ulid.New(time.Now())
+			for _, k := range []string{orphan + ".pack", orphan + ".idx", manifest.Key(unnamed), "repos/" + unnamed + "/packs/" + unnamed + ".pack", "repos/" + unnamed + "/packs/" + unnamed + ".idx"} {
+				if _, err := e.store.Put(t.Context(), k, strings.NewReader("x"), 1, objectstore.CreateOnly()); err != nil {
+					t.Fatal(err)
+				}
+				garbage[k] = true
+			}
+			before, live := e.keys(), map[string]bool{}
+			for k := range before {
+				if !garbage[k] {
+					live[k] = true
+				}
+			}
+
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-gc")
+			after := e.keys()
+			if got := len(before) - len(after); got != p.deleted {
+				t.Fatalf("the killed run deleted %d objects, want %d", got, p.deleted)
+			}
+			for k := range live {
+				if !after[k] {
+					t.Fatalf("the killed run deleted %s", k)
+				}
+			}
+			e.verify(seed.base)
+			e.clone(e.second, seed.base)
+
+			e.command("crash-gc")
+			if got := e.keys(); !maps.Equal(got, live) {
+				t.Fatalf("the next run left %q, want %q", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(live)))
+			}
+			e.recover(seed.base)
+		})
 	}
 }
 

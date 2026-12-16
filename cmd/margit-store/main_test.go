@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -38,8 +39,19 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
+	if len(os.Args) > 1 && crashCommands[os.Args[1]] != nil {
+		if err := crashCommands[os.Args[1]](os.Args[2:]); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1) //nolint:forbidigo // The test binary is the command here.
+		}
+		return
+	}
 	m.Run()
 }
+
+// crashCommands are what the crash tests run in a process of its own besides
+// serve. They exist only with the e2e tag.
+var crashCommands = map[string]func(args []string) error{}
 
 // trustedIDs returns the key IDs of the test keys in keyDir.
 func trustedIDs(t *testing.T) []string {
