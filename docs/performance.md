@@ -15,7 +15,18 @@ The targets come from the GitOps case: many pipeline bots writing to one reposit
 | Fetches on one repository | 10 per second, and 50 concurrent clones |
 | Pods | 3 typical, 10 at most, all 10 restarting at once |
 | Repositories | 1,000 |
-| Soak | 1 hour |
+| Soak | 24 hours |
+| Pod resources | 2 GiB memory, 20 GiB cache disk |
+
+A run against these targets passes when:
+
+- push p95 is under 5 seconds at the burst target of 20 concurrent writers,
+- goroutines and open file descriptors stay flat after the first hour,
+- a pod is ready within 60 seconds of a cold start.
+
+The 24-hour soak, the pod resources and the pass criteria were set on 2026-12-15 as estimates, before any measurement against them.
+The results below predate them and ran for at most 1 hour with no memory or disk limit.
+The soak also records CPU and memory use, which have no pass criterion, as a basis for recommending pod requests and limits.
 
 ## Setup
 
