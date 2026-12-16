@@ -17,8 +17,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
@@ -548,16 +550,26 @@ func newStore(ctx context.Context, c storeConfig, h *metrics.Histogram) (store, 
 	if c.store == storeGCS {
 		// The token source keeps this context, and requests still running
 		// after SIGTERM need token refreshes.
-		client, err := google.DefaultClient(context.WithoutCancel(ctx), gcsScope)
+		tctx := context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, &http.Client{Timeout: credentialTimeout})
+		client, err := google.DefaultClient(tctx, gcsScope)
 		if err != nil {
 			return nil, fmt.Errorf("gcs credentials: %w", err)
 		}
-		client.Transport = storeTimer{h: h, next: client.Transport.RoundTrip}
+
+		// DefaultClient copies the timeout, which is for token requests only.
+		client.Timeout = 0
+		client.Transport = storeTimer{h: h, next: stallGuard{client.Transport.RoundTrip, storeIdle}.Do}
 		return gcs.New(client, gcsEndpoint, c.bucket), nil
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(awshttp.NewBuildableClient().WithTimeout(credentialTimeout)))
 	if err != nil {
 		return nil, fmt.Errorf("aws config: %w", err)
+	}
+
+	// The credential providers keep the client with the timeout. The store
+	// client drops it and keeps the rest, such as the roots of AWS_CA_BUNDLE.
+	if c, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
+		cfg.HTTPClient = c.WithTimeout(0)
 	}
 	return s3.New(cfg, c.bucket, func(o *awss3.Options) {
 		if c.s3Endpoint != "" {
@@ -566,7 +578,7 @@ func newStore(ctx context.Context, c storeConfig, h *metrics.Histogram) (store, 
 		o.UsePathStyle = c.s3PathStyle
 
 		// Options run after the SDK has resolved its default client.
-		o.HTTPClient = storeTimer{h: h, next: o.HTTPClient.Do}
+		o.HTTPClient = storeTimer{h: h, next: stallGuard{o.HTTPClient.Do, storeIdle}.Do}
 	}), nil
 }
 

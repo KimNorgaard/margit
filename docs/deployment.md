@@ -133,6 +133,18 @@ At startup each pod runs a probe of eight requests against a fresh `probe/<id>` 
 A pod whose probe fails logs the failing step and exits, and Kubernetes restarts it with backoff.
 The probe doesn't test concurrent writers, so a store that passes it can still lose races.
 
+### Unresponsive store
+
+A store that accepts a connection and then stops answering fails requests instead of holding them.
+
+- A store request fails after 60 seconds without progress.
+  A large pack that keeps moving has no time limit.
+  Reads are retried, up to 3 attempts on S3 and 4 on GCS, so a read that hangs each time fails after 3 to 4 minutes.
+  Writes are not retried this way.
+- A pod refreshes its copy of the token revocations when it is 10 seconds old.
+  When that takes more than 10 seconds, every request that presents a token and waits for it fails.
+- A request for cloud credentials fails after 30 seconds.
+
 ### Tested stores
 
 | Store | Tested |
