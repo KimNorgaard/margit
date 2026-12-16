@@ -706,6 +706,42 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 	}
 }
 
+// A reconcile waits for the requests that still read the files, because it
+// deletes packs that a compaction replaced.
+func TestReconcileWaitsForRead(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	err := e.c.Read(t.Context(), repoID, e.current(), func(gitDir string, s manifest.Snapshot) error {
+		c2 := e.commit()
+		e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+		newer := e.current()
+		reconciled := make(chan error, 1)
+		t.Cleanup(func() {
+			if err := <-reconciled; err != nil {
+				t.Error(err)
+			}
+		})
+		go func() {
+			reconciled <- e.c.Read(context.WithoutCancel(t.Context()), repoID, newer, func(string, manifest.Snapshot) error { return nil })
+		}()
+
+		// Nothing shows that the reconcile waits, so give it time to run.
+		time.Sleep(200 * time.Millisecond)
+		b, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
+		if err != nil {
+			return err
+		}
+		if string(b) != packedRefs(s.Manifest) {
+			return errors.New("the files changed during the read")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestClean(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "repos")
 	if err := cache.Clean(dir); err != nil {
