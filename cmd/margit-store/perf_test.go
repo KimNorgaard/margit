@@ -167,8 +167,8 @@ func (p *perfPod) ready(ctx context.Context) error {
 			return fmt.Errorf("the pod exited: %w", err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("not ready after a minute: %w", err)
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return fmt.Errorf("not ready: %w", err)
 		}
 	}
 }
@@ -340,6 +340,10 @@ const noDetach = "maintenance.autoDetach"
 func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(time.Duration, bool)) botResult {
 	t.Helper()
 	dir := t.TempDir()
+
+	// A bot that starts again must not write what it already pushed, because
+	// git refuses an empty commit.
+	run := time.Now().UnixNano()
 	var r botResult
 	step := func(args ...string) bool {
 		out, err := git(t, dir, args...)
@@ -358,7 +362,7 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 			if !step("fetch", "-q", "origin", branch) || !step("reset", "-q", "--hard", "FETCH_HEAD") {
 				return r
 			}
-			if err := os.WriteFile(filepath.Join(dir, file), []byte(fmt.Sprintf("tag: %d-%d\n", n, a)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(fmt.Sprintf("tag: %d-%d-%d\n", run, n, a)), 0o600); err != nil {
 				t.Error(err)
 				return r
 			}
@@ -390,17 +394,20 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 	return r
 }
 
-// keepClone logs what git finds wrong in a bot's clone, and moves the clone to
-// the test's artifacts, which go test -artifacts keeps.
+// keptClone is set once keepClone has kept a clone, so a soak that fails over
+// and over doesn't fill the disk.
+var keptClone atomic.Bool
+
+// keepClone logs what git finds wrong in a bot's clone, and copies the first
+// such clone to the test's artifacts, which go test -artifacts keeps.
 func keepClone(t *testing.T, dir string) {
 	t.Helper()
 	out, err := git(t, dir, "fsck", "--full", "--no-dangling")
 	t.Logf("%s: fsck: %v\n%s", time.Now().Format(time.TimeOnly), err, out)
-	to, err := os.MkdirTemp(t.ArtifactDir(), "clone") //nolint:usetesting // The artifacts outlive the test.
-	if err == nil {
-		err = os.Rename(dir, filepath.Join(to, "repo"))
+	if keptClone.Swap(true) {
+		return
 	}
-	if err != nil {
+	if err := os.CopyFS(filepath.Join(t.ArtifactDir(), "clone"), os.DirFS(dir)); err != nil {
 		t.Logf("keep the clone: %v", err)
 	}
 }
@@ -1021,8 +1028,9 @@ func (e *perfEnv) memory() (pod, tree int64) {
 // MARGIT_PERF_SOAK, with webhooks on: three bots push to one branch, ten
 // pollers fetch once a second each. Every five minutes it reports latency,
 // the live pack count and the resources of the pod that uses the most of each.
-// CPU is in cores, averaged over the row. Memory is the peak of one sample a
-// second. A failed fetch or bot step fails the test, but the load goes on.
+// CPU is in cores, averaged over the row. The memory of the process is the
+// peak of one sample a second, and the heap is that at the end of the row. The
+// cache is the sum over the pods. A failed fetch or bot step fails the test, but the load goes on.
 func TestPerfSoak(t *testing.T) {
 	soak := envDuration(t, "MARGIT_PERF_SOAK", time.Hour)
 	hooks := writeWebhooks(t)
@@ -1043,8 +1051,9 @@ func TestPerfSoak(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 3 {
 		wg.Go(func() {
-			// runBot returns early when a step fails.
-			for ; !until(deadline)(); time.Sleep(time.Second) {
+			// runBot returns early when a step fails, and each start needs
+			// disk for a new clone.
+			for ; !until(deadline)(); time.Sleep(time.Minute) {
 				runBot(t, e.url(i, repo), "main", fmt.Sprintf("bot-%d.yaml", i), until(deadline), func(d time.Duration, ok bool) {
 					mu.Lock()
 					defer mu.Unlock()
