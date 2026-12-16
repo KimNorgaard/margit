@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -28,6 +27,9 @@ const (
 	// MaxStale is how old a pod's copy of the revocations may get before a
 	// request revalidates it.
 	MaxStale = 10 * time.Second
+
+	// refreshTimeout bounds how long a request waits for a fresh copy.
+	refreshTimeout = 10 * time.Second
 
 	// A revocation older than this covers only expired tokens. The extra day
 	// absorbs clock differences between writers.
@@ -195,9 +197,11 @@ type RevocationCache struct {
 	g   objectstore.Getter
 	now func() time.Time
 
+	// lock holds one value while a request uses the fields below.
+	//
 	// ponytail: one lock around the revalidation, so concurrent requests
 	// wait for one GET. Fine at one GET per MaxStale per pod.
-	mu       sync.Mutex
+	lock     chan struct{}
 	version  objectstore.Version
 	fetched  time.Time
 	ids      map[string]bool
@@ -206,17 +210,17 @@ type RevocationCache struct {
 
 // NewRevocationCache returns a cache that reads the revocations from g.
 func NewRevocationCache(g objectstore.Getter, now func() time.Time) *RevocationCache {
-	return &RevocationCache{g: g, now: now}
+	return &RevocationCache{g: g, now: now, lock: make(chan struct{}, 1)}
 }
 
 // Revoked reports whether t is revoked. It fails when the copy is stale and
 // can't be revalidated, so a revoked token never outlives a store outage.
 func (c *RevocationCache) Revoked(ctx context.Context, t *margitv1.AccessToken) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.refresh(ctx); err != nil {
+	unlock, err := c.fresh(ctx)
+	if err != nil {
 		return false, err
 	}
+	defer unlock()
 	before, ok := c.subjects[t.GetSubject()]
 	return c.ids[t.GetId()] || ok && ulid.Time(t.GetId()).Before(before), nil
 }
@@ -224,16 +228,34 @@ func (c *RevocationCache) Revoked(ctx context.Context, t *margitv1.AccessToken) 
 // SubjectBefore returns the time before which subject's tokens are revoked,
 // and whether there is one. It fails as Revoked does.
 func (c *RevocationCache) SubjectBefore(ctx context.Context, subject string) (time.Time, bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.refresh(ctx); err != nil {
+	unlock, err := c.fresh(ctx)
+	if err != nil {
 		return time.Time{}, false, err
 	}
+	defer unlock()
 	before, ok := c.subjects[subject]
 	return before, ok, nil
 }
 
-// refresh revalidates the copy once it is MaxStale old. c.mu must be held.
+// fresh takes c.lock and revalidates the copy. One bound covers both, so
+// requests that wait behind a hung GET fail with it and don't each send one.
+func (c *RevocationCache) fresh(ctx context.Context) (unlock func(), err error) {
+	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	select {
+	case c.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("token: wait for revocations: %w", ctx.Err())
+	}
+	unlock = func() { <-c.lock }
+	if err := c.refresh(ctx); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// refresh revalidates the copy once it is MaxStale old. c.lock must be held.
 func (c *RevocationCache) refresh(ctx context.Context) error {
 	now := c.now()
 	if c.ids != nil && now.Sub(c.fetched) < MaxStale {

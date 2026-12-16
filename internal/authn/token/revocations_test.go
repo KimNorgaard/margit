@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -404,4 +405,45 @@ func TestRevokePruneAge(t *testing.T) {
 	if len(r.GetSubjects()) != 1 || r.GetSubjects()[0].GetSubject() != "kept" {
 		t.Errorf("subjects %v, want kept", r.GetSubjects())
 	}
+}
+
+// hungGetter answers no read before its context ends.
+type hungGetter struct{ gets atomic.Int32 }
+
+func (g *hungGetter) Get(ctx context.Context, _ string, _ objectstore.Version) (*objectstore.Object, error) {
+	g.gets.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRevocationCacheHungStore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &hungGetter{}
+		c := NewRevocationCache(g, time.Now)
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				if _, err := c.Revoked(t.Context(), &margitv1.AccessToken{}); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("Revoked = %v, want a deadline error", err)
+				}
+			})
+		}
+		synctest.Wait()
+
+		// A waiter's own deadline ends its wait for the lock.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, _, err := c.SubjectBefore(ctx, "s"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("SubjectBefore = %v, want a deadline error", err)
+		}
+		if d := time.Since(start); d != time.Second {
+			t.Errorf("SubjectBefore returned after %v, want 1s", d)
+		}
+
+		wg.Wait()
+		if d := time.Since(start); d != refreshTimeout {
+			t.Errorf("the last request returned after %v, want %v", d, refreshTimeout)
+		}
+	})
 }
