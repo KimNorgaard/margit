@@ -553,7 +553,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_cache_size_bytes` | gauge | Approaching the volume's `sizeLimit` |
 | `margit_cache_evictions_total` | counter | A rate close to the request rate |
 | `margit_cache_evicted_bytes_total` | counter | Bytes downloaded again after eviction |
-| `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing |
+| `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing or slower than the pushes |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
 | `margit_compaction_duration_seconds` | histogram | Long compactions, which keep queued repositories waiting when every `-max-compactions` slot is busy |
 | `margit_manifest_refused_total` | counter | Any increase: a manifest written outside margit, or one restored from a backup ([ADR 0052](adr/0052-signed-state-hash.md)) |
@@ -810,18 +810,22 @@ Delivery is at least once, so a receiver deduplicates by `X-GitHub-Delivery`, th
 Each request carries `X-Hub-Signature-256` and `X-Signature`, which Tekton's GitHub interceptor and Flux's `github` and `generic-hmac` receivers accept.
 Any answer other than 2xx is retried with backoff from 1 second up to 5 minutes, without end.
 Each webhook gets each repository's events in order.
-A sweep works on several repositories at once, so a receiver can get several requests at once, each for a different repository.
-Each request can wait up to 10 seconds, so a receiver that times out instead of refusing the connection holds a sweep worker that long.
+Each webhook gets events of several repositories at once, so a receiver can get several requests at once, each for a different repository.
+Each request can wait up to 10 seconds.
+Every webhook has its own queue, so a slow receiver delays only its own events.
+Its repositories take turns of about 5 seconds each ([ADR 0057](adr/0057-webhook-queues.md)).
 
 The pushing pod delivers the event right away when it can.
-Otherwise the pod that holds `events/lease` delivers it on its next sweep, every 10 seconds ([ADR 0039](adr/0039-concurrent-sweeps.md)).
+Otherwise the pod that holds `events/lease` queues it on its next sweep, every 10 seconds ([ADR 0039](adr/0039-concurrent-sweeps.md)).
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-sweep-workers` | `16` | Repositories each sweep handles at once |
+| `-sweep-workers` | `16` | Repositories each sweep handles at once, and requests each webhook gets at once from one pod |
 
 A sweep that takes longer than 10 seconds delays delivery, which `margit_eventbridge_sweep_duration_seconds` shows.
 More workers shorten the sweep and raise the peak rate of store requests.
+Each webhook adds up to that many senders, and each holds one WAL entry in memory, which takes several MiB for a push of tens of thousands of refs (unmeasured).
+Webhooks that match the same repository write its cursor one after another, so each one adds a little to the time until a push is recorded for all of them.
 
 ## Maintenance
 
@@ -854,7 +858,7 @@ The ones that shape a deployment are:
   After that it fails with an unknown outcome, so sustained load above the rate still fails pushes.
   Spread busy bots over several repositories, or use S3.
 - A pod with an empty cache downloads a repository's whole pack set before its first answer, after every start, eviction and compaction.
-- With the default `-sweep-workers`, the webhook sweep takes longer than its 10-second interval above about 1,300 repositories.
+- With the default `-sweep-workers`, the webhook sweep takes longer than its 10-second interval above about 1,700 repositories.
 
 The scale targets are 3 pods typically and 10 at most, and 1,000 repositories ([performance.md](performance.md#scale-targets)).
 Memory per pod in a real deployment hasn't been measured yet.

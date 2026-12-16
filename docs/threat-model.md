@@ -295,8 +295,8 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | T6.1 | S, T | A receiver redirects margit to another address | `internal/eventbridge/send.go` `NewSender`: redirects refused | `TestSendRefused` | Controlled |
 | T6.2 | S | A third party sends forged events to a receiver | `eventbridge/event.go` `signature` (HMAC-SHA256 in `X-Hub-Signature-256` and `X-Signature`) | `TestSend`, `TestSignature` | Controlled |
 | T6.3 | S | A captured event is replayed | `event.go` `EventID`, stable per event | `TestEventID` | Accepted: receivers drop duplicates by ID ([Spec 10](spec/10-webhooks.md)) |
-| T6.4 | I | The webhook secret or a token in the URL leaks through logs | The secret is an unexported field and never logged. `eventbridge/config.go` `checkURL` never quotes the URL. `send.go` `Send` drops the URL from transport errors, and `bridge.go` `deliver` logs the webhook name only | `TestSendRefused`, `TestSendErrorHidesURL`, `TestFailedDeliveryLogHidesURL`, `TestLoadConfigHidesURL` | Controlled |
-| T6.5 | D | A slow or failing receiver delays other webhooks | `bridge.go` `deliver`: per-webhook backoff and cursor. `send.go`: 10-second timeout, 64 KiB read cap | `TestFailingWebhookDelaysOnlyItself`, `TestPanicDelaysOnlyItsWebhook`, `TestSendTimeout`, `TestSendResponseCap` | Controlled for a failing receiver. Open for one that answers 2xx slowly, which holds back other webhooks until its backlog is sent ([#462](https://github.com/KimNorgaard/margit/issues/462)) |
+| T6.4 | I | The webhook secret or a token in the URL leaks through logs | The secret is an unexported field and never logged. `eventbridge/config.go` `checkURL` never quotes the URL. `send.go` `Send` drops the URL from transport errors, and `queue.go` `turn` logs the webhook name only | `TestSendRefused`, `TestSendErrorHidesURL`, `TestFailedDeliveryLogHidesURL`, `TestLoadConfigHidesURL` | Controlled |
+| T6.5 | D | A slow or failing receiver delays other webhooks | `eventbridge/queue.go` `enqueue` and `turn`: a queue and senders for each webhook, turns of about 5 seconds for each repository, per-webhook backoff and cursor. `send.go`: 10-second timeout, 64 KiB read cap | `TestSlowWebhookDelaysNoOther`, `TestTurns`, `TestEntrySpansTurns`, `TestFailingWebhookDelaysOnlyItself`, `TestPanicDelaysOnlyItsWebhook`, `TestSendTimeout`, `TestSendResponseCap` | Controlled. A slow receiver still delays its own events ([ADR 0057](adr/0057-webhook-queues.md)) |
 | T6.6 | I | Delivery over TLS without certificate checks | The client uses the default transport and system roots. No `InsecureSkipVerify` in the repository | `TestSendUntrustedCertificate` | Controlled. Plain `http://` URLs are accepted, because in-cluster receivers are usually plain HTTP services |
 | T6.7 | E | Whoever controls a receiver's DNS points it at a cluster-internal or metadata address | None. Redirects are refused, but DNS answers aren't checked | None | Accepted: the operator chose the receiver. Requests are POSTs with a fixed body and the response is discarded, so cloud metadata endpoints that need a `PUT` or a header refuse them. User-managed webhooks need address checks in their ADR |
 
@@ -351,7 +351,6 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 ## Open items
 
 - Storage API responses that wait for slow clients have no total memory bound (T1.19d, [#489](https://github.com/KimNorgaard/margit/issues/489)).
-- A webhook receiver that answers 2xx slowly holds back other webhooks (T6.5, [#462](https://github.com/KimNorgaard/margit/issues/462)).
 
 Every other threat above is controlled or accepted.
 

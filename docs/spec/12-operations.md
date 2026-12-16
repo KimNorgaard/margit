@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -154,7 +154,8 @@ Spooled push bodies and the repository a compaction builds can't be removed, so 
 The event bridge sweeps every repository from one pod, the holder of `events/lease` ([Spec 10, Webhooks](10-webhooks.md)).
 Only that pod knows the backlog, so only that pod reports it.
 
-`margit_webhook_backlog_entries` is, for each configured webhook, the number of WAL entries above its stored cursor, summed over every repository it matches, after the last sweep that reached the end while the pod held the lease.
+`margit_webhook_backlog_entries` is, for each configured webhook, the number of WAL entries above its stored cursor, summed over every repository it matches, as read by the last sweep that reached the end while the pod held the lease.
+The sweep counts before it delivers, so an entry committed shortly before the sweep counts even when its delivery is seconds away.
 It counts entries, and an entry that produces no event, such as a repository's first entry, counts until the cursor passes it.
 A repository whose manifest or cursor could not be read during the sweep adds nothing.
 A webhook that matches no repository reports 0.
@@ -162,6 +163,7 @@ A pod that does not hold the lease MUST NOT report the metric, and a pod that lo
 A dashboard therefore takes the maximum over pods.
 
 `margit_eventbridge_sweep_duration_seconds` records the duration of each sweep that reached the end while the pod held the lease.
+It does not include deliveries, which run beside the sweep.
 A sweep cut short by a lost lease or by shutdown is not recorded.
 The buckets are 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25 and 60 seconds.
 A sweep that takes longer than the 10-second interval delays delivery, so the upper buckets are the ones to alert on.

@@ -264,9 +264,13 @@ The upgrade path is per-request ref views that share one object directory.
 
 - The event bridge runs inside the storage pods when `-webhooks` is set.
   One lease, `events/lease`, picks the pod that sweeps every 10 seconds.
-- The sweep lists `names/`, reads each matching repository's manifest with a plain GET, and sends each webhook the signed entries above its value in `events/cursors/<repo-id>`.
-- After a push commits, the pushing pod delivers the new entry itself, with or without the lease, when it is the only entry any matching webhook lacks.
-  Otherwise the next sweep delivers it, at most about 10 seconds later.
+- The sweep lists `names/`, reads each matching repository's manifest with a plain GET, and queues the repository for each webhook whose value in `events/cursors/<repo-id>` is below the manifest's `seq`.
+  It waits for no delivery.
+- Each webhook has its own queue and up to `-sweep-workers` senders, which send the signed entries above its value.
+  A repository gets a turn of about 5 seconds and then goes to the back of the queue, so a slow receiver delays no other webhook, and one repository's backlog delays the webhook's other repositories by a turn at a time ([ADR 0057](adr/0057-webhook-queues.md)).
+- After a push commits, the pushing pod queues the repository at once.
+  Without the lease it delivers only to webhooks that lack nothing but the new entry, for one turn.
+  The holder's sweep delivers the rest, at most about 10 seconds later when its queues are short.
 - Delivery is at least once and in sequence order per webhook and repository.
   A cursor value rises only after the receiver accepted every event up to it, and cursor writes only raise values, so the cursor is safe without the lease.
 - A failing receiver is retried with backoff up to 5 minutes, forever, and delays only its own events.
@@ -275,7 +279,7 @@ The upgrade path is per-request ref views that share one object directory.
   History is kept, so no webhook falls behind the oldest entry and none needs a resync.
 - Webhooks are signed and delivered at least once, and every event has an ID consumers can dedupe on.
 
-The sweep handles up to `-sweep-workers` repositories at once, 16 by default, and one worker runs each repository's whole pass ([ADR 0039](adr/0039-concurrent-sweeps.md)).
+The sweep handles up to `-sweep-workers` repositories at once, 16 by default ([ADR 0039](adr/0039-concurrent-sweeps.md)).
 Beyond the [target scale](performance.md#scale-targets) of 1,000 repositories, the upgrade path is a change feed in the bucket.
 
 ### Storage invariants

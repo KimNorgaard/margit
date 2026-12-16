@@ -186,12 +186,22 @@ func (e *env) bridge(hooks ...Webhook) *Bridge {
 	})
 }
 
+// sweep runs one sweep of b and waits until its queues are empty.
 func (e *env) sweep(b *Bridge) {
 	e.t.Helper()
 	if !b.hold(e.t.Context()) {
 		e.t.Fatal("the bridge doesn't hold the lease")
 	}
+	b.startSenders(e.t.Context())
 	b.sweep(e.t.Context())
+	b.senders.Wait()
+}
+
+// nudge nudges b for acme/app and waits until its queues are empty.
+func (e *env) nudge(b *Bridge) {
+	b.startSenders(e.t.Context())
+	b.Nudge(e.repoID, "acme", "app")
+	b.senders.Wait()
 }
 
 func (e *env) delivered() map[string]uint64 {
@@ -467,21 +477,18 @@ func TestSortedEntries(t *testing.T) {
 
 // TestStopsWhenLeaseLost checks that a sweep sends nothing once its lease
 // has passed its deadline, even inside an entry, and that the cursor doesn't
-// pass an entry it delivered only in part. Stopping is no failure, and it
-// leaves the backoff of every webhook as it was.
+// pass an entry it delivered only in part. Stopping is no failure.
 func TestStopsWhenLeaseLost(t *testing.T) {
 	e := newEnv(t)
 	first := e.push(create("refs/heads/a", oidA))
 	e.push(create("refs/heads/b", oidB), create("refs/heads/c", oidB))
-	r, other := newReceiver(t, "s"), newReceiver(t, "o")
+	r := newReceiver(t, "s")
 	r.onCall = func() {
 		if r.calls == 2 {
 			e.clock.add(lease.Validity)
 		}
 	}
-	b := e.bridge(r.webhook("tekton", "acme/app"), other.webhook("other", "acme/app"))
-	due := retry{next: e.clock.now(), delay: maxBackoff}
-	b.retries[retryKey{e.repoID, "other"}] = due
+	b := e.bridge(r.webhook("tekton", "acme/app"))
 	e.sweep(b)
 	if got := r.got(); len(got) != 2 || got[1].push.Ref != "refs/heads/b" {
 		t.Fatalf("events = %+v, want a and b", got)
@@ -489,14 +496,8 @@ func TestStopsWhenLeaseLost(t *testing.T) {
 	if d := e.delivered()["tekton"]; d != first {
 		t.Fatalf("cursor at %d, want %d", d, first)
 	}
-	if other.callCount() != 0 {
-		t.Fatal("the sweep went on to another webhook after it lost the lease")
-	}
-	if _, ok := b.retries[retryKey{e.repoID, "tekton"}]; ok {
+	if rt := b.retries[retryKey{e.repoID, "tekton"}]; rt.delay != 0 {
 		t.Fatal("stopping counted as a failure")
-	}
-	if b.retries[retryKey{e.repoID, "other"}] != due {
-		t.Fatal("stopping changed another webhook's backoff")
 	}
 }
 
@@ -603,11 +604,13 @@ func TestStopsOnShutdown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	r.onCall = cancel
+	b.startSenders(ctx)
 	b.sweep(ctx)
+	b.senders.Wait()
 	if n := r.callCount(); n != 1 {
 		t.Fatalf("%d calls, want none after shutdown began", n)
 	}
-	if _, ok := b.retries[retryKey{e.repoID, "tekton"}]; ok {
+	if rt := b.retries[retryKey{e.repoID, "tekton"}]; rt.delay != 0 {
 		t.Fatal("shutdown counted as a failure")
 	}
 	if b.keep(ctx) || b.hold(ctx) {
@@ -672,16 +675,15 @@ func TestStartNewUnknownSchema(t *testing.T) {
 	if _, err := e.s.Put(t.Context(), CursorKey(e.repoID), bytes.NewReader(raw), int64(len(raw)), objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
-	p := &pass{b: b, repo: Repo{ID: e.repoID}, read: map[uint64]*margitv1.Entry{}, keep: func() bool { return true }}
+	p := &pass{b: b, repo: Repo{ID: e.repoID}, keep: func() bool { return true }}
 	c := &margitv1.Cursor{SchemaVersion: CursorSchemaVersion, Delivered: map[string]uint64{"old": 1}}
 	if _, hooks, ok := p.startNew(t.Context(), c, []Webhook{{Name: "old"}, {Name: "added"}}); len(hooks) != 0 || !ok {
 		t.Fatalf("hooks = %v, %v, want none and going on", hooks, ok)
 	}
 }
 
-// TestNudge checks that a nudged pod delivers the newest entry without the
-// lease when every matching webhook has the rest, and leaves anything else
-// to the sweep.
+// TestNudge checks that a nudged pod without the lease sends the newest entry
+// to each webhook that has the rest, and leaves the others to the sweep.
 func TestNudge(t *testing.T) {
 	e := newEnv(t)
 	r1, r2 := newReceiver(t, "1"), newReceiver(t, "2")
@@ -695,36 +697,50 @@ func TestNudge(t *testing.T) {
 	}
 
 	seq := e.push(create("refs/heads/a", oidA))
-	b.nudged(t.Context(), target{id: e.repoID, org: "acme", repo: "app", next: true})
+	e.nudge(b)
 	if len(r1.got()) != 1 || len(r2.got()) != 1 || e.delivered()["w1"] != seq || e.delivered()["w2"] != seq {
 		t.Fatalf("got %d and %d events, cursor %v, want the push delivered", len(r1.got()), len(r2.got()), e.delivered())
 	}
 
-	// w2 falls behind, so the next push waits for the sweep.
+	// w2 falls behind, so its next push waits for the sweep. w1 gets both.
 	r2.fail = 1
 	e.push(create("refs/heads/b", oidB))
-	b.nudged(t.Context(), target{id: e.repoID, org: "acme", repo: "app", next: true})
+	e.nudge(b)
 	e.push(create("refs/heads/c", oidB))
-	b.nudged(t.Context(), target{id: e.repoID, org: "acme", repo: "app", next: true})
-	if n1, n2 := len(r1.got()), r2.callCount(); n1 != 2 || n2 != 2 {
-		t.Fatalf("w1 got %d events and w2 %d calls, want 2 and 2", n1, n2)
+	e.clock.add(minBackoff)
+	e.nudge(b)
+	if n1, n2 := len(r1.got()), r2.callCount(); n1 != 3 || n2 != 2 {
+		t.Fatalf("w1 got %d events and w2 %d calls, want 3 and 2", n1, n2)
 	}
 }
 
+// TestNudgeNeverBlocks checks that a nudge returns while a send hangs, and that
+// repeated nudges queue a repository once.
 func TestNudgeNeverBlocks(t *testing.T) {
-	b := newEnv(t).bridge()
-	done := make(chan struct{})
-	go func() {
-		for range 2 * nudgeQueue {
-			b.Nudge("id", "acme", "app")
+	synctest.Test(t, func(t *testing.T) {
+		e := newEnv(t)
+		b := e.bridge(Webhook{Name: "tekton", Repos: []string{"acme/app"}})
+		if _, err := advance(t.Context(), e.s, e.repoID, map[string]uint64{"tekton": 1}); err != nil {
+			t.Fatal(err)
 		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Nudge blocked on a full queue")
-	}
+		e.push(create("refs/heads/main", oidA))
+		release := make(chan struct{})
+		b.sendEvent = func(context.Context, Webhook, string, []byte) error {
+			<-release
+			return nil
+		}
+		b.startSenders(t.Context())
+		for range 100 {
+			b.Nudge(e.repoID, "acme", "app")
+			b.Nudge("other", "acme", "app")
+		}
+		synctest.Wait()
+		if n := len(b.queues["tekton"].jobs); n != 1 {
+			t.Errorf("%d jobs queued behind the hanging send, want 1", n)
+		}
+		close(release)
+		b.senders.Wait()
+	})
 }
 
 // TestRunNudge checks that Run delivers a nudged push long before the next
@@ -840,7 +856,7 @@ func runUntilDeadline(t *testing.T, b *Bridge, ended <-chan time.Time) {
 }
 
 // TestSendStopsAtDeadline checks that a send in flight ends at the lease's
-// deadline.
+// deadline when no renew lands.
 func TestSendStopsAtDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t)
@@ -855,6 +871,7 @@ func TestSendStopsAtDeadline(t *testing.T) {
 			}
 			return ctx.Err()
 		}
+		e.s.Add(fake.Rule{Op: fake.OpPut, Key: LeaseKey, Skip: 1, Fault: fake.Fail(errors.New("store down"))})
 		runUntilDeadline(t, b, ended)
 	})
 }
@@ -877,9 +894,9 @@ func (s *stallingStore) Get(ctx context.Context, key string, ifNoneMatch objects
 	return nil, ctx.Err()
 }
 
-// TestStartSearchStopsAtDeadline checks that the start search for a new
-// webhook ends at the lease's deadline while it reads an entry.
-func TestStartSearchStopsAtDeadline(t *testing.T) {
+// TestStartSearchReadTimeout checks that an entry read that hangs during the
+// start search for a new webhook ends.
+func TestStartSearchReadTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newEnv(t)
 		e.push(create("refs/heads/main", oidA))
@@ -1251,7 +1268,7 @@ func TestStartNewStopsWhenLeaseLost(t *testing.T) {
 	p := &pass{
 		b: e.bridge(), repo: Repo{ID: e.repoID}, seq: snap.Manifest.GetSeq(),
 		entries: entries, older: snap.Manifest.GetCheckpoint(),
-		read: map[uint64]*margitv1.Entry{}, keep: func() bool { return false },
+		keep: func() bool { return false },
 	}
 	c := &margitv1.Cursor{Delivered: map[string]uint64{"old": 1}}
 	if _, hooks, ok := p.startNew(t.Context(), c, []Webhook{{Name: "old"}, {Name: "new"}}); len(hooks) != 0 || ok {
@@ -1332,17 +1349,35 @@ func TestContiguous(t *testing.T) {
 	}
 }
 
-// TestDeliverStopsWhenStartSearchStops checks that a pass whose start search
-// loses the lease tells the sweep to stop.
-func TestDeliverStopsWhenStartSearchStops(t *testing.T) {
+// TestSweepStopsWhenStartSearchStops checks that a repository whose start
+// search loses the lease tells the sweep to stop.
+func TestSweepStopsWhenStartSearchStops(t *testing.T) {
 	e := newEnv(t)
 	e.fold(1)
 	e.push(create("refs/heads/a", oidA))
-	r := newReceiver(t, "s")
 	b := e.bridge()
-	if b.deliver(t.Context(), target{id: e.repoID, org: "acme", repo: "app", hooks: []Webhook{r.webhook("flux", "acme/app")}}, func() bool { return false }) {
-		t.Fatal("deliver went on after the start search lost the lease")
+	b.hold(t.Context())
+
+	// The lease runs out while the start search reads the newest entry.
+	b.cfg.Store = &hookStore{Store: e.s, onGet: func(key string) {
+		if strings.Contains(key, "/wal/") {
+			e.clock.add(lease.Validity)
+		}
+	}}
+	if b.sweepRepo(t.Context(), target{org: "acme", repo: "app", hooks: []Webhook{{Name: "flux"}}}) {
+		t.Fatal("the sweep went on after the start search lost the lease")
 	}
+}
+
+// hookStore calls onGet before each Get.
+type hookStore struct {
+	*fake.Store
+	onGet func(key string)
+}
+
+func (s *hookStore) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	s.onGet(key)
+	return s.Store.Get(ctx, key, ifNoneMatch)
 }
 
 // gateStore counts manifest reads in flight. Once want of them are in flight
@@ -1397,7 +1432,10 @@ func TestSweepWorkers(t *testing.T) {
 			b.cfg.Workers = workers
 			s := &gateStore{Store: e.s, want: workers, open: make(chan struct{})}
 			b.cfg.Store = s
-			e.sweep(b)
+
+			// No senders run, because their turns read manifests too.
+			b.hold(t.Context())
+			b.sweep(t.Context())
 			if s.peak != workers {
 				t.Fatalf("%d manifest reads at once with %d workers", s.peak, workers)
 			}

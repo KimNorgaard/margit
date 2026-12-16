@@ -1,7 +1,7 @@
 # 10. Webhooks
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 
 ## Abstract
 
@@ -140,13 +140,14 @@ The pod also checks the lease before each checkpoint it reads, as it does before
 An entry or checkpoint that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.4).
 It is never skipped.
 
-A webhook name that the cursor does not hold gets a start value the first time a pod delivers for that repository.
+A webhook name that the cursor does not hold gets a start value the first time a sweep reads that repository (Section 5.2).
 The start is the newest committed entry whose signed time is at least one hour old, or `0` when there is none.
 The pod searches the manifest's entries first and reads down the checkpoint chain only while every entry it has read is younger than an hour.
 A chain that ends before entry 1 is damage, and the pod finds no start, because a start of `0` would deliver everything once the chain is repaired.
 The pod MUST write the start to the cursor before it sends any event, so a webhook whose first delivery fails keeps its place.
 A start MUST NOT replace a value the cursor already holds, because a start skips entries without delivering them, and another pod may have recorded an earlier value first.
 A pod that cannot find a start, because an entry or checkpoint does not verify, delivers only to the webhooks that already have a value.
+Nor does a pod send anything to a webhook without a value after a push (Section 5.3), because it would begin at entry 1.
 Without that write, a pod that starts more than an hour later would choose a newer start and skip the events that failed.
 
 The hour bounds two cases.
@@ -161,19 +162,41 @@ A pod that reads a cursor whose `schema_version` is `0` or unknown MUST NOT deli
 One pod at a time sweeps every repository.
 The pods choose it with the lease at `events/lease` ([Spec 4, Data formats](04-formats.md)).
 Every pod tries to take the lease every 10 seconds, and the holder sweeps every 10 seconds.
-Before each repository and each event, the holder renews the lease if 5 seconds have passed since its last renew, and it sends nothing once its lease has passed the deadline that Spec 4 sets.
+Before each repository and each event, the holder renews the lease if 5 seconds have passed since its last renew.
+Once its lease has passed the deadline that Spec 4 sets, it stops sending and forgets the work its sweeps found, because the next holder's sweep finds the same work.
 What it recorded in cursors before then stays, and stopping is no failure, so it changes no webhook's retry delay.
 A pod that shuts down stops sending the same way, and still records in the cursor what receivers accepted before it stopped.
 On shutdown, the holder writes the lease free, so another pod can take it at once.
 
 A sweep lists `names/` to find every repository ([Spec 2, The object store contract](02-object-store.md)).
 A name claim's repository ID never changes ([Spec 6, Names and repository creation](06-names.md)), so a pod reads each claim once and remembers the ID.
-For each repository that at least one webhook matches, the pod reads the manifest with a plain GET and the cursor, then delivers the events of the entries above each webhook's value.
+For each repository that at least one webhook matches, the pod reads the manifest with a plain GET and the cursor, and writes start values where they are missing.
+It then puts the repository in the queue of each webhook whose value is below the manifest's `seq` and whose retry delay has passed (Section 5.4).
+The sweep does not wait for any delivery.
 
-The holder works on several repositories at once, as many as `serve -sweep-workers` allows (16 by default).
+The holder reads several repositories at once, as many as `serve -sweep-workers` allows (16 by default).
 One repository at a time would take 106 seconds at 1,000 repositories and 20 ms per store request, ten times the interval ([ADR 0039](../adr/0039-concurrent-sweeps.md)).
-Each repository's pass stays on one worker from its manifest read to its last cursor write, so order per webhook and repository holds.
-A receiver can therefore get several requests at once, each for a different repository.
+
+A receiver may take up to 10 seconds to accept each event, and a push that updates many refs creates many events.
+If webhooks shared one queue, the slowest receiver would set the pace for all of them.
+So each webhook has its own queue, first in, first out, and a pod delivers from it for up to `-sweep-workers` repositories at once.
+A receiver can therefore get several requests at once from one pod, each for a different repository.
+
+A repository at the head of a queue gets one turn.
+The pod reads its manifest and cursor again and sends the events above the webhook's value.
+Once 5 seconds have passed since the first request of the turn, the pod starts no other request, raises the webhook's value for the entries the receiver accepted in full, and puts the repository at the back of the queue if events remain.
+A long backlog in one repository then delays the webhook's other repositories by a turn at a time.
+
+A turn can end between two events of one entry.
+The pod remembers in memory how many of that entry's events the receiver accepted, and continues after them on the next turn or retry.
+The cursor does not record this, so a pod that starts or takes over the lease sends the entry's events again from the first.
+
+Within a pod, a repository is in a webhook's queue or in a turn at most once, so order per webhook and repository holds.
+The webhooks of one repository share its cursor, and they tend to finish a push at the same moment.
+A pod therefore writes each cursor for one webhook at a time, so that its own writes do not fail each other.
+
+A store read that never answers would hold its place forever, because other deliveries keep the lease renewed.
+A pod gives up on each store read of a sweep or a turn after 20 seconds.
 
 Two pods can still send the same event.
 A holder that pauses in the middle of a send can finish it after another pod has taken over, and the new holder sends the event again, because the old one had not recorded it.
@@ -185,18 +208,22 @@ A sweep comes every 10 seconds, which is slow for a CI pipeline waiting on a pus
 So the pod that commits a push also tries to deliver it at once ([Spec 8, Git over HTTP](08-git-http.md)).
 It does so whether or not it holds the lease.
 
-After the manifest compare-and-swap succeeds, the pod reads the manifest and the cursor again.
-If every matching webhook's cursor value is exactly one below the manifest's `seq`, the newest entry is the only one any of them lacks, and the pod delivers it as Sections 5.1 and 5.4 describe.
-Otherwise it does nothing, and the next sweep delivers the push in order.
+After the manifest compare-and-swap succeeds, the pod puts the repository in the queue of each matching webhook.
+If the repository is in a turn for that webhook already, the pod queues it again when the turn ends.
+The turn works as Section 5.2 describes when the pod holds the lease.
+Without the lease, the pod sends only when the webhook's cursor value is exactly one below the manifest's `seq`, so that the newest entry is the only one the webhook lacks, and it takes one turn only.
+The holder's next sweep finds what is left.
+Each webhook is judged alone, so one that has fallen behind does not slow the others.
 
 This step MUST NOT delay or fail the push.
-A pod that has too much to do drops it, and the sweep catches up.
 A pod that delivers after a push and the lease holder can send the same event, and the receiver drops the repeat by event ID.
 
 ### 5.4. Retries
 
 A pod retries a failed delivery after a delay that starts at 1 second and doubles after each failure, up to 5 minutes.
 It never gives up.
+A sweep or a push that comes before the delay has passed sends nothing to that webhook for that repository.
+A store read that fails or times out during a turn counts as a failed delivery.
 A fault in the pod's own code while it builds or sends a webhook's events counts as a failed delivery for that webhook only, because delivery runs in the process that serves Git and must not take it down.
 An accepted entry resets the delay.
 The delay is kept in the pod's memory, so a new holder retries at once.
@@ -213,3 +240,4 @@ The delay is kept in the pod's memory, so a new holder retries at once.
 - [Spec 1, Overview and terminology](01-overview.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [ADR 0024, Webhooks from the WAL](../adr/0024-webhooks.md).
+- [ADR 0057, Delivery queues per webhook](../adr/0057-webhook-queues.md).
