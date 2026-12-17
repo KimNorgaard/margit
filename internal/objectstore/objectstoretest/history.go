@@ -46,12 +46,13 @@ var keyModel = porcupine.Model{
 		if i.read {
 			return o.keyState == s, s
 		}
-		// No object has an empty version, so this covers create-only too.
-		holds := s.version == i.ifMatch
 		if o.refused {
-			return !holds, s
+			// S3 may answer 409 to a write that only raced another one, so a
+			// refusal says nothing about the state.
+			return true, s
 		}
-		return holds, o.keyState
+		// Without an object the version is empty, which create-only expects.
+		return s.version == i.ifMatch && o.version != "" && o.version != s.version, o.keyState
 	},
 	DescribeOperation: func(in, out any) string { return fmt.Sprintf("%+v -> %+v", in, out) },
 }
@@ -106,6 +107,7 @@ func runHistory(t *testing.T, s Store, key string, clients, rounds int) []porcup
 		})
 	}
 	wg.Wait()
+	do(clients, keyIn{read: true}, func() (keyOut, error) { return readKey(t, s, key) })
 	return ops
 }
 

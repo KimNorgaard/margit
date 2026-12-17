@@ -76,7 +76,7 @@ func createBucket(t *testing.T) string {
 
 // partitioned is a writer's store behind its own proxy. A request that gets no
 // usable answer within pushTimeout fails with errPartitioned, apart from a
-// write whose outcome the writer has to find out.
+// manifest CAS, whose outcome the writer has to find out.
 type partitioned struct{ *s3.Store }
 
 func (p partitioned) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
@@ -100,7 +100,7 @@ func (p partitioned) Get(ctx context.Context, key string, ifNoneMatch objectstor
 
 func (p partitioned) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
 	v, err := p.Store.Put(ctx, key, body, size, cond)
-	if errors.Is(err, objectstore.ErrUnknownOutcome) {
+	if errors.Is(err, objectstore.ErrUnknownOutcome) && key != manifest.Key(repo) {
 		return v, errors.Join(errPartitioned, err)
 	}
 	return v, err
