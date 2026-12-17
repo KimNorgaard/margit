@@ -1,6 +1,6 @@
 # 0063. Missing buckets on GCS and two gaps in the startup probe
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Feature: none, storage audit findings [#571](https://github.com/KimNorgaard/margit/issues/571) and [#572](https://github.com/KimNorgaard/margit/issues/572)
 
