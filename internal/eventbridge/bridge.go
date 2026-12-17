@@ -19,6 +19,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/lease"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -388,6 +389,7 @@ func (b *Bridge) sweepRepo(ctx context.Context, t target) bool {
 	if !ok {
 		return false
 	}
+	b.warnAhead(ctx, t, p.seq, c, hooks)
 	for _, w := range hooks {
 		j := job{target: target{id: t.id, org: t.org, repo: t.repo}, hook: w}
 		from := c.GetDelivered()[w.Name]
@@ -401,6 +403,32 @@ func (b *Bridge) sweepRepo(ctx context.Context, t target) bool {
 		}
 	}
 	return true
+}
+
+// warnAhead logs each webhook of hooks whose value in c is above the
+// manifest's seq, because it gets no events until new pushes pass that value.
+// Only a manifest that was put back does that. A push between the reads of the
+// manifest and the cursor looks the same, so it reads the manifest again.
+func (b *Bridge) warnAhead(ctx context.Context, t target, seq uint64, c *margitv1.Cursor, hooks []Webhook) {
+	ahead := func(w Webhook) bool { return c.GetDelivered()[w.Name] > seq }
+	if !slices.ContainsFunc(hooks, ahead) {
+		return
+	}
+	name := t.org + "/" + t.repo
+	rctx, cancel := b.readContext(ctx)
+	defer cancel()
+	snap, err := manifest.Read(rctx, b.cfg.Store, t.id)
+	if err != nil {
+		b.cfg.Log.ErrorContext(ctx, "read repository state", "repo", name, "error", err)
+		return
+	}
+	seq = snap.Manifest.GetSeq()
+	for _, w := range hooks {
+		if ahead(w) {
+			b.cfg.Log.WarnContext(ctx, "webhook cursor is ahead of the manifest, so new pushes send no events until they pass it",
+				"repo", name, "repo_id", t.id, "webhook", w.Name, "cursor", c.GetDelivered()[w.Name], "seq", seq)
+		}
+	}
 }
 
 // keepHeld reports whether the lease is held, under leaseMu.

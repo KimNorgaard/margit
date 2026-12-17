@@ -198,7 +198,8 @@ After that, GC may have deleted packs that only it names.
    aws s3 rm "s3://margit/events/cursors/$id"
    ```
 
-   The cursor is ahead of the restored manifest, so margit would send no events for new pushes until they pass it, and it logs nothing about that.
+   The cursor is ahead of the restored manifest, so margit sends no events for new pushes until they pass it.
+   Until then, the pod that sweeps logs `webhook cursor is ahead of the manifest` for each webhook, every 10 seconds.
    Without a cursor, margit sends events for the pushes of the last hour, some of them perhaps again.
    Do this within an hour of the rollout, or events of the first pushes after it are lost.
 
