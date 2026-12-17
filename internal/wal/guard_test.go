@@ -338,3 +338,36 @@ type getterFunc func(ctx context.Context, key string, v objectstore.Version) (*o
 func (f getterFunc) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
 	return f(ctx, key, v)
 }
+
+// TestGuardFlippedBits flips each bit of a manifest. The guard refuses the
+// result or returns the state that the head entry signed. Packs and entries
+// aren't part of that state, see
+// https://github.com/KimNorgaard/margit/issues/526.
+func TestGuardFlippedBits(t *testing.T) {
+	s, _ := seeded(t)
+	snap := read(t, s)
+	good, err := manifest.Encode(snap.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, version := wal.StateHash(snap.Manifest), snap.Version
+	refused := 0
+	for i := range len(good) * 8 {
+		b := bytes.Clone(good)
+		b[i/8] ^= 1 << (i % 8)
+		if version, err = s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(version)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := guard(t, s).Read(t.Context(), repo)
+		if err != nil {
+			refused++
+			continue
+		}
+		if !bytes.Equal(wal.StateHash(got.Manifest), want) {
+			t.Errorf("byte %d bit %d: accepted another state: %v", i/8, i%8, got.Manifest)
+		}
+	}
+	if refused == 0 {
+		t.Error("no flip was refused")
+	}
+}
