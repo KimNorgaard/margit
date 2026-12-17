@@ -72,18 +72,21 @@ func TestMerge(t *testing.T) {
 // TestListIncomplete checks that List fails on a reply that GC would misread:
 // one that looks like the last page but isn't, and a key without a time.
 func TestListIncomplete(t *testing.T) {
-	const at = "<LastModified>2026-12-10T10:00:00Z</LastModified>"
+	const key = "<Contents><Key>k</Key><LastModified>2026-12-10T10:00:00Z</LastModified></Contents>"
 	for name, c := range map[string]struct {
-		truncated, modified string
-		ok                  bool
+		body string
+		ok   bool
 	}{
-		"complete":                 {"false", at, true},
-		"truncated without token":  {"true", at, false},
-		"key without LastModified": {"false", "", false},
+		"complete":                 {"<ListBucketResult><IsTruncated>false</IsTruncated>" + key + "</ListBucketResult>", true},
+		"truncated without token":  {"<ListBucketResult><IsTruncated>true</IsTruncated>" + key + "</ListBucketResult>", false},
+		"no IsTruncated":           {"<ListBucketResult>" + key + "</ListBucketResult>", false},
+		"empty body":               {"", false},
+		"HTML":                     {"<html><body>hi</body></html>", false},
+		"key without LastModified": {"<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>k</Key></Contents></ListBucketResult>", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, "<ListBucketResult><IsTruncated>"+c.truncated+"</IsTruncated><Contents><Key>k</Key><Size>1</Size>"+c.modified+"</Contents></ListBucketResult>")
+				_, _ = io.WriteString(w, c.body)
 			}))
 			defer srv.Close()
 			cfg := aws.Config{Region: "us-east-1", Credentials: credentials.NewStaticCredentialsProvider("id", "secret", "")}

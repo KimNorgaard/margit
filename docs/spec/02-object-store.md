@@ -90,7 +90,8 @@ Each object entry MUST carry the key, byte size, version, and `LastModified` tim
 When a delimiter is supplied, keys sharing a substring ending in that delimiter MUST be grouped into a single common-prefix entry, so listing `names/<org>/` with delimiter `/` returns entries under that organization and groups any deeper keys by prefix.
 When a listing spans multiple pages, the client MUST follow continuation tokens transparently until all matching entries have been yielded.
 Garbage collection deletes a repository that no listed claim names, so a listing that ends early is worse than one that fails.
-A client MUST fail a listing when a reply says that more entries follow but carries no continuation token, or when an object entry has no `LastModified`.
+A client MUST fail a listing when a reply says that more entries follow but carries no continuation token, when an S3 reply has no `IsTruncated`, or when an object entry has no `LastModified`.
+An empty or HTML body with status 200 decodes as such a reply.
 Without the time, garbage collection would take an object that a writer is about to commit for an old one.
 
 A listing without a delimiter MAY start after a given key, so a reader that pages through a long prefix, such as the audit log, doesn't list what it has already seen ([Spec 11, Audit log](11-audit-log.md)).

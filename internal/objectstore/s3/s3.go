@@ -167,8 +167,13 @@ func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) i
 				return
 			}
 			entries, err := merge(page.Contents, page.CommonPrefixes)
-			if err == nil && aws.ToBool(page.IsTruncated) && aws.ToString(page.NextContinuationToken) == "" {
-				// The paginator would end here as if this were the last page.
+			// The paginator takes both of these for the last page. The SDK
+			// decodes an empty or HTML body as a page without IsTruncated.
+			switch {
+			case err != nil:
+			case page.IsTruncated == nil:
+				err = errors.New("reply without IsTruncated")
+			case *page.IsTruncated && aws.ToString(page.NextContinuationToken) == "":
 				err = errors.New("truncated page without a continuation token")
 			}
 			if err != nil {
