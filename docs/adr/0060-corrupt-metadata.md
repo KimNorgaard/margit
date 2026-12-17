@@ -1,6 +1,6 @@
 # 0060. Detect corrupt manifests and name claims
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-16
 - Feature: none, storage audit findings [#526](https://github.com/KimNorgaard/margit/issues/526) and [#527](https://github.com/KimNorgaard/margit/issues/527)
 

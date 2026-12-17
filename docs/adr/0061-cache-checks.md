@@ -1,6 +1,6 @@
 # 0061. Check cached repositories in the background
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-16
 - Feature: none, storage audit finding [#525](https://github.com/KimNorgaard/margit/issues/525)
 
