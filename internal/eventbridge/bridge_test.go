@@ -267,9 +267,52 @@ func TestStartSkipsOldEntries(t *testing.T) {
 	}
 }
 
+// pushAfterManifest pushes and delivers once, right after a manifest read.
+type pushAfterManifest struct {
+	*fake.Store
+	key string
+	do  func()
+}
+
+func (s *pushAfterManifest) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := s.Store.Get(ctx, key, v)
+	if do := s.do; key == s.key && do != nil {
+		s.do = nil
+		do()
+	}
+	return o, err
+}
+
+// A push that another pod commits and delivers between a sweep's reads of the
+// manifest and the cursor puts the cursor ahead of the manifest the sweep
+// read, and is no reason to warn.
+func TestNoWarningForConcurrentPush(t *testing.T) {
+	e := newEnv(t)
+	e.push(create("refs/heads/one", oidA))
+	r := newReceiver(t, "s")
+	hook := r.webhook("tekton", "acme/app")
+	br := e.bridge(hook)
+	e.sweep(br)
+
+	var log bytes.Buffer
+	br.cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
+	s := &pushAfterManifest{Store: e.s, key: manifest.Key(e.repoID), do: func() {
+		e.push(create("refs/heads/two", oidA))
+		e.nudge(e.bridge(hook))
+	}}
+	br.cfg.Store = s
+	e.sweep(br)
+	if n := len(r.got()); s.do != nil || n != 2 {
+		t.Fatalf("%d events, want the second push delivered during the sweep", n)
+	}
+	if log.Len() > 0 {
+		t.Fatalf("log = %s, want nothing", log.String())
+	}
+}
+
 // TestRestoredManifest puts an older manifest back, below the cursor. New
-// pushes send no event until the operator deletes the cursor, as
-// docs/recovery.md says.
+// pushes send no event and each sweep warns, until the operator deletes the
+// cursor, as docs/recovery.md says.
 func TestRestoredManifest(t *testing.T) {
 	e := newEnv(t)
 	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
@@ -300,16 +343,25 @@ func TestRestoredManifest(t *testing.T) {
 	// The pods restart, so they accept the lower seq.
 	e.w = wal.NewWriter(e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), e.clock.now)
 	e.push(create("refs/heads/three", oidB))
+	var log bytes.Buffer
+	br.cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
 	e.sweep(br)
 	if n := len(r.got()); n != 2 {
 		t.Fatalf("%d events, want the push skipped while the cursor is ahead", n)
 	}
+	if !strings.Contains(log.String(), "repo=acme/app repo_id="+e.repoID+" webhook=tekton cursor=3 seq=2") {
+		t.Fatalf("log = %s, want a warning that the cursor is ahead", log.String())
+	}
+	log.Reset()
 	if err := e.s.Delete(t.Context(), CursorKey(e.repoID)); err != nil {
 		t.Fatal(err)
 	}
 	e.sweep(br)
 	if got := r.got(); len(got) != 3 || got[2].push.Ref != "refs/heads/three" {
 		t.Fatalf("events = %+v, want the push after the restore", got)
+	}
+	if log.Len() > 0 {
+		t.Fatalf("log = %s, want no warning once the cursor is gone", log.String())
 	}
 }
 

@@ -1,7 +1,7 @@
 # 10. Webhooks
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -172,6 +172,12 @@ A sweep lists `names/` to find every repository ([Spec 2, The object store contr
 A name claim's repository ID never changes ([Spec 6, Names and repository creation](06-names.md)), so a pod reads each claim once and remembers the ID.
 For each repository that at least one webhook matches, the pod reads the manifest with a plain GET and the cursor, and writes start values where they are missing.
 It then puts the repository in the queue of each webhook whose value is below the manifest's `seq` and whose retry delay has passed (Section 5.4).
+
+A value above the manifest's `seq` means that an operator put an older manifest back, or that a push was committed and delivered between the two reads.
+The pod reads the manifest again to tell them apart, and logs a warning if the value is still above `seq`.
+It does not lower the value, so the webhook gets no events until new pushes pass it or an operator deletes the cursor.
+Once the cursor is deleted, a new push with the same sequence number and ref as a push that the restore undid repeats its event ID, so a receiver that drops IDs it has seen can drop the new event.
+
 The sweep does not wait for any delivery.
 
 The holder reads several repositories at once, as many as `serve -sweep-workers` allows (16 by default).
