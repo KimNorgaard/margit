@@ -58,6 +58,9 @@ The diff shows what changed, so the message only adds what the diff can't.
 - Add a body only when the reason for the change isn't obvious.
   A few lines at most.
 - The pull request title is the squash commit message and uses the same format.
+- A breaking change has `!` after the type or scope.
+  A breaking change, or any other change that needs an operator to act on upgrade, adds an entry under Unreleased in [CHANGELOG.md](CHANGELOG.md) in the same pull request.
+  The entry says who is affected and what to do.
 - The pull request description says what changes and why in one to three sentences, links the ADR if there is one, and says how it was tested.
   Don't list every file or repeat the diff.
 
