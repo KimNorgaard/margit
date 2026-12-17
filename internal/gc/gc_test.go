@@ -53,6 +53,16 @@ type hidden struct {
 	cut    string
 	onList func(prefix string)
 	onGet  func(key string)
+
+	// onDelete runs before each Delete.
+	onDelete func()
+}
+
+func (h *hidden) Delete(ctx context.Context, key string) error {
+	if h.onDelete != nil {
+		h.onDelete()
+	}
+	return h.Store.Delete(ctx, key)
 }
 
 func (h *hidden) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
@@ -295,6 +305,60 @@ func TestUnreadableClaim(t *testing.T) {
 	e.clock.add(gc.Retention + time.Second)
 
 	e.check(orphan.GetData().GetKey(), orphan.GetIndex().GetKey())
+}
+
+// A shutdown or a lost lease isn't a damaged repository, which an ERROR means.
+func TestCanceledLogsNoErrors(t *testing.T) {
+	for _, key := range []string{"names/", "/manifest"} {
+		t.Run(key, func(t *testing.T) {
+			e := newEnv(t)
+			for i := range 5 {
+				id := e.id()
+				e.manifest(id, &margitv1.Manifest{Seq: 1})
+				e.claim(fmt.Sprint("r", i), id)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reads := 0
+			e.s.onGet = func(k string) {
+				if strings.Contains(k, key) {
+					reads++
+					cancel()
+				}
+			}
+			var log bytes.Buffer
+			err := gc.New(e.s, e.clock.now, slog.New(slog.NewTextHandler(&log, nil))).Run(ctx)
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Run = %v, want context.Canceled", err)
+			}
+			if reads != 1 || strings.Contains(log.String(), "level=ERROR") {
+				t.Errorf("%d reads, log %s, want one read and no ERROR", reads, log.String())
+			}
+		})
+	}
+}
+
+func TestCanceledStopsDeleting(t *testing.T) {
+	e := newEnv(t)
+	id := e.id()
+	e.manifest(id, &margitv1.Manifest{Seq: 1})
+	for range 5 {
+		e.pack(id)
+	}
+	e.clock.add(gc.Retention + time.Hour)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deletes := 0
+	e.s.onDelete = func() {
+		deletes++
+		cancel()
+	}
+	if err := gc.New(e.s, e.clock.now, slog.New(slog.DiscardHandler)).Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v, want context.Canceled", err)
+	}
+	if deletes != 1 {
+		t.Errorf("%d deletes, want 1", deletes)
+	}
 }
 
 // TestNamesListFails checks that a failed listing of names/ stops every
