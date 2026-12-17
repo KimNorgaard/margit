@@ -267,6 +267,52 @@ func TestStartSkipsOldEntries(t *testing.T) {
 	}
 }
 
+// TestRestoredManifest puts an older manifest back, below the cursor. New
+// pushes send no event until the operator deletes the cursor, as
+// docs/recovery.md says.
+func TestRestoredManifest(t *testing.T) {
+	e := newEnv(t)
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(2 * startAge)
+	e.push(create("refs/heads/one", oidA))
+	e.push(create("refs/heads/two", oidA))
+	r := newReceiver(t, "s")
+	br := e.bridge(r.webhook("tekton", "acme/app"))
+	e.sweep(br)
+	if n := len(r.got()); n != 2 {
+		t.Fatalf("%d events, want 2", n)
+	}
+
+	now, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := manifest.Encode(snap.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.repoID), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(now.Version)); err != nil {
+		t.Fatal(err)
+	}
+	// The pods restart, so they accept the lower seq.
+	e.w = wal.NewWriter(e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), e.clock.now)
+	e.push(create("refs/heads/three", oidB))
+	e.sweep(br)
+	if n := len(r.got()); n != 2 {
+		t.Fatalf("%d events, want the push skipped while the cursor is ahead", n)
+	}
+	if err := e.s.Delete(t.Context(), CursorKey(e.repoID)); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep(br)
+	if got := r.got(); len(got) != 3 || got[2].push.Ref != "refs/heads/three" {
+		t.Fatalf("events = %+v, want the push after the restore", got)
+	}
+}
+
 func TestRetryAfterBackoff(t *testing.T) {
 	e := newEnv(t)
 	seq := e.push(create("refs/heads/main", oidA))
