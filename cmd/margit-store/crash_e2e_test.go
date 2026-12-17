@@ -198,6 +198,9 @@ type crashEnv struct {
 	proxy    *faultproxy.Proxy
 	cacheDir string
 
+	// flags are extra flags of the child when it is a pod.
+	flags []string
+
 	// proxies has every process's proxy, by the name of the process.
 	proxies map[string]*faultproxy.Proxy
 
@@ -230,7 +233,7 @@ func newCrashEnv(t *testing.T, seed *crashSeed, point string) *crashEnv {
 func (e *crashEnv) start() {
 	e.Helper()
 	e.proxy = e.newProxy("child")
-	e.child, e.addr = e.serve(e.point, e.proxy.URL(), e.cacheDir)
+	e.child, e.addr = e.serve(e.point, e.proxy.URL(), e.cacheDir, e.flags...)
 }
 
 // startFilled starts a pod as the child and fills its cache.
@@ -290,11 +293,14 @@ func (e *crashEnv) spawn(point string, args ...string) *process {
 }
 
 // serve runs margit-store serve until it listens, and returns its address.
-func (e *crashEnv) serve(point, endpoint, cacheDir string) (*process, string) {
+func (e *crashEnv) serve(point, endpoint, cacheDir string, flags ...string) (*process, string) {
 	e.Helper()
-	p := e.spawn(point, "serve", "-admin-listen=127.0.0.1:0", "-listen=127.0.0.1:0", "-store=s3", "-bucket="+e.bucket,
-		"-signing-key-dir="+keyDir, "-token-key-dir="+tokenKeyDir, "-cache-dir="+cacheDir, "-trusted-key-ids="+strings.Join(trustedIDs(e.T), ","),
-		"-s3-endpoint="+endpoint, "-s3-path-style")
+	args := append([]string{
+		"serve", "-admin-listen=127.0.0.1:0", "-listen=127.0.0.1:0", "-store=s3", "-bucket=" + e.bucket,
+		"-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + cacheDir, "-trusted-key-ids=" + strings.Join(trustedIDs(e.T), ","),
+		"-s3-endpoint=" + endpoint, "-s3-path-style",
+	}, flags...)
+	p := e.spawn(point, args...)
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		b, err := os.ReadFile(p.log)
 		if err != nil {
