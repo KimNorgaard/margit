@@ -33,7 +33,15 @@ Back up both, and the list in `-trusted-key-ids`.
 
 ### Versioning
 
-Turn on bucket versioning, because a manifest is overwritten by every push and only an old version of it can bring back an earlier state.
+**Never turn on versioning or object lock for margit's bucket on Ceph RGW.**
+With either, concurrent pushes to a repository all succeed there and all but one are lost ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+The startup check doesn't detect it.
+Without versioning, an earlier manifest can come only from a [backup](#backup).
+
+On other stores, turn on bucket versioning, because a manifest is overwritten by every push and only an old version of it can bring back an earlier state.
+Concurrent pushes to a versioned bucket were tested on SeaweedFS 4.57 and RustFS 1.0.7, and not on AWS S3 or GCS.
+Don't set a default object lock retention, because some stores then refuse margit's writes ([#544](https://github.com/KimNorgaard/margit/issues/544)).
+
 Expire noncurrent versions, for example after 7 days, so that objects GC deletes don't stay forever.
 
 ```sh
@@ -164,6 +172,12 @@ After that, GC may have deleted packs that only it names.
      --copy-source "margit/repos/$id/manifest?versionId=<version>"
    ```
 
+   Without versioning, copy the manifest from a backup instead:
+
+   ```sh
+   aws s3 cp "s3://margit-backup/<backup>/repos/$id/manifest" "s3://margit/repos/$id/manifest"
+   ```
+
 1. Restart every pod:
 
    ```sh
@@ -231,7 +245,6 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
 
    ```sh
    at=20261217T120000Z
-   aws s3api put-bucket-versioning --bucket margit-restored --versioning-configuration Status=Enabled
    aws s3 sync s3://margit-backup/objects s3://margit-restored
    aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
    aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names/
@@ -242,7 +255,7 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
    If you know every token revoked since then, you can keep the keys and revoke those tokens with `margit-store token revoke` on the new bucket, before any pod serves it.
 1. Point `-bucket` at the new bucket, and start the pods with the same signing keys and `-trusted-key-ids`.
 1. Verify every repository, as in [Check the bucket](#check-the-bucket).
-1. Set up expiry of noncurrent versions and the backup for the new bucket.
+1. Set up [versioning](#versioning), where the store allows it, and the backup for the new bucket.
 
 Pushes after the backup are lost, and their event IDs repeat, as in [Restore a manifest](#restore-a-manifest).
 

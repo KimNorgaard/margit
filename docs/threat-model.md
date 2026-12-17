@@ -360,6 +360,7 @@ margit relies on the deployer for:
 - Bucket write and delete access limited to the pods and named administrators.
 - Store-side encryption and IAM for bucket read access.
 - `audit/` under versioning or S3 Object Lock, and the store's access logs, where deletions must be detectable.
+  Not every store supports this safely ([recovery.md](recovery.md#versioning)).
 - TLS at the ingress, and protection of the ingress-to-pod hop.
 - Request rate and connection limits per client address at the ingress.
 - A NetworkPolicy on the admin listener.

@@ -209,7 +209,8 @@ On S3 that is `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:ListBuck
 On GCS, `roles/storage.objectUser` on the bucket covers it (not tested).
 
 Give the bucket to margit alone, with no lifecycle rule that expires current objects.
-Turn on versioning to be able to restore a repository, and expire noncurrent versions, because otherwise the objects that GC deletes keep using space.
+Never turn on versioning or object lock on Ceph RGW, because concurrent pushes are then lost ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+On other stores, turn on versioning to be able to restore a repository, and expire noncurrent versions, because otherwise the objects that GC deletes keep using space.
 [recovery.md](recovery.md) describes versioning, backups and restores.
 Anyone with write access to it can change any repository, and anyone with read access can read every repository, private ones included.
 The key layout is in [Spec 3](spec/03-bucket-layout.md).
