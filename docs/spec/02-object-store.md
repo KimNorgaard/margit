@@ -48,6 +48,9 @@ margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>
 A store MUST return the exact bytes of the latest committed PUT together with that revision's version.
 If no object exists at the key, the store MUST return not found.
 
+On GET, a client MUST fail when the reply has no version or no size, and reading the body MUST fail when it ends before or after that size.
+A body that ends with its connection looks complete when it is cut short, and a cut protobuf message can still decode.
+
 ### 2.2. Conditional GET
 
 Conditional GET reads an object only when its current version differs from a version supplied by the caller, sent on S3 in the `If-None-Match` header.
@@ -58,6 +61,9 @@ The webhook sweep reads each manifest with a plain GET ([Spec 10, Webhooks](10-w
 If the object's current version matches the supplied version, the store MUST return not modified (HTTP 304) with no body.
 If the object's current version differs from the supplied version, the store MUST return the current object body, its byte size, and its current version.
 If no object exists at the key, the store MUST return not found.
+
+A client MUST NOT return not modified for a GET that it sent without a condition.
+The caller would take that answer to mean that its copy is current, and it has none.
 
 ### 2.3. PUT create-only
 
@@ -231,6 +237,8 @@ That is a decision, not an automatic retry.
 
 GET, conditional GET, LIST, and DELETE are reads or idempotent deletes, so a client MAY retry them on transient failures such as HTTP 429, HTTP 5xx, or connection errors.
 
+A client MUST NOT turn a redirected PUT into a GET, because the reply to the GET would look like a finished write.
+
 ### 5.2. Classify S3 errors by error code
 
 On S3, a client MUST classify errors by the S3 error code rather than by a bare HTTP 404 status.
@@ -238,7 +246,7 @@ Both a missing object (`NoSuchKey`) and a missing bucket (`NoSuchBucket`) return
 Treating a bare 404 on an `If-Match` PUT as precondition failed disguises a missing bucket as a write conflict, and treating a bare 404 on GET as not found disguises it as a missing object.
 
 An S3 client MUST map HTTP 412, HTTP 409, and S3 error code `NoSuchKey` on an `If-Match` PUT to precondition failed.
-On GET and conditional GET, it MUST map `NoSuchKey` to not found and HTTP 304 to not modified.
+On GET and conditional GET, it MUST map `NoSuchKey` to not found, and on conditional GET, it MUST map HTTP 304 to not modified.
 
 ### 5.3. Request checksums only when required
 

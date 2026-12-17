@@ -89,6 +89,30 @@ type Object struct {
 	Version Version
 }
 
+// SizedBody returns body with an error in place of io.EOF when it holds fewer
+// or more than size bytes. A reply that ends with its connection looks complete
+// when it is cut short, and a cut protobuf message can still decode.
+func SizedBody(body io.ReadCloser, size int64) io.ReadCloser {
+	return &sizedBody{ReadCloser: body, left: size}
+}
+
+type sizedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *sizedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	switch {
+	case b.left < 0:
+		return n, errors.New("objectstore: body is longer than its size")
+	case b.left > 0 && errors.Is(err, io.EOF):
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
 // Entry is one result of List.
 type Entry struct {
 	Key     string

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,6 +101,84 @@ func TestListIncomplete(t *testing.T) {
 				t.Fatalf("List ended with %v, want ok=%v", last, c.ok)
 			}
 		})
+	}
+}
+
+// TestGetReplies checks that Get fails on a reply that doesn't answer it.
+func TestGetReplies(t *testing.T) {
+	const cond objectstore.Version = `"v1"`
+	for name, c := range map[string]struct {
+		ifNoneMatch objectstore.Version
+		reply       string
+		get, read   error // errAny matches any error but ErrNotModified.
+	}{
+		"complete":                {"", "HTTP/1.1 200 OK\r\nETag: \"v\"\r\nContent-Length: 5\r\n\r\nhello", nil, nil},
+		"cut short":               {"", "HTTP/1.1 200 OK\r\nETag: \"v\"\r\nContent-Length: 5\r\n\r\nhel", nil, io.ErrUnexpectedEOF},
+		"no Content-Length":       {"", "HTTP/1.0 200 OK\r\nETag: \"v\"\r\n\r\nhel", errAny, nil},
+		"no ETag":                 {"", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", errAny, nil},
+		"304":                     {cond, "HTTP/1.1 304 Not Modified\r\n\r\n", objectstore.ErrNotModified, nil},
+		"304 without a condition": {"", "HTTP/1.1 304 Not Modified\r\n\r\n", errAny, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				conn, buf, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					return
+				}
+				_, _ = buf.WriteString(c.reply)
+				_ = buf.Flush()
+				_ = conn.Close()
+			}))
+			defer srv.Close()
+			cfg := aws.Config{Region: "us-east-1", Credentials: credentials.NewStaticCredentialsProvider("id", "secret", "")}
+			s := New(cfg, "bkt", func(o *s3.Options) {
+				o.BaseEndpoint = aws.String(srv.URL)
+				o.UsePathStyle = true
+				o.Retryer = aws.NopRetryer{}
+			})
+
+			o, err := s.Get(t.Context(), "k", c.ifNoneMatch)
+			switch {
+			case errors.Is(c.get, errAny):
+				if err == nil || errors.Is(err, objectstore.ErrNotModified) {
+					t.Fatalf("Get = %v, want another error than ErrNotModified", err)
+				}
+				return
+			case !errors.Is(err, c.get):
+				t.Fatalf("Get = %v, want %v", err, c.get)
+			case err != nil:
+				return
+			}
+			defer func() { _ = o.Body.Close() }()
+			if b, err := io.ReadAll(o.Body); !errors.Is(err, c.read) {
+				t.Fatalf("read %q, %v, want %v", b, err, c.read)
+			}
+		})
+	}
+}
+
+var errAny = errors.New("any")
+
+// TestPutRedirect checks that a redirected upload is sent once and isn't a
+// success.
+func TestPutRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect} {
+		var reqs atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if reqs.Add(1) == 1 {
+				http.Redirect(w, r, "/elsewhere", code)
+				return
+			}
+			w.Header().Set("ETag", `"v"`)
+		}))
+		t.Cleanup(srv.Close)
+		cfg := aws.Config{Region: "us-east-1", Credentials: credentials.NewStaticCredentialsProvider("id", "secret", "")}
+		s := New(cfg, "bkt", func(o *s3.Options) { o.BaseEndpoint = aws.String(srv.URL); o.UsePathStyle = true })
+
+		_, err := s.Put(t.Context(), "k", strings.NewReader("x"), 1, objectstore.CreateOnly())
+		if !errors.Is(err, objectstore.ErrUnknownOutcome) || reqs.Load() != 1 {
+			t.Errorf("%d: Put = %v after %d requests, want ErrUnknownOutcome after one", code, err, reqs.Load())
+		}
 	}
 }
 

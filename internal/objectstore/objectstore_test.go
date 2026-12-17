@@ -2,6 +2,7 @@ package objectstore_test
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -55,5 +56,26 @@ func TestValidateKey(t *testing.T) {
 		if !c.ok && !errors.Is(err, objectstore.ErrInvalidKey) {
 			t.Errorf("ValidateKey(%q) = %v, want ErrInvalidKey", c.key, err)
 		}
+	}
+}
+
+func TestSizedBody(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		size int64
+		want error
+	}{
+		{"hello", 5, nil},
+		{"", 0, nil},
+		{"hel", 5, io.ErrUnexpectedEOF},
+		{"", 5, io.ErrUnexpectedEOF},
+	} {
+		b, err := io.ReadAll(objectstore.SizedBody(io.NopCloser(strings.NewReader(c.body)), c.size))
+		if string(b) != c.body || !errors.Is(err, c.want) {
+			t.Errorf("%q with size %d: read %q, %v, want %v", c.body, c.size, b, err, c.want)
+		}
+	}
+	if _, err := io.ReadAll(objectstore.SizedBody(io.NopCloser(strings.NewReader("hello")), 4)); err == nil {
+		t.Error("read a body longer than its size without an error")
 	}
 }
