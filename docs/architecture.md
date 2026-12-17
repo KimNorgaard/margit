@@ -3,19 +3,21 @@
 margit is a Git server that stores repositories in object storage (S3, GCS or compatible).
 It has two deployable parts:
 
-- **Storage**: Git over Smart HTTP and SSH, backed by a per-repository WAL in the bucket.
+- **Storage**: Git over Smart HTTP, backed by a per-repository WAL in the bucket.
   It includes authentication and policy.
   No database server to operate.
-- **Forge** (optional): pull requests, review and the web UI.
+- **Forge** (optional, not built yet): pull requests, review and the web UI.
   Built from the storage event stream.
 
-Policy (authorization, ref rules, attestations) runs inside the storage pods, because admission needs the pushed objects while they are still in git's quarantine.
+Policy runs inside the storage pods, because admission needs the pushed objects while they are still in git's quarantine.
 It is a separate package behind interfaces, and it is configured, not deployed.
-OpenFGA is the only external service policy talks to.
+Today it authorizes every request, and ref rules and attestations are planned.
 
 Every part exposes an API, and a `gh`-style CLI covers all of them.
 Server components and the CLI are written in Go.
 The web UI talks only to the public APIs (see [ui.md](ui.md)).
+
+The design of features that are not built yet, such as SSH, OpenFGA, ref policy, attestation and the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
 
@@ -97,14 +99,6 @@ Gitaly, Gitea and Forgejo split the work the same way.
 | Transport | Phase | How it works |
 |---|---|---|
 | Smart HTTP | 1 | `net/http` handlers run `git upload-pack` and `git receive-pack` with `--stateless-rpc` |
-| SSH | 4 | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
-
-Both transports run the same git commands and the same hooks.
-Adding SSH means adding a listener and SSH key authentication, and the push path doesn't change.
-For SSH:
-
-- All pods share one host key, loaded from a Kubernetes Secret, so clients never see a host-key change.
-- On pod termination, the server stops accepting new connections and lets running sessions finish within the termination grace period.
 
 ### Bucket layout
 
@@ -207,8 +201,6 @@ margit runs `git receive-pack` with configuration that makes this hold:
   All such rules live in margit's policy.
 - `receive.shallowUpdate=true`, for the same reason.
   margit's connectivity check ignores shallow roots, so it still refuses incomplete pushes, and reconcile deletes the `shallow` file git writes.
-- `receive.certNonceSeed` from a Secret shared by all pods, and `receive.certNonceSlop`, so push certificates verify when the two HTTP requests of a push hit different pods.
-  Git derives the nonce from the repository path too, so every pod uses the same cache path for a repository.
 - No `reference-transaction` hook.
   Reconciliation writes `packed-refs` directly.
 
@@ -368,14 +360,6 @@ Names map to immutable ULIDs, so a rename or a transfer between organizations do
 - A pod keeps the repository ID of every claim its request handlers have read, and never reads that claim again ([ADR 0045](adr/0045-fetch-store-reads.md)).
   This holds only while claims are never changed or deleted.
   A feature that changes or deletes claims must first let a pod detect a stale ID from the manifest.
-- A rename or transfer is serialized through the repository's manifest:
-  1. CAS the manifest to record the pending new name.
-     A second rename of the same repository fails here.
-  1. Claim the new name with a create-only write.
-  1. Replace the old name with a redirect.
-  1. CAS the manifest to finish the rename.
-
-  A crash between steps leaves the pending name in the manifest, and the next operation on the repository completes or rolls back the rename.
 - Listing an organization's repositories is a prefix LIST on `names/<org>/`.
 
 ### Visibility
@@ -390,7 +374,6 @@ Names map to immutable ULIDs, so a rename or a transfer between organizations do
   Writers store only private or public ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
 - A public repository allows anonymous clone and fetch.
   Its API reads and browse pages are public too.
-- The host baseline policy can forbid public repositories entirely, which suits internal deployments.
 
 ## Authentication
 
@@ -404,8 +387,6 @@ A principal carries a subject, groups and token scopes.
 | Human, CLI | OIDC device flow via `margit auth login` | 1 |
 | git over HTTP | margit-issued access token, as the Basic password or a Bearer header | 1 |
 | Flux, Tekton, automation | margit-issued scoped token for a service account | 1 |
-| git over SSH | SSH public key registered to a principal through the API | 4 |
-| Behind an identity-aware proxy | Proxy-asserted identity, with mTLS or a shared secret | 4 |
 
 - Access tokens are MACed by margit (see [signing keys](#signing-keys)).
   Pods verify them locally, so no request needs a session store.
@@ -430,7 +411,6 @@ A principal carries a subject, groups and token scopes.
   `serve` creates it before it opens the listener, and `margit-store token revoke` adds to it.
   Pods cache it and revalidate it with a conditional GET once their copy is 10 seconds old.
   If that GET fails, the request fails with 500, so a revoked token never outlives a store outage.
-- SSH keys are stored in the bucket per principal, so SSH needs no database either.
 
 ### Signing keys
 
@@ -466,8 +446,6 @@ Wherever margit chooses the algorithm, it doesn't rely on Ed25519, X25519 or P-2
   A hybrid key exchange stays secure if either half holds, so X25519 is never the only protection.
 - OIDC ID tokens are signed by the issuer.
   margit accepts a configured list of algorithms and can reject EdDSA and ES256.
-- Commit signatures and push certificates use whatever keys users choose.
-  Policy has a per-algorithm allowlist, so an operator can stop accepting `ssh-ed25519` without a release.
 
 ## Policy
 
@@ -482,77 +460,18 @@ A repository that can't be read, because the name is unknown or for any other re
 It gets 404 or 500 only when the principal may read that name, so a refused client can't tell which repositories exist.
 A Smart HTTP or Storage API git read authorized on a public manifest is authorized again as private when the snapshot git serves is not public, so a repository that turned private during the request isn't served on the authorization of its public state.
 
-Admission runs in this order, and each step fails closed:
+Admission checks that the principal may write to the repository, and fails closed.
+The steps that follow it once they are built are in [planned-design.md](planned-design.md#policy).
 
-1. Authorization: may this principal write these refs?
-1. Host baseline policy.
-1. Repository ref rules.
-1. Signature, approval and status-check requirements.
-1. External admission webhooks, for secret scanning or org-specific checks.
-
-Policy data comes from three places:
-
-| Data | Source | Evaluated |
-|---|---|---|
-| Ref rules (protected refs, required signatures, approvals and checks) | Versioned policy data in the repository, plus the host baseline | Locally, against the same manifest snapshot as the CAS |
-| Attestations (approvals, status checks) | Typed WAL entries | Locally, from the manifest snapshot and the WAL |
-| Identity relations (members, teams, roles) | OpenFGA | Remote call, with a short-TTL decision cache |
-
-- A host baseline policy applies to every repository from the first push.
-  Repository policy can add restrictions but never remove the baseline's.
-- Without OpenFGA, the built-in authorizer allows reads of public repositories and decides everything else from token scopes.
+- The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
   A scope is `<org>/<repo>:read`, `<org>/<repo>:write` or `<org>/<repo>:admin`, where `<repo>` may be `*` for every repository of the organization, `admin` implies `write`, and `write` implies `read` ([ADR 0033](adr/0033-storage-api-foundation.md)).
   `Admin` changes a repository's settings, and on an organization it creates a repository, which only `<org>/*:admin` grants.
   `host:admin` grants `HostAdmin`, for actions on the host such as creating an organization, and no repository action.
   A host admin can issue a token with any repository scope through the Storage API, so `host:admin` is in effect full access, and the API never issues `host:admin` itself ([ADR 0036](adr/0036-storage-api-admin.md)).
   A scope it can't parse grants nothing, and an anonymous principal's scopes are ignored.
-- With OpenFGA, facts margit owns, such as which organization a repository belongs to, are sent as contextual tuples on each check.
-  margit never writes them to OpenFGA, so they can't drift.
-  Facts OpenFGA owns (organization members, teams and roles) are managed through the membership API in storage.
-- If OpenFGA is unreachable, pushes and reads that need it are rejected.
 
-Policy calls OpenFGA through the `authz` interfaces.
+Storage calls the authorizer through the `authz` interface, so another engine can replace it.
 See [principles](principles.md#abstractions-at-known-seams).
-
-### CODEOWNERS
-
-- Path-scoped approval rules read `CODEOWNERS` from the target ref's current tip in the manifest snapshot, never from the pushed commit.
-  A push can't grant its author ownership.
-- For a new ref, `CODEOWNERS` is read from the default branch.
-  If neither exists, only organization owners can approve.
-- A change to `CODEOWNERS` needs approval from the current owners of that file.
-- Team entries resolve through OpenFGA.
-
-### Merging protected refs
-
-A protected ref accepts only a fast-forward to a commit that already satisfies its rules.
-The forge's merge button moves the ref to the pull request's head commit.
-It never creates a merge or squash commit on the server.
-
-- Approvals and status checks bind to the head commit, so they stay valid at merge time.
-- Commit signatures are the authors', made on their own machines.
-- A pull request whose head isn't a descendant of the target tip must be rebased first, and the new head needs fresh approvals and checks.
-
-Server-created merge commits need a margit merge key in the trust root and a rule for matching the merged tree to the approved one.
-That is a later ADR.
-
-## Attestation
-
-| What | Proves | Mechanism |
-|---|---|---|
-| Commit signature | Who authored the commit | SSH first. GPG, x509 and gitsign later |
-| Ref-update record | Who moved the ref, from which OID to which | Push certificate (`git push --signed`) verified in `pre-receive`. The WAL entry records the signer, or the authenticated principal for unsigned pushes |
-| Approval | A reviewer approved a head commit for a target ref | Typed WAL entry |
-| Status check | A CI system reported a result for a commit | Typed WAL entry, posted through the Storage API |
-
-- A push certificate is signed by the client, so it proves the pusher's intent.
-  `pre-receive` checks both `GIT_PUSH_CERT_STATUS` and `GIT_PUSH_CERT_NONCE_STATUS`, because git doesn't reject a bad certificate on its own.
-- Approvals and status checks posted through the API are signed by margit, so they prove which authenticated principal reported them.
-  An approval signed with the reviewer's own key is a later addition.
-- Storing attestations as WAL entries makes them ordered, signed and atomic with ref updates, with no ref namespace to manage.
-
-Verifying a signature is the easy part.
-Most of the work is trust-root management: which keys are valid for which identity at signing time, plus rotation and revocation.
 
 ## Audit
 
@@ -573,14 +492,8 @@ Most of the work is trust-root management: which keys are valid for which identi
 | API | Served by | Covers |
 |---|---|---|
 | Smart HTTP | Storage | Clone, fetch, push |
-| Storage API | Storage | Repo create, rename, transfer, refs, browse (tree, blob, log), compare, provenance, WAL read, approvals, status checks, organizations, membership, admin (verify, compact, GC, usage) |
-| Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
-| Forge API | Forge | Pull requests, versions, reviews, comments |
+| Storage API | Storage | Organizations, repositories, refs, browse (tree, blob, log), compare, WAL read, audit log, tokens, verify, usage |
 
-- Browse and compare need git objects, so they stay in storage.
-  The Forge API proxies them.
-- The forge reads the WAL through the Storage API and never reads the bucket.
-  Its projector cursor lives in Postgres.
 - All APIs use the same access tokens and the same read-authz hook as Smart HTTP.
 - The web UI and the CLI use only the public APIs.
 
@@ -591,18 +504,7 @@ It calls the Storage API through `pkg/client` and links no server code.
 
 - `margit auth login` uses the OIDC device flow and stores the token for both API calls and git's credential helper.
 - The CLI keeps each host's token and IdP refresh token in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
-- `margit org`, `margit repo`, `margit status`, `margit approve` and `margit admin` map to the Storage API and work without a forge.
-- `margit pr` maps to the Forge API.
-- Subcommands for a part that isn't deployed report that it is missing.
-  They don't fail in some other way.
-
-## Forge
-
-- The projector reads the WAL through the Storage API and writes pull requests, versions and comments to Postgres.
-  Replays are idempotent from any WAL sequence.
-- Postgres is a projection and is never the source of truth for Git state, approvals or status checks.
-- Merging a pull request is a fast-forward push through storage, so it goes through admission like any other push.
-- The merge API waits (up to ~500 ms) for the projector to reach the new WAL sequence before returning, so the UI reads its own writes.
+- `margit org`, `margit repo` and `margit admin` map to the Storage API.
 
 ## Prior art
 
@@ -614,13 +516,3 @@ Other relevant projects:
 | Gitaly (GitLab) | Git storage as a separate service. Needs local disk |
 | Gerrit | ACLs stored in the repository (`refs/meta/config`) |
 | gittuf | In-repo policy and a signed reference state log (RSL). Alpha, recent CVEs |
-
-## Open questions
-
-- The admission contract in detail: inputs, timeouts and webhook payloads.
-- API style: Connect RPC (one proto generates the Go server, the Go CLI client and a TypeScript client) or REST with OpenAPI.
-  Status compat is REST either way.
-- How admission looks up attestations for a commit efficiently, through an index in the manifest or in checkpoints.
-- The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
-- Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands in phase 4.
-- Which Go version first supports SecP384r1MLKEM1024 in `crypto/tls`.
