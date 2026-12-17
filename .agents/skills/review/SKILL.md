@@ -5,6 +5,9 @@ description: Review a margit change before its pull request is opened. Use befor
 
 # Reviewing a change
 
+This skill reviews a diff.
+To review whole packages line by line, use [docs/review-checklist.md](../../../docs/review-checklist.md).
+
 ## Steps
 
 1. List the changed files and the line count against `main`.
