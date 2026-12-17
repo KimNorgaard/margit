@@ -39,10 +39,11 @@ type GC struct {
 	now func() time.Time
 	log *slog.Logger
 
-	// checkpoints caches the checkpoints read, by repository and ObjectRef.
-	// Checkpoints are immutable, and a hit stands for a read that passed
-	// checkpoint.Read's checks.
-	checkpoints map[string]*margitv1.Checkpoint
+	// checkpoints caches what GC needs of the checkpoints read, by repository
+	// and ObjectRef. Checkpoints are immutable, and a hit stands for a read
+	// that passed checkpoint.Read's checks. Together they name every push ever
+	// made, so a link must stay small.
+	checkpoints map[string]link
 
 	// cutoff is the newest LastModified that counts as older than the
 	// window. Run sets it before it reads any claim or manifest, so an object
@@ -53,7 +54,7 @@ type GC struct {
 
 // New returns a GC for s. now judges ages against the store's LastModified.
 func New(s store, now func() time.Time, log *slog.Logger) *GC {
-	return &GC{s: s, now: now, log: log, checkpoints: map[string]*margitv1.Checkpoint{}}
+	return &GC{s: s, now: now, log: log, checkpoints: map[string]link{}}
 }
 
 // Run makes one pass over the bucket. It skips a repository it can't read
@@ -102,13 +103,26 @@ func (g *GC) named(ctx context.Context) (ids map[string]bool, all bool, err erro
 	return ids, all, nil
 }
 
+// object is a pack, WAL entry or checkpoint of one repository. A pack and its
+// index share a ULID, so they are the same object.
+type object struct {
+	dir  byte // the first letter of the key's directory
+	ulid [26]byte
+}
+
+// link is one checkpoint of a chain.
+type link struct {
+	entries, replaced []object
+	previous          *margitv1.ObjectRef
+}
+
 // live is what a named repository's manifest and checkpoint chain reference.
 type live struct {
-	keys map[string]bool
+	objects map[object]bool
 
-	// replaced maps each pack key that a chain checkpoint replaced to that
-	// checkpoint's key.
-	replaced map[string]string
+	// replaced maps each pack that a chain checkpoint replaced to the newest
+	// such checkpoint.
+	replaced map[object]object
 }
 
 // repo deletes the old unreferenced objects of the named repository id. It
@@ -120,33 +134,39 @@ func (g *GC) repo(ctx context.Context, id string) error {
 		g.log.ErrorContext(ctx, "gc: skip repository", "repo", id, "error", err)
 		return nil
 	}
-	var objs []objectstore.Entry
+	// List returns checkpoints/ before packs/, so a checkpoint's time is known
+	// before any pack it replaced.
+	modified := map[object]time.Time{}
+	var dead []string
 	for e, err := range g.s.List(ctx, "repos/"+id+"/", "") {
 		if err != nil {
 			return fmt.Errorf("gc: list %s: %w", id, err)
 		}
-		objs = append(objs, e)
-	}
-	modified := make(map[string]time.Time, len(objs))
-	for _, e := range objs {
-		modified[e.Key] = e.LastModified
-	}
-
-	var errs []error
-	for _, e := range objs {
-		if l.keys[e.Key] || !g.kind(id, e.Key) {
+		o, ok := g.kind(id, e.Key)
+		if !ok {
+			continue
+		}
+		if o.dir == 'c' {
+			modified[o] = e.LastModified
+		}
+		if l.objects[o] {
 			continue
 		}
 		at := e.LastModified
-		if ck, ok := l.replaced[e.Key]; ok {
+		if ck, ok := l.replaced[o]; ok {
 			// A chain checkpoint missing from the listing counts as young.
 			if at, ok = modified[ck]; !ok {
 				continue
 			}
 		}
 		if g.old(at) {
-			errs = append(errs, g.delete(ctx, e.Key))
+			dead = append(dead, e.Key)
 		}
+	}
+
+	var errs []error
+	for _, k := range dead {
+		errs = append(errs, g.delete(ctx, k))
 	}
 	return errors.Join(errs...)
 }
@@ -157,51 +177,75 @@ func (g *GC) live(ctx context.Context, id string) (live, error) {
 	if err != nil {
 		return live{}, err
 	}
-	l := live{keys: map[string]bool{}, replaced: map[string]string{}}
-	addPacks(l.keys, snap.Manifest.GetPacks())
-	addEntries(l.keys, snap.Manifest.GetEntries())
+	l := live{objects: map[object]bool{}, replaced: map[object]object{}}
+	for _, o := range g.packs(id, snap.Manifest.GetPacks()) {
+		l.objects[o] = true
+	}
+	for _, o := range g.entries(id, snap.Manifest.GetEntries()) {
+		l.objects[o] = true
+	}
 	for ref := snap.Manifest.GetCheckpoint(); ref != nil; {
 		ck := fmt.Sprintf("%s %s %d %x", id, ref.GetKey(), ref.GetSize(), ref.GetSha384())
 		c, ok := g.checkpoints[ck]
 		if !ok {
-			if c, err = checkpoint.Read(ctx, g.s, id, ref); err != nil {
+			full, err := checkpoint.Read(ctx, g.s, id, ref)
+			if err != nil {
 				return live{}, err
 			}
+			c = link{g.entries(id, full.GetEntries()), g.packs(id, full.GetReplaced()), full.GetPrevious()}
 			g.checkpoints[ck] = c
 		}
-		l.keys[ref.GetKey()] = true
-		addEntries(l.keys, c.GetEntries())
-		for _, p := range c.GetReplaced() {
-			for _, k := range []string{p.GetData().GetKey(), p.GetIndex().GetKey()} {
-				if _, ok := l.replaced[k]; !ok {
-					l.replaced[k] = ref.GetKey()
-				}
+
+		// checkpoint.Read refuses a key that kind doesn't recognize.
+		self, _ := g.kind(id, ref.GetKey())
+		l.objects[self] = true
+		for _, o := range c.entries {
+			l.objects[o] = true
+		}
+		for _, o := range c.replaced {
+			if _, ok := l.replaced[o]; !ok {
+				l.replaced[o] = self
 			}
 		}
-		ref = c.GetPrevious()
+		ref = c.previous
 	}
 	return l, nil
 }
 
-func addPacks(keys map[string]bool, packs []*margitv1.Pack) {
-	for _, p := range packs {
-		keys[p.GetData().GetKey()] = true
-		keys[p.GetIndex().GetKey()] = true
+// packs returns the objects of ps. GC never deletes a key that kind doesn't
+// recognize, so a reference to one is left out.
+func (g *GC) packs(id string, ps []*margitv1.Pack) []object {
+	objs := make([]object, 0, len(ps))
+	for _, p := range ps {
+		data, ok := g.kind(id, p.GetData().GetKey())
+		if ok {
+			objs = append(objs, data)
+		}
+		if index, ok := g.kind(id, p.GetIndex().GetKey()); ok && index != data {
+			objs = append(objs, index)
+		}
 	}
+	return objs
 }
 
-func addEntries(keys map[string]bool, entries []*margitv1.ObjectRef) {
-	for _, e := range entries {
-		keys[e.GetKey()] = true
+// entries is packs for WAL entries.
+func (g *GC) entries(id string, refs []*margitv1.ObjectRef) []object {
+	objs := make([]object, 0, len(refs))
+	for _, r := range refs {
+		if o, ok := g.kind(id, r.GetKey()); ok {
+			objs = append(objs, o)
+		}
 	}
+	return objs
 }
 
-// kind reports whether key is a pack, index, WAL entry or checkpoint of
-// repository id, in the form Spec 3 gives. GC leaves every other key alone.
-func (g *GC) kind(id, key string) bool {
+// kind returns the pack, WAL entry or checkpoint of repository id that key
+// belongs to. ok is false for a key not in the form Spec 3 gives, which GC
+// leaves alone.
+func (g *GC) kind(id, key string) (o object, ok bool) {
 	rest, ok := strings.CutPrefix(key, "repos/"+id+"/")
 	if !ok {
-		return false
+		return object{}, false
 	}
 	dir, name := path.Split(rest)
 	switch dir {
@@ -210,14 +254,26 @@ func (g *GC) kind(id, key string) bool {
 		if !ok {
 			base, ok = strings.CutSuffix(name, ".idx")
 		}
-		return ok && ulid.Valid(base)
+		if !ok {
+			return object{}, false
+		}
+		name = base
 	case "wal/":
 		seq, u, ok := strings.Cut(name, "-")
-		return ok && len(seq) == 20 && strings.Trim(seq, "0123456789") == "" && ulid.Valid(u)
+		if !ok || len(seq) != 20 || strings.Trim(seq, "0123456789") != "" {
+			return object{}, false
+		}
+		name = u
 	case "checkpoints/":
-		return ulid.Valid(name)
+	default:
+		return object{}, false
 	}
-	return false
+	if !ulid.Valid(name) {
+		return object{}, false
+	}
+	o.dir = dir[0]
+	copy(o.ulid[:], name)
+	return o, true
 }
 
 // unnamed deletes the recognized objects under repos/<id>/ once every object
@@ -232,7 +288,7 @@ func (g *GC) unnamed(ctx context.Context, id string) error {
 		if !g.old(e.LastModified) {
 			return nil
 		}
-		if e.Key == manifest.Key(id) || g.kind(id, e.Key) {
+		if _, ok := g.kind(id, e.Key); ok || e.Key == manifest.Key(id) {
 			keys = append(keys, e.Key)
 		}
 	}

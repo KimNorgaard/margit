@@ -9,6 +9,7 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -445,6 +446,47 @@ func TestCachedCheckpoints(t *testing.T) {
 	}
 	if e.keys()[orphan.GetData().GetKey()] {
 		t.Fatal("the second run read the checkpoint again")
+	}
+}
+
+// TestMemoryPerPush checks that GC keeps little memory for each push in a
+// repository's history, which never shrinks.
+func TestMemoryPerPush(t *testing.T) {
+	const pushes, limit = 5000, 200
+	e := newEnv(t)
+	named := e.id()
+	var last *margitv1.ObjectRef
+	for seq := 0; seq < pushes; {
+		entries := make([]*margitv1.ObjectRef, 0, 50)
+		replaced := make([]*margitv1.Pack, 0, 50)
+		for range 50 {
+			seq++
+			entries = append(entries, e.put(fmt.Sprintf("repos/%s/wal/%020d-%s", named, seq, e.id()), []byte("entry")))
+			replaced = append(replaced, e.pack(named))
+		}
+		last = e.checkpoint(named, entries, replaced, last)
+	}
+	e.manifest(named, &margitv1.Manifest{Seq: pushes, Checkpoint: last})
+	e.claim("named", named)
+
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	g := gc.New(e.s, e.clock.now, slog.New(slog.DiscardHandler))
+	before := heap()
+	if err := g.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	kept := (heap() - before) / pushes
+	runtime.KeepAlive(g)
+	runtime.KeepAlive(e)
+	t.Logf("GC keeps %d bytes for each push", kept)
+	if kept > limit {
+		t.Errorf("GC keeps %d bytes for each push, want at most %d", kept, limit)
 	}
 }
 
