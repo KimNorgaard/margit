@@ -5,6 +5,47 @@ This document holds the design of features that are not built yet.
 A feature's ADR decides its design, and this document is the starting point for that ADR.
 When a feature is built, its text moves to `architecture.md` and the [specs](spec/).
 
+## Overview
+
+The storage pods gain SSH, OpenFGA and the rest of policy.
+The forge is a second, optional deployment with pull requests, review and the web UI, built from the storage event stream.
+
+```mermaid
+flowchart TB
+    client[git client / Flux / Tekton]
+    cli[margit CLI]
+    ui[Web UI]
+
+    subgraph forge[Forge - optional]
+        fapi[Forge API]
+        proj[WAL projector]
+        pg[(Postgres)]
+    end
+
+    subgraph storage[Storage pods]
+        git[Smart HTTP / SSH + Storage API]
+        pol[Policy package]
+        events[Event bridge]
+    end
+
+    rebac[(OpenFGA)]
+    bucket[(Object storage<br/>manifests, WAL entries, packs)]
+
+    client -->|Smart HTTP, SSH| git
+    cli --> git
+    cli --> fapi
+    ui --> fapi
+    fapi -->|merge, browse, compare| git
+    proj -->|read WAL via Storage API| git
+    proj --> pg
+    fapi --> pg
+    git --> pol
+    pol --> rebac
+    git --> bucket
+    events --> bucket
+    events -->|webhooks| client
+```
+
 ## SSH transport
 
 | Transport | Phase | How it works |
