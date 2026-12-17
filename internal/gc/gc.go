@@ -27,6 +27,10 @@ const Retention = 7 * 24 * time.Hour
 
 var probeKey = regexp.MustCompile(`^probe/[0-9a-f]{32}$`)
 
+// errUnchecked means a flipped bit could have dropped a pack or an entry from
+// the manifest without a trace.
+var errUnchecked = errors.New("the manifest has no checksum")
+
 type store interface {
 	objectstore.Getter
 	objectstore.Lister
@@ -165,6 +169,10 @@ type live struct {
 // manifest references was already live, or is younger than the listing.
 func (g *GC) repo(ctx context.Context, id string) error {
 	l, err := g.live(ctx, id)
+	if errors.Is(err, errUnchecked) {
+		g.log.InfoContext(ctx, "gc: skip repository until its next write", "repo", id, "reason", err)
+		return nil
+	}
 	if err != nil {
 		g.log.ErrorContext(ctx, "gc: skip repository", "repo", id, "error", err)
 		return nil
@@ -211,6 +219,9 @@ func (g *GC) live(ctx context.Context, id string) (live, error) {
 	snap, err := manifest.Read(ctx, g.s, id)
 	if err != nil {
 		return live{}, err
+	}
+	if !manifest.Checked(snap.Manifest) {
+		return live{}, errUnchecked
 	}
 	l := live{objects: map[object]bool{}, replaced: map[object]object{}}
 	for _, o := range g.packs(id, snap.Manifest.GetPacks()) {

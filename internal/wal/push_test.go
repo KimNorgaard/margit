@@ -60,10 +60,15 @@ func setup(t *testing.T, s *fake.Store) manifest.Snapshot {
 	return snap
 }
 
-// put writes m as the manifest, as another writer would.
+// put writes m as the manifest, as another writer would. A schema version that
+// this release doesn't know is kept.
 func put(t *testing.T, s *fake.Store, m *margitv1.Manifest, cond objectstore.Condition) {
 	t.Helper()
-	b, err := proto.Marshal(m)
+	encode := manifest.Encode
+	if m.GetSchemaVersion() > manifest.SchemaVersion {
+		encode = func(m *margitv1.Manifest) ([]byte, error) { return proto.Marshal(m) }
+	}
+	b, err := encode(m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,24 +214,12 @@ func TestPushRefChanges(t *testing.T) {
 
 func TestPushKeepsUnknownFields(t *testing.T) {
 	s := fake.New(nil)
-	setup(t, s)
-	b, err := s.Get(t.Context(), manifest.Key(repo), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if _, err := buf.ReadFrom(b.Body); err != nil {
-		t.Fatal(err)
-	}
+	snap := setup(t, s)
 	unknown := protowire.AppendBytes(protowire.AppendTag(nil, 99, protowire.BytesType), []byte("newer"))
-	raw := append(buf.Bytes(), unknown...)
-	if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(raw), int64(len(raw)), objectstore.IfMatch(b.Version)); err != nil {
-		t.Fatal(err)
-	}
-	snap, err := manifest.Read(t.Context(), s, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := proto.CloneOf(snap.Manifest)
+	m.ProtoReflect().SetUnknown(unknown)
+	put(t, s, m, objectstore.IfMatch(snap.Version))
+	snap = read(t, s)
 
 	got, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
 	if err != nil {

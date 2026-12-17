@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -47,9 +47,9 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
 The non-bucket wire messages `AccessToken`, `LoginState`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
-In this specification, `schema_version` is `1`.
+In this specification, `schema_version` is `2` for `Manifest` (Section 3.4) and `1` for every other message.
 
-A writer MUST set `schema_version` to `1` when encoding any of these messages.
+A writer MUST set `schema_version` to `2` when encoding a `Manifest` and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
 When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
 
@@ -102,7 +102,7 @@ Repository rename and transfer are not specified yet (the planned design records
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
-| 1 | `schema_version` | `uint32` | Format version, `1` in this specification. |
+| 1 | `schema_version` | `uint32` | Format version, `2` in this specification. |
 | 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
 | 3 | `seq` | `uint64` | Sequence number of the newest committed WAL entry. |
 | 4 | `refs` | `repeated Ref` | Live Git refs, sorted in ascending byte order by `name`, with no duplicates. |
@@ -111,10 +111,12 @@ Repository rename and transfer are not specified yet (the planned design records
 | 7 | `default_branch` | `bytes` | Full branch ref name under `refs/heads/`, such as `refs/heads/main`. |
 | 8 | `visibility` | `Visibility` | Repository visibility, unset for a new repository, which is private. |
 | 9 | `checkpoint` | `ObjectRef` | The latest checkpoint (Section 3.3), unset before the first. |
+| 10 | `sha384` | `bytes` | Checksum of the stored bytes before this field (Section 3.4). |
 
 A reader MUST enforce these validation rules when decoding a `Manifest`:
 
 - It MUST refuse a `schema_version` of `0` or any value it does not recognize.
+- It MUST check the checksum as Section 3.4 describes, before it applies the rules below.
 - It MUST refuse `refs` that are not sorted in ascending byte order by `name` or that contain duplicate `name` values.
 - It MUST refuse any ref whose `name` fails Git's ref-name rules.
 - It MUST refuse `refs` where one ref `name` is a directory prefix of another, such as `refs/heads/a` and `refs/heads/a/b`.
@@ -183,6 +185,34 @@ A reader MUST enforce these rules before it trusts a `Checkpoint`:
 - It MUST refuse bytes whose length or SHA-384 digest differs from the `ObjectRef` that named them.
 - It MUST refuse a `schema_version` of `0` or any value it does not recognize.
 - It MUST refuse a `repo_id` that is not a valid ULID or that differs from the repository being read.
+
+### 3.4. Checksum
+
+Every other object that a manifest leads to has its SHA-384 recorded where it is named.
+Nothing names the manifest by hash, so it carries its own.
+Without one, a single flipped bit can turn the tag of a `packs` or `entries` field into that of an unknown field, and the manifest still decodes, short of one pack.
+Garbage collection would then delete that pack ([Spec 3, Bucket layout](03-bucket-layout.md), section 7).
+
+A writer encodes the manifest without `sha384`, and appends the field as the last 50 bytes of the object.
+Those bytes are the tag `0x52`, the length `0x30`, and the 48-byte SHA-384 of every byte before the tag.
+A reader checks the bytes it fetched, because encoding the decoded message again can produce other bytes (Section 4.1).
+
+| `schema_version` | Reader |
+| --- | --- |
+| `2` | Refuses the manifest as corrupt unless its last 50 bytes are the field described above and the digest matches. |
+| `1` | Accepts a manifest without `sha384`, and refuses one with it as corrupt. |
+
+Version `1` is the format from before the checksum.
+The next write to the repository stores version `2`.
+A version `1` manifest with a checksum is a damaged version `2` manifest, because one flipped bit can turn the tag of `seq` into a second `schema_version`.
+
+The checksum finds damage, not forgery.
+A bucket writer can compute it, and the signed state hash covers that case ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
+
+- A writer MUST store `sha384` as the last 50 bytes of every `Manifest`, computed over all the bytes before it.
+- A reader MUST refuse a version `2` manifest whose last 50 bytes are not a `sha384` field that matches the bytes before it.
+- A reader MUST refuse a version `1` manifest that has a `sha384` field.
+- A writer MUST NOT carry the `sha384` of a manifest it read into the one it writes.
 
 ## 4. Entries
 
@@ -559,7 +589,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 
 // Manifest is the current state of one repository, rewritten by CAS.
 message Manifest {
-  // 1 in this release. A reader refuses versions it doesn't know.
+  // 2 in this release. A reader also accepts 1, which has no sha384, and
+  // refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so manifest versions never repeat.
   bytes writer_token = 2;
@@ -577,6 +608,9 @@ message Manifest {
   Visibility visibility = 8;
   // The latest checkpoint, unset before the first compaction.
   ObjectRef checkpoint = 9;
+  // SHA-384 of every byte before this field, which is the last one in the
+  // object. See docs/adr/0060-corrupt-metadata.md.
+  bytes sha384 = 10;
 }
 
 // Visibility decides who may read a repository. Readers treat every value

@@ -194,7 +194,11 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 // refs, still commits. next must hold its entry, or a push that moves a ref
 // would grow the manifest by an entry each time.
 func checkSize(cur, next *margitv1.Manifest) error {
-	if n := proto.Size(next); n > MaxManifestSize && n > proto.Size(cur) {
+	had := manifest.Size(cur)
+	if !manifest.Checked(cur) {
+		had = proto.Size(cur)
+	}
+	if n := manifest.Size(next); n > MaxManifestSize && n > had {
 		return ErrManifestTooLarge
 	}
 	return nil

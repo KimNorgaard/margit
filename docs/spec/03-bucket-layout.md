@@ -283,6 +283,8 @@ Garbage collection MUST follow these rules:
 1. For a named repository, it MUST read the manifest and walk the whole checkpoint chain before it lists `repos/<id>/`.
    An object that a newer manifest references was then either live in the manifest it read or created after it, and so is younger than the window.
    If the manifest or any checkpoint fails to read or has an unknown `schema_version`, it MUST skip the repository.
+   It MUST also skip a repository whose manifest has `schema_version` `1`, which has no checksum ([Spec 4, Data formats](04-formats.md), section 3.4), because a flipped bit may have removed a pack from it.
+   The next write to the repository adds the checksum.
 1. A checkpoint on the chain that is missing from the listing counts as younger than the window, so the packs it replaced stay.
 1. It MUST NOT delete a key that does not match a form in this specification, and it judges each key on its own.
    A `.pack` whose `.idx` is gone is still found, and a failed delete is retried on the next run.

@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/faultproxy"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -68,7 +67,7 @@ func newBucket(t *testing.T) (*faultproxy.Proxy, *s3.Store) {
 func TestLinearizableS3(t *testing.T) {
 	p, s := newBucket(t)
 
-	b, err := proto.Marshal(&margitv1.Manifest{
+	b, err := manifest.Encode(&margitv1.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
 		WriterToken:   []byte("initial"),
 		DefaultBranch: []byte("refs/heads/main"),
@@ -106,7 +105,7 @@ func TestLinearizableS3(t *testing.T) {
 func TestLinearizableCompactS3(t *testing.T) {
 	p, s := newBucket(t)
 
-	b, err := proto.Marshal(&margitv1.Manifest{
+	b, err := manifest.Encode(&margitv1.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
 		WriterToken:   []byte("initial"),
 		DefaultBranch: []byte("refs/heads/main"),

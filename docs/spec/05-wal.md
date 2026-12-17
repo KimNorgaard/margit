@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -67,6 +67,8 @@ A pod that restarts starts with neither.
 A pod checks a manifest in these steps:
 
 1. It notes the high-water `seq` before it sends the GET.
+1. It refuses the manifest if it doesn't decode or its checksum doesn't match ([Spec 4, Data formats](04-formats.md), section 3.4).
+   The manifest is damaged in the bucket, so reading it again gives the same bytes.
 1. It refuses the manifest if its `seq` is below that value.
    A manifest committed or accepted before the GET started is visible to the GET ([Spec 2, The object store contract](02-object-store.md), section 3.1), so only a rollback reads lower.
 1. If the manifest's version equals the accepted version, it accepts the manifest without reading anything else.
@@ -87,6 +89,7 @@ Another request can raise the high-water `seq` right after it is noted, and the 
 Compaction, garbage collection, webhook delivery, and verify read the manifest without the check.
 Compaction writes no entry, so a manifest it rewrites from a forged state fails the check on every pod.
 
+- A pod MUST refuse a manifest that is corrupt under [Spec 4, Data formats](04-formats.md), section 3.4.
 - A pod MUST refuse a manifest whose `seq` is below the high-water `seq` it noted before the GET.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
 - A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
@@ -178,7 +181,7 @@ Every pod reads the whole manifest on each request, so a manifest that grows wit
 A push can add refs without limit, and long ref names grow the manifest as fast as many refs do, so the cap counts bytes, not refs.
 
 Before each manifest compare-and-swap of a push, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
-The writer measures the next manifest with its new pack and its new entry's `ObjectRef`.
+The writer measures the next manifest with its new pack, its new entry's `ObjectRef` and the 50 bytes of its checksum.
 The entry counts, because otherwise a push that moves a ref would leave the refs the same size and add an entry each time.
 A push that shrinks a manifest already above the cap still commits, so a repository over the cap can always get back under it.
 It has to remove more bytes of refs than its entry's `ObjectRef` adds, about 140, so above the cap a push that deletes one short ref is refused, and one that deletes several commits.

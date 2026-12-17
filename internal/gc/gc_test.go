@@ -255,6 +255,33 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// TestUncheckedManifest checks that GC deletes nothing in a repository whose
+// manifest has no checksum or a wrong one, because it may miss a pack.
+func TestUncheckedManifest(t *testing.T) {
+	e := newEnv(t)
+	old, corrupt, checked := e.id(), e.id(), e.id()
+	e.pack(old)
+	e.pack(corrupt)
+	orphan := e.pack(checked)
+	m := &margitv1.Manifest{Seq: 1, SchemaVersion: 1, DefaultBranch: []byte("refs/heads/main")}
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.put(manifest.Key(old), b)
+	if b, err = manifest.Encode(m); err != nil {
+		t.Fatal(err)
+	}
+	b[len(b)-1] ^= 1
+	e.put(manifest.Key(corrupt), b)
+	e.manifest(checked, &margitv1.Manifest{Seq: 1})
+	for _, id := range []string{old, corrupt, checked} {
+		e.claim(strings.ToLower(id), id)
+	}
+	e.clock.add(gc.Retention + time.Second)
+	e.check(orphan.GetData().GetKey(), orphan.GetIndex().GetKey())
+}
+
 // TestUnreadableClaim checks that a claim that fails to read stops every
 // unnamed deletion, but not the work on named repositories.
 func TestUnreadableClaim(t *testing.T) {

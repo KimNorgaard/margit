@@ -2,6 +2,8 @@ package manifest_test
 
 import (
 	"bytes"
+	"crypto/sha512"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -37,6 +39,22 @@ func unknownField() []byte {
 	return protowire.AppendBytes(b, []byte("from a newer release"))
 }
 
+// encode encodes m with a checksum and without validating it.
+func encode(t *testing.T, m *margitv1.Manifest) []byte {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum(b)
+}
+
+// sum appends the checksum field to b.
+func sum(b []byte) []byte {
+	h := sha512.Sum384(b)
+	return append(append(bytes.Clone(b), 0x52, 0x30), h[:]...)
+}
+
 func TestRoundTrip(t *testing.T) {
 	m := valid()
 	b, err := manifest.Encode(m)
@@ -53,9 +71,9 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestSchemaVersion(t *testing.T) {
-	// Spec 4 section 2.1 fixes the version writers set at 1.
-	if manifest.SchemaVersion != 1 {
-		t.Fatalf("SchemaVersion = %d, want 1", manifest.SchemaVersion)
+	// Spec 4 section 3 fixes the version writers set at 2.
+	if manifest.SchemaVersion != 2 {
+		t.Fatalf("SchemaVersion = %d, want 2", manifest.SchemaVersion)
 	}
 	for _, v := range []uint32{0, manifest.SchemaVersion + 1} {
 		m := valid()
@@ -107,11 +125,7 @@ func TestRefs(t *testing.T) {
 			if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrRefs) {
 				t.Errorf("Encode: got %v, want ErrRefs", err)
 			}
-			b, err := proto.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrRefs) {
+			if _, err := manifest.Decode(encode(t, m)); !errors.Is(err, manifest.ErrRefs) {
 				t.Errorf("Decode: got %v, want ErrRefs", err)
 			}
 		})
@@ -145,11 +159,7 @@ func TestDefaultBranch(t *testing.T) {
 			if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrDefaultBranch) {
 				t.Errorf("Encode: got %v, want ErrDefaultBranch", err)
 			}
-			b, err := proto.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrDefaultBranch) {
+			if _, err := manifest.Decode(encode(t, m)); !errors.Is(err, manifest.ErrDefaultBranch) {
 				t.Errorf("Decode: got %v, want ErrDefaultBranch", err)
 			}
 		})
@@ -157,13 +167,12 @@ func TestDefaultBranch(t *testing.T) {
 }
 
 func TestUnknownFieldKept(t *testing.T) {
-	b, err := manifest.Encode(valid())
+	b, err := proto.Marshal(valid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b = append(b, unknownField()...)
 
-	m, err := manifest.Decode(b)
+	m, err := manifest.Decode(sum(append(b, unknownField()...)))
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
@@ -183,13 +192,115 @@ func TestDecodeGarbage(t *testing.T) {
 	}
 }
 
+// TestEncodedBytes fixes the stored form of a manifest. The checksum is
+// sha384 of the bytes before its tag, as sha384sum prints it.
+func TestEncodedBytes(t *testing.T) {
+	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: []byte("token"), Seq: 1, DefaultBranch: []byte("refs/heads/main")}
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "0802" + "1205746f6b656e" + "1801" + "3a0f726566732f68656164732f6d61696e" + "5230" +
+		"4da9158bc3473f13106e64181ae811eddba4736a05265b729fa6aadaae84ea2539e5c9b557d370614eb0f6cfa8947dd6"
+	if got := hex.EncodeToString(b); got != want {
+		t.Fatalf("Encode = %s\nwant %s", got, want)
+	}
+	if manifest.Size(m) != len(b) {
+		t.Errorf("Size = %d, want %d", manifest.Size(m), len(b))
+	}
+}
+
+// TestFlippedBits flips each bit of a manifest. With seq 1 a flip can turn seq
+// into a second schema_version.
+func TestFlippedBits(t *testing.T) {
+	for _, seq := range []uint64{1, 2, 3, 300} {
+		m := valid()
+		m.Seq = seq
+		good, err := manifest.Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range len(good) * 8 {
+			b := bytes.Clone(good)
+			b[i/8] ^= 1 << (i % 8)
+			if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrCorrupt) && !errors.Is(err, manifest.ErrSchemaVersion) {
+				t.Errorf("seq %d, byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", seq, i/8, i%8, err)
+			}
+		}
+	}
+}
+
+// TestBadChecksum checks the forms that a flipped bit doesn't give.
+func TestBadChecksum(t *testing.T) {
+	plain, err := proto.Marshal(valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := valid()
+	old.SchemaVersion = 1
+
+	// The checksum is the content of a 50-byte writer token.
+	token, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, DefaultBranch: []byte("refs/heads/main")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token = append(token, 0x12, 50)
+	for name, b := range map[string][]byte{
+		"no checksum":        plain,
+		"truncated":          encode(t, valid())[:len(plain)+49],
+		"only a version":     {0x08, 0x02},
+		"bytes after it":     append(encode(t, valid()), unknownField()...),
+		"checksum in an old": encode(t, old),
+		"in another field":   sum(token),
+	} {
+		if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrCorrupt) {
+			t.Errorf("%s: got %v, want ErrCorrupt", name, err)
+		}
+	}
+}
+
+// TestUnchecked checks that a manifest from before the checksum decodes, and
+// that its next write adds one.
+func TestUnchecked(t *testing.T) {
+	old := valid()
+	old.SchemaVersion = 1
+	b, err := proto.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Checked(m) {
+		t.Error("a manifest without a checksum counts as checked")
+	}
+	if b, err = manifest.Encode(m); err != nil {
+		t.Fatal(err)
+	}
+	if m, err = manifest.Decode(b); err != nil {
+		t.Fatal(err)
+	}
+	if !manifest.Checked(m) || m.GetSchemaVersion() != manifest.SchemaVersion || m.GetSha384() != nil {
+		t.Errorf("rewritten as version %d with checksum %x in the message", m.GetSchemaVersion(), m.GetSha384())
+	}
+}
+
 func FuzzDecode(f *testing.F) {
-	b, err := manifest.Encode(valid())
+	b, err := proto.Marshal(valid())
 	if err != nil {
 		f.Fatal(err)
 	}
-	f.Add(b)
-	f.Add(append(b, unknownField()...))
+	old := valid()
+	old.SchemaVersion = 1
+	unchecked, err := proto.Marshal(old)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(sum(b))
+	f.Add(sum(append(b, unknownField()...)))
+	f.Add(unchecked)
+	f.Add(append(unchecked, unknownField()...))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		m, err := manifest.Decode(b)
 		if err != nil {

@@ -613,7 +613,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_webhook_backlog_entries{webhook}` | gauge | Growth, which means a receiver is failing or slower than the pushes |
 | `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
 | `margit_compaction_duration_seconds` | histogram | Long compactions, which keep queued repositories waiting when every `-max-compactions` slot is busy |
-| `margit_manifest_refused_total` | counter | Any increase: a manifest written outside margit, or one restored from a backup ([ADR 0052](adr/0052-signed-state-hash.md)) |
+| `margit_manifest_refused_total` | counter | Any increase: a corrupt manifest, one written outside margit, or one restored from a backup ([ADR 0052](adr/0052-signed-state-hash.md), [ADR 0060](adr/0060-corrupt-metadata.md)) |
 
 Only the pod that holds the webhook lease reports `margit_webhook_backlog_entries`, so a dashboard takes the maximum over pods.
 
@@ -903,6 +903,7 @@ Every pod runs maintenance, and the holder of `maintenance/lease` does the work 
   Compaction merges only the small packs, so a busy repository is not rewritten whole each minute.
   Up to `-max-compactions` compactions take repositories from the queue in order, so a long one delays no other.
 - Once an hour it runs GC, which deletes replaced packs, orphan uploads and probe objects older than 7 days.
+  It deletes nothing in a repository whose manifest an older release wrote, until the next write to it.
 - History is kept forever.
   Compaction never drops an object.
 

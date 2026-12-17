@@ -44,7 +44,7 @@ func TestCorruptBucket(t *testing.T) {
 			bad := bytes.Clone(good)
 			at := len(bad) / 2
 			if name == "manifest" {
-				// Another valid object ID for main, so the manifest still decodes.
+				// Another valid object ID for main, which only the checksum finds.
 				if at = bytes.Index(bad, []byte(seed.base)); at < 0 {
 					t.Fatal("the manifest doesn't hold main's object ID")
 				}

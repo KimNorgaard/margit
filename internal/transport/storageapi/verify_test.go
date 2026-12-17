@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
@@ -216,9 +217,25 @@ func TestVerifyChainEnds(t *testing.T) {
 
 func TestVerifyManifest(t *testing.T) {
 	v := newVerifyEnv(t)
+	m := read(t, v.env, v.id).Manifest
 	v.overwrite(t, manifest.Key(v.id), []byte{0xff})
 	if got := problems(v.report(t)); !slices.Equal(got, []string{manifest.Key(v.id)}) {
 		t.Errorf("undecodable manifest: problems %q", got)
+	}
+
+	// The tag of the first pack becomes that of an unknown field.
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := bytes.Index(b, append([]byte{0x2a}, protowire.AppendVarint(nil, uint64(proto.Size(m.GetPacks()[0])))...))
+	if i < 0 {
+		t.Fatal("no pack in the manifest")
+	}
+	b[i] ^= 0x40
+	v.overwrite(t, manifest.Key(v.id), b)
+	if got := problems(v.report(t)); !slices.Equal(got, []string{manifest.Key(v.id)}) {
+		t.Errorf("manifest with a dropped pack: problems %q", got)
 	}
 	if err := v.s.Delete(t.Context(), manifest.Key(v.id)); err != nil {
 		t.Fatal(err)
