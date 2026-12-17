@@ -80,6 +80,7 @@ func TestListIncomplete(t *testing.T) {
 	}{
 		"complete":                 {"<ListBucketResult><IsTruncated>false</IsTruncated>" + key + "</ListBucketResult>", true},
 		"truncated without token":  {"<ListBucketResult><IsTruncated>true</IsTruncated>" + key + "</ListBucketResult>", false},
+		"repeated token":           {"<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken>" + key + "</ListBucketResult>", false},
 		"no IsTruncated":           {"<ListBucketResult>" + key + "</ListBucketResult>", false},
 		"empty body":               {"", false},
 		"HTML":                     {"<html><body>hi</body></html>", false},

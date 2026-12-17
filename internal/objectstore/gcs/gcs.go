@@ -199,6 +199,7 @@ func checkSize(body io.ReadSeeker, size int64) error {
 }
 
 type listPage struct {
+	Kind  string `json:"kind"`
 	Items []struct {
 		Name       string    `json:"name"`
 		Size       string    `json:"size"`
@@ -272,6 +273,14 @@ func (s *Store) listPage(ctx context.Context, prefix, delimiter, after, token st
 	var page listPage
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		return nil, fmt.Errorf("read reply: %w", err)
+	}
+	// Other JSON, such as {}, would read as a complete and empty listing, and
+	// GC would take every repository for an unnamed one.
+	if page.Kind != "storage#objects" {
+		return nil, fmt.Errorf("reply has kind %q, want storage#objects", page.Kind)
+	}
+	if page.NextPageToken != "" && page.NextPageToken == token {
+		return nil, errors.New("reply repeats the page token")
 	}
 	return &page, nil
 }

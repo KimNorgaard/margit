@@ -24,7 +24,7 @@ type replies struct {
 func (r *replies) RoundTrip(*http.Request) (*http.Response, error) {
 	status, body := r.status, r.body
 	if r.sent {
-		status, body = http.StatusOK, []byte(`{}`)
+		status, body = http.StatusOK, []byte(`{"kind":"storage#objects"}`)
 	}
 	r.sent = true
 	return &http.Response{StatusCode: status, Status: http.StatusText(status), Header: r.header, ContentLength: -1, Body: io.NopCloser(bytes.NewReader(body))}, nil
@@ -36,8 +36,8 @@ func (r *replies) RoundTrip(*http.Request) (*http.Response, error) {
 func FuzzReplies(f *testing.F) {
 	f.Add(uint8(0), []byte(`{"generation":"12"}`), "7", "3")
 	f.Add(uint8(0), []byte(`{"generation":"-1"}`), "7", "3")
-	f.Add(uint8(0), []byte(`{"generation":"1","items":[{"name":"k/a","size":"3","generation":"1","updated":"2026-01-02T03:04:05Z"}],"prefixes":["k/b/"],"nextPageToken":"t"}`), "7", "3")
-	f.Add(uint8(0), []byte(`{"items":[{"name":"k/a","size":"x"}]}`), "7", "3")
+	f.Add(uint8(0), []byte(`{"kind":"storage#objects","generation":"1","items":[{"name":"k/a","size":"3","generation":"1","updated":"2026-01-02T03:04:05Z"}],"prefixes":["k/b/"],"nextPageToken":"t"}`), "7", "3")
+	f.Add(uint8(0), []byte(`{"kind":"storage#objects","items":[{"name":"k/a","size":"x"}]}`), "7", "3")
 	f.Add(uint8(0), []byte(`{`), "7", "3")
 	f.Add(uint8(1), []byte(`{"error":{"message":"precondition"}}`), "7", "3")
 	f.Add(uint8(2), []byte(`denied`), "7", "3")
