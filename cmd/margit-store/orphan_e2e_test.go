@@ -29,8 +29,9 @@ func (e *crashEnv) repoKeys() []string {
 	return keys
 }
 
-// TestOrphanedUploads fails pushes again and again at each step. A failed push
-// leaves at most its pack, index and entry, and GC removes all of them.
+// TestOrphanedUploads fails pushes again and again at each step, and checks
+// that GC removes everything they leave. No other client pushes, so no push
+// uploads a second entry after a lost race.
 func TestOrphanedUploads(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
