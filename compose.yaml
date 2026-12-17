@@ -5,7 +5,9 @@ services:
     image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
     # /tmp must not be on btrfs, where LIST misses objects while they are
     # replaced. See Spec 2 section 7.2.
-    command: ["posix", "/tmp"]
+    command: ["posix", "--versioning-dir", "/versions", "/tmp"]
+    volumes:
+      - /versions
     environment:
       ROOT_ACCESS_KEY: margit
       ROOT_SECRET_KEY: margit-secret
@@ -43,6 +45,9 @@ services:
     # Each bucket claims its own volumes, and the suite makes a bucket per
     # subtest, so the default volume count runs out.
     command: ["server", "-s3", "-volume.max=1000", "-master.volumeSizeLimitMB=64"]
+    environment:
+      # One new volume at a time. The default of 7 uses up volume.max.
+      WEED_MASTER_VOLUME_GROWTH_COPY_1: "1"
     ports:
       - 127.0.0.1:8333:8333
     healthcheck:

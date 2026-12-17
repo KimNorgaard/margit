@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/KimNorgaard/margit/internal/faultproxy"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -54,11 +55,17 @@ func config() (aws.Config, func(*awss3.Options)) {
 // newBucket creates an empty bucket and returns its name.
 func newBucket(t *testing.T) string {
 	t.Helper()
+	return createBucket(t, &awss3.CreateBucketInput{})
+}
+
+func createBucket(t *testing.T, in *awss3.CreateBucketInput) string {
+	t.Helper()
 	cfg, opts := config()
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	bucket := "contract-" + hex.EncodeToString(b)
-	if _, err := awss3.NewFromConfig(cfg, opts).CreateBucket(t.Context(), &awss3.CreateBucketInput{Bucket: &bucket}); err != nil {
+	in.Bucket = &bucket
+	if _, err := awss3.NewFromConfig(cfg, opts).CreateBucket(t.Context(), in); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
 	return bucket
@@ -77,6 +84,58 @@ func TestContract(t *testing.T) {
 		t.Helper()
 		return s3.New(cfg, newBucket(t), opts)
 	})
+}
+
+// TestContractVersioned runs the contract on a bucket with versioning, which
+// docs/recovery.md asks for. A delete there leaves a delete marker.
+func TestContractVersioned(t *testing.T) {
+	cfg, opts := config()
+	client := awss3.NewFromConfig(cfg, opts)
+	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
+		t.Helper()
+		bucket := newBucket(t)
+		if _, err := client.PutBucketVersioning(t.Context(), &awss3.PutBucketVersioningInput{
+			Bucket:                  &bucket,
+			VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+		}); err != nil {
+			t.Fatalf("turn on versioning: %v", err)
+		}
+		return s3.New(cfg, bucket, opts)
+	})
+}
+
+// TestObjectLock checks that margit can replace and delete objects in a bucket
+// whose object lock keeps every version for a day.
+func TestObjectLock(t *testing.T) {
+	cfg, opts := config()
+	bucket := createBucket(t, &awss3.CreateBucketInput{ObjectLockEnabledForBucket: aws.Bool(true)})
+	if _, err := awss3.NewFromConfig(cfg, opts).PutObjectLockConfiguration(t.Context(), &awss3.PutObjectLockConfigurationInput{
+		Bucket: &bucket,
+		ObjectLockConfiguration: &types.ObjectLockConfiguration{
+			ObjectLockEnabled: types.ObjectLockEnabledEnabled,
+			Rule: &types.ObjectLockRule{DefaultRetention: &types.DefaultRetention{
+				Mode: types.ObjectLockRetentionModeGovernance, Days: aws.Int32(1),
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("turn on object lock: %v", err)
+	}
+	st := s3.New(cfg, bucket, opts)
+	if _, err := st.Put(t.Context(), "k", strings.NewReader("x"), 1, objectstore.CreateOnly()); err != nil {
+		if strings.Contains(err.Error(), "Content-MD5 OR x-amz-checksum-") {
+			t.Skip("the store requires a checksum, see https://github.com/KimNorgaard/margit/issues/544")
+		}
+		t.Fatal(err)
+	}
+	if err := objectstore.Probe(t.Context(), st); err != nil {
+		t.Error(err)
+	}
+	if err := st.Delete(t.Context(), "k"); err != nil {
+		t.Errorf("Delete: %v", err)
+	}
+	if _, err := st.Get(t.Context(), "k", ""); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Errorf("Get after Delete: got %v, want ErrNotFound", err)
+	}
 }
 
 // TestContractThroughProxy checks that the proxy is transparent, including to
