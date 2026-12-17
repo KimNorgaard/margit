@@ -47,7 +47,10 @@ func (c *clock) add(d time.Duration) {
 // hidden is a store whose List leaves out some keys.
 type hidden struct {
 	*fake.Store
-	hide   map[string]bool
+	hide map[string]bool
+
+	// cut is a prefix whose listing fails after its first entry.
+	cut    string
 	onList func(prefix string)
 	onGet  func(key string)
 }
@@ -69,6 +72,10 @@ func (h *hidden) List(ctx context.Context, prefix, delimiter string) iter.Seq2[o
 				continue
 			}
 			if !yield(e, err) {
+				return
+			}
+			if prefix == h.cut {
+				yield(objectstore.Entry{}, errors.New("boom"))
 				return
 			}
 		}
@@ -277,6 +284,100 @@ func TestNamesListFails(t *testing.T) {
 	if !e.keys()[manifest.Key(unnamed)] {
 		t.Fatal("GC deleted an unnamed repository without a full list of claims")
 	}
+}
+
+// TestFlippedClaim flips each bit of a claim. Where it then names another
+// repository, GC must not delete the one it named before.
+func TestFlippedClaim(t *testing.T) {
+	id := ulid.New(time.Now())
+	good, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	others := 0
+	for i := range len(good) * 8 {
+		b := bytes.Clone(good)
+		b[i/8] ^= 1 << (i % 8)
+		if c, err := names.Decode(b); err != nil || c.GetRepoId() == id {
+			continue
+		}
+		others++
+		e := newEnv(t)
+		healthy, unnamed := e.id(), e.id()
+		e.manifest(id, &margitv1.Manifest{Seq: 1, Packs: []*margitv1.Pack{e.pack(id)}})
+		e.manifest(healthy, &margitv1.Manifest{Seq: 1})
+		orphan := e.pack(healthy)
+		e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+		e.claim("healthy", healthy)
+		e.put(names.Key("acme", "flipped"), b)
+		e.clock.add(gc.Retention + time.Second)
+		e.check(orphan.GetData().GetKey(), orphan.GetIndex().GetKey())
+	}
+	if others == 0 {
+		t.Fatal("no flip names another repository, so this test checks nothing")
+	}
+}
+
+// TestDuplicateClaims checks that two claims for one repository stop every
+// unnamed deletion, because one of them may be damaged.
+func TestDuplicateClaims(t *testing.T) {
+	e := newEnv(t)
+	named, unnamed := e.id(), e.id()
+	orphan := e.pack(named)
+	e.manifest(named, &margitv1.Manifest{Seq: 1})
+	e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+	e.claim("one", named)
+	e.claim("two", named)
+	e.clock.add(gc.Retention + time.Second)
+	e.check(orphan.GetData().GetKey(), orphan.GetIndex().GetKey())
+}
+
+// TestDamagedClaimsLogged checks that one run logs every damaged claim, so an
+// operator can repair them all at once.
+func TestDamagedClaimsLogged(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	e.manifest(named, &margitv1.Manifest{Seq: 1})
+	e.claim("one", named)
+	e.claim("two", named)
+	e.claim("missing", e.id())
+	e.put(names.Key("acme", "unreadable"), []byte("not a claim"))
+	var log bytes.Buffer
+	if err := gc.New(e.s, e.clock.now, slog.New(slog.NewTextHandler(&log, nil))).Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"one", "two", "missing", "unreadable"} {
+		if !strings.Contains(log.String(), names.Key("acme", repo)) {
+			t.Errorf("the log doesn't name the claim of %s:\n%s", repo, log.String())
+		}
+	}
+}
+
+// TestRepositoriesListFails checks that a listing of repos/ that fails partway
+// stops every unnamed deletion, is reported, and blames no claim.
+func TestRepositoriesListFails(t *testing.T) {
+	e := newEnv(t)
+	unnamed := e.id()
+	e.clock.add(time.Second)
+	named := e.id()
+	e.manifest(unnamed, &margitv1.Manifest{Seq: 1})
+	e.manifest(named, &margitv1.Manifest{Seq: 1})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+
+	e.s.cut = "repos/"
+	var log bytes.Buffer
+	if err := gc.New(e.s, e.clock.now, slog.New(slog.NewTextHandler(&log, nil))).Run(t.Context()); err == nil {
+		t.Fatal("Run succeeded with repos/ listed in part")
+	}
+	if !e.keys()[manifest.Key(unnamed)] {
+		t.Fatal("GC deleted an unnamed repository without a full list of repositories")
+	}
+	if log.Len() > 0 {
+		t.Fatalf("GC logged %s", log.String())
+	}
+	e.s.cut = ""
+	e.check(manifest.Key(unnamed))
 }
 
 // TestCheckpointMissingFromListing checks that packs replaced by a chain

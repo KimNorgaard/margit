@@ -63,18 +63,15 @@ func New(s store, now func() time.Time, log *slog.Logger) *GC {
 func (g *GC) Run(ctx context.Context) error {
 	g.cutoff = g.now().Add(-Retention)
 	named, allNamed, err := g.named(ctx)
-	errs := []error{err}
-	for e, err := range g.s.List(ctx, "repos/", "/") {
-		if err != nil {
-			errs = append(errs, fmt.Errorf("gc: list repositories: %w", err))
-			break
-		}
-		id := strings.TrimSuffix(strings.TrimPrefix(e.Key, "repos/"), "/")
-		switch {
-		case !e.IsPrefix || !ulid.Valid(id):
-		case named[id]:
+	ids, lerr := g.repos(ctx)
+	errs := []error{err, lerr}
+	if lerr != nil || !g.allExist(ctx, named, ids) {
+		allNamed = false
+	}
+	for _, id := range ids {
+		if _, ok := named[id]; ok {
 			errs = append(errs, g.repo(ctx, id))
-		case allNamed:
+		} else if allNamed {
 			errs = append(errs, g.unnamed(ctx, id))
 		}
 	}
@@ -82,11 +79,44 @@ func (g *GC) Run(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// named returns the repository IDs that name claims point to. all is false
-// when the listing or any claim failed to read, and then no repository counts
-// as unnamed.
-func (g *GC) named(ctx context.Context) (ids map[string]bool, all bool, err error) {
-	ids, all = map[string]bool{}, true
+// repos returns the IDs of the repositories in the bucket. After an error it
+// returns those listed before it.
+func (g *GC) repos(ctx context.Context) ([]string, error) {
+	var ids []string
+	for e, err := range g.s.List(ctx, "repos/", "/") {
+		if err != nil {
+			return ids, fmt.Errorf("gc: list repositories: %w", err)
+		}
+		if id := strings.TrimSuffix(strings.TrimPrefix(e.Key, "repos/"), "/"); e.IsPrefix && ulid.Valid(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// allExist reports whether every named repository is in ids. Creation writes
+// the manifest before the claim, so a claim that names no repository is
+// damaged, and the repository it named before looks unnamed.
+func (g *GC) allExist(ctx context.Context, named map[string]string, ids []string) bool {
+	exists := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		exists[id] = true
+	}
+	all := true
+	for id, key := range named {
+		if !exists[id] {
+			g.log.ErrorContext(ctx, "gc: name claim names no repository, deleting no unnamed repository", "key", key, "repo", id)
+			all = false
+		}
+	}
+	return all
+}
+
+// named returns the repository IDs that name claims point to, each with the
+// key of its claim. all is false when the listing or any claim failed to read,
+// or two claims name one repository, and then no repository counts as unnamed.
+func (g *GC) named(ctx context.Context) (ids map[string]string, all bool, err error) {
+	ids, all = map[string]string{}, true
 	for e, err := range g.s.List(ctx, "names/", "") {
 		if err != nil {
 			return ids, false, fmt.Errorf("gc: list names: %w", err)
@@ -98,7 +128,12 @@ func (g *GC) named(ctx context.Context) (ids map[string]bool, all bool, err erro
 			all = false
 			continue
 		}
-		ids[c.GetRepoId()] = true
+		id := c.GetRepoId()
+		if other, ok := ids[id]; ok {
+			g.log.ErrorContext(ctx, "gc: two name claims name one repository, deleting no unnamed repository", "key", e.Key, "other_key", other, "repo", id)
+			all = false
+		}
+		ids[id] = e.Key
 	}
 	return ids, all, nil
 }

@@ -259,7 +259,7 @@ The upgrade path is per-request ref views that share one object directory.
   That covers packs, WAL entries, checkpoints, orphans from lost CAS races, unnamed repositories and old probe objects.
   A replaced pack ages from the checkpoint that replaced it.
 - GC reads the manifest and the whole checkpoint chain before it lists a repository, and skips a repository it can't read whole.
-  It deletes no unnamed repository in a run where any claim failed to read.
+  It deletes no unnamed repository in a run where any claim failed to read, names a repository that isn't in the bucket, or names the same one as another claim ([ADR 0060](adr/0060-corrupt-metadata.md)).
   It never deletes under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`, and leaves alone any key it doesn't recognize.
 - Inside the retention window, a repository can be restored to any WAL sequence, and every entry stays readable.
 
