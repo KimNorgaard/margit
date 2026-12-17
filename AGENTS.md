@@ -7,6 +7,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 
 - Read [docs/principles.md](docs/principles.md) and [docs/features.md](docs/features.md).
   Read [docs/architecture.md](docs/architecture.md) too when the change touches Go code, an ADR or a design doc.
+  Read [docs/planned-design.md](docs/planned-design.md) when you start a feature that isn't built yet.
   A trivial change (typos, formatting, comments) needs none of them.
 - Work only on features listed in `docs/features.md`, and that includes writing their ADRs.
   If a task needs a feature that isn't there, stop and ask.
@@ -31,6 +32,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - Keep each change small enough for a human to review in one sitting.
 - Don't mix refactoring with behavior changes.
 - A change to a storage invariant or a policy rule updates `docs/architecture.md` in the same change.
+- A change that builds part of `docs/planned-design.md` moves that part to `docs/architecture.md` and the specs in the same change.
 - A change to a format, bucket key, protocol or guarantee that `docs/spec/` describes, or one that builds something a spec marks as not specified yet, updates the specs in the same change, with the `spec` skill (`.agents/skills/spec/SKILL.md`).
 - Never weaken a storage invariant or a fail-closed rule to make a test pass.
 - Commit with `git commit -s`, and only when the human you work for asks.

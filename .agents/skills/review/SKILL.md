@@ -32,7 +32,7 @@ description: Review a margit change before its pull request is opened. Use befor
 | Class | Paths |
 |---|---|
 | Critical | `internal/{wal,manifest,checkpoint,compact,maintenance,objectstore,cache,eventbridge,gc,authn,authz,admission,signing}/`, `internal/transport/hook/`, `pkg/api/`, `.github/`, `.golangci.yaml`, `go.mod`, `go.sum` |
-| Design | `docs/adr/`, `docs/architecture.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` |
+| Design | `docs/adr/`, `docs/architecture.md`, `docs/planned-design.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` |
 | Standard | Everything else |
 | Trivial | Only typos, formatting or comments, outside the paths above |
 

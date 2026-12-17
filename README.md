@@ -60,7 +60,7 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
 - Pull requests, review and the web UI are an optional layer that reads the WAL.
 - Webhooks are delivered at least once, for Tekton Triggers and Flux receivers.
 
-Details are in [docs/architecture.md](docs/architecture.md).
+Details are in [docs/architecture.md](docs/architecture.md), and the design of unbuilt features is in [docs/planned-design.md](docs/planned-design.md).
 How to deploy it is in [docs/deployment.md](docs/deployment.md).
 The feature list and phases are in [docs/features.md](docs/features.md).
 
