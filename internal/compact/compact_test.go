@@ -237,6 +237,24 @@ func TestRepack(t *testing.T) {
 	}
 }
 
+// TestRepackPatternInPath checks that a run directory whose path reads as a
+// file name pattern loses no objects.
+func TestRepackPatternInPath(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	c := compact.New(e.s, gitexectest.Runner(), filepath.Join(t.TempDir(), "run[1]"), time.Now)
+	got, err := c.Compact(t.Context(), repoID, 0)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if n := len(got.Manifest.GetPacks()); n != 1 {
+		t.Fatalf("%d packs after repack, want 1", n)
+	}
+	e.clone()
+}
+
 func TestFold(t *testing.T) {
 	e := newEnv(t)
 	e.push()

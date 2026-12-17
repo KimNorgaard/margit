@@ -43,7 +43,7 @@ func TestPackMissingObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := pack(t.Context(), gitexectest.Runner(), gitDir, out); !errors.Is(err, ErrMissingObjects) {
+	if _, _, err := pack(t.Context(), gitexectest.Runner(), gitDir, out, 1); !errors.Is(err, ErrMissingObjects) {
 		t.Fatalf("pack = %v, want ErrMissingObjects", err)
 	}
 }
@@ -56,8 +56,26 @@ func TestPackBadHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	_, _, err := pack(t.Context(), gitexectest.PassThrough(t), t.TempDir(), t.TempDir())
+	gitDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(gitDir, "objects", "pack"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := pack(t.Context(), gitexectest.PassThrough(t), gitDir, t.TempDir(), 0)
 	if err == nil || !strings.Contains(err.Error(), "hash") {
 		t.Fatalf("pack = %v, want a hash error", err)
+	}
+}
+
+// TestPackMissingIndex checks that pack refuses to run when an old index is
+// missing, because it couldn't tell which objects the new pack must hold.
+func TestPackMissingIndex(t *testing.T) {
+	out := t.TempDir()
+	gitDir := filepath.Join(out, "repo.git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "objects", "pack"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := pack(t.Context(), gitexectest.Runner(), gitDir, out, 2)
+	if err == nil || !strings.Contains(err.Error(), "0 pack indexes") {
+		t.Fatalf("pack = %v, want an error about the indexes", err)
 	}
 }

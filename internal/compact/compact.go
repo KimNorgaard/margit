@@ -190,7 +190,7 @@ func (c *Compactor) repack(ctx context.Context, repoID string, rollup []*margitv
 	if err := cache.Fetch(ctx, c.s, repoID, gitDir, rollup); err != nil {
 		return nil, fmt.Errorf("compact: repack %s: %w", repoID, err)
 	}
-	data, index, err := pack(ctx, c.git, gitDir, dir)
+	data, index, err := pack(ctx, c.git, gitDir, dir, len(rollup))
 	if err != nil {
 		return nil, fmt.Errorf("compact: repack %s: %w", repoID, err)
 	}
@@ -208,30 +208,36 @@ func (c *Compactor) repack(ctx context.Context, repoID string, rollup []*margitv
 	return &margitv1.Pack{Data: d, Index: i}, nil
 }
 
-// pack merges the packs in gitDir with pack-objects --stdin-packs, writing
+// pack merges the n packs in gitDir with pack-objects --stdin-packs, writing
 // under out, and checks that the new index holds every object of the old ones.
 // --stdin-packs writes every object of the listed packs, reachable or not, and
 // needs no refs and no other pack. It returns the paths of the new pack and
 // index.
-func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string) (data, index string, err error) {
+func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string, n int) (data, index string, err error) {
 	packDir := filepath.Join(gitDir, "objects", "pack")
-	old, err := filepath.Glob(filepath.Join(packDir, "*.idx"))
-	if err != nil {
-		return "", "", err
-	}
-	packs, err := filepath.Glob(filepath.Join(packDir, "*.pack"))
+	files, err := os.ReadDir(packDir)
 	if err != nil {
 		return "", "", err
 	}
 	var stdin strings.Builder
-	for _, p := range packs {
-		stdin.WriteString(filepath.Base(p) + "\n")
-	}
 	want := map[string]bool{}
-	for _, idx := range old {
-		if err := objectIDs(ctx, git, idx, want); err != nil {
-			return "", "", err
+	indexes := 0
+	for _, f := range files {
+		switch filepath.Ext(f.Name()) {
+		case ".pack":
+			stdin.WriteString(f.Name() + "\n")
+		case ".idx":
+			indexes++
+			if err := objectIDs(ctx, git, filepath.Join(packDir, f.Name()), want); err != nil {
+				return "", "", err
+			}
 		}
+	}
+
+	// want decides what the new pack must hold, so a missing index would hide
+	// lost objects.
+	if indexes != n {
+		return "", "", fmt.Errorf("compact: %d pack indexes in %s, want %d", indexes, packDir, n)
 	}
 
 	base := filepath.Join(out, "new")
