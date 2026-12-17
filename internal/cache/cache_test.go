@@ -411,6 +411,7 @@ func TestPackKeyRefused(t *testing.T) {
 	prefix := "repos/" + repoID + "/packs/"
 	for name, keys := range map[string][2]string{
 		"other repository": {"repos/" + other + "/packs/" + u + ".pack", "repos/" + other + "/packs/" + u + ".idx"},
+		"no prefix":        {u + ".pack", prefix + u + ".idx"},
 		"dot dot":          {prefix + "../" + u + ".pack", prefix + "../" + u + ".idx"},
 		"not a ULID":       {prefix + "x.pack", prefix + "x.idx"},
 		"subdirectory":     {prefix + "a/" + u + ".pack", prefix + "a/" + u + ".idx"},
