@@ -132,7 +132,7 @@ Because those earlier uploads are unreferenced, a failed commit leaves the visib
 A writer MUST construct the next manifest from the decoded snapshot while preserving any unknown protobuf fields ([Spec 4, Data formats](04-formats.md)).
 The next manifest carries:
 
-- `schema_version` set to 1.
+- `schema_version` set to 2, and the checksum that [Spec 4, Data formats](04-formats.md), section 3.4 requires.
 - A fresh 16-byte random `writer_token`.
 - `seq` set to `snapshot.seq + 1`.
 - The updated `refs`, sorted by ref name with no duplicates.
