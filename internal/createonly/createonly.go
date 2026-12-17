@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -34,6 +35,10 @@ const (
 	resends = 3
 
 	maxBackoff = 2 * time.Second
+
+	// resendWait is the longest wait before the first resend. It doubles for
+	// each later one.
+	resendWait = 500 * time.Millisecond
 )
 
 type store interface {
@@ -81,6 +86,13 @@ func Put(ctx context.Context, s store, key string, body []byte, mine Mine) error
 		case stored == nil:
 			if sent == resends {
 				return fmt.Errorf("%w: %s still missing after %d resends", ErrUnknownOutcome, key, resends)
+			}
+			// Without a wait, a short burst of throttling fails every resend. A
+			// context that ends during it is caught before the next write.
+			half := resendWait << sent / 2
+			select {
+			case <-ctx.Done():
+			case <-time.After(half + rand.N(half)): //nolint:gosec // Jitter needs no secure randomness.
 			}
 			continue
 		}

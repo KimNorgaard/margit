@@ -89,6 +89,32 @@ func TestPutResends(t *testing.T) {
 	}
 }
 
+// TestPutResendWaits checks that resends are spread out, so a short burst of
+// throttling doesn't fail them all, and that the context ends a wait.
+func TestPutResendWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := fake.New(nil)
+		s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		start := time.Now()
+		if err := createonly.Put(t.Context(), s, key, []byte("a"), mine([]byte("a"))); !errors.Is(err, createonly.ErrUnknownOutcome) {
+			t.Fatalf("got %v, want ErrUnknownOutcome", err)
+		}
+		if d := time.Since(start); d < 1750*time.Millisecond || d > 3500*time.Millisecond {
+			t.Errorf("gave up after %v, want 1.75 to 3.5 s", d)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		start = time.Now()
+		if err := createonly.Put(ctx, s, key, []byte("a"), mine([]byte("a"))); !errors.Is(err, createonly.ErrUnknownOutcome) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want ErrUnknownOutcome wrapping context.DeadlineExceeded", err)
+		}
+		if d := time.Since(start); d != 100*time.Millisecond {
+			t.Errorf("returned after %v, want the deadline of 100 ms", d)
+		}
+	})
+}
+
 func TestPutResendsExhausted(t *testing.T) {
 	s := fake.New(nil)
 	s.Add(fake.Rule{Op: fake.OpPut, Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
@@ -249,8 +275,9 @@ func TestPutHungRead(t *testing.T) {
 		if err := createonly.Put(ctx, s, key, []byte("a"), mine([]byte("a"))); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
-		if d, want := time.Since(start), 10*time.Second+50*time.Millisecond; d != want {
-			t.Fatalf("Put took %v, want %v", d, want)
+		// The resend waits 250 to 500 ms.
+		if d, read := time.Since(start), 10*time.Second+50*time.Millisecond; d < read+250*time.Millisecond || d > read+500*time.Millisecond {
+			t.Fatalf("Put took %v, want %v and one resend wait", d, read)
 		}
 	})
 }
