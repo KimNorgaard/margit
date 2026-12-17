@@ -15,7 +15,7 @@ import (
 // repositories and names, to read audit/, by GC, and by margit-store key
 // revoke (docs/architecture.md, Storage invariants).
 var listCallers = map[string]string{
-	"internal/gc/gc.go (*GC).Run":                                    "GC",
+	"internal/gc/gc.go (*GC).repos":                                  "GC",
 	"internal/gc/gc.go (*GC).named":                                  "GC",
 	"internal/gc/gc.go (*GC).repo":                                   "GC",
 	"internal/gc/gc.go (*GC).unnamed":                                "GC",

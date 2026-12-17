@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -276,6 +276,10 @@ Garbage collection MUST follow these rules:
    A clock read later, after a slow listing or a paused pod, could make an object that a writer committed during the run look old.
 1. It MUST list `names/` and read every claim before it treats any repository as unnamed.
    If the listing or any claim fails to read, or a claim has a `schema_version` it does not know, it MUST NOT delete any unnamed repository in that run.
+1. It MUST list `repos/` to the end after it read the claims, and before it deletes any unnamed repository.
+   A claim has no checksum, so a flipped bit can leave it naming another valid ID, and the repository it named before then looks unnamed.
+   If the listing fails partway, a claimed ID is missing from it, or two claims name one ID, it MUST NOT delete any unnamed repository in that run.
+   Creation writes the manifest before the claim, so an intact claim always names a listed repository.
 1. For a named repository, it MUST read the manifest and walk the whole checkpoint chain before it lists `repos/<id>/`.
    An object that a newer manifest references was then either live in the manifest it read or created after it, and so is younger than the window.
    If the manifest or any checkpoint fails to read or has an unknown `schema_version`, it MUST skip the repository.
