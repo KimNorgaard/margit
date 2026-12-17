@@ -186,13 +186,15 @@ The table lists those limits.
 | versitygw | Every pull request |
 | fake-gcs-server | Every pull request |
 | SeaweedFS, RustFS | Pull requests that change the store code ([ADR 0006](adr/0006-backend-matrix.md)) |
+| Ceph RGW, without versioning | By hand on 2026-12-17, not in CI |
 | AWS S3 | Not tested in CI |
 | Google Cloud Storage | By hand on 2026-12-15, not in CI |
 
 Google Cloud Storage limits how often one object is written, so it takes fewer pushes per repository than S3.
 See [Sizing](#sizing) before you choose it for a busy repository.
 AWS S3 is the reference for the conditional-write semantics that margit relies on, but no automated run covers it ([Spec 2](spec/02-object-store.md)).
-Garage and Ceph RGW are reported to ignore some conditional headers (unverified).
+Ceph RGW 20.2.5 loses concurrent pushes when the bucket has versioning or object lock ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+Garage is reported to ignore some conditional headers (unverified).
 MinIO's community edition was archived in 2026.
 versitygw's posix backend on btrfs can leave an object out of a listing while it is replaced, so keep its directory on ext4 or tmpfs ([Spec 2](spec/02-object-store.md#72-tested-backends)).
 

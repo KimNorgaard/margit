@@ -1,7 +1,7 @@
 # 2. The object store contract
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -371,6 +371,18 @@ We measured this on Linux 6.8 with one key overwritten 20,000 times and two thre
 On btrfs, 18% of the reads missed the key, and none did on overlayfs over ext4 or on tmpfs.
 XFS is untested.
 In that setup the conformance test `ConcurrentReaders` fails intermittently on btrfs, so run `versitygw` with its directory on ext4 or tmpfs.
+
+The suite also runs on a bucket with versioning, where versitygw, SeaweedFS and RustFS pass.
+fake-gcs-server runs only without it.
+
+Ceph RGW is not part of automated runs.
+We ran the suite by hand against version 20.2.5 on one node with an in-memory OSD on 2026-12-17.
+It passed on a bucket without versioning.
+With versioning or object lock it failed every test with concurrent conditional writes, and up to 32 of 32 writers succeeded where one may ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+A versioned bucket on Ceph RGW therefore doesn't satisfy this contract, and the startup probe doesn't detect it, because it sends one request at a time.
+
+A bucket with a default object lock retention can require a checksum on every PUT, which Section 5.3 doesn't send.
+versitygw does, so no PUT succeeds there ([#544](https://github.com/KimNorgaard/margit/issues/544)).
 
 Real AWS S3 is the reference for S3 conditional-write semantics and is not yet included in automated conformance runs.
 Real Google Cloud Storage is not part of automated runs either.

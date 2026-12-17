@@ -13,30 +13,21 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 )
 
-type keyOp int
-
-const (
-	opGet keyOp = iota
-	opCreate
-	opReplace
-	opDelete
-)
-
-// keyIn is one request on the key. version is what a replace expects, and
-// body what a create or replace writes.
-type keyIn struct {
-	op      keyOp
-	version objectstore.Version
-	body    string
-}
-
-// keyState is the object, or the zero value when there is none.
+// keyState is the object at a key, or the zero value when there is none.
 type keyState struct {
 	version objectstore.Version
 	body    string
 }
 
-// keyOut is what a get saw or a write stored, or how the request failed.
+// keyIn is a read, or a write that expects the version in ifMatch. An empty
+// ifMatch is create-only.
+type keyIn struct {
+	read    bool
+	ifMatch objectstore.Version
+	body    string
+}
+
+// keyOut is what a read saw or a write stored, or that the store refused it.
 type keyOut struct {
 	keyState
 	refused bool
@@ -52,105 +43,109 @@ var keyModel = porcupine.Model{
 		if !sok || !iok || !ook {
 			return false, state
 		}
-		if i.op == opGet {
-			if o.keyState == s {
-				return true, s
-			}
-			return false, s
+		if i.read {
+			return o.keyState == s, s
 		}
-		if i.op == opDelete {
-			return true, keyState{}
+		// No object has an empty version, so this covers create-only too.
+		holds := s.version == i.ifMatch
+		if o.refused {
+			return !holds, s
 		}
-		allowed := s == keyState{}
-		if i.op == opReplace {
-			allowed = !allowed && s.version == i.version
-		}
-		switch {
-		case o.refused && !allowed:
-			return true, s
-		case !o.refused && allowed:
-			return true, o.keyState
-		}
-		return false, s
+		return holds, o.keyState
 	},
 	DescribeOperation: func(in, out any) string { return fmt.Sprintf("%+v -> %+v", in, out) },
 }
 
-// testHistory mixes creates, replaces, deletes and reads of one key from
-// several clients, and checks that some order of them explains every result.
+// testHistory has several clients read, create and replace the same key at
+// once, and checks that one order of the requests explains every reply.
+// Deletes are left out, because margit only deletes keys that nobody writes.
 func testHistory(t *testing.T, s Store) {
 	t.Helper()
-	const clients, rounds = 6, 12
+	const keys, clients, rounds = 8, 6, 6
+	for k := range keys {
+		checkHistory(t, runHistory(t, s, fmt.Sprintf("k%d", k), clients, rounds))
+	}
+}
+
+func runHistory(t *testing.T, s Store, key string, clients, rounds int) []porcupine.Operation {
+	t.Helper()
 	start := time.Now()
 	var mu sync.Mutex
 	var ops []porcupine.Operation
-	add := func(c int, in keyIn, out keyOut, call int64) {
+	// do times one request.
+	do := func(c int, in keyIn, request func() (keyOut, error)) (keyOut, bool) {
+		call := time.Since(start).Nanoseconds()
+		out, err := request()
+		ret := time.Since(start).Nanoseconds()
+		if err != nil {
+			t.Errorf("%+v: %v", in, err)
+			return out, false
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		ops = append(ops, porcupine.Operation{ClientId: c, Input: in, Output: out, Call: call, Return: time.Since(start).Nanoseconds()})
+		ops = append(ops, porcupine.Operation{ClientId: c, Input: in, Output: out, Call: call, Return: ret})
+		return out, true
 	}
 	var wg sync.WaitGroup
 	for c := range clients {
 		wg.Go(func() {
 			for r := range rounds {
-				call := time.Since(start).Nanoseconds()
-				seen, err := readKey(t, s)
-				if err != nil {
-					t.Errorf("get: %v", err)
+				seen, ok := do(c, keyIn{read: true}, func() (keyOut, error) { return readKey(t, s, key) })
+				if !ok {
 					return
 				}
-				add(c, keyIn{op: opGet}, keyOut{keyState: seen}, call)
-
-				call = time.Since(start).Nanoseconds()
-				if (r+c)%4 == 3 {
-					if err := s.Delete(t.Context(), "k"); err != nil {
-						t.Errorf("delete: %v", err)
-						return
-					}
-					add(c, keyIn{op: opDelete}, keyOut{}, call)
-					continue
+				in := keyIn{ifMatch: seen.version, body: fmt.Sprintf("%d-%d", c, r)}
+				// Some clients try to create the key although it exists.
+				if (c+r)%3 == 0 {
+					in.ifMatch = ""
 				}
-				in := keyIn{op: opCreate, body: fmt.Sprintf("%d-%d", c, r)}
-				cond := objectstore.CreateOnly()
-				if seen.version != "" {
-					in.op, in.version = opReplace, seen.version
-					cond = objectstore.IfMatch(seen.version)
-				}
-				v, err := put(t, s, "k", in.body, cond)
-				switch {
-				case err == nil:
-					add(c, in, keyOut{keyState: keyState{v, in.body}}, call)
-				case errors.Is(err, objectstore.ErrPreconditionFailed):
-					add(c, in, keyOut{refused: true}, call)
-				default:
-					t.Errorf("put: %v", err)
+				if _, ok := do(c, in, func() (keyOut, error) { return writeKey(t, s, key, in) }); !ok {
 					return
 				}
 			}
 		})
 	}
 	wg.Wait()
-	res, info := porcupine.CheckOperationsVerbose(keyModel, ops, time.Minute)
-	if res != porcupine.Ok {
-		path := t.ArtifactDir() + "/history.html"
-		if err := porcupine.VisualizePath(keyModel, info, path); err == nil {
-			t.Logf("history written to %s", path)
-		}
-		t.Fatalf("history is %s", res)
-	}
+	return ops
 }
 
-// readKey returns the object at k, or the zero value when there is none.
-func readKey(t *testing.T, s Store) (keyState, error) {
+func checkHistory(t *testing.T, ops []porcupine.Operation) {
 	t.Helper()
-	o, err := s.Get(t.Context(), "k", "")
+	res, info := porcupine.CheckOperationsVerbose(keyModel, ops, time.Minute)
+	if res == porcupine.Ok {
+		return
+	}
+	// Kept with go test -artifacts.
+	path := t.ArtifactDir() + "/history.html"
+	if err := porcupine.VisualizePath(keyModel, info, path); err == nil {
+		t.Logf("history written to %s", path)
+	}
+	t.Fatalf("history is %s", res)
+}
+
+func readKey(t *testing.T, s Store, key string) (keyOut, error) {
+	t.Helper()
+	o, err := s.Get(t.Context(), key, "")
 	if errors.Is(err, objectstore.ErrNotFound) {
-		return keyState{}, nil
+		return keyOut{}, nil
 	}
 	if err != nil {
-		return keyState{}, err
+		return keyOut{}, err
 	}
 	defer func() { _ = o.Body.Close() }()
 	b, err := io.ReadAll(o.Body)
-	return keyState{o.Version, string(b)}, err
+	return keyOut{keyState: keyState{o.Version, string(b)}}, err
+}
+
+func writeKey(t *testing.T, s Store, key string, in keyIn) (keyOut, error) {
+	t.Helper()
+	cond := objectstore.CreateOnly()
+	if in.ifMatch != "" {
+		cond = objectstore.IfMatch(in.ifMatch)
+	}
+	v, err := put(t, s, key, in.body, cond)
+	if errors.Is(err, objectstore.ErrPreconditionFailed) {
+		return keyOut{refused: true}, nil
+	}
+	return keyOut{keyState: keyState{v, in.body}}, err
 }

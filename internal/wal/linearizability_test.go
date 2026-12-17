@@ -44,6 +44,10 @@ type linOut struct {
 	result string
 }
 
+// errPartitioned is a request that a partition between a writer and its store
+// failed. The writer carries on, and a push that fails with it must not land.
+var errPartitioned = errors.New("partitioned")
+
 const (
 	resOK       = "ok"
 	resConflict = "conflict"
@@ -143,7 +147,7 @@ type writerStore interface {
 // times, and checks the history for linearizability and the bucket for objects
 // that match their descriptors. It returns the count of each push result.
 // Faults may only hit manifest CAS requests, so any failure but a timeout in an
-// upload is an error.
+// upload is an error, unless it is errCrashed or errPartitioned.
 // With wrap set, writer c pushes through wrap(c, s). A writer whose store
 // crashed stops. With compacting set, the pushes carry no pack, a compactor
 // folds entries while the writers run, counted as "compact <result>", and GC
@@ -189,6 +193,9 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 				if errors.Is(err, errCrashed) {
 					return
 				}
+				if errors.Is(err, errPartitioned) {
+					continue
+				}
 				if err != nil {
 					t.Errorf("read: %v", err)
 					return
@@ -214,7 +221,7 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 					res = resConflict
 				case errors.Is(err, wal.ErrUnknownOutcome):
 					res, ret = resUnknown, math.MaxInt64
-				case errors.Is(err, errCrashed), errors.Is(err, context.DeadlineExceeded):
+				case errors.Is(err, errCrashed), errors.Is(err, errPartitioned), errors.Is(err, context.DeadlineExceeded):
 					res = resFailed
 				default:
 					t.Errorf("push: %v", err)

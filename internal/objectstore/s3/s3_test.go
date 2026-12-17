@@ -104,27 +104,38 @@ func TestContractVersioned(t *testing.T) {
 	})
 }
 
-// TestContractLocked runs the contract on a bucket whose object lock keeps
-// every version for a day.
-func TestContractLocked(t *testing.T) {
+// TestObjectLock checks that margit can replace and delete objects in a bucket
+// whose object lock keeps every version for a day.
+func TestObjectLock(t *testing.T) {
 	cfg, opts := config()
-	client := awss3.NewFromConfig(cfg, opts)
-	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
-		t.Helper()
-		bucket := createBucket(t, &awss3.CreateBucketInput{ObjectLockEnabledForBucket: aws.Bool(true)})
-		if _, err := client.PutObjectLockConfiguration(t.Context(), &awss3.PutObjectLockConfigurationInput{
-			Bucket: &bucket,
-			ObjectLockConfiguration: &types.ObjectLockConfiguration{
-				ObjectLockEnabled: types.ObjectLockEnabledEnabled,
-				Rule: &types.ObjectLockRule{DefaultRetention: &types.DefaultRetention{
-					Mode: types.ObjectLockRetentionModeGovernance, Days: aws.Int32(1),
-				}},
-			},
-		}); err != nil {
-			t.Fatalf("turn on object lock: %v", err)
+	bucket := createBucket(t, &awss3.CreateBucketInput{ObjectLockEnabledForBucket: aws.Bool(true)})
+	if _, err := awss3.NewFromConfig(cfg, opts).PutObjectLockConfiguration(t.Context(), &awss3.PutObjectLockConfigurationInput{
+		Bucket: &bucket,
+		ObjectLockConfiguration: &types.ObjectLockConfiguration{
+			ObjectLockEnabled: types.ObjectLockEnabledEnabled,
+			Rule: &types.ObjectLockRule{DefaultRetention: &types.DefaultRetention{
+				Mode: types.ObjectLockRetentionModeGovernance, Days: aws.Int32(1),
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("turn on object lock: %v", err)
+	}
+	st := s3.New(cfg, bucket, opts)
+	if _, err := st.Put(t.Context(), "k", strings.NewReader("x"), 1, objectstore.CreateOnly()); err != nil {
+		if strings.Contains(err.Error(), "Content-MD5 OR x-amz-checksum-") {
+			t.Skip("the store requires a checksum, see https://github.com/KimNorgaard/margit/issues/544")
 		}
-		return s3.New(cfg, bucket, opts)
-	})
+		t.Fatal(err)
+	}
+	if err := objectstore.Probe(t.Context(), st); err != nil {
+		t.Error(err)
+	}
+	if err := st.Delete(t.Context(), "k"); err != nil {
+		t.Errorf("Delete: %v", err)
+	}
+	if _, err := st.Get(t.Context(), "k", ""); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Errorf("Get after Delete: got %v, want ErrNotFound", err)
+	}
 }
 
 // TestContractThroughProxy checks that the proxy is transparent, including to
