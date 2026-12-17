@@ -166,7 +166,21 @@ func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) i
 				yield(objectstore.Entry{}, fmt.Errorf("objectstore/s3: list %s: %w", prefix, err))
 				return
 			}
-			for _, e := range merge(page.Contents, page.CommonPrefixes) {
+			entries, err := merge(page.Contents, page.CommonPrefixes)
+			// The paginator takes both of these for the last page. The SDK
+			// decodes an empty or HTML body as a page without IsTruncated.
+			switch {
+			case err != nil:
+			case page.IsTruncated == nil:
+				err = errors.New("reply without IsTruncated")
+			case *page.IsTruncated && aws.ToString(page.NextContinuationToken) == "":
+				err = errors.New("truncated page without a continuation token")
+			}
+			if err != nil {
+				yield(objectstore.Entry{}, fmt.Errorf("objectstore/s3: list %s: %w", prefix, err))
+				return
+			}
+			for _, e := range entries {
 				if !yield(e, nil) {
 					return
 				}
@@ -176,13 +190,17 @@ func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) i
 }
 
 // merge interleaves one page's keys and common prefixes in lexicographic
-// order. S3 sorts each list on its own.
-func merge(objects []types.Object, prefixes []types.CommonPrefix) []objectstore.Entry {
+// order. S3 sorts each list on its own. It refuses a key without a
+// LastModified, which GC would take for an old object.
+func merge(objects []types.Object, prefixes []types.CommonPrefix) ([]objectstore.Entry, error) {
 	out := make([]objectstore.Entry, 0, len(objects)+len(prefixes))
 	i, j := 0, 0
 	for i < len(objects) || j < len(prefixes) {
 		if j == len(prefixes) || (i < len(objects) && strings.Compare(aws.ToString(objects[i].Key), aws.ToString(prefixes[j].Prefix)) < 0) {
 			o := objects[i]
+			if aws.ToTime(o.LastModified).IsZero() {
+				return nil, fmt.Errorf("%s has no LastModified", aws.ToString(o.Key))
+			}
 			out = append(out, objectstore.Entry{
 				Key:          aws.ToString(o.Key),
 				Size:         aws.ToInt64(o.Size),
@@ -195,7 +213,7 @@ func merge(objects []types.Object, prefixes []types.CommonPrefix) []objectstore.
 		out = append(out, objectstore.Entry{Key: aws.ToString(prefixes[j].Prefix), IsPrefix: true})
 		j++
 	}
-	return out
+	return out, nil
 }
 
 // Delete implements objectstore.Deleter.
