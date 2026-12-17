@@ -77,6 +77,22 @@ func TestCheckNamesModel(t *testing.T) {
 	}
 }
 
+// The limits keep the path of git's lock file within what macOS allows.
+func TestNameLimits(t *testing.T) {
+	c := strings.Repeat("x", 250)
+	for name, ok := range map[string]bool{
+		"refs/heads/" + c:                               true,
+		"refs/heads/" + c + "x":                         false,
+		"refs/" + c + "/" + c + "/" + c + "/" + c[:242]: true, // 1000 bytes
+		"refs/" + c + "/" + c + "/" + c + "/" + c[:243]: false,
+	} {
+		err := checkNames(manifestOf(), []*margitv1.RefUpdate{{Ref: []byte(name), NewOid: testOID}}, false)
+		if (err == nil) != ok {
+			t.Errorf("a name of %d bytes: %v, want accepted %v", len(name), err, ok)
+		}
+	}
+}
+
 // nested reports whether a ref is a directory of name, or under it.
 func nested(refs map[string]bool, name string) bool {
 	for r := range refs {

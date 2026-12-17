@@ -153,3 +153,17 @@ func TestForged(t *testing.T) {
 		t.Fatalf("keys %q, want %q", after, before)
 	}
 }
+
+// A caller that gets no error believes that the visibility changed.
+func TestSetWriteFails(t *testing.T) {
+	s, w, id := newRepo(t)
+	g := wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+	errWrite := errors.New("write failed")
+	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Fail(errWrite)})
+	if _, err := setvisibility.Set(t.Context(), s, g, w, wal.Actor{}, "acme", "app", public); !errors.Is(err, errWrite) {
+		t.Errorf("got %v, want the write error", err)
+	}
+	if snap, err := manifest.Read(t.Context(), s, id); err != nil || snap.Manifest.GetVisibility() == public {
+		t.Errorf("visibility %v after a failed write, %v", snap.Manifest.GetVisibility(), err)
+	}
+}
