@@ -41,7 +41,24 @@ Without versioning, an earlier manifest can come only from a [backup](#backup).
 
 On other stores, turn on bucket versioning, because a manifest is overwritten by every push and only an old version of it can bring back an earlier state.
 Concurrent pushes to a versioned bucket were tested on SeaweedFS 4.57 and RustFS 1.0.7, and not on AWS S3 or GCS.
-Don't set a default object lock retention, because some stores then refuse margit's writes ([#544](https://github.com/KimNorgaard/margit/issues/544)).
+
+Don't set a default object lock retention on the bucket:
+
+- Some stores, such as versitygw, then refuse writes without a checksum, and margit sends none.
+  The pod fails its startup probe.
+- On stores that accept the writes, every object version is kept until its retention ends.
+  That includes each version of the manifests and leases, and everything GC deletes.
+  With webhooks on, `events/lease` alone gets a new version about every 5 seconds.
+
+To protect the audit log, turn on object lock without a default retention, and set the retention on each object under `audit/` from a job outside margit:
+
+```sh
+aws s3api put-object-retention --bucket margit --key "audit/<ulid>" \
+  --retention Mode=COMPLIANCE,RetainUntilDate=<time>
+```
+
+An event can be deleted until the job has run.
+The same API call was tested on versitygw 1.12.0 only.
 
 Expire noncurrent versions, for example after 7 days, so that objects GC deletes don't stay forever.
 

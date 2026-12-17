@@ -410,6 +410,8 @@ Step 9 of the startup probe failed there in 20 of 20 runs with versioning and 5 
 
 A bucket with a default object lock retention can require a checksum on every PUT, which Section 5.3 doesn't send.
 versitygw does, so no PUT succeeds there ([#544](https://github.com/KimNorgaard/margit/issues/544)).
+We don't support such a bucket, with or without a checksum.
+Its retention would keep every version of each lease and manifest, and every object that garbage collection deletes, until the retention ends.
 
 Real AWS S3 is the reference for S3 conditional-write semantics and is not yet included in automated conformance runs.
 Real Google Cloud Storage is not part of automated runs either.
