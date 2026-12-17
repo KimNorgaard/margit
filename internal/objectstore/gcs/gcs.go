@@ -271,7 +271,8 @@ func (s *Store) listPage(ctx context.Context, prefix, delimiter, after, token st
 }
 
 // merge interleaves one page's objects and common prefixes in lexicographic
-// order. GCS sorts each list on its own.
+// order. GCS sorts each list on its own. It refuses an object without an
+// updated time, which GC would take for an old object.
 func merge(page *listPage) ([]objectstore.Entry, error) {
 	out := make([]objectstore.Entry, 0, len(page.Items)+len(page.Prefixes))
 	i, j := 0, 0
@@ -281,6 +282,9 @@ func merge(page *listPage) ([]objectstore.Entry, error) {
 			size, err := strconv.ParseInt(o.Size, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("size of %s: %w", o.Name, err)
+			}
+			if o.Updated.IsZero() {
+				return nil, fmt.Errorf("%s has no updated time", o.Name)
 			}
 			out = append(out, objectstore.Entry{
 				Key:          o.Name,

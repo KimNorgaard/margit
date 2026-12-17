@@ -324,7 +324,10 @@ func TestListErrors(t *testing.T) {
 		"status":   status(http.StatusForbidden),
 		"bad json": func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{") },
 		"bad size": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"x","generation":"1"}]}`)
+			_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"x","generation":"1","updated":"2026-12-10T10:00:00Z"}]}`)
+		},
+		"no updated time": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"1","generation":"1"}]}`)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -342,7 +345,7 @@ func TestListErrors(t *testing.T) {
 
 func TestListEarlyStop(t *testing.T) {
 	srv, s := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"1","generation":"1"},{"name":"b","size":"1","generation":"1"}],"nextPageToken":"t"}`)
+		_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"1","generation":"1","updated":"2026-12-10T10:00:00Z"}],"prefixes":["b/"],"nextPageToken":"t"}`)
 	})
 	for _, err := range s.List(t.Context(), "", "") {
 		if err != nil {

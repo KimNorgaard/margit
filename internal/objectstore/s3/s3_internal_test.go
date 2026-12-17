@@ -2,12 +2,14 @@ package s3
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -46,9 +48,13 @@ func TestCheckSize(t *testing.T) {
 }
 
 func TestMerge(t *testing.T) {
-	objects := []types.Object{{Key: aws.String("a-c")}, {Key: aws.String("a0")}, {Key: aws.String("b")}}
+	at := aws.Time(time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC))
+	objects := []types.Object{{Key: aws.String("a-c"), LastModified: at}, {Key: aws.String("a0"), LastModified: at}, {Key: aws.String("b"), LastModified: at}}
 	prefixes := []types.CommonPrefix{{Prefix: aws.String("a/")}, {Prefix: aws.String("c/")}}
-	entries := merge(objects, prefixes)
+	entries, err := merge(objects, prefixes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := make([]string, 0, len(entries))
 	for _, e := range entries {
 		k := e.Key
@@ -60,6 +66,37 @@ func TestMerge(t *testing.T) {
 	want := []string{"a-c", "a/ (prefix)", "a0", "b", "c/ (prefix)"}
 	if !slices.Equal(got, want) {
 		t.Errorf("merge = %q, want %q", got, want)
+	}
+}
+
+// TestListIncomplete checks that List fails on a reply that GC would misread:
+// one that looks like the last page but isn't, and a key without a time.
+func TestListIncomplete(t *testing.T) {
+	const at = "<LastModified>2026-12-10T10:00:00Z</LastModified>"
+	for name, c := range map[string]struct {
+		truncated, modified string
+		ok                  bool
+	}{
+		"complete":                 {"false", at, true},
+		"truncated without token":  {"true", at, false},
+		"key without LastModified": {"false", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "<ListBucketResult><IsTruncated>"+c.truncated+"</IsTruncated><Contents><Key>k</Key><Size>1</Size>"+c.modified+"</Contents></ListBucketResult>")
+			}))
+			defer srv.Close()
+			cfg := aws.Config{Region: "us-east-1", Credentials: credentials.NewStaticCredentialsProvider("id", "secret", "")}
+			s := New(cfg, "bkt", func(o *s3.Options) { o.BaseEndpoint = aws.String(srv.URL); o.UsePathStyle = true })
+
+			var last error
+			for _, err := range s.List(t.Context(), "", "") {
+				last = err
+			}
+			if (last == nil) != c.ok {
+				t.Fatalf("List ended with %v, want ok=%v", last, c.ok)
+			}
+		})
 	}
 }
 
