@@ -34,3 +34,6 @@ The items below don't affect `v0.0.0-alpha.1`, which had no webhooks and stored 
 - **Breaking:** manifests carry a checksum.
   Stop all old pods before you start new ones, because an old pod refuses a repository that a new pod has written to.
   After that write, you can't go back to an older build ([#540](https://github.com/KimNorgaard/margit/pull/540)).
+- Check whether the path in `-cache-dir` contains `[`.
+  If it does, older builds replaced the packs of repositories with 16 packs or more with an empty pack, and GC deletes the originals 7 days later.
+  Stop all pods and copy the bucket before you upgrade, so the originals can be restored ([#565](https://github.com/KimNorgaard/margit/pull/565)).
