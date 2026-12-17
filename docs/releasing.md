@@ -1,0 +1,152 @@
+# Releasing
+
+How an admin cuts a release.
+The pipeline is described in [ADR 0015](adr/0015-release-pipeline.md) and [ADR 0018](adr/0018-release-attestations.md), and the version rules in [ADR 0003](adr/0003-versioning.md).
+
+A pushed tag starts the release.
+Once it is published, its tag and files can't be changed.
+The tag message becomes the release notes.
+
+## Version
+
+- Every release before `v0.1.0` is `v0.0.0-<pre-release>`, such as `v0.0.0-rc.1`.
+  `v0.1.0-rc.1` is not valid.
+- `.github/scripts/check-tag-name.sh <tag>` checks a name.
+
+## Before the tag
+
+1. Check that the latest runs on `main` passed.
+   The second command shows the scheduled ones, such as `fuzz`, `vuln` and `image-packages`:
+
+   ```sh
+   gh run list --branch main
+   gh run list --branch main --event schedule
+   ```
+
+1. Check that no open issue blocks the release.
+1. Read every commit since the last release, and check that each breaking change has an entry in [CHANGELOG.md](../CHANGELOG.md):
+
+   ```sh
+   prev=v0.0.0-alpha.1
+   git log --format='- %s' "$prev..origin/main" | grep -E '^- [a-z]+(\([^)]*\))?!:'
+   ```
+
+1. Check the Buckets entry against the code.
+   It says whether a bucket from the last release works or must be recreated.
+   Start the last release and then `main` on one bucket, and push to a repository that the last release created.
+   `v0.0.0-alpha.1` can't create repositories, so after it, only check that `main` starts on its bucket and serves a new repository.
+1. Open a pull request that prepares `CHANGELOG.md`:
+    - Rename Unreleased to `## <tag> (<date>)`, and add an empty Unreleased section above it.
+    - Add a Changes section that summarizes the other changes users notice.
+      This lists the candidates:
+
+      ```sh
+      git log --format='- %s' "$prev..origin/main" | grep -E '^- (feat|fix|perf)' | sort
+      ```
+
+1. Merge it, and wait until the checks on the merge commit pass.
+
+## Tag
+
+1. Write the notes to a file and create a signed, annotated tag on the merge commit of the changelog pull request.
+   Name the commit, because `main` can have moved since:
+
+   ```sh
+   tag=v0.0.0-rc.1
+   commit=<merge commit SHA>
+   git fetch origin
+   notes="$(mktemp)"
+   { printf 'margit %s\n' "$tag"
+     git show "$commit:CHANGELOG.md" | awk -v h="## $tag " '/^## / { p = index($0, h) == 1; next } p'
+   } > "$notes"
+   git tag -s --cleanup=whitespace -F "$notes" "$tag" "$commit"
+   ```
+
+   Without `--cleanup=whitespace`, git removes every line that starts with `#`, which drops the Markdown headings.
+1. Read the tag before you push it, and check its commit and notes: `git tag -v "$tag"`.
+1. Push it: `git push origin "refs/tags/$tag"`.
+
+## Watch the run
+
+| Job | Does |
+|---|---|
+| `verify` | Checks the tag's name, signature and commit, and that no image exists for it |
+| `release` | Builds everything, pushes the image and creates a draft release |
+| `attest-files`, `attest-image` | Sign the provenance of the files and of the image |
+| `publish` | Adds the provenance and the image's sources to the draft, and publishes it |
+
+## After the release
+
+1. Verify an archive and the image as [Verifying a release](dependencies.md#verifying-a-release) describes.
+   Those commands also check the workflow and the tag.
+1. Read the notes on the release page.
+1. Only for the release after `v0.0.0-alpha.1`, close [#509](https://github.com/KimNorgaard/margit/issues/509):
+    - [Delete](#delete-an-image) the `v0.0.0-alpha.1` image and its attestation, which are 7 package versions.
+    - Remove the sentence about `v0.0.0-alpha.1` from [Licences and sources](dependencies.md#licences-and-sources).
+    - Remove this step.
+
+## When a run fails
+
+| Failed | Do |
+|---|---|
+| `verify` | Nothing was published. Delete the tag, fix the cause and tag again. |
+| `release` | Delete the draft release, the image and the tag, then push the tag again. If the fix needs a commit, create the tag again on the new merge commit. |
+| `attest-files`, `attest-image` or `publish` | Choose "Re-run failed jobs". Nothing needs to be deleted. |
+| None, but the published release is broken | Release the next version. A published release and its tag can't be replaced. |
+
+Check that the release is still a draft.
+If this prints `false`, it is published, so delete nothing:
+
+```sh
+gh release view "$tag" --json isDraft --jq .isDraft
+```
+
+Then delete the draft and the tag, and [the image](#delete-an-image) if it was pushed:
+
+```sh
+gh release delete "$tag"
+git push origin ":refs/tags/$tag"
+```
+
+To create the tag again on another commit, also run `git tag -d "$tag"`.
+
+### Delete an image
+
+An image is several package versions in GHCR, and most of them have no tag.
+They are the index, the two platform images and their SBOMs, and the provenance attestation with its own index.
+An untagged version can still be pulled by digest, so delete all of them.
+
+1. List the digests that belong to the image.
+   Skip the attestation lines if the run failed before `attest-image`:
+
+   ```sh
+   image=ghcr.io/kimnorgaard/margit-store
+   index="$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')"
+   echo "$index"
+   docker buildx imagetools inspect --raw "$image@$index" | jq -r '.manifests[].digest'
+
+   # The attestation's index has the tag sha256-<hex>.
+   attestation="$image:${index/:/-}"
+   echo "$(docker buildx imagetools inspect "$attestation" --format '{{.Manifest.Digest}}')"
+   docker buildx imagetools inspect --raw "$attestation" | jq -r '.manifests[].digest'
+   ```
+
+1. Find the version ID of each digest.
+   Other releases have untagged versions in the same list, so match by digest and never by a missing tag:
+
+   ```sh
+   versions=/users/KimNorgaard/packages/container/margit-store/versions
+   gh api --paginate "$versions" --jq '.[] | [.id, .name, (.metadata.container.tags | join(","))] | @tsv'
+   ```
+
+1. Delete each one with `gh api -X DELETE "$versions/<id>"`.
+   It needs a token with the `delete:packages` scope.
+
+Never delete the image of a published release, except as [ADR 0058](adr/0058-image-package-sources.md) decides for `v0.0.0-alpha.1`.
+
+## v0.1.0 and later
+
+- `v0.1.0` declares the bucket formats and the Storage API stable.
+  It needs an ADR, which also widens the rule in `check-tag-name.sh`.
+- From `v0.1.0`, two adjacent minor releases must work on one bucket at the same time ([Spec 4](spec/04-formats.md#62-release-compatibility-policy)).
+- [#455](https://github.com/KimNorgaard/margit/issues/455) tests that, and must be done before the release after `v0.1.0`.
