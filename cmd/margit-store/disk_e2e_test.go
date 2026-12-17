@@ -81,7 +81,7 @@ type diskEnv struct {
 	work  string // a clone of small
 }
 
-func newDiskEnv(t *testing.T, flags ...string) *diskEnv {
+func newDiskEnv(t *testing.T) *diskEnv {
 	t.Helper()
 	e := &diskEnv{t: t, disk: smallDisk(t), work: t.TempDir()}
 	isolate(t)
@@ -124,7 +124,7 @@ func newDiskEnv(t *testing.T, flags ...string) *diskEnv {
 	}
 
 	e.admin = freeAddr(t)
-	e.addr, _, _ = startPod(t, bucket, s3Endpoint(), append([]string{"-cache-dir=" + e.disk, "-admin-listen=" + e.admin}, flags...)...)
+	e.addr, _, _ = startPod(t, bucket, s3Endpoint(), "-cache-dir="+e.disk, "-admin-listen="+e.admin)
 	return e
 }
 
@@ -207,32 +207,18 @@ func TestFullDiskPush(t *testing.T) {
 	}
 }
 
-// A download that fills the disk fails, and the pod keeps serving what it has.
-// The packs already downloaded stay, so without a budget nothing makes room
-// for another repository. With one, the next download evicts them.
+// A download that fills the disk fails and leaves none of its packs, so the pod
+// keeps serving what it has and has room for a repository that fits.
 func TestFullDiskDownload(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		flags  []string
-		evicts bool
-	}{
-		{"no budget", nil, false},
-		// The 48 MiB that the failed download leaves fit in the budget, so
-		// only the next download evicts them.
-		{"budget", []string{fmt.Sprintf("-cache-max-bytes=%d", 52<<20)}, true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newDiskEnv(t, tt.flags...)
-			head := e.must(e.work, "rev-parse", "HEAD")
-			e.serves(head)
-			if _, err := e.clone("big"); err == nil {
-				t.Fatal("a repository larger than the disk was served")
-			}
-			e.serves(head)
-			if _, err := e.clone("other"); (err == nil) != tt.evicts {
-				t.Fatalf("clone of another repository: %v, want success %v", err, tt.evicts)
-			}
-			e.serves(head)
-		})
+	e := newDiskEnv(t)
+	head := e.must(e.work, "rev-parse", "HEAD")
+	e.serves(head)
+	if _, err := e.clone("big"); err == nil {
+		t.Fatal("a repository larger than the disk was served")
 	}
+	e.serves(head)
+	if _, err := e.clone("other"); err != nil {
+		t.Fatal(err)
+	}
+	e.serves(head)
 }
