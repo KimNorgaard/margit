@@ -35,8 +35,9 @@ const probeMissing Version = `"margit-probe-missing"`
 // Probe checks that s supports the conditional writes and reads margit relies
 // on, and returns an error naming the first step that fails. It writes four
 // objects under probe/ and never deletes them. It doesn't retry: the caller
-// exits, and the next start probes fresh keys. See docs/adr/0007-cas-probe.md
-// and docs/adr/0062-probe-concurrent-writers.md.
+// exits, and the next start probes fresh keys. See docs/adr/0007-cas-probe.md,
+// docs/adr/0062-probe-concurrent-writers.md and
+// docs/adr/0063-missing-buckets-and-probe-gaps.md.
 func Probe(ctx context.Context, s interface {
 	Getter
 	Putter
@@ -81,25 +82,8 @@ func Probe(ctx context.Context, s interface {
 		return fail(5, "If-Match with a stale version to fail", err)
 	}
 
-	// read gets the probe object and checks that it holds the write from step 4.
-	read := func(ifNoneMatch Version) error {
-		o, err := s.Get(ctx, key, ifNoneMatch)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = o.Body.Close() }()
-
-		// One extra byte shows a body that is too long without reading all of it.
-		got, err := io.ReadAll(io.LimitReader(o.Body, int64(len(c))+1))
-		if err != nil {
-			return fmt.Errorf("read body: %w", err)
-		}
-		if !bytes.Equal(got, c) || o.Version != vC {
-			return fmt.Errorf("got body %q version %q, want %q version %q", got, o.Version, c, vC)
-		}
-		return nil
-	}
-	if err := read(""); err != nil {
+	isC := wantObject(c, vC)
+	if err := isC(s.Get(ctx, key, "")); err != nil {
 		return fail(6, "the If-Match write", err)
 	}
 	if o, err := s.Get(ctx, key, vC); !errors.Is(err, ErrNotModified) {
@@ -108,14 +92,47 @@ func Probe(ctx context.Context, s interface {
 		}
 		return fail(7, "a conditional Get with the current version to be not modified", err)
 	}
-	if err := read(vA); err != nil {
+	if err := isC(s.Get(ctx, key, vA)); err != nil {
 		return fail(8, "a conditional Get with a stale version to return the object", err)
 	}
 
 	if err := probeConcurrent(ctx, s); err != nil {
 		return fail(9, "exactly one of several concurrent If-Match writers to succeed", err)
 	}
+
+	// Step 1 sends no request on GCS, because its version isn't a generation.
+	// The store returned vC itself, so it accepts the form.
+	key, body = probeObject()
+	if _, err := put(body('A'), IfMatch(vC)); !errors.Is(err, ErrPreconditionFailed) {
+		return fail(10, "If-Match with a real version on a missing key to fail", err)
+	}
+	if o, err := s.Get(ctx, key, ""); !errors.Is(err, ErrNotFound) {
+		if err == nil {
+			_ = o.Body.Close()
+		}
+		return fail(11, "the refused write to create nothing", err)
+	}
 	return nil
+}
+
+// wantObject returns a check that the result of a Get holds body at version v.
+func wantObject(body []byte, v Version) func(*Object, error) error {
+	return func(o *Object, err error) error {
+		if err != nil {
+			return err
+		}
+		defer func() { _ = o.Body.Close() }()
+
+		// One extra byte shows a body that is too long without reading all of it.
+		got, err := io.ReadAll(io.LimitReader(o.Body, int64(len(body))+1))
+		if err != nil {
+			return fmt.Errorf("read body: %w", err)
+		}
+		if !bytes.Equal(got, body) || o.Version != v {
+			return fmt.Errorf("got body %q version %q, want %q version %q", got, o.Version, body, v)
+		}
+		return nil
+	}
 }
 
 // probeObject returns a fresh probe key and the bodies to write to it. The
@@ -129,8 +146,13 @@ func probeObject() (key string, body func(c byte) []byte) {
 	}
 }
 
+type probeStore interface {
+	Getter
+	Putter
+}
+
 // probeConcurrent runs the races of step 9 in parallel.
-func probeConcurrent(ctx context.Context, s Putter) error {
+func probeConcurrent(ctx context.Context, s probeStore) error {
 	errs := make([]error, probeRaces)
 	var wg sync.WaitGroup
 	for i := range errs {
@@ -146,8 +168,9 @@ func probeConcurrent(ctx context.Context, s Putter) error {
 }
 
 // probeRace lets several writers replace one version of a fresh object at the
-// same time, and returns an error unless the store let exactly one of them win.
-func probeRace(ctx context.Context, s Putter) error {
+// same time, and returns an error unless the store let exactly one of them win
+// and kept its write.
+func probeRace(ctx context.Context, s probeStore) error {
 	key, body := probeObject()
 	put := func(c byte, cond Condition) (Version, error) {
 		b := body(c)
@@ -158,18 +181,20 @@ func probeRace(ctx context.Context, s Putter) error {
 		return fmt.Errorf("%s: create: %w", key, err)
 	}
 
+	versions := make([]Version, len(probeWriters))
 	errs := make([]error, len(probeWriters))
 	var wg sync.WaitGroup
 	for i := range errs {
-		wg.Go(func() { _, errs[i] = put(probeWriters[i], IfMatch(v)) })
+		wg.Go(func() { versions[i], errs[i] = put(probeWriters[i], IfMatch(v)) })
 	}
 	wg.Wait()
 
-	won, refused := 0, 0
-	for _, err := range errs {
+	won, refused, winner := 0, 0, 0
+	for i, err := range errs {
 		switch {
 		case err == nil:
 			won++
+			winner = i
 		case errors.Is(err, ErrPreconditionFailed):
 			refused++
 		}
@@ -180,6 +205,10 @@ func probeRace(ctx context.Context, s Putter) error {
 	case won == 0 || refused == 0:
 		// Other errors are fine next to these two. GCS throttles some losers.
 		return fmt.Errorf("%s: %d of %d concurrent writers won and %d failed the precondition: %w", key, won, len(errs), refused, errors.Join(errs...))
+	}
+	isWinner := wantObject(body(probeWriters[winner]), versions[winner])
+	if err := isWinner(s.Get(ctx, key, "")); err != nil {
+		return fmt.Errorf("%s: read the winner's write: %w", key, err)
 	}
 	return nil
 }

@@ -106,6 +106,7 @@ Full name validation rules and creation procedures are specified in [Spec 6, Nam
 ### 3.4. Startup probe identifiers
 
 At startup, a pod writes its conditional-write probe to four keys `probe/<hex>`, where `<hex>` is 32 lowercase hexadecimal characters encoding 128 random bits.
+It also sends one write to a fifth such key, which the store must refuse.
 Each pod start MUST generate fresh `<hex>` values so concurrent pod starts never write to the same probe key ([Spec 2, The object store contract](02-object-store.md)).
 
 ## 4. Immutable and contended objects

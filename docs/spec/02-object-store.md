@@ -284,7 +284,7 @@ Nothing sorts probe keys, so the suffix is random hex rather than a ULID.
 Steps 1 to 8 use four payloads, bodies A, B, C, and D, that MUST have equal byte length and different content.
 Equal-length bodies expose a store that derives object versions from size alone.
 
-The probe MUST enforce an overall deadline of 30 seconds across all nine steps.
+The probe MUST enforce an overall deadline of 30 seconds across all eleven steps.
 The probe MUST NOT retry a write, including one that returns unknown outcome.
 A `GET` changes nothing in the store, so a client's ordinary read retries MAY repeat one.
 Clients classify permanent 4xx rejections as unknown outcome alongside transient faults, so retrying cannot separate a brief outage from an unsupported store.
@@ -297,8 +297,8 @@ Garbage collection deletes old `probe/` objects after the retention window using
 
 ### 6.2. Probe steps
 
-The pod MUST run the nine steps below strictly in order and stop at the first failure.
-In steps 1 to 8, any result other than the expected outcome, including an unexpected unknown outcome, fails the probe.
+The pod MUST run the eleven steps below strictly in order and stop at the first failure.
+In every step but 9, any result other than the expected outcome, including an unexpected unknown outcome, fails the probe.
 
 | Step | Request | Expected result | Failure caught |
 | --- | --- | --- | --- |
@@ -310,9 +310,14 @@ In steps 1 to 8, any result other than the expected outcome, including an unexpe
 | 6 | GET (unconditional) | Body C and version `vC` | Read-after-write lag, or rejected writes in step 3 or step 5 modified the object |
 | 7 | GET `If-None-Match` with `vC` | Not modified | Store ignores `If-None-Match` on GET |
 | 8 | GET `If-None-Match` with `vA` | Body C and version `vC` | Conditional GET on a stale version fails to return the current object |
-| 9 | Three races of four concurrent `If-Match` PUTs (Section 6.3) | One winner in each race | Store checks the condition and writes in separate steps |
+| 9 | Three races of four concurrent `If-Match` PUTs (Section 6.3) | One winner in each race, whose write is read back | Store checks the condition and writes in separate steps, or drops a write it acknowledged |
+| 10 | PUT `If-Match` with `vC` on a fresh key, body A | Precondition failed | As step 1, on a store whose client sends no request in step 1 |
+| 11 | GET of the key of step 10 | Not found | Store refuses the write of step 10 and creates the object |
 
 Step 4 MUST send `vA` verbatim as returned by step 2, which catches stores that compare entity tags strictly when a client alters quoting.
+Step 10 MUST use a fresh key and send `vC` as step 4 returned it, so that a client which refuses a malformed version locally still sends the request.
+The GCS client refuses the made-up version of step 1 locally, because it isn't a generation ([ADR 0063](../adr/0063-missing-buckets-and-probe-gaps.md)).
+
 Because bodies A and C have identical byte length, step 4 also catches stores whose version changes only when the object length changes.
 
 ```mermaid
@@ -337,6 +342,10 @@ sequenceDiagram
     Store-->>Pod: body C, version vC
     Pod->>Store: 9. Three races of four PUT If-Match
     Store-->>Pod: one winner in each race
+    Pod->>Store: 10. PUT If-Match vC on a fresh key, body A
+    Store-->>Pod: precondition failed
+    Pod->>Store: 11. GET the key of step 10
+    Store-->>Pod: not found
 ```
 
 ### 6.3. Concurrent writers
@@ -350,9 +359,12 @@ In each race it creates the object with a create-only PUT, and then sends four c
 The five bodies of a race MUST have equal byte length and different content.
 If a writer repeated the created body on a store that derives versions from content, the created version would come back, and a second writer would rightly succeed.
 
+When a race has one winner, the pod MUST then read the object and fail the race unless it holds the winner's body and version.
+Otherwise a store that acknowledges a write and drops it would pass.
+
 | Result of a race | Probe |
 | --- | --- |
-| One PUT succeeds and at least one returns precondition failed | Passes |
+| One PUT succeeds, at least one returns precondition failed, and the object is the winner's | Passes |
 | Two or more PUTs succeed | Fails, because the store would lose pushes |
 | Anything else, including a failed create | Fails |
 

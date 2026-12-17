@@ -240,8 +240,8 @@ func TestProbeThroughProxy(t *testing.T) {
 			t.Errorf("Probe sent a delete for %s", r.Key)
 		}
 	}
-	if n := len(p.Log()); n != 23 {
-		t.Errorf("proxy saw %d requests, want 23", n)
+	if n := len(p.Log()); n != 28 {
+		t.Errorf("proxy saw %d requests, want 28", n)
 	}
 }
 
