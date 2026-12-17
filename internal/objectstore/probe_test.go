@@ -83,7 +83,7 @@ func TestProbeBodies(t *testing.T) {
 		distinct = append(distinct, len(seen))
 	}
 	slices.Sort(distinct)
-	if want := []int{4, 5, 5, 5}; !slices.Equal(distinct, want) {
+	if want := []int{1, 4, 5, 5, 5}; !slices.Equal(distinct, want) {
 		t.Errorf("distinct bodies per key %v, want %v: %q", distinct, want, r.bodies)
 	}
 }
@@ -114,6 +114,9 @@ func TestProbeFaults(t *testing.T) {
 		{6, fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Corrupt()}, nil},
 		{7, fake.Rule{Op: fake.OpGet, Skip: 1, Times: 1, Fault: fake.Fail(errBoom)}, errBoom},
 		{8, fake.Rule{Op: fake.OpGet, Skip: 2, Fault: fake.Truncate(5)}, nil},
+		{9, fake.Rule{Op: fake.OpGet, Skip: 3, Times: 1, Fault: fake.Fail(errBoom)}, errBoom},
+		{10, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 15, Fault: fake.Fail(errBoom)}, errBoom},
+		{11, fake.Rule{Op: fake.OpGet, Skip: 6, Fault: fake.Fail(errBoom)}, errBoom},
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprint("step ", c.step), func(t *testing.T) {
@@ -146,6 +149,8 @@ func TestProbeBrokenStores(t *testing.T) {
 		{"appends to the body on Get", broken{longGet: true}, 6},
 		{"ignores If-None-Match on Get", broken{ignoreIfNoneMatch: true}, 7},
 		{"answers every conditional Get with 304", broken{alwaysNotModified: true}, 8},
+		{"creates on a real version with a missing key", broken{createOnRealVersion: true}, 10},
+		{"refuses a write and creates the object", broken{createAndRefuse: true}, 11},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -166,7 +171,7 @@ func wantStep(t *testing.T, err error, step int) {
 // semantics. It checks and then acts, which is fine for one sequential caller.
 type broken struct {
 	*fake.Store
-	ignoreIfMatchMissing, ignoreIfMatch, ignoreCreateOnly, ignoreIfNoneMatch, emptyVersion, emptyIfMatchVersion, sizeVersion, quoteGet, longGet, alwaysNotModified bool
+	ignoreIfMatchMissing, ignoreIfMatch, ignoreCreateOnly, ignoreIfNoneMatch, emptyVersion, emptyIfMatchVersion, sizeVersion, quoteGet, longGet, alwaysNotModified, createOnRealVersion, createAndRefuse bool
 }
 
 func sizeVersion(size int64) objectstore.Version {
@@ -179,7 +184,15 @@ func (b *broken) Put(ctx context.Context, key string, body io.ReadSeeker, size i
 	if exists {
 		_ = cur.Body.Close()
 	}
+	realVersion := !cond.IsCreateOnly() && !strings.Contains(string(cond.MatchVersion()), "probe-missing")
 	switch {
+	case b.createAndRefuse && realVersion && !exists:
+		if _, err := b.Store.Put(ctx, key, body, size, objectstore.CreateOnly()); err != nil {
+			return "", err
+		}
+		return "", objectstore.ErrPreconditionFailed
+	case b.createOnRealVersion && realVersion && !exists:
+		cond = objectstore.CreateOnly()
 	case b.ignoreIfMatchMissing && !cond.IsCreateOnly() && !exists:
 		cond = objectstore.CreateOnly()
 	case b.ignoreIfMatch && !cond.IsCreateOnly() && exists, b.ignoreCreateOnly && cond.IsCreateOnly() && exists:
@@ -272,8 +285,8 @@ func TestProbeDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	end := time.Now()
-	if len(r.deadlines) != 23 {
-		t.Fatalf("%d calls, want 23", len(r.deadlines))
+	if len(r.deadlines) != 28 {
+		t.Fatalf("%d calls, want 28", len(r.deadlines))
 	}
 	d := r.deadlines[0]
 	if d.Before(start.Add(30*time.Second)) || d.After(end.Add(30*time.Second)) {
@@ -307,10 +320,12 @@ func TestProbeWritesTwice(t *testing.T) {
 }
 
 // racy answers the writers of one race together, after all of them arrived.
-// outcome decides what the i-th of them gets. Every other call goes to the fake.
+// outcome decides what the i-th of them gets, and the first winner's write goes
+// to the fake unless drop is set. Every other call goes to the fake.
 type racy struct {
 	*fake.Store
 	outcome func(i int) error
+	drop    bool
 
 	mu      sync.Mutex
 	arrived map[string]int
@@ -347,6 +362,13 @@ func (r *racy) Put(ctx context.Context, key string, body io.ReadSeeker, size int
 	if err := r.outcome(i); err != nil {
 		return "", err
 	}
+	if !r.drop {
+		// The race was decided before any cancellation.
+		v, err := r.Store.Put(context.WithoutCancel(ctx), key, body, size, cond)
+		if !errors.Is(err, objectstore.ErrPreconditionFailed) {
+			return v, err
+		}
+	}
 	return objectstore.Version(fmt.Sprint("won-", i)), nil
 }
 
@@ -354,7 +376,8 @@ func (r *racy) Get(ctx context.Context, key string, ifNoneMatch objectstore.Vers
 	r.mu.Lock()
 	r.full[""] = make(chan struct{})
 	r.mu.Unlock()
-	return r.Store.Get(ctx, key, ifNoneMatch)
+	// A reply can arrive just before the context ends.
+	return r.Store.Get(context.WithoutCancel(ctx), key, ifNoneMatch)
 }
 
 // TestProbeRaces gives the concurrent writers of step 9 fixed outcomes.
@@ -386,6 +409,22 @@ func TestProbeRaces(t *testing.T) {
 				t.Errorf("Probe: got %v, want it to contain %q", err, c.err)
 			}
 		})
+	}
+}
+
+// A store may tell one writer that it won and lose its write.
+func TestProbeRaceDropsWinner(t *testing.T) {
+	r := newRacy(func(i int) error {
+		if i == 0 {
+			return nil
+		}
+		return objectstore.ErrPreconditionFailed
+	})
+	r.drop = true
+	err := objectstore.Probe(t.Context(), r)
+	wantStep(t, err, 9)
+	if err != nil && !strings.Contains(err.Error(), "read the winner's write") {
+		t.Errorf("Probe: got %v, want a failed read of the winner's write", err)
 	}
 }
 

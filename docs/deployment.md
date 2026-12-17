@@ -129,7 +129,7 @@ margit supports S3-compatible stores and Google Cloud Storage.
 ### Conditional writes
 
 Every push is published by a conditional write on the repository's manifest, so the store must honor `If-None-Match: *` and `If-Match` on `PUT`, or the GCS generation preconditions.
-At startup each pod runs a probe of 23 small requests against four fresh `probe/<id>` keys ([ADR 0007](adr/0007-cas-probe.md), [ADR 0062](adr/0062-probe-concurrent-writers.md)).
+At startup each pod runs a probe of 28 small requests against five fresh `probe/<id>` keys ([ADR 0007](adr/0007-cas-probe.md), [ADR 0062](adr/0062-probe-concurrent-writers.md), [ADR 0063](adr/0063-missing-buckets-and-probe-gaps.md)).
 It takes up to about 3 seconds on SeaweedFS and 2 on Google Cloud Storage, and well under a second on the other stores we tested.
 A pod whose probe fails logs the failing step and exits, and Kubernetes restarts it with backoff.
 The probe includes small races between concurrent writers, which a store that loses races can still pass by chance.
