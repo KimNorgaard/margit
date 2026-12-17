@@ -258,7 +258,7 @@ The upgrade path is per-request ref views that share one object directory.
   GC deletes an object only when it is older than the retention window, `gc.Retention` (7 days), by the store's `LastModified`, and no current state references it.
   That covers packs, WAL entries, checkpoints, orphans from lost CAS races, unnamed repositories and old probe objects.
   A replaced pack ages from the checkpoint that replaced it.
-- GC reads the manifest and the whole checkpoint chain before it lists a repository, and skips a repository it can't read whole.
+- GC reads the manifest and the whole checkpoint chain before it lists a repository, and skips a repository it can't read whole or whose manifest has no checksum yet.
   It deletes no unnamed repository in a run where any claim failed to read, names a repository that isn't in the bucket, or names the same one as another claim ([ADR 0060](adr/0060-corrupt-metadata.md)).
   It never deletes under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`, and leaves alone any key it doesn't recognize.
 - Inside the retention window, a repository can be restored to any WAL sequence, and every entry stays readable.
@@ -323,6 +323,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Each pod start uses a new random id, and GC deletes old probe objects.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
+  The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.

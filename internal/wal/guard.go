@@ -19,7 +19,7 @@ import (
 )
 
 // ErrStateRefused means a manifest's seq is below one the pod accepted or
-// committed, or its state differs from the one its head entry signs.
+// committed, its state differs from the one its head entry signs, or it is corrupt.
 var ErrStateRefused = errors.New("wal: manifest state refused")
 
 // errForged marks a check that found the state doesn't match the signed log.
@@ -73,8 +73,8 @@ func (g *Guard) Committed(repoID string, seq uint64) {
 }
 
 // Read reads the manifest of repoID. It returns ErrStateRefused when the
-// manifest's seq is below the high-water seq, or when the entry at its seq
-// signs another state. A store error is returned as itself.
+// manifest is corrupt, when its seq is below the high-water seq, or when the
+// entry at its seq signs another state. A store error is returned as itself.
 func (g *Guard) Read(ctx context.Context, repoID string) (manifest.Snapshot, error) {
 	// A manifest committed or accepted before the GET started is visible to
 	// it, so only a rollback reads lower.
@@ -83,6 +83,12 @@ func (g *Guard) Read(ctx context.Context, repoID string) (manifest.Snapshot, err
 	g.mu.Unlock()
 
 	snap, err := manifest.Read(ctx, g.g, repoID)
+	if errors.Is(err, manifest.ErrCorrupt) {
+		// It has no seq to log.
+		g.Log.ErrorContext(ctx, "manifest refused", "repo", repoID, "high_water_seq", last.seq, "error", err)
+		g.Refused.Inc()
+		return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrStateRefused, err)
+	}
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}

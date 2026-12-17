@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -182,11 +182,12 @@ The buckets are 1, 2.5, 5, 10, 25, 60, 120, 300 and 600 seconds.
 ### 5.8. Refused manifests
 
 `margit_manifest_refused_total` counts the manifests a pod refused under [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1.
-A pod refuses a manifest whose `seq` is below one it accepted or committed, or whose state differs from the one the entry at its `seq` signs.
+A pod refuses a manifest that is corrupt, whose `seq` is below one it accepted or committed, or whose state differs from the one the entry at its `seq` signs.
 Each refusal is also logged as an error with the repository ID and both `seq` values, which a label can't carry.
+A corrupt manifest has no `seq` to log.
 
 margit never writes a manifest that a pod refuses.
-Any increase means something other than margit wrote the manifest, or an operator restored it from a backup, which lowers its `seq` until the pods restart.
+Any increase means something other than margit wrote the manifest, the store returned damaged bytes, or an operator restored it from a backup, which lowers its `seq` until the pods restart.
 
 ## References
 

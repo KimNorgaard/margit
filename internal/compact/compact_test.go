@@ -392,33 +392,42 @@ func TestUnknownOutcome(t *testing.T) {
 	}
 }
 
-// TestUnknownSchemaOnReadBack checks that a read-back that finds a manifest
-// of a newer release gives up with an unknown outcome.
-func TestUnknownSchemaOnReadBack(t *testing.T) {
-	e := newEnv(t)
-	e.push()
-	e.h.before = func(key string) {
-		if key != manifest.Key(repoID) {
-			return
-		}
-		e.h.before = nil
-		snap := e.snap()
-		b, err := manifest.Encode(snap.Manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
+// TestUnreadableOnReadBack checks that a read-back that finds a manifest of a
+// newer release, or a corrupt one, gives up with an unknown outcome.
+func TestUnreadableOnReadBack(t *testing.T) {
+	for name, tail := range map[string][]byte{
 		// Field 1, schema version 99, appended last wins on decode.
-		b = append(b, 0x08, 99)
-		if _, err := e.s.Put(t.Context(), manifest.Key(repoID), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	start := time.Now()
-	if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrUnknownOutcome) {
-		t.Fatalf("Compact = %v, want ErrUnknownOutcome", err)
-	}
-	if d := time.Since(start); d > 10*time.Second {
-		t.Fatalf("Compact took %v, want no read-back retries", d)
+		"newer schema": {0x08, 99},
+
+		// Field 3, seq, after the checksum.
+		"corrupt": {0x18, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.push()
+			e.h.before = func(key string) {
+				if key != manifest.Key(repoID) {
+					return
+				}
+				e.h.before = nil
+				snap := e.snap()
+				b, err := manifest.Encode(snap.Manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = append(b, tail...)
+				if _, err := e.s.Put(t.Context(), manifest.Key(repoID), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := time.Now()
+			if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrUnknownOutcome) {
+				t.Fatalf("Compact = %v, want ErrUnknownOutcome", err)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Fatalf("Compact took %v, want no read-back retries", d)
+			}
+		})
 	}
 }
 

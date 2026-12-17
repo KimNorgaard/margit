@@ -76,7 +76,8 @@ func (Visibility) EnumDescriptor() ([]byte, []int) {
 // Manifest is the current state of one repository, rewritten by CAS.
 type Manifest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 in this release. A reader refuses versions it doesn't know.
+	// 2 in this release. A reader also accepts 1, which has no sha384, and
+	// refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 16 random bytes, new on every write, so manifest versions never repeat.
 	WriterToken []byte `protobuf:"bytes,2,opt,name=writer_token,json=writerToken,proto3" json:"writer_token,omitempty"`
@@ -93,7 +94,10 @@ type Manifest struct {
 	// Unset for a new repository, which is private.
 	Visibility Visibility `protobuf:"varint,8,opt,name=visibility,proto3,enum=margit.v1.Visibility" json:"visibility,omitempty"`
 	// The latest checkpoint, unset before the first compaction.
-	Checkpoint    *ObjectRef `protobuf:"bytes,9,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
+	Checkpoint *ObjectRef `protobuf:"bytes,9,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
+	// SHA-384 of every byte before this field, which is the last one in the
+	// object. See docs/adr/0060-corrupt-metadata.md.
+	Sha384        []byte `protobuf:"bytes,10,opt,name=sha384,proto3" json:"sha384,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -187,6 +191,13 @@ func (x *Manifest) GetVisibility() Visibility {
 func (x *Manifest) GetCheckpoint() *ObjectRef {
 	if x != nil {
 		return x.Checkpoint
+	}
+	return nil
+}
+
+func (x *Manifest) GetSha384() []byte {
+	if x != nil {
+		return x.Sha384
 	}
 	return nil
 }
@@ -362,7 +373,7 @@ var File_margit_v1_manifest_proto protoreflect.FileDescriptor
 
 const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\n" +
-	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xf5\x02\n" +
+	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\x8d\x03\n" +
 	"\bManifest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12!\n" +
 	"\fwriter_token\x18\x02 \x01(\fR\vwriterToken\x12\x10\n" +
@@ -376,7 +387,9 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"visibility\x124\n" +
 	"\n" +
 	"checkpoint\x18\t \x01(\v2\x14.margit.v1.ObjectRefR\n" +
-	"checkpoint\"+\n" +
+	"checkpoint\x12\x16\n" +
+	"\x06sha384\x18\n" +
+	" \x01(\fR\x06sha384\"+\n" +
 	"\x03Ref\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\fR\x04name\x12\x10\n" +
 	"\x03oid\x18\x02 \x01(\tR\x03oid\"I\n" +

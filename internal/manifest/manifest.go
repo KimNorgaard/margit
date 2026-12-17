@@ -4,6 +4,7 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,8 +15,18 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// SchemaVersion is the only manifest schema version this code reads and writes.
-const SchemaVersion = 1
+// SchemaVersion is the manifest schema version this code writes.
+const SchemaVersion = 2
+
+// uncheckedVersion is the schema version without a checksum. This code reads
+// it, and the next write stores SchemaVersion.
+const uncheckedVersion = 1
+
+// checksumTag starts the last field of a manifest, which is sha384 (field 10,
+// length-delimited) with a length of 48.
+const checksumTag = "\x52\x30"
+
+const checksumSize = len(checksumTag) + sha512.Size384
 
 var (
 	// ErrSchemaVersion means the manifest has a schema version this code doesn't
@@ -31,7 +42,8 @@ var (
 	// refs/heads/.
 	ErrDefaultBranch = errors.New("manifest: invalid default branch")
 
-	// ErrCorrupt means a manifest isn't a protobuf Manifest.
+	// ErrCorrupt means a manifest isn't a protobuf Manifest or doesn't match
+	// its checksum.
 	ErrCorrupt = errors.New("manifest: corrupt")
 
 	// ErrVisibility means a visibility to set is neither private nor public.
@@ -53,34 +65,75 @@ func CheckVisibility(v margitv1.Visibility) error {
 	return nil
 }
 
-// Encode validates m and encodes it. Unknown fields from Decode are kept.
+// Encode validates m and encodes it with a checksum. It sets m's schema version
+// to SchemaVersion. Unknown fields from Decode are kept.
 func Encode(m *margitv1.Manifest) ([]byte, error) {
 	if err := Validate(m); err != nil {
 		return nil, err
 	}
+	m.SchemaVersion, m.Sha384 = SchemaVersion, nil
 	b, err := proto.Marshal(m)
 	if err != nil {
 		return nil, fmt.Errorf("manifest: encode: %w", err)
 	}
-	return b, nil
+	sum := sha512.Sum384(b)
+	return append(append(b, checksumTag...), sum[:]...), nil
 }
 
-// Decode decodes and validates a manifest.
+// Size returns the number of bytes Encode returns for m.
+func Size(m *margitv1.Manifest) int {
+	return proto.Size(m) + checksumSize
+}
+
+// Checked reports whether m was stored with a checksum.
+func Checked(m *margitv1.Manifest) bool {
+	return m.GetSchemaVersion() == SchemaVersion
+}
+
+// Decode checks a manifest's checksum, if its schema version has one, and
+// decodes and validates it. The result has no checksum.
 func Decode(b []byte) (*margitv1.Manifest, error) {
 	m := &margitv1.Manifest{}
 	if err := proto.Unmarshal(b, m); err != nil {
 		return nil, fmt.Errorf("%w: decode: %w", ErrCorrupt, err)
 	}
+
+	// The checksum covers the stored bytes, because encoding m again can give
+	// others.
+	switch m.GetSchemaVersion() {
+	case SchemaVersion:
+		if !checksumMatches(b, m.GetSha384()) {
+			return nil, fmt.Errorf("%w: checksum mismatch", ErrCorrupt)
+		}
+	case uncheckedVersion:
+		// A flipped bit can make the tag of seq a second schema_version.
+		if len(m.GetSha384()) > 0 {
+			return nil, fmt.Errorf("%w: checksum in schema version %d", ErrCorrupt, uncheckedVersion)
+		}
+	}
+	m.Sha384 = nil
 	if err := Validate(m); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
+// checksumMatches reports whether b ends in a checksum of the bytes before it,
+// and field, the decoded sha384, is that checksum. Without field, the last bytes
+// could belong to another field.
+func checksumMatches(b, field []byte) bool {
+	n := len(b) - checksumSize
+	if n < 0 {
+		return false
+	}
+	sum := sha512.Sum384(b[:n])
+	return string(b[n:]) == checksumTag+string(sum[:]) && bytes.Equal(field, sum[:])
+}
+
 // Validate returns the error Encode would return for m, so a writer can check
 // a manifest before it uploads anything that the manifest will name.
 func Validate(m *margitv1.Manifest) error {
-	if v := m.GetSchemaVersion(); v != SchemaVersion {
+	if v := m.GetSchemaVersion(); v != SchemaVersion && v != uncheckedVersion {
 		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
 	}
 	if err := refname.CheckBranch(m.GetDefaultBranch()); err != nil {

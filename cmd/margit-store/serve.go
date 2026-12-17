@@ -312,7 +312,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 func newWAL(st store, signer *signing.Signer, c config, reg *metrics.Registry, log *slog.Logger) (*wal.Guard, *wal.Writer) {
 	g := wal.NewGuard(st, signing.NewVerifier(st, c.trusted, c.revoked))
 	g.Log = log
-	g.Refused = reg.Counter("margit_manifest_refused_total", "Manifests refused because their seq is below one the pod accepted or committed, or their state differs from the one the entry at their seq signs.")
+	g.Refused = reg.Counter("margit_manifest_refused_total", "Manifests refused because they are corrupt, their seq is below one the pod accepted or committed, or their state differs from the one the entry at their seq signs.")
 	g.Refused.Add(0)
 	return g, wal.NewWriter(st, g, signer, time.Now)
 }

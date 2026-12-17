@@ -477,7 +477,7 @@ func (c *Compactor) readBack(ctx context.Context, repoID string) (manifest.Snaps
 		if err == nil {
 			return snap, nil
 		}
-		if errors.Is(err, manifest.ErrSchemaVersion) {
+		if errors.Is(err, manifest.ErrSchemaVersion) || errors.Is(err, manifest.ErrCorrupt) {
 			return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
 		}
 		t := time.NewTimer(backoff)

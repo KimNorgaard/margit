@@ -1,7 +1,9 @@
 package wal_test
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -85,6 +87,83 @@ func TestPushManifestSize(t *testing.T) {
 				t.Fatalf("committed %v with error %v", committed, err)
 			}
 		})
+	}
+}
+
+// TestPushManifestSizeExact checks that a push may write a manifest of exactly
+// the cap, checksum included, and none of one byte more.
+func TestPushManifestSizeExact(t *testing.T) {
+	create := []*margitv1.RefUpdate{{Ref: []byte("refs/heads/new"), NewOid: oidB}}
+
+	// try pushes to a manifest that encodes to size bytes, and returns the size
+	// of the manifest that the push wrote.
+	try := func(size int) (int, error) {
+		t.Helper()
+		s := fake.New(nil)
+		m := proto.CloneOf(setup(t, s).Manifest)
+		m.WriterToken = make([]byte, 16)
+		grow(m, size-600)
+		pad := &margitv1.Ref{Name: []byte("refs/heads/p" + strings.Repeat("p", 200)), Oid: oidA}
+		m.Refs = append(m.Refs, pad)
+		pad.Name = append(pad.Name, bytes.Repeat([]byte("p"), size-manifest.Size(m))...)
+		if got := manifest.Size(m); got != size {
+			t.Fatalf("built a manifest of %d bytes, want %d", got, size)
+		}
+		put(t, s, m, objectstore.IfMatch(read(t, s).Version))
+		got, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, read(t, s), create, nil, nil)
+		if err != nil {
+			return 0, err
+		}
+		o, err := s.Get(t.Context(), manifest.Key(repo), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = o.Body.Close() }()
+		stored, err := io.ReadAll(o.Body)
+		if err != nil || len(stored) != manifest.Size(got.Manifest) {
+			t.Fatalf("stored %d bytes, want %d: %v", len(stored), manifest.Size(got.Manifest), err)
+		}
+		return len(stored), nil
+	}
+
+	const small = 100_000
+	n, err := try(small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := wal.MaxManifestSize - (n - small)
+	if n, err := try(fits); err != nil || n != wal.MaxManifestSize {
+		t.Errorf("a push that writes the cap: %d bytes, %v", n, err)
+	}
+	if _, err := try(fits + 1); err != wal.ErrManifestTooLarge { //nolint:errorlint // It is returned unwrapped.
+		t.Errorf("a push that writes a byte more: %v, want ErrManifestTooLarge", err)
+	}
+}
+
+// TestPushManifestSizeUnchecked checks that the checksum a push adds to an old
+// manifest counts as growth.
+func TestPushManifestSizeUnchecked(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	m := proto.CloneOf(snap.Manifest)
+	m.SchemaVersion, m.WriterToken = 1, make([]byte, 16)
+
+	// The push removes a ref that outweighs its entry by less than a checksum.
+	const entry = 145
+	long := &margitv1.Ref{Name: []byte("refs/heads/" + strings.Repeat("x", entry-40)), Oid: oidA}
+	m.Refs = append(m.Refs, long)
+	grow(m, wal.MaxManifestSize)
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+		t.Fatal(err)
+	}
+	remove := []*margitv1.RefUpdate{{Ref: long.GetName(), OldOid: oidA}}
+	got, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, read(t, s), remove, nil, nil)
+	if err != wal.ErrManifestTooLarge { //nolint:errorlint // It is returned unwrapped.
+		t.Fatalf("got %v and a manifest of %d bytes over one of %d, want ErrManifestTooLarge", err, manifest.Size(got.Manifest), len(b))
 	}
 }
 
