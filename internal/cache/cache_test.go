@@ -11,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -530,6 +532,57 @@ func TestFailedReconcileForgets(t *testing.T) {
 	}
 	if got := e.read(); got.Version != e.snap.Version {
 		t.Fatalf("Read saw seq %d, want %d", got.Manifest.GetSeq(), e.snap.Manifest.GetSeq())
+	}
+}
+
+// A reconcile that finds the disk full removes the packs downloaded since the
+// last one that succeeded, and keeps older ones. After another error the packs
+// stay, so the next try downloads only the rest.
+func TestFullDiskRemovesDownloads(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		errs []error // of one reconcile each
+		want int     // pack files left
+	}{
+		{"full disk", []error{syscall.ENOSPC}, 2},
+		{"full quota", []error{syscall.EDQUOT}, 2},
+		{"other error", []error{objectstore.ErrUnknownOutcome}, 5},
+		{"full disk after another error", []error{context.Canceled, syscall.ENOSPC}, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			c1 := e.commit()
+			e.push("refs/heads/main", "", c1, c1)
+			e.read()
+			before := e.packFiles()
+			c2 := e.commit()
+			e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+			c3 := e.commit()
+			e.push("refs/heads/main", c2, c3, c3, "^"+c2)
+
+			// The last of the four downloads fails. A second try downloads
+			// only the pack that failed, and its index fails again.
+			skip := 3
+			for _, want := range tt.errs {
+				e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*", Skip: skip, Times: 1, Fault: fake.Fail(want)})
+				err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
+				if !errors.Is(err, want) {
+					t.Fatalf("Read = %v, want %v", err, want)
+				}
+				skip = 1
+			}
+			got := e.packFiles()
+			if len(got) != tt.want {
+				t.Fatalf("pack files = %v, want %d", got, tt.want)
+			}
+			for _, f := range before {
+				if !slices.Contains(got, f) {
+					t.Fatalf("pack files = %v, want %s from before kept", got, f)
+				}
+			}
+			e.read()
+			git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full")
+		})
 	}
 }
 

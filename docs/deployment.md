@@ -354,8 +354,9 @@ When the volume is full:
 - A push fails, either with `500` or with `unpacker error`, and changes nothing.
   It works again once there is room.
 - With a budget below the volume's size, the next download evicts what it needs.
-  Without one, nothing makes room, and packs from a download that failed halfway stay.
+  Without one, nothing evicts the repositories already cached.
   Restart the pod, which empties the cache.
+- A download that fills the volume removes the packs it wrote, and those left by earlier failed downloads of the same repository.
 
 A budget smaller than the repositories a pod serves turns most requests into full downloads.
 `margit_cache_evictions_total` rising at close to the request rate shows that.

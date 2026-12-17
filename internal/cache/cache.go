@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/KimNorgaard/margit/internal/failpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -97,6 +98,10 @@ type repo struct {
 	// bad names the packs that Check found changed. Reconcile doesn't trust
 	// their files, in case Check couldn't delete them.
 	bad map[string]bool
+
+	// partial names the packs that reconciles tried to download since the
+	// last one that succeeded.
+	partial map[string]bool
 
 	// Guarded by Cache.mu. size is the last walk plus any reservation for
 	// downloads in progress, lastUse orders calls, and pins counts calls in
@@ -313,7 +318,7 @@ func (c *Cache) gitDir(id string) string {
 
 // reconcile makes the files match the current manifest. The caller holds r
 // exclusive.
-func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Snapshot, error) {
+func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.Snapshot, err error) {
 	snap, err := c.guard.Read(ctx, id)
 	if err != nil {
 		return manifest.Snapshot{}, err
@@ -356,11 +361,26 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	var need int64
 	for name, p := range packs {
 		if !onDisk(packDir, name) {
+			if r.partial == nil {
+				r.partial = map[string]bool{}
+			}
+			r.partial[name] = true
 			need += int64(p.GetData().GetSize() + p.GetIndex().GetSize()) //nolint:gosec // sizes come from a decoded manifest and fit in int64
 		}
 	}
 	c.reserve(r, need)
 	c.evict()
+
+	// Packs of a repository that doesn't fit would keep the disk full for
+	// every other one. After any other error they stay for the next try.
+	defer func() {
+		if !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EDQUOT) {
+			return
+		}
+		for name := range r.partial {
+			err = errors.Join(err, removePack(packDir, name))
+		}
+	}()
 	for name, p := range packs {
 		if err := downloadPack(ctx, c.g, packDir, name, p); err != nil {
 			return manifest.Snapshot{}, err
@@ -374,6 +394,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (manifest.Sna
 	}
 	failpoint.Hit("cache-written")
 	r.snap = &snap
+	r.partial = nil
 	return snap, nil
 }
 
