@@ -294,10 +294,13 @@ A deployer authorizing margit needs these, and the audit produces them:
 
 ## Code assurance
 
-- Line-by-line review, against a written checklist, of the object store backends, commit, reconcile, cache, signing, authentication, authorization, the Git subprocess boundary, webhooks, compaction and GC.
+- Line-by-line review, against a [written checklist](review-checklist.md), of the object store backends, commit, reconcile, cache, signing, authentication, authorization, the Git subprocess boundary, webhooks, compaction and GC.
 - Static analysis with CodeQL in addition to the existing linters.
-- Mutation testing on the same packages, with a target score, to show that the tests catch faults and don't only run the code.
+- Mutation testing on the same packages, including `internal/createonly` and the commit packages under `internal/usecases`, with a target efficacy of 90% per package ([ADR 0047](adr/0047-scheduled-mutation-testing.md)), to show that the tests catch faults and don't only run the code.
 - Coverage targets for those packages in the merged unit and e2e report ([#71](https://github.com/KimNorgaard/margit/issues/71)).
+  Each package reaches 95%, and a test runs every statement that decides whether to commit, retry, delete or serve.
+  A person checks each statement that stays uncovered.
+  The target isn't a CI gate.
 
 ## Independent review
 
