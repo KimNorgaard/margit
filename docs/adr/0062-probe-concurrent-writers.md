@@ -1,6 +1,6 @@
 # 0062. Concurrent writers in the startup probe
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Feature: none, storage audit finding [#543](https://github.com/KimNorgaard/margit/issues/543)
 
