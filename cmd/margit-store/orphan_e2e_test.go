@@ -106,7 +106,11 @@ func (e *crashEnv) abortPush() {
 	if _, err := io.WriteString(c, "\r\n"+body); err != nil {
 		e.Fatal(err)
 	}
-	if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+	tcp, ok := c.(*net.TCPConn)
+	if !ok {
+		e.Fatalf("got a %T", c)
+	}
+	if err := tcp.CloseWrite(); err != nil {
 		e.Fatal(err)
 	}
 	res, err := http.ReadResponse(bufio.NewReader(c), req)
