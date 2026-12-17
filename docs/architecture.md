@@ -1,22 +1,11 @@
 # Architecture
 
 margit is a Git server that stores repositories in object storage (S3, GCS or compatible).
-It has two deployable parts:
+Stateless pods serve Git over HTTP and keep every durable byte in one bucket, so there is no database to operate and no shared filesystem.
 
-- **Storage**: Git over Smart HTTP, backed by a per-repository WAL in the bucket.
-  It includes authentication and policy.
-  No database server to operate.
-- **Forge** (optional, not built yet): pull requests, review and the web UI.
-  Built from the storage event stream.
-
-Policy runs inside the storage pods, because admission needs the pushed objects while they are still in git's quarantine.
-It is a separate package behind interfaces, and it is configured, not deployed.
-Today it authorizes every request, and ref rules and attestations are planned.
-
-Every part exposes an API, and a `gh`-style CLI covers all of them.
-Server components and the CLI are written in Go.
-The web UI talks only to the public APIs (see [ui.md](ui.md)).
-
+This document describes how the parts that run today fit together, and why.
+The [specs](spec/01-overview.md) define formats, protocols and limits, and the [ADRs](adr/) record the decisions.
+Where this document and a spec disagree, the spec is right.
 The design of features that are not built yet, such as SSH, OpenFGA, ref policy, attestation and the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
@@ -28,11 +17,13 @@ The design of features that are not built yet, such as SSH, OpenFGA, ref policy,
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
+Ref rules, ReBAC, commit signatures and the UI are not built yet.
+
 ## Non-goals
 
 - Feature parity with GitHub, GitLab or Gitea.
 - A built-in ReBAC engine.
-  margit uses OpenFGA.
+  margit will use OpenFGA.
 - Exactly-once event delivery.
   Events are at-least-once with stable IDs.
 - Repositories larger than a pod's local disk.
@@ -40,241 +31,171 @@ The design of features that are not built yet, such as SSH, OpenFGA, ref policy,
 
 ## Components
 
+Every pod runs the same `margit-store` process with all the parts below.
+Pods share nothing but the bucket, so any pod can serve any repository.
+
 ```mermaid
 flowchart TB
-    client[git client / Flux / Tekton]
-    cli[margit CLI]
-    ui[Web UI]
+    client["git client, Flux, Tekton"]
+    cli["margit CLI"]
+    idp["Identity provider"]
+    recv["Webhook receivers"]
 
-    subgraph forge[Forge - optional]
-        fapi[Forge API]
-        proj[WAL projector]
-        pg[(Postgres)]
+    subgraph pod["Storage pod"]
+        http["Smart HTTP, Storage API"]
+        auth["Authentication, authorization, admission"]
+        git["git in a sandbox"]
+        cache[("Local cache")]
+        wal["WAL writer"]
+        bridge["Event bridge"]
+        maint["Compaction and GC"]
     end
 
-    subgraph storage[Storage pods]
-        git[Smart HTTP / SSH + Storage API]
-        pol[Policy package]
-        events[Event bridge]
-    end
+    bucket[("Bucket")]
 
-    rebac[(OpenFGA)]
-    bucket[(Object storage<br/>manifests, WAL entries, packs)]
-
-    client -->|Smart HTTP, SSH| git
-    cli --> git
-    cli --> fapi
-    ui --> fapi
-    fapi -->|merge, browse, compare| git
-    proj -->|read WAL via Storage API| git
-    proj --> pg
-    fapi --> pg
-    git --> pol
-    pol --> rebac
-    git --> bucket
-    events --> bucket
-    events -->|webhooks| client
+    client --> http
+    cli --> http
+    cli -->|"device flow"| idp
+    http --> auth
+    auth -->|"OIDC"| idp
+    auth -->|"token revocations"| bucket
+    http --> git
+    git --> cache
+    cache -->|"reads manifest, packs"| bucket
+    git -->|"pre-receive"| http
+    http -->|"commits a push"| wal
+    wal -->|"pack, entry, then manifest CAS"| bucket
+    wal -->|"nudge"| bridge
+    bridge -->|"reads WAL, writes cursors"| bucket
+    bridge -->|"push events"| recv
+    maint -->|"merges packs, folds entries, deletes"| bucket
 ```
+
+| Part | Does | Defined in |
+|---|---|---|
+| Bucket | Holds all durable state and orders all writes through conditional writes | [Spec 2](spec/02-object-store.md), [Spec 3](spec/03-bucket-layout.md), [Spec 4](spec/04-formats.md) |
+| Smart HTTP | Clone, fetch and push | [Spec 8](spec/08-git-http.md) |
+| Storage API | Everything else a client does with storage | [Spec 13](spec/13-storage-api.md) |
+| Authentication, authorization, admission | Establishes who makes a request, issues access tokens and decides what the caller may do | [Spec 9](spec/09-auth.md) |
+| git in a sandbox | Pack negotiation, pack building and object checks | [Spec 8](spec/08-git-http.md), [ADR 0049](adr/0049-git-sandbox.md), [ADR 0054](adr/0054-git-sandbox-revisions.md) |
+| Local cache | Bare repositories on the pod's disk, rebuilt from the bucket | [Spec 8](spec/08-git-http.md#4-the-local-cache) |
+| WAL writer | Signs and commits each change to a repository | [Spec 5](spec/05-wal.md), [Spec 7](spec/07-signatures.md) |
+| Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
+| Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
+| Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
+| CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
+
+Server components and the CLI are written in Go.
+[principles.md](principles.md#loose-coupling) has the rules for how the parts depend on each other.
 
 ## Storage
 
-margit owns the transports, authentication, policy, the WAL and the bucket.
-Pack work is delegated to the `git` binary.
-margit runs `git upload-pack` and `git receive-pack` as child processes and pipes the protocol stream through them.
-Gitaly, Gitea and Forgejo split the work the same way.
+Each repository has one mutable object, its manifest, which names everything else the repository consists of.
+A change uploads new objects under fresh keys and then replaces the manifest with a compare-and-swap (CAS).
+That single conditional write makes the change visible and durable, and it is the only coordination between pods.
 
-- git does pack negotiation, delta compression, bitmaps, protocol v2, `index-pack` and connectivity checks.
-  Reimplementing these is where walgit's and objgit's own implementations went wrong ([prior art](prior-art.md#check-connectivity-on-every-push)).
-- margit installs one hook, `pre-receive`.
-  It runs the `margit-store` binary in hook mode and calls back to the parent server over a Unix socket, so all push logic lives in the server process.
-- git runs with an environment built from scratch, so it never sees the store credentials, and in its own process group, so a canceled request, or git exiting, kills every git process it started ([ADR 0017](adr/0017-clone-and-fetch.md)).
-- Every git process starts through `margit-store git-sandbox`, which sets rlimits, a seccomp filter and a Landlock domain that confines git to its own repository directory ([ADR 0049](adr/0049-git-sandbox.md)).
+margit delegates pack work to the `git` binary.
+It runs `git upload-pack` and `git receive-pack` as child processes and pipes the protocol stream through them, as Gitaly, Gitea and Forgejo do.
+
+- Reimplementing pack handling and connectivity checks is where walgit and objgit went wrong ([prior art](prior-art.md#check-connectivity-on-every-push)).
+- git parses input an attacker controls, so it runs with an environment built from scratch and in a sandbox that confines it to its own repository directory.
   A pod that can't apply the sandbox refuses to start.
-- The server opens files git wrote as untrusted.
+- margit treats the files git wrote as untrusted.
   It opens them through `os.Root` and refuses symlinks and anything but regular files.
-- The cost is one process per Git request and a `git` dependency in the container image.
+- The cost is at least one process per Git request and a `git` dependency in the container image.
 
 ### Transports
 
-| Transport | Phase | How it works |
-|---|---|---|
-| Smart HTTP | 1 | `net/http` handlers run `git upload-pack` and `git receive-pack` with `--stateless-rpc` |
+Smart HTTP is the only transport.
+`net/http` handlers run the git commands with `--stateless-rpc`, so the two requests of a fetch or a push can reach different pods.
+Each pod bounds how many pushes and how many fetches run at once, and cuts off clients that stall ([ADR 0030](adr/0030-push-concurrency-limit.md), [ADR 0050](adr/0050-read-and-request-limits.md)).
 
 ### Bucket layout
 
-```text
-names/<org>/<repo>              name claim → repository ID
-orgs/<org>/org                  organization metadata
-repos/<id>/manifest             current state, rewritten by CAS
-repos/<id>/wal/<seq>-<ulid>     one signed WAL entry per object
-repos/<id>/packs/<ulid>.pack    pack data
-repos/<id>/packs/<ulid>.idx     pack index
-repos/<id>/checkpoints/<ulid>   folded entries and replaced packs
-audit/<ulid>                    host-level audit events
-auth/signing-keys               public signing keys
-auth/revocations                revoked token IDs and subjects
-auth/endorsements/<key>/<scope> messages a revoked signing key signed that still count
-auth/                           SSH keys
-events/lease                    event bridge lease
-maintenance/lease               compaction lease
-events/cursors/<repo-id>        webhook progress per repository
-probe/<id>                      startup CAS probe, four per pod start
-```
+| Prefix | Holds |
+|---|---|
+| `orgs/`, `names/` | Organizations, and the claims that map `<org>/<repo>` to a repository ID |
+| `repos/<id>/` | The manifest, WAL entries, packs and checkpoints of one repository |
+| `auth/` | Public signing keys, endorsements and token revocations |
+| `audit/` | Host-level audit events |
+| `events/`, `maintenance/` | Webhook cursors and the two leases |
+| `probe/` | Objects of the startup probe |
 
-- The manifest holds the sequence number, full ref state, repository metadata (visibility, default branch, description), the live pack set, descriptors of the WAL entries above the latest checkpoint, and tombstones.
-  It holds descriptors only (key, size, SHA-384 hash), never entry bodies or signatures, so it stays small.
-  The formats are in [ADR 0008](adr/0008-protobuf-formats.md).
-- `<seq>` in a WAL key is zero-padded to 20 digits, so LIST returns entries in sequence order.
-  A pack's data and index share one ULID.
-- A WAL entry is typed.
-  A push entry records the per-ref old and new OIDs, the pack it added (if any), the pusher and the push certificate (if any).
-  Other types cover attestations and repository admin actions.
-- Every WAL entry is signed by the pod.
-  The WAL doubles as the repository's audit log.
-  See [signing keys](#signing-keys).
-- A checkpoint holds the descriptors of the entries it folds and of the packs its compaction replaced, and points at the previous checkpoint ([ADR 0029](adr/0029-compaction-and-gc.md)).
-  The manifest names the latest checkpoint, and walking the chain reaches every committed entry.
+[Spec 3](spec/03-bucket-layout.md#2-key-namespace) lists every key with its write condition.
+
+- The manifest holds the full ref state, the visibility, the default branch and the live packs, so a pod can build a repository from it alone.
+- A WAL entry records one change, who made it and a hash of the state it produced, and the pod signs it.
+  The WAL is therefore also the repository's audit log.
+- A checkpoint holds descriptors of older entries, so the manifest stays small while every entry stays reachable.
 
 ### Write path
 
-```mermaid
-sequenceDiagram
-    participant C as git client
-    participant G as git receive-pack
-    participant S as margit (pre-receive)
-    participant B as Bucket
+A push is checked and committed in git's `pre-receive` hook, while the pushed objects are still in git's quarantine.
+The hook calls back to the server over a Unix socket, so the store credentials and signing keys stay in the server process.
 
-    C->>G: push (ref updates, pack)
-    G->>S: pre-receive (all ref updates, objects in quarantine)
-    S->>B: GET manifest (snapshot)
-    S->>S: admission, then check old OIDs
-    S->>B: PUT packs/<ulid>.pack, then .idx
-    S->>B: PUT wal/<seq>-<ulid> (signed entry)
-    S->>B: CAS manifest
-    alt CAS ok
-        S->>S: nudge the event bridge
-        S-->>G: exit 0
-        G->>G: migrate objects, update local refs
-        G-->>C: ok
-    else CAS conflict or deny
-        S-->>G: exit 1
-        G->>G: discard quarantine
-        G-->>C: reject (reason)
-    end
-```
+1. The server spools the push body to disk, takes the repository's exclusive lock, brings its cache up to date and starts `git receive-pack`, which calls the hook.
+1. Admission decides whether the principal may push.
+   It runs before the checks below, so a refused client learns nothing about which refs exist.
+1. The server refuses everything git would refuse after the hook, because by then the push is durable.
+   It also checks connectivity itself.
+1. It checks the old value of every pushed ref against the manifest.
+1. It uploads the pack, its index and the signed WAL entry, and then sends the manifest CAS.
+1. If the CAS wins, the hook exits 0 and git acknowledges the push.
+   If another write won and the push still means the same on the newer manifest, the server commits again on top of it ([ADR 0043](adr/0043-disjoint-cas-retry.md)).
+   Otherwise the hook exits 1 and git discards the quarantine, so rejected objects never reach the cache.
 
-All of the push logic runs in `pre-receive`, while the pushed objects are still in git's quarantine:
+A push that updates several refs is one WAL entry and one CAS, so it succeeds or fails as a whole, with or without `--atomic`.
+A push is never acknowledged before its CAS has succeeded.
+When the reply to a CAS is lost, the server reads the manifest back to learn whether it landed.
 
-1. Run admission on the ref updates (see [policy](#policy)).
-   It runs before any check that reads the manifest or the objects, so a refused client learns nothing about which refs exist ([ADR 0020](adr/0020-authn-authz-admission.md)).
-1. Refuse every update that git would refuse after `pre-receive`, because by then the push is durable ([ADR 0019](adr/0019-push.md)).
-   That covers names git can't store as loose refs, non-commit objects on branches, pushes from shallow clones and directory/file conflicts in the order git applies them.
-   An `--atomic` push is one ref transaction in git, so it can't name both a ref and a ref under it.
-1. Read the manifest and check that every pushed ref's old OID matches it.
-   A push that updates several refs becomes one WAL entry and one CAS, so it succeeds or fails as a whole, with or without `--atomic`.
-1. Upload the pack data, then its index, then the signed WAL entry.
-   None of them is visible until the manifest names them.
-   A push that adds no objects (a delete, or a new ref at an existing commit) uploads only the WAL entry.
-1. Refuse the push if the manifest it would write, with its pack and entry, encodes to more than 2 MiB and is larger than the current one ([ADR 0050](adr/0050-read-and-request-limits.md)).
-   The check runs again before each retry below, and a push that shrinks a manifest above the cap still commits.
-1. CAS the manifest.
-   If it wins, the push is durable and `pre-receive` exits 0.
-   If another write won and the push's refs don't overlap it, the push commits again on the newer manifest, with a new entry and the pack it already uploaded ([ADR 0043](adr/0043-disjoint-cas-retry.md)).
-   The retry rechecks the old OIDs, the visibility and the ref names, and runs at most 5 times within the same `wal.CommitTimeout`.
-   If the push still loses, `pre-receive` exits 1, and git discards the quarantine, so rejected objects never reach the local cache.
-1. After the CAS wins, the server nudges the event bridge in process.
-   The nudge never blocks and can never fail the push.
-   A `post-receive` hook would add a process and a socket round trip and still guarantee nothing, because the sweep is what makes delivery reliable ([ADR 0024](adr/0024-webhooks.md)).
-
-A push is never acknowledged before its WAL entry is published.
-
-The hook runs `margit-store hook pre-receive`, which calls the server over a Unix socket in `<cache-dir>/.run/`.
-The server registers each push under a random ID before it starts `receive-pack`, and the push's commit runs in the server with the request's context.
-The push body is spooled to disk before the cache's exclusive lock is taken, so a slow client doesn't block fetches.
-
-margit runs `git receive-pack` with configuration that makes this hold:
-
-- `receive.unpackLimit=1`, so every push with objects arrives as a pack, not as loose objects.
-- `receive.fsckObjects=true`, so malformed objects fail before `pre-receive`.
-- `receive.denyDeleteCurrent=ignore`, and no other `receive.deny*` rules.
-  Git must not reject a ref update after `pre-receive` has already made it durable.
-  All such rules live in margit's policy.
-- `receive.shallowUpdate=true`, for the same reason.
-  margit's connectivity check ignores shallow roots, so it still refuses incomplete pushes, and reconcile deletes the `shallow` file git writes.
-- No `reference-transaction` hook.
-  Reconciliation writes `packed-refs` directly.
+[Spec 5](spec/05-wal.md) defines the commit protocol, and [Spec 8](spec/08-git-http.md#6-push) defines the hook, the git configuration and the messages a client sees.
 
 ### Local cache
 
-- Each pod keeps a bare repository per repository at `/var/lib/margit/repos/<id>.git` ([ADR 0016](adr/0016-local-cache.md)).
-  It is a cache, and git's own housekeeping is disabled on it.
-- Before a git process starts, margit reconciles the cache against the manifest.
-  It first deletes every file outside the layout, including packs the manifest no longer names, loose refs, and what a killed `receive-pack` leaves.
-  It then downloads missing packs, verifies their size and hash, and rewrites `packed-refs` and `HEAD`.
-  A cold pod builds a repository from the manifest alone, which names every ref and live pack.
-- A local pack is named `pack-<ulid>`, after the ULID in its bucket key.
-- A pod deletes its cached repositories at startup, because a crash can leave one half written.
-  It also recreates `<cache-dir>/.run/`, with mode 0700, for the hook script, the hook socket and spooled push bodies.
-- `-cache-dir` is resolved to an absolute path without symlinks at startup.
-  git resolves a relative `core.hooksPath` from the repository, and a missing hook counts as passing.
-- A pod refuses to start when it can't execute a script from its hooks directory, as on a `noexec` mount, because git skips a hook it can't execute and accepts the push.
-- A per-repository lock on each pod serializes cache changes.
-  A fetch holds a shared lock while `upload-pack` runs.
-  A push and a reconcile hold the exclusive lock.
-  This keeps refs and `HEAD` stable for the lifetime of each git process.
-  Because pushes to one repository on one pod are serialized, the local refs a push updates always match the manifest snapshot it was checked against.
-- A size budget bounds the cached repositories, and eviction removes whole repositories to stay under it ([ADR 0037](adr/0037-cache-eviction.md)).
-  Each repository's size comes from a walk of its directory when its exclusive lock is released, and a reconcile reserves the bytes it is about to download.
-  Eviction picks a repository larger than the budget first, then the least recently used.
-  It never picks a repository with a call in progress, and it removes one only under its exclusive lock, so no git process loses a file.
-  A request that finds its repository evicted reconciles it again.
-- Once an hour a pod compares every cached file with the manifest it was reconciled to ([ADR 0061](adr/0061-cache-checks.md)).
-  It drops a pack that changed on disk and forgets the snapshot, so the next request downloads the pack again.
-  Until then a changed index can make the Storage API return the wrong object, because git doesn't hash objects when it reads them.
+Each pod keeps a bare repository on local disk for each repository it serves.
+The cache is disposable, and a pod deletes it at startup because a crash can leave a repository half written.
 
-The per-pod lock means a long clone delays pushes to the same repository on the same pod.
+- Before git runs, the pod reconciles the repository with the manifest.
+  It downloads missing packs, checks their size and hash, removes everything else and rewrites the refs.
+- A pod refuses to start when it can't execute a script from its hooks directory, as on a `noexec` mount.
+  git skips a hook it can't execute and accepts the push, which would then never reach the bucket.
+- A per-repository lock keeps files stable while git reads them.
+  Fetches share it, and pushes and reconciles hold it alone.
+- A size budget, when set, evicts whole repositories, and never one in use ([ADR 0037](adr/0037-cache-eviction.md)).
+- A background check compares cached files with the manifest, because git doesn't hash objects when it reads them ([ADR 0061](adr/0061-cache-checks.md)).
+
+The lock means a long clone delays pushes to the same repository on the same pod.
 That is acceptable at the [target scale](performance.md#scale-targets).
 The upgrade path is per-request ref views that share one object directory.
 
 ### Compaction, retention and GC
 
-- Every pod runs maintenance, and one lease, `maintenance/lease`, picks the pod that works.
-  Every minute it compacts each repository that lists 16 packs or more of which the geometric rule below merges at least two, or 256 entries or more old enough to fold.
-  It reads up to `-sweep-workers` manifests at once and queues due repositories, first in, first out, for up to `-max-compactions` compactions at once, so a long repack delays no other repository ([ADR 0039](adr/0039-concurrent-sweeps.md)).
-  It folds only entries up to the highest `seq` it read in a manifest at least 120 seconds earlier on its own monotonic clock.
-  Compaction merges the packs that `git repack --geometric=2` would pick by data size, downloading only those, into one pack that keeps every object of them, unreachable ones included ([ADR 0042](adr/0042-geometric-repacking.md)).
-  The large packs stay, so a pod downloads only the merged pack.
-  It folds old entries into a checkpoint and commits by CAS at the same `seq`.
-  It merges a push that won first, refuses to merge over another checkpoint, and deletes nothing ([ADR 0029](adr/0029-compaction-and-gc.md)).
-- The maintenance lease holder runs GC once an hour.
-  GC deletes an object only when it is older than the retention window, `gc.Retention` (7 days), by the store's `LastModified`, and no current state references it.
-  That covers packs, WAL entries, checkpoints, orphans from lost CAS races, unnamed repositories and old probe objects.
-  A replaced pack ages from the checkpoint that replaced it.
-- GC reads the manifest and the whole checkpoint chain before it lists a repository, and skips a repository it can't read whole or whose manifest has no checksum yet.
-  It deletes no unnamed repository in a run where any claim failed to read, names a repository that isn't in the bucket, or names the same one as another claim ([ADR 0060](adr/0060-corrupt-metadata.md)).
-  It never deletes under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`, and leaves alone any key it doesn't recognize.
-- Inside the retention window, a repository can be restored to any WAL sequence, and every entry stays readable.
+Every push adds a WAL entry to the manifest, and a pack when it carries objects, so something has to shrink it again.
+Every pod can do this work, and the lease `maintenance/lease` picks the one that does.
+
+- **Compaction** merges small packs into one and folds old entries into a checkpoint, then commits by CAS.
+  It deletes nothing.
+  It leaves a large pack alone until the smaller ones add up to half its size, so pods mostly download small merged packs ([ADR 0042](adr/0042-geometric-repacking.md)).
+- **GC** deletes an object only when no current state references it and it is older than the retention window of 7 days.
+  A pack that compaction replaced ages from the checkpoint that replaced it.
+  It skips what it can't read whole, because damaged metadata can make live objects look unreferenced ([ADR 0060](adr/0060-corrupt-metadata.md)).
+- WAL entries that were committed are never deleted.
+
+The leases only save duplicate work.
+Every write stays safe when two pods hold one at the same time ([Spec 4](spec/04-formats.md#55-lease)).
 
 ### Event delivery
 
-- The event bridge runs inside the storage pods when `-webhooks` is set.
-  One lease, `events/lease`, picks the pod that sweeps every 10 seconds.
-- The sweep lists `names/`, reads each matching repository's manifest with a plain GET, and queues the repository for each webhook whose value in `events/cursors/<repo-id>` is below the manifest's `seq`.
-  It waits for no delivery.
-- Each webhook has its own queue and up to `-sweep-workers` senders, which send the signed entries above its value.
-  A repository gets a turn of about 5 seconds and then goes to the back of the queue, so a slow receiver delays no other webhook, and one repository's backlog delays the webhook's other repositories by a turn at a time ([ADR 0057](adr/0057-webhook-queues.md)).
-- After a push commits, the pushing pod queues the repository at once.
-  Without the lease it delivers only to webhooks that lack nothing but the new entry, for one turn.
-  The holder's sweep delivers the rest, at most about 10 seconds later when its queues are short.
-- Delivery is at least once and in sequence order per webhook and repository.
-  A cursor value rises only after the receiver accepted every event up to it, and cursor writes only raise values, so the cursor is safe without the lease.
-- A failing receiver is retried with backoff up to 5 minutes, forever, and delays only its own events.
-- A webhook first seen on a repository starts at the newest entry at least one hour old, written to the cursor before any delivery.
-- A webhook whose next entry has been folded out of the manifest reads it through the checkpoint chain ([ADR 0029](adr/0029-compaction-and-gc.md)).
-  History is kept, so no webhook falls behind the oldest entry and none needs a resync.
-- Webhooks are signed and delivered at least once, and every event has an ID consumers can dedupe on.
+Pods send webhooks for pushes when `-webhooks` is set.
 
-The sweep handles up to `-sweep-workers` repositories at once, 16 by default ([ADR 0039](adr/0039-concurrent-sweeps.md)).
+- The pod that commits a push tries to deliver its events at once.
+  This can never delay or fail the push.
+- The holder of `events/lease` sweeps all repositories every 10 seconds and delivers what is missing, so delivery doesn't depend on the first attempt.
+- A cursor per repository records what each webhook has accepted, and its values only rise.
+  Delivery is therefore at least once and in order per webhook and repository, and each event has a stable ID for dropping duplicates.
+- Each webhook has its own queue, so a slow receiver delays only itself ([ADR 0057](adr/0057-webhook-queues.md)).
+
+The sweep reads every repository a webhook matches.
 Beyond the [target scale](performance.md#scale-targets) of 1,000 repositories, the upgrade path is a change feed in the bucket.
 
 ### Storage invariants
@@ -337,173 +258,149 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The cache serves its copy only at or above that `seq`.
   `Manifest.seq` never goes down, and compaction never changes the state.
 
+## Assurance
+
+| Check | Shows |
+|---|---|
+| [Formal model](../model/README.md) ([ADR 0056](adr/0056-formal-model.md)) | No interleaving within the bounds of its configurations loses an acknowledged push, for commit, compaction, GC and cache reads |
+| Startup probe ([ADR 0007](adr/0007-cas-probe.md), [ADR 0062](adr/0062-probe-concurrent-writers.md)) | The store enforces conditional writes when a pod starts, including in a small race between writers |
+| Crash failpoints ([ADR 0059](adr/0059-crash-failpoints.md)) | A pod killed at the tested points of a push, a compaction, a GC run or a cache update leaves nothing partial for readers, and a restart recovers |
+| [Traceability matrix](traceability/README.md) ([ADR 0053](adr/0053-ci-drift-checks.md)) | Which code and test stand behind each spec requirement and storage invariant |
+| [Threat model](threat-model.md) | Which attacks margit stops, and which risks it accepts |
+
+[recovery.md](recovery.md) says how to restore a repository or a bucket from damage.
+[storage-audit.md](storage-audit.md) is the plan behind these checks.
+
 ## Organizations and repositories
 
 Repositories live in organizations, addressed as `<org>/<repo>`.
-Two levels, no nesting.
+There are two levels and no nesting.
+Users have no personal namespaces, and only a host admin creates organizations.
 
-- An organization is a namespace that has members and owns repositories.
-- The organization name `api` is reserved for the Gitea-compatible status API under `/api/v1/`.
-- Users have no personal namespaces.
-  A user who wants one creates an organization.
+- A name maps to an immutable repository ID, and all data lives under the ID.
+  A rename or transfer, once built, copies no repository data.
 - Repositories are created through the API or the CLI.
   A push to an unknown name is rejected, so a typo never creates a repository.
-
-Names map to immutable ULIDs, so a rename or a transfer between organizations doesn't copy repository data.
-
-- Creating a repository claims its name with a create-only write (`If-None-Match: *`).
-  Two creates of the same name can't both succeed.
-- The name claim is written last, after the first WAL entry and the manifest, so a name always resolves to a manifest.
-  A crash before the claim leaves a `repos/<id>/` that no name points at, and GC removes it.
+- Creation writes the name claim last, with a create-only write.
+  A name therefore always leads to a complete repository, and two creates of one name can't both succeed.
 - A repository exists only while a name claim names it.
   Code that enumerates repositories lists `names/`, never `repos/`.
-- A pod keeps the repository ID of every claim its request handlers have read, and never reads that claim again ([ADR 0045](adr/0045-fetch-store-reads.md)).
+- A pod remembers the repository IDs its request handlers and webhook sweeps have read from claims ([ADR 0045](adr/0045-fetch-store-reads.md), [Spec 10](spec/10-webhooks.md#52-sweep)).
   This holds only while claims are never changed or deleted.
   A feature that changes or deletes claims must first let a pod detect a stale ID from the manifest.
-- Listing an organization's repositories is a prefix LIST on `names/<org>/`.
+
+[Spec 6](spec/06-names.md) defines the name rules, creation and the default branch.
 
 ### Visibility
 
 | Visibility | Read | Write |
 |---|---|---|
-| Private (default) | Members with access | Members with write access |
-| Public | Anyone, including anonymous clients | Members with write access |
+| Private (default) | Principals with access | Principals with write access |
+| Public | Anyone, including anonymous clients, except for the WAL, which needs a signed-in caller | Principals with write access |
 
-- Visibility is stored in the repository's manifest, so a change is atomic and recorded in the WAL.
-- Readers treat every visibility other than public as private, including one a later release adds.
-  Writers store only private or public ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
-- A public repository allows anonymous clone and fetch.
-  Its API reads and browse pages are public too.
+- Visibility is stored in the manifest, so a change is atomic and recorded in the WAL.
+- Readers treat every value other than public as private, including one a later release adds ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
+- A repository can turn private while a request runs.
+  A git read that was authorized on the public state is authorized again when the snapshot git serves is not public.
 
 ## Authentication
 
-Authentication lives in storage behind the `authn` seam.
-Every request resolves to a principal before any authorization runs.
+Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
 A principal carries a subject, groups and token scopes.
 
-| Client | Credential | Phase |
-|---|---|---|
-| Human, browser | OIDC authorization code flow against any issuer | 1 |
-| Human, CLI | OIDC device flow via `margit auth login` | 1 |
-| git over HTTP | margit-issued access token, as the Basic password or a Bearer header | 1 |
-| Flux, Tekton, automation | margit-issued scoped token for a service account | 1 |
+| Client | Credential |
+|---|---|
+| Human, browser | OIDC authorization code flow, which ends in a margit access token |
+| Human, CLI | OIDC device flow through `margit auth login`, exchanged for a margit access token |
+| git over HTTP | margit access token, as the Basic password or a Bearer header |
+| Flux, Tekton, automation | margit access token for a service account |
 
-- Access tokens are MACed by margit (see [signing keys](#signing-keys)).
-  Pods verify them locally, so no request needs a session store.
-- A token is `mgt_` and the unpadded base64url of a protobuf `SignedToken`, at most 4 KiB ([ADR 0022](adr/0022-access-tokens.md)).
-  Every token expires, at most 366 days after it was issued.
-- The HMAC keys come from a Kubernetes Secret mounted at `-token-key-dir`, and every key in it verifies.
-  A key ID is the SHA-384 of a domain prefix and the key, never the plain hash of the key.
-- Human tokens live 8 hours and are refreshed through OIDC ([ADR 0023](adr/0023-oidc-login.md)).
-  With `-oidc-issuer`, `serve` issues them under `/-/auth/`, for an ID token from the device flow or at the end of a browser login.
-  Their subject is `oidc-<issuer-key>:<sub>`, where the issuer key is the first 16 bytes of the SHA-256 of `-oidc-issuer` in hex ([ADR 0025](adr/0025-oidc-subject-issuer.md)).
-  A scope map turns the IdP's groups into token scopes.
-  The token authenticator refuses a token whose subject is in the old `oidc:<sub>` format.
-  The browser login keeps its state in a cookie MACed with the token keys, so any pod can end it.
-  Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh.
-  `margit-store token issue` makes them, with the subject `serviceaccount:<name>`, after it records them in the audit log.
-  It and `token revoke` need the bucket and the signing keys, so operators run them in a storage pod ([ADR 0026](adr/0026-audit-log.md)).
-- Scoped tokens limit a credential to named repositories and actions.
-  A Flux token can be read-only on one repository.
-- Every token has an ID.
-  Revocation applies to a single token ID or to every token of a subject issued before a given time.
-- Revocations live in one object, `auth/revocations`, which always exists.
-  `serve` creates it before it opens the listener, and `margit-store token revoke` adds to it.
-  Pods cache it and revalidate it with a conditional GET once their copy is 10 seconds old.
-  If that GET fails, the request fails with 500, so a revoked token never outlives a store outage.
+- Access tokens are self-contained and MACed, so pods verify them without a session store.
+- Human tokens live 8 hours.
+  Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh them.
+- Revocations live in one object, `auth/revocations`, which pods revalidate once their copy is 10 seconds old.
+  A pod that can't read it refuses every token, so a revoked token never outlives a store outage.
+
+[Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 
 ### Signing keys
 
 NSA's December 2026 advisory lists EdDSA and every elliptic curve except P-384 and P-521 as dependencies to inventory and replace.
 The reason hasn't been published, and experts disagree on whether these curves are weakened.
-Wherever margit chooses the algorithm, it doesn't rely on Ed25519, X25519 or P-256 alone.
+Where margit chooses a signature or MAC algorithm, it doesn't rely on Ed25519 or P-256.
 
 | Data | Verified by | Algorithm |
 |---|---|---|
 | Access tokens | margit only | HMAC-SHA-384 |
-| WAL entries, attestations, audit events | Anyone, for as long as the data exists | ML-DSA-87 and ECDSA P-384 (hybrid), both must verify |
+| WAL entries, audit events, endorsements | Anyone, for as long as the data exists | ML-DSA-87 and ECDSA P-384 (hybrid), both must verify |
 
-- margit issues and verifies its own tokens inside one trust domain, so tokens need no public-key signature.
-  HMAC depends on no curve or lattice assumption, stays small enough for HTTP headers, and comes from the standard library.
-  An ML-DSA signature would make every token several kilobytes, which breaks proxies with 8 KB header limits.
-- WAL signatures have to be verifiable by third parties for years, so they use public keys.
-  ML-DSA-87 is the CNSA 2.0 signature algorithm.
-  P-384 is the classical curve the advisory leaves out.
-  The hybrid survives a break in either one, including implementation bugs in the much younger ML-DSA code.
-- Every signature and MAC records its algorithm and key ID.
-  Verifiers accept only key IDs from configuration, so rotating a key is a configuration change.
-  The required algorithms are fixed in code until a second set exists ([ADR 0012](adr/0012-signing.md)).
-- All pods share one key pair per algorithm, loaded from a Kubernetes Secret.
-  Private keys never go in the bucket, because bucket read access would then be enough to forge entries.
-- The public keys live in the bucket, in `auth/signing-keys`, so third parties can fetch them.
-  A key ID is the SHA-384 of the key's DER `SubjectPublicKeyInfo`.
-  Anyone with bucket write access can add a key, but it isn't trusted until an operator configures its ID.
-- Retired keys stay in the key set and the configuration, verify-only, for as long as data signed with them exists.
-- A compromised key is revoked, not retired.
-  Its ID moves to a separate revoked list, and a signature by it counts only for a message that an endorsement lists.
-  An endorsement is signed by a key that wasn't compromised, and lists the digests of the messages the revoked key signed before the cut-off, per repository and for the audit log ([ADR 0031](adr/0031-signing-key-revocation.md)).
-- TLS prefers SecP384r1MLKEM1024 and also accepts X25519MLKEM768 for clients that lack it.
-  A hybrid key exchange stays secure if either half holds, so X25519 is never the only protection.
+- Tokens stay inside one trust domain, so they need no public-key signature.
+  An ML-DSA signature would also make each token several kilobytes, which breaks proxies with 8 KB header limits.
+- WAL signatures have to hold for years and be checked by third parties, so they use public keys.
+  The hybrid survives a break in either algorithm, including a bug in the much younger ML-DSA code.
+- Private keys come from a Kubernetes Secret and never go in the bucket, because bucket read access would then be enough to forge entries.
+- Public keys are in the bucket, but a verifier trusts only the key IDs an operator configured.
+  Bucket write access is therefore not enough to add a trusted key.
+- A retired key stays trusted for verification.
+  A compromised key is revoked, and its older signatures count only where an endorsement by another key lists them ([ADR 0031](adr/0031-signing-key-revocation.md)).
 - OIDC ID tokens are signed by the issuer.
-  margit accepts a configured list of algorithms and can reject EdDSA and ES256.
+  margit accepts a configured list of algorithms, which leaves out ES256 and EdDSA by default.
+
+[Spec 7](spec/07-signatures.md) defines signatures, rotation and revocation, and [cryptography.md](cryptography.md) inventories every algorithm and key.
 
 ## Policy
 
-Policy is a Go package in the `margit-store` binary.
-Storage defines the interfaces and calls them at two points:
+Policy runs in the storage process, because admission will need the pushed objects while they are in git's quarantine.
+Storage defines the interfaces, separate packages implement them, and `main` wires them together ([principles](principles.md#abstractions-at-known-seams)).
+Storage calls policy at two points:
 
-- **admit** once per push, from `pre-receive`, with every ref update, the quarantined objects and the manifest snapshot.
-- **authorize-read** on every `upload-pack`, ref advertisement and Storage API read.
+- **Authorization** on every Smart HTTP and Storage API request.
+- **Admission** once per push, from `pre-receive`, with the principal, the ref updates and the visibility.
 
-Smart HTTP authenticates the request, looks up the name and reads the manifest's visibility, then authorizes ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
-A repository that can't be read, because the name is unknown or for any other reason, is authorized as private.
-It gets 404 or 500 only when the principal may read that name, so a refused client can't tell which repositories exist.
-A Smart HTTP or Storage API git read authorized on a public manifest is authorized again as private when the snapshot git serves is not public, so a repository that turned private during the request isn't served on the authorization of its public state.
+The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
+A scope grants `read`, `write` or `admin` on one repository or on all repositories of one organization.
+The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
 
-Admission checks that the principal may write to the repository, and fails closed.
-The steps that follow it once they are built are in [planned-design.md](planned-design.md#policy).
+- Admission has one step today, which checks write access again on the visibility of the snapshot the push commits on.
+  The steps planned after it are in [planned-design.md](planned-design.md#policy).
+- Every check fails closed.
+  An error is never an allow.
+- A repository that is missing or can't be read is authorized as private.
+  Only a principal who is allowed the requested action learns that it is missing or broken, so a refused client can't tell which repositories exist.
 
-- The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
-  A scope is `<org>/<repo>:read`, `<org>/<repo>:write` or `<org>/<repo>:admin`, where `<repo>` may be `*` for every repository of the organization, `admin` implies `write`, and `write` implies `read` ([ADR 0033](adr/0033-storage-api-foundation.md)).
-  `Admin` changes a repository's settings, and on an organization it creates a repository, which only `<org>/*:admin` grants.
-  `host:admin` grants `HostAdmin`, for actions on the host such as creating an organization, and no repository action.
-  A host admin can issue a token with any repository scope through the Storage API, so `host:admin` is in effect full access, and the API never issues `host:admin` itself ([ADR 0036](adr/0036-storage-api-admin.md)).
-  A scope it can't parse grants nothing, and an anonymous principal's scopes are ignored.
-
-Storage calls the authorizer through the `authz` interface, so another engine can replace it.
-See [principles](principles.md#abstractions-at-known-seams).
+[Spec 9](spec/09-auth.md#8-authorization) defines scopes, the authorizer and admission.
 
 ## Audit
 
-- Repository admin actions (visibility, rename, policy changes) are WAL entries in that repository.
-- Every WAL entry records its actor's subject, the ID of the token the actor used, and the request ID ([ADR 0026](adr/0026-audit-log.md)).
-  They are signed and committed with the change, so the record can't diverge from it.
-- Every HTTP request gets a ULID as its request ID.
-  The server returns it in `X-Request-Id`, adds it to the request's log lines, and ignores a client's value.
-- Host-level actions (token issuance, organization changes, membership changes, SSH keys, key rotation and revocation) are signed events under `audit/<ulid>`, written create-only ([Spec 11](spec/11-audit-log.md)).
-  An event's ID is inside the signed bytes and must equal the ULID in its key.
-- A host action writes its event first and fails if the write fails, so no action goes unrecorded.
-  A pod's new signing key is the exception: its event follows the key's publication, and a crash in between loses the event.
-- A bucket attacker can delete an audit event undetected.
+- A change to a repository is a WAL entry that names its actor, the actor's token ID and the request ID.
+  It commits with the change, so the record can't diverge from it.
+- A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
+  The event is written before the action, and a failed write stops the action.
+  Publishing a pod's new signing key is the exception, because its event is signed with that key.
+- A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
+
+[Spec 11](spec/11-audit-log.md) defines the log.
 
 ## APIs
 
-| API | Served by | Covers |
-|---|---|---|
-| Smart HTTP | Storage | Clone, fetch, push |
-| Storage API | Storage | Organizations, repositories, refs, browse (tree, blob, log), compare, WAL read, audit log, tokens, verify, usage |
+| API | Covers |
+|---|---|
+| Smart HTTP | Clone, fetch, push |
+| Storage API | Organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
 
-- All APIs use the same access tokens and the same read-authz hook as Smart HTTP.
-- The web UI and the CLI use only the public APIs.
+Both run on the same listener and use the same access tokens and the same authorizer.
+Browse and compare need git objects, so they run git against the local cache as a fetch does.
+An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
+The CLI uses only the public APIs, and so will the web UI ([ui.md](ui.md)).
 
 ## CLI
 
-`margit` is one Go binary modeled on `gh` ([ADR 0040](adr/0040-cli-commands-and-client.md)).
+`margit` is one Go binary modeled on `gh`.
 It calls the Storage API through `pkg/client` and links no server code.
 
-- `margit auth login` uses the OIDC device flow and stores the token for both API calls and git's credential helper.
-- The CLI keeps each host's token and IdP refresh token in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
+- `margit auth login` stores a token for both API calls and git's credential helper.
+- Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo` and `margit admin` map to the Storage API.
 
 ## Prior art
