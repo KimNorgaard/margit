@@ -340,6 +340,8 @@ The pod MUST run these steps in order:
    A path component MUST NOT exceed 250 bytes and a full name MUST NOT exceed 1000 bytes, so Git's loose-ref lock file fits within macOS's 1024-byte `PATH_MAX`.
    A ref name MUST NOT appear on more than one line.
    An update MUST NOT create a directory/file conflict against the current ref set (such as `refs/heads/a` alongside `refs/heads/a/b`), checked in the order lines arrive because Git updates refs one by one in that order.
+   A delete of a ref that does not exist MUST NOT conflict with an existing ref, because Git refuses that delete after `pre-receive` even though step 6 drops it.
+   A push MUST NOT delete both a ref and a ref under it, because Git applies all deletes of a push as one transaction.
    A directory/file swap succeeds when the delete arrives before the create and is refused otherwise.
    An atomic push is different, because Git applies it as one ref transaction and refuses a transaction that names both a ref and a ref under it, whatever the operations.
    So when the request asks for the `atomic` capability, a push MUST NOT name both a ref and a ref under it, and a directory/file swap is refused in either order.

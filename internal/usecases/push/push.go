@@ -194,10 +194,14 @@ func oid(b []byte) string {
 // create next to an existing ref fails unless an earlier line deleted it.
 // An atomic push updates all refs in one transaction, which git refuses when
 // it holds a ref and a ref under it, so a directory/file swap fails too.
+// Commit drops a delete of a missing ref, but git still runs it, and refuses it
+// next to an existing ref. Git also runs all deletes of a push in one
+// transaction, so it refuses to delete a ref and a ref under it.
 func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate, atomic bool) error {
 	refs := refSet(m)
 	under := newUnder(refs, updates)
 	seen := make(map[string]bool, len(updates))
+	deleted := map[string]bool{}
 	for _, u := range updates {
 		name := string(u.GetRef())
 		switch {
@@ -209,28 +213,30 @@ func checkNames(m *margitv1.Manifest, updates []*margitv1.RefUpdate, atomic bool
 			return refused("%q is updated twice", name)
 		}
 		seen[name] = true
-		if u.GetNewOid() == "" {
-			if refs[name] {
-				delete(refs, name)
-				under.add(name, -1)
-			}
-			continue
+		remove := u.GetNewOid() == ""
+		if remove {
+			deleted[name] = true
 		}
 		if other, ok := conflict(refs, under, name); ok {
 			return refused("%q conflicts with %q", name, other)
 		}
-		if !refs[name] {
+		switch exists := refs[name]; {
+		case exists && remove:
+			delete(refs, name)
+			under.add(name, -1)
+		case !exists && !remove:
 			refs[name] = true
 			under.add(name, 1)
 		}
 	}
-	if atomic {
-		for _, u := range updates {
-			name := string(u.GetRef())
-			for i := strings.IndexByte(name, '/'); i >= 0; i = next(name, i) {
-				if seen[name[:i]] {
-					return refused("%q and %q can't change in one atomic push", name[:i], name)
-				}
+	if !atomic && len(deleted) < 2 {
+		return nil
+	}
+	for _, u := range updates {
+		name := string(u.GetRef())
+		for i := strings.IndexByte(name, '/'); i >= 0; i = next(name, i) {
+			if dir := name[:i]; seen[dir] && (atomic || deleted[dir] && deleted[name]) {
+				return refused("%q and %q can't change in one push", dir, name)
 			}
 		}
 	}
@@ -254,16 +260,14 @@ func longComponent(name string) bool {
 	return false
 }
 
-// under counts the refs under each name that a push sets. It holds no other
+// under counts the refs under each name that a push updates. It holds no other
 // directory, because a push can name millions of them.
 type under map[string]int
 
 func newUnder(refs map[string]bool, updates []*margitv1.RefUpdate) under {
 	u := make(under, len(updates))
 	for _, up := range updates {
-		if up.GetNewOid() != "" {
-			u[string(up.GetRef())] = 0
-		}
+		u[string(up.GetRef())] = 0
 	}
 	for r := range refs {
 		u.add(r, 1)
