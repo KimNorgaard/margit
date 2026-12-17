@@ -112,6 +112,41 @@ func TestGetStoredContentLength(t *testing.T) {
 	}
 }
 
+// TestGetTruncated checks that a body cut short fails when the end of the
+// connection is all that marks its end.
+func TestGetTruncated(t *testing.T) {
+	_, s := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		c, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.0 200 OK\r\nX-Goog-Generation: 3\r\nX-Goog-Stored-Content-Length: 5\r\n\r\nhel")
+		_ = buf.Flush()
+		_ = c.Close()
+	})
+	o, err := s.Get(t.Context(), "k", "")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if b, err := io.ReadAll(o.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("read %q, %v, want io.ErrUnexpectedEOF", b, err)
+	}
+}
+
+// TestPutRedirect checks that a redirected upload is sent once and isn't a
+// success.
+func TestPutRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect} {
+		srv, s := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/elsewhere", code)
+		}, uploaded("9"))
+		_, err := s.Put(t.Context(), "k", strings.NewReader("x"), 1, objectstore.CreateOnly())
+		if !errors.Is(err, objectstore.ErrUnknownOutcome) || srv.count() != 1 {
+			t.Errorf("%d: Put = %v after %d requests, want ErrUnknownOutcome after one", code, err, srv.count())
+		}
+	}
+}
+
 func TestGetConditional(t *testing.T) {
 	t.Run("304", func(t *testing.T) {
 		srv, s := newServer(t, status(http.StatusNotModified))
@@ -161,6 +196,23 @@ func TestGetErrors(t *testing.T) {
 		}
 		if srv.count() != 1 {
 			t.Fatalf("%d requests, want no retry of a 403", srv.count())
+		}
+	})
+	t.Run("304 without a condition", func(t *testing.T) {
+		_, s := newServer(t, status(http.StatusNotModified))
+		for _, v := range []objectstore.Version{"", "not a generation"} {
+			if _, err := s.Get(t.Context(), "k", v); err == nil || errors.Is(err, objectstore.ErrNotModified) {
+				t.Fatalf("Get with version %q = %v, want another error than ErrNotModified", v, err)
+			}
+		}
+	})
+	t.Run("no length", func(t *testing.T) {
+		_, s := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Goog-Generation", "3")
+			_ = http.NewResponseController(w).Flush()
+		})
+		if _, err := s.Get(t.Context(), "k", ""); err == nil {
+			t.Fatal("Get accepted a reply without a length")
 		}
 	})
 	t.Run("bad generation", func(t *testing.T) {

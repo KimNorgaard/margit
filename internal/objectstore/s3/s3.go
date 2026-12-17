@@ -70,15 +70,21 @@ func (s *Store) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ver
 	case err == nil:
 	case noSuchKey(err):
 		return nil, fmt.Errorf("%w: %s: %w", objectstore.ErrNotFound, key, err)
-	case status(err) == http.StatusNotModified:
+	// A 304 without a condition answers nothing, and the caller would take it
+	// to mean that its copy is current.
+	case ifNoneMatch != "" && status(err) == http.StatusNotModified:
 		return nil, objectstore.ErrNotModified
 	default:
 		return nil, fmt.Errorf("objectstore/s3: get %s: %w", key, err)
 	}
+	if aws.ToString(out.ETag) == "" || out.ContentLength == nil {
+		_ = out.Body.Close()
+		return nil, fmt.Errorf("objectstore/s3: get %s: the reply has no ETag or no Content-Length", key)
+	}
 	return &objectstore.Object{
-		Body:    out.Body,
-		Size:    aws.ToInt64(out.ContentLength),
-		Version: objectstore.Version(aws.ToString(out.ETag)),
+		Body:    objectstore.SizedBody(out.Body, *out.ContentLength),
+		Size:    *out.ContentLength,
+		Version: objectstore.Version(*out.ETag),
 	}, nil
 }
 

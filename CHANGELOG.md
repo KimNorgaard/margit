@@ -37,3 +37,5 @@ The items below don't affect `v0.0.0-alpha.1`, which had no webhooks and stored 
 - Check whether the path in `-cache-dir` contains `[`.
   If it does, older builds replaced the packs of repositories with 16 packs or more with an empty pack, and GC deletes the originals 7 days later.
   Stop all pods and copy the bucket before you upgrade, so the originals can be restored ([#565](https://github.com/KimNorgaard/margit/pull/565)).
+- **Breaking:** a pod refuses an S3 `GET` reply without a `Content-Length` or an `ETag`.
+  Behind a proxy that removes either header, it exits at startup, so configure the proxy to keep them ([#576](https://github.com/KimNorgaard/margit/pull/576)).

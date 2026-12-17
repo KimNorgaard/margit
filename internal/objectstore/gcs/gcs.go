@@ -33,9 +33,13 @@ type Store struct {
 }
 
 // New returns a store for bucket. client carries the credentials, and
-// endpoint is https://storage.googleapis.com outside tests.
+// endpoint is https://storage.googleapis.com outside tests. The store doesn't
+// follow redirects, because the client turns a redirected upload into a GET,
+// whose reply would look like a finished write.
 func New(client *http.Client, endpoint, bucket string) *Store {
-	return &Store{client: client, endpoint: strings.TrimSuffix(endpoint, "/"), bucket: bucket}
+	c := *client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Store{client: &c, endpoint: strings.TrimSuffix(endpoint, "/"), bucket: bucket}
 }
 
 func (s *Store) objectURL(key string, q url.Values) string {
@@ -76,12 +80,14 @@ func (s *Store) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ver
 	if err != nil {
 		return nil, fmt.Errorf("objectstore/gcs: get %s: %w", key, err)
 	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotModified:
+	switch {
+	case resp.StatusCode == http.StatusOK:
+	// A 304 without a condition answers nothing, and the caller would take it
+	// to mean that its copy is current.
+	case resp.StatusCode == http.StatusNotModified && q.Has("ifGenerationNotMatch"):
 		_ = resp.Body.Close()
 		return nil, objectstore.ErrNotModified
-	case http.StatusNotFound:
+	case resp.StatusCode == http.StatusNotFound:
 		return nil, fmt.Errorf("%w: %s: %w", objectstore.ErrNotFound, key, failure(resp))
 	default:
 		return nil, fmt.Errorf("objectstore/gcs: get %s: %w", key, failure(resp))
@@ -105,7 +111,7 @@ func (s *Store) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ver
 			return nil, fmt.Errorf("objectstore/gcs: get %s: no content length: %w", key, err)
 		}
 	}
-	return &objectstore.Object{Body: resp.Body, Size: size, Version: v}, nil
+	return &objectstore.Object{Body: objectstore.SizedBody(resp.Body, size), Size: size, Version: v}, nil
 }
 
 // Put implements objectstore.Putter. It sends exactly one request, because a
