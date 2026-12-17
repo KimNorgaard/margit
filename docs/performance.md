@@ -38,8 +38,11 @@ Run it with `MARGIT_PERF_SOAK=24h`.
 - A proxy in the test adds 20 ms before every store request, standing in for S3's first-byte latency.
   It doesn't limit bandwidth, so every download is as fast as the local disk.
   Real S3 or GCS throughput per stream wasn't measured, so the cold-start and compaction times below are lower bounds.
-- Pods run inside the test process, as several `serve` instances on one bucket.
-  They share the machine's CPU, and their goroutines, heap and open files are counted together.
+- Each pod is a process of its own on one bucket, with `GOMEMLIMIT=2GiB` and a cache budget of 20 GiB.
+  The memory limit covers the Go heap of margit-store, not its git processes.
+  The pods share the machine's CPU and disk.
+- Results without a note of their own come from before that, when the pods ran inside the test process without limits.
+  Goroutines, heap and open files were then counted together.
 - Bots and pollers are real `git` processes.
   A bot fetches its branch, commits a change to its own file and pushes, and retries a rejected push up to 10 times with exponential backoff and full jitter from 250 ms up to 8 s.
   An update that fails 10 times counts as given up.
@@ -123,16 +126,19 @@ A repository is pushed through one pod, then cloned twice from a pod that has ju
 "Server git peak RSS" sums `git upload-pack` and `git pack-objects` on the pod.
 It grows with the repository, because `pack-objects` maps the pack files it serves.
 
-Then 10 new pods start on the same bucket, one after another, and one client clones from each, all at once.
+Then 10 new pods start on the same bucket at once, and one client clones from each as soon as it is ready.
+Measured at commit `e715c45` with each pod in its own process, otherwise as in [Setup](#setup).
+"All served" counts from the start of the first pod.
 
-| Size MiB | Pods | Pod start s, max | Clone s, p50 | Clone s, max | All served s |
+| Size MiB | Pods | Ready s, max | Clone s, p50 | Clone s, max | All served s |
 |---|---|---|---|---|---|
-| 50 | 10 | 0.3 | 2.5 | 2.5 | 2.5 |
-| 200 | 10 | 0.3 | 7.3 | 7.3 | 7.3 |
+| 50 | 10 | 0.4 | 2.4 | 2.5 | 2.8 |
+| 200 | 10 | 0.4 | 7.9 | 7.9 | 8.3 |
+| 1024 | 10 | 0.4 | 41.3 | 41.4 | 41.8 |
 
-Each pod answered within 0.3 seconds of its start, and its downloads begin with the first requests.
-Pods that start at the same moment weren't measured.
-Ten cold pods then download the repository in parallel, and each clone takes about three times as long as one cold clone.
+Every pod was ready within 0.4 seconds of the start, against the target of 60 seconds.
+A pod is ready before it has any repository, and its downloads begin with the first requests.
+Ten cold pods then download the repository in parallel, and each clone takes three to five times as long as one cold clone.
 The pods share one machine's disk and CPU here, so the slowdown on separate machines is unverified.
 
 A pod with an empty cache downloads the whole pack set before it serves the first request, under the repository's exclusive lock.

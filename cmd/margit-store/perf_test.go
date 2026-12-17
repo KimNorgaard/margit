@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -129,10 +131,46 @@ func (p *latencyProxy) firstBurst(since time.Time, gap time.Duration) time.Durat
 	return last.Sub(start)
 }
 
+// perfPod is a pod in a process of its own, with the memory and cache limits
+// of the scale targets in docs/performance.md.
 type perfPod struct {
-	addr, admin string
-	stop        context.CancelFunc
-	done        <-chan error
+	addr, admin, stats string
+	proc               *os.Process
+	done               chan error
+}
+
+// stop ends the pod and waits for it to exit.
+func (p *perfPod) stop() error {
+	if err := p.proc.Signal(syscall.SIGTERM); err != nil {
+		return err
+	}
+	return <-p.done
+}
+
+// ready waits until the pod is ready.
+func (p *perfPod) ready(ctx context.Context) error {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+p.admin+"/readyz", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+			err = fmt.Errorf("/readyz = %d", resp.StatusCode)
+		}
+		select {
+		case err := <-p.done:
+			return fmt.Errorf("the pod exited: %w", err)
+		default:
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return fmt.Errorf("not ready: %w", err)
+		}
+	}
 }
 
 // perfEnv is a bucket behind a latency proxy, served by several pods, with an
@@ -143,7 +181,7 @@ type perfEnv struct {
 	store  *s3.Store
 	proxy  *latencyProxy
 	purl   string
-	pods   []perfPod
+	pods   []*perfPod
 	token  string
 }
 
@@ -164,18 +202,56 @@ func newPerfEnv(t *testing.T, pods int, extra ...string) *perfEnv {
 		e.startPod(extra...)
 	}
 	var tok strings.Builder
-	if err := run(t.Context(), tokenArgs(e.bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=24h"), &tok, io.Discard); err != nil {
+	if err := run(t.Context(), tokenArgs(e.bucket, "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name=ci", "-scope=acme/*:write", "-ttl=48h"), &tok, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	e.token = strings.TrimSpace(tok.String())
 	return e
 }
 
+// startPod starts a pod, waits until it is ready and returns its index.
 func (e *perfEnv) startPod(extra ...string) int {
 	e.t.Helper()
-	admin := freeAddr(e.t)
-	addr, stop, done := startPod(e.t, e.bucket, e.purl, append([]string{"-admin-listen=" + admin}, extra...)...)
-	e.pods = append(e.pods, perfPod{addr: addr, admin: admin, stop: stop, done: done})
+	i := e.spawnPod(extra...)
+	if err := e.pods[i].ready(e.t.Context()); err != nil {
+		e.t.Fatal(err)
+	}
+	return i
+}
+
+// spawnPod starts a pod without waiting for it.
+func (e *perfEnv) spawnPod(extra ...string) int {
+	e.t.Helper()
+	dir := e.t.TempDir()
+	p := &perfPod{addr: freeAddr(e.t), admin: freeAddr(e.t), stats: filepath.Join(dir, "stats"), done: make(chan error, 1)}
+	log, err := os.Create(filepath.Join(dir, "stderr"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = log.Close() }()
+	cmd := exec.Command(os.Args[0], append([]string{ //nolint:noctx // stop and the cleanup end it.
+		"serve", "-admin-listen=" + p.admin, "-listen=" + p.addr, "-store=s3", "-bucket=" + e.bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir,
+		"-cache-dir=" + shortDir(e.t), "-cache-max-bytes=" + strconv.Itoa(20<<30), "-trusted-key-ids=" + strings.Join(trustedIDs(e.t), ","), "-s3-endpoint=" + e.purl, "-s3-path-style",
+	}, extra...)...)
+	cmd.Env = append(os.Environ(), "GOMEMLIMIT=2GiB", statsEnv+"="+p.stats)
+	cmd.Stderr = log
+	if err := cmd.Start(); err != nil {
+		e.t.Fatal(err)
+	}
+	p.proc = cmd.Process
+	exited := make(chan struct{})
+	go func() {
+		p.done <- cmd.Wait()
+		close(exited)
+	}()
+	e.t.Cleanup(func() {
+		_ = p.proc.Signal(syscall.SIGTERM)
+		<-exited
+		if b, err := os.ReadFile(log.Name()); err == nil && e.t.Failed() {
+			e.t.Logf("stderr of pod %s, last 4 KiB:\n%s", p.addr, b[max(0, len(b)-4096):])
+		}
+	})
+	e.pods = append(e.pods, p)
 	return len(e.pods) - 1
 }
 
@@ -217,14 +293,6 @@ func (e *perfEnv) metric(name, match string) float64 {
 	return sum
 }
 
-func mustGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	out, err := git(t, dir, args...)
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
 func until(deadline time.Time) func() bool {
 	return func() bool { return time.Now().After(deadline) }
 }
@@ -257,6 +325,12 @@ const (
 	backoffCap  = 8 * time.Second
 )
 
+// noDetach, set to false, makes git finish the maintenance of a clone before
+// the command that started it returns. In the background, the maintenance of a
+// fetch and of the commit after it can overlap, and git 2.54 then deletes
+// objects that the clone needs.
+const noDetach = "maintenance.autoDetach"
+
 // runBot updates its own file on branch until stop reports true, as a GitOps
 // bot does. Each attempt fetches the branch, commits on top of it and pushes.
 // each, if not nil, gets every update's latency, or false when it gave up. It
@@ -266,6 +340,10 @@ const (
 func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(time.Duration, bool)) botResult {
 	t.Helper()
 	dir := t.TempDir()
+
+	// A bot that starts again must not write what it already pushed, because
+	// git refuses an empty commit.
+	run := time.Now().UnixNano()
 	var r botResult
 	step := func(args ...string) bool {
 		out, err := git(t, dir, args...)
@@ -274,7 +352,7 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 		}
 		return err == nil
 	}
-	if !step("init", "-q") || !step("remote", "add", "origin", url) {
+	if !step("init", "-q") || !step("config", noDetach, "false") || !step("remote", "add", "origin", url) {
 		return r
 	}
 	for n := 0; !stop(); n++ {
@@ -284,11 +362,12 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 			if !step("fetch", "-q", "origin", branch) || !step("reset", "-q", "--hard", "FETCH_HEAD") {
 				return r
 			}
-			if err := os.WriteFile(filepath.Join(dir, file), []byte(fmt.Sprintf("tag: %d-%d\n", n, a)), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(fmt.Sprintf("tag: %d-%d-%d\n", run, n, a)), 0o600); err != nil {
 				t.Error(err)
 				return r
 			}
 			if !step("add", file) || !step("commit", "-q", "-m", file) {
+				keepClone(t, dir)
 				return r
 			}
 			out, err := git(t, dir, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
@@ -313,6 +392,24 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 		}
 	}
 	return r
+}
+
+// keptClone is set once keepClone has kept a clone, so a soak that fails over
+// and over doesn't fill the disk.
+var keptClone atomic.Bool
+
+// keepClone logs what git finds wrong in a bot's clone, and copies the first
+// such clone to the test's artifacts, which go test -artifacts keeps.
+func keepClone(t *testing.T, dir string) {
+	t.Helper()
+	out, err := git(t, dir, "fsck", "--full", "--no-dangling")
+	t.Logf("%s: fsck: %v\n%s", time.Now().Format(time.TimeOnly), err, out)
+	if keptClone.Swap(true) {
+		return
+	}
+	if err := os.CopyFS(filepath.Join(t.ArtifactDir(), "clone"), os.DirFS(dir)); err != nil {
+		t.Logf("keep the clone: %v", err)
+	}
 }
 
 // Many bots push to one repository at once, on one or several pods, to the
@@ -478,29 +575,30 @@ func TestPerfCold(t *testing.T) {
 		gets := e.proxy.counts()["GET"] - gets0
 		warm, _ := timeGit(t, t.TempDir(), "clone", "-q", "--bare", e.url(pod, repo), "c")
 		t.Logf("| %d | %.1f | %.1f | %.1f | %s | %d |", size, push.Seconds(), cold.Seconds(), warm.Seconds(), mib(rss), gets)
-		e.pods[pod].stop()
-		if err := <-e.pods[pod].done; err != nil {
+		if err := e.pods[pod].stop(); err != nil {
 			t.Error(err)
 		}
 	}
 
-	t.Logf("| Size MiB | Pods | Pod start s, max | Clone s, p50 | Clone s, max | All served s |")
+	t.Logf("| Size MiB | Pods | Ready s, max | Clone s, p50 | Clone s, max | All served s |")
 	t.Logf("|---|---|---|---|---|---|")
-	for _, size := range sizes[:2] {
+	for _, size := range sizes {
 		repo := fmt.Sprintf("cold-%d", size)
 		const n = 10
-		starts := make([]time.Duration, n)
 		ids := make([]int, n)
+		readies, clones := make([]time.Duration, n), make([]time.Duration, n)
+		start := time.Now()
 		for i := range n {
-			s := time.Now()
-			ids[i] = e.startPod()
-			starts[i] = time.Since(s)
+			ids[i] = e.spawnPod()
 		}
-		t1 := time.Now()
-		clones := make([]time.Duration, n)
 		var wg sync.WaitGroup
 		for i := range n {
 			wg.Go(func() {
+				if err := e.pods[ids[i]].ready(t.Context()); err != nil {
+					t.Error(err)
+					return
+				}
+				readies[i] = time.Since(start)
 				s := time.Now()
 				if out, err := git(t, t.TempDir(), "clone", "-q", "--bare", e.url(ids[i], repo), "c"); err != nil {
 					t.Errorf("clone: %v\n%s", err, out)
@@ -509,13 +607,12 @@ func TestPerfCold(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		all := time.Since(t1)
-		slices.Sort(starts)
+		all := time.Since(start)
+		slices.Sort(readies)
 		slices.Sort(clones)
-		t.Logf("| %d | %d | %.1f | %.1f | %.1f | %.1f |", size, n, pct(starts, 1).Seconds(), pct(clones, 0.5).Seconds(), pct(clones, 1).Seconds(), all.Seconds())
+		t.Logf("| %d | %d | %.1f | %.1f | %.1f | %.1f |", size, n, pct(readies, 1).Seconds(), pct(clones, 0.5).Seconds(), pct(clones, 1).Seconds(), all.Seconds())
 		for _, id := range ids {
-			e.pods[id].stop()
-			if err := <-e.pods[id].done; err != nil {
+			if err := e.pods[id].stop(); err != nil {
 				t.Error(err)
 			}
 		}
@@ -755,8 +852,7 @@ func TestPerfRepos(t *testing.T) {
 // stopPods stops every pod and waits for it to exit.
 func (e *perfEnv) stopPods() {
 	for _, p := range e.pods {
-		p.stop()
-		if err := <-p.done; err != nil {
+		if err := p.stop(); err != nil {
 			e.t.Error(err)
 		}
 	}
@@ -833,21 +929,108 @@ func TestPerfCompact(t *testing.T) {
 	}
 }
 
-// openFiles counts this process's open file descriptors.
-func openFiles(t *testing.T) int {
-	t.Helper()
+// statsEnv names the file a pod writes its podStats to.
+const statsEnv = "MARGIT_PERF_STATS"
+
+// podStats is what a pod's process knows about itself.
+type podStats struct {
+	Goroutines, Files int
+	Heap              uint64
+
+	// CPU is the processor time of the pod and of the git processes it has
+	// waited for, in nanoseconds.
+	CPU int64
+}
+
+func init() {
+	name := os.Getenv(statsEnv)
+	if name == "" || len(os.Args) < 2 || os.Args[1] != "serve" {
+		return
+	}
+	go func() {
+		for ; ; time.Sleep(time.Second) {
+			if err := writeStats(name); err != nil {
+				panic(err)
+			}
+		}
+	}()
+}
+
+func writeStats(name string) error {
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
 	fds, err := os.ReadDir("/dev/fd")
+	if err != nil {
+		return err
+	}
+	st := podStats{Goroutines: runtime.NumGoroutine(), Files: len(fds), Heap: mem.HeapInuse}
+	for _, who := range []int{syscall.RUSAGE_SELF, syscall.RUSAGE_CHILDREN} {
+		var u syscall.Rusage
+		if err := syscall.Getrusage(who, &u); err != nil {
+			return err
+		}
+		st.CPU += u.Utime.Nano() + u.Stime.Nano()
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(name+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(name+".tmp", name)
+}
+
+func (p *perfPod) readStats(t *testing.T) podStats {
+	t.Helper()
+	b, err := os.ReadFile(p.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(fds)
+	var st podStats
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// memory returns the resident memory of the largest pod, without and with its
+// git processes. Memory that git processes share counts once for each.
+func (e *perfEnv) memory() (pod, tree int64) {
+	e.t.Helper()
+	out, err := exec.CommandContext(e.t.Context(), "ps", "-axo", "pid=,ppid=,rss=").Output()
+	if err != nil {
+		e.t.Logf("ps: %v", err)
+		return 0, 0
+	}
+	rss, children := map[int]int64{}, map[int][]int{}
+	for line := range strings.Lines(string(out)) {
+		var pid, parent int
+		var kb int64
+		if _, err := fmt.Sscan(line, &pid, &parent, &kb); err == nil {
+			rss[pid] = kb << 10
+			children[parent] = append(children[parent], pid)
+		}
+	}
+	for _, p := range e.pods {
+		var sum int64
+		pids := []int{p.proc.Pid}
+		for i := 0; i < len(pids); i++ {
+			sum += rss[pids[i]]
+			pids = append(pids, children[pids[i]]...)
+		}
+		pod, tree = max(pod, rss[p.proc.Pid]), max(tree, sum)
+	}
+	return pod, tree
 }
 
 // Three pods serve one busy repository and 100 idle ones for
 // MARGIT_PERF_SOAK, with webhooks on: three bots push to one branch, ten
 // pollers fetch once a second each. Every five minutes it reports latency,
-// the live pack count and the process's resources. The pods run in this
-// process, so goroutines, heap and file descriptors are those of all three.
+// the live pack count and the resources of the pod that uses the most of each.
+// CPU is in cores, averaged over the row. The memory of the process is the
+// peak of one sample a second, and the heap is that at the end of the row. The
+// cache is the sum over the pods. A failed fetch or bot step fails the test, but the load goes on.
 func TestPerfSoak(t *testing.T) {
 	soak := envDuration(t, "MARGIT_PERF_SOAK", time.Hour)
 	hooks := writeWebhooks(t)
@@ -868,26 +1051,31 @@ func TestPerfSoak(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 3 {
 		wg.Go(func() {
-			runBot(t, e.url(i, repo), "main", fmt.Sprintf("bot-%d.yaml", i), until(deadline), func(d time.Duration, ok bool) {
-				mu.Lock()
-				defer mu.Unlock()
-				if ok {
-					pushes = append(pushes, d)
-				} else {
-					gaveUp++
-				}
-			})
+			// runBot returns early when a step fails, and each start needs
+			// disk for a new clone.
+			for ; !until(deadline)(); time.Sleep(time.Minute) {
+				runBot(t, e.url(i, repo), "main", fmt.Sprintf("bot-%d.yaml", i), until(deadline), func(d time.Duration, ok bool) {
+					mu.Lock()
+					defer mu.Unlock()
+					if ok {
+						pushes = append(pushes, d)
+					} else {
+						gaveUp++
+					}
+				})
+			}
 		})
 	}
 	for i := range 10 {
 		dir := t.TempDir()
-		mustGit(t, dir, "clone", "-q", "--bare", e.url(i%3, repo), "c")
+		mustGit(t, dir, "clone", "-q", "--bare", "-c", noDetach+"=false", e.url(i%3, repo), "c")
 		wg.Go(func() {
 			for !until(deadline)() {
 				s := time.Now()
 				if out, err := git(t, filepath.Join(dir, "c"), "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*"); err != nil {
 					t.Errorf("fetch: %v\n%s", err, out)
-					return
+					time.Sleep(time.Second)
+					continue
 				}
 				d := time.Since(s)
 				mu.Lock()
@@ -899,25 +1087,39 @@ func TestPerfSoak(t *testing.T) {
 	}
 
 	t.Logf("store delay %s, soak %s", storeDelay(t), soak)
-	t.Logf("| Minute | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Heap MiB | Open files | Cache MiB |")
-	t.Logf("|---|---|---|---|---|---|---|---|---|---|")
-	start := time.Now()
+	t.Logf("| Minute | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Open files | Heap MiB | Pod MiB | With git MiB | CPU cores | Cache MiB |")
+	t.Logf("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	start, last := time.Now(), time.Now()
+	cpu := make([]int64, len(e.pods))
+	for i, p := range e.pods {
+		cpu[i] = p.readStats(t).CPU
+	}
 	for w := 5 * time.Minute; w < soak+5*time.Minute; w += 5 * time.Minute {
 		next := start.Add(min(w, soak))
+		var podMem, treeMem int64
 		for time.Now().Before(next) {
 			if snap, err := manifest.Read(t.Context(), e.store, id); err == nil {
 				maxPacks = max(maxPacks, len(snap.Manifest.GetPacks()))
 			}
+			pod, tree := e.memory()
+			podMem, treeMem = max(podMem, pod), max(treeMem, tree)
 			time.Sleep(time.Second)
 		}
-		var mem runtime.MemStats
-		runtime.ReadMemStats(&mem)
-		files, cache := openFiles(t), e.metric("margit_cache_size_bytes", "")
+		var top podStats
+		for i, p := range e.pods {
+			st := p.readStats(t)
+			top.Goroutines, top.Files, top.Heap = max(top.Goroutines, st.Goroutines), max(top.Files, st.Files), max(top.Heap, st.Heap)
+			top.CPU = max(top.CPU, st.CPU-cpu[i])
+			cpu[i] = st.CPU
+		}
+		cores := float64(top.CPU) / float64(time.Since(last))
+		last = time.Now()
+		cache := e.metric("margit_cache_size_bytes", "")
 		mu.Lock()
 		p, f := slices.Sorted(slices.Values(pushes)), slices.Sorted(slices.Values(fetches))
-		row := fmt.Sprintf("| %.0f | %d | %d | %d | %d | %d | %d | %d | %d | %.0f |", time.Since(start).Minutes(), len(p),
+		row := fmt.Sprintf("| %.0f | %d | %d | %d | %d | %d | %d | %d | %d | %s | %s | %.2f | %.0f |", time.Since(start).Minutes(), len(p),
 			pct(p, 0.95).Milliseconds(), pct(f, 0.95).Milliseconds(), maxPacks, gaveUp,
-			runtime.NumGoroutine(), mem.HeapInuse>>20, files, cache/(1<<20))
+			top.Goroutines, top.Files, top.Heap>>20, mib(podMem), mib(treeMem), cores, cache/(1<<20))
 		pushes, fetches, maxPacks, gaveUp = nil, nil, 0, 0
 		mu.Unlock()
 		t.Log(row)
