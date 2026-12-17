@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -201,9 +201,10 @@ sequenceDiagram
     participant G as git upload-pack
 
     C->>P: GET /org/repo/info/refs?service=git-upload-pack
-    P->>S: GET names/org/repo
-    P->>S: GET repos/id/manifest (visibility)
-    P->>S: GET repos/id/manifest (cache read)
+    opt Name not resolved before
+        P->>S: GET names/org/repo
+    end
+    P->>S: GET repos/id/manifest (visibility and target snapshot)
     opt Missing packs in local cache
         P->>S: GET missing .pack and .idx objects
     end
@@ -212,9 +213,12 @@ sequenceDiagram
     P-->>C: 200 application/x-git-upload-pack-advertisement
 
     C->>P: POST /org/repo/git-upload-pack (wants, haves)
-    P->>S: GET names/org/repo
+    opt Name not resolved before
+        P->>S: GET names/org/repo
+    end
     P->>S: GET repos/id/manifest (visibility)
-    P->>S: GET repos/id/manifest (cache read)
+    P->>P: read request body
+    P->>S: GET repos/id/manifest (target snapshot)
     P->>G: upload-pack --stateless-rpc (stdin: request body)
     G-->>P: pack stream
     P-->>C: 200 application/x-git-upload-pack-result

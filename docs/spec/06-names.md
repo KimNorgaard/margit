@@ -1,7 +1,7 @@
 # 6. Names and repository creation
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -13,7 +13,7 @@ That ordering guarantees that a crash at any point during creation leaves either
 
 Repositories live inside organizations and are addressed by clients as `<org>/<repo>`.
 The namespace has two levels and no nesting.
-Users do not have personal namespaces, so a user who wants one creates an organization.
+Users do not have personal namespaces, and only a host admin creates organizations ([Spec 13, Storage API](13-storage-api.md), section 5).
 
 A repository name is a pointer to an immutable repository ID, a ULID stored in a `NameClaim` object at `names/<org>/<repo>`.
 Every pack, manifest, and write-ahead log entry for that repository lives under `repos/<id>/`, as laid out in [Spec 3, Bucket layout](03-bucket-layout.md).
@@ -172,7 +172,7 @@ A server MUST create a repository by executing the five steps below in order:
    This read avoids uploading orphaned objects in the common case, while step 5 resolves concurrent creations.
 1. Generate a fresh ULID for the repository ID and commit sequence number 1 under `repos/<id>/`.
    Upload a signed `CreateRepository` entry at `repos/<id>/wal/00000000000000000001-<ulid>` with a create-only PUT ([Spec 7, Signatures](07-signatures.md)), then write the initial `Manifest` at `repos/<id>/manifest` with a create-only PUT.
-   The initial manifest carries `schema_version` 1, a fresh `writer_token`, sequence number 1, `default_branch`, no refs, no packs, and the `ObjectRef` (key, size, and SHA-384) of the sequence 1 signed entry.
+   The initial manifest carries `schema_version` 2 and its checksum ([Spec 4, Data formats](04-formats.md), section 3.4), a fresh `writer_token`, sequence number 1, `default_branch`, no refs, no packs, and the `ObjectRef` (key, size, and SHA-384) of the sequence 1 signed entry.
    It leaves `visibility` unset, so a new repository is private ([Spec 9, Authentication and authorization](09-auth.md)).
    This commit runs under the WAL commit bound of one minute overall and 10 seconds per request ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
    Because the repository ID is freshly generated, no other writer contends for `repos/<id>/manifest`, and a read-back that finds no manifest resends the create-only PUT up to 3 times.
@@ -278,4 +278,5 @@ The naming and organization capabilities below are not part of this specificatio
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
