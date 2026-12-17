@@ -124,7 +124,7 @@ auth/                           SSH keys
 events/lease                    event bridge lease
 maintenance/lease               compaction lease
 events/cursors/<repo-id>        webhook progress per repository
-probe/<id>                      startup CAS probe, one per pod start
+probe/<id>                      startup CAS probe, four per pod start
 ```
 
 - The manifest holds the sequence number, full ref state, repository metadata (visibility, default branch, description), the live pack set, descriptors of the WAL entries above the latest checkpoint, and tombstones.
@@ -319,8 +319,9 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   A holder works only until 20 seconds after it sent its last write that landed, so it stops before anyone can take over ([ADR 0024](adr/0024-webhooks.md)).
 - No code checks a version and then acts on it in a separate request.
 - At startup, a pod probes the store for conditional-write support and refuses to start if the probe fails ([ADR 0007](adr/0007-cas-probe.md)).
-  The probe rewrites its own `probe/<id>` object once, the only exception to the rule that keys are never overwritten.
-  Each pod start uses a new random id, and GC deletes old probe objects.
+  The probe includes three races of four concurrent writers, and each must have exactly one winner ([ADR 0062](adr/0062-probe-concurrent-writers.md)).
+  The probe rewrites each of its own `probe/<id>` objects once, the only exception to the rule that keys are never overwritten.
+  Each pod start uses new random ids, and GC deletes old probe objects, although writers of one probe contend for some of them.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).

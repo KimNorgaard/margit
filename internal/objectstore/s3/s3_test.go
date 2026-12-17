@@ -90,18 +90,23 @@ func TestContract(t *testing.T) {
 // docs/recovery.md asks for. A delete there leaves a delete marker.
 func TestContractVersioned(t *testing.T) {
 	cfg, opts := config()
-	client := awss3.NewFromConfig(cfg, opts)
 	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
 		t.Helper()
-		bucket := newBucket(t)
-		if _, err := client.PutBucketVersioning(t.Context(), &awss3.PutBucketVersioningInput{
-			Bucket:                  &bucket,
-			VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
-		}); err != nil {
-			t.Fatalf("turn on versioning: %v", err)
-		}
-		return s3.New(cfg, bucket, opts)
+		return s3.New(cfg, newVersionedBucket(t), opts)
 	})
+}
+
+func newVersionedBucket(t *testing.T) string {
+	t.Helper()
+	cfg, opts := config()
+	bucket := newBucket(t)
+	if _, err := awss3.NewFromConfig(cfg, opts).PutBucketVersioning(t.Context(), &awss3.PutBucketVersioningInput{
+		Bucket:                  &bucket,
+		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+	}); err != nil {
+		t.Fatalf("turn on versioning: %v", err)
+	}
+	return bucket
 }
 
 // TestObjectLock checks that margit can replace and delete objects in a bucket
@@ -214,6 +219,15 @@ func TestProbe(t *testing.T) {
 	}
 }
 
+// TestProbeVersioned fails on Ceph RGW, which lets concurrent writers win on a
+// versioned bucket. See docs/adr/0062-probe-concurrent-writers.md.
+func TestProbeVersioned(t *testing.T) {
+	cfg, opts := config()
+	if err := objectstore.Probe(t.Context(), s3.New(cfg, newVersionedBucket(t), opts)); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+}
+
 // TestProbeThroughProxy checks the requests the probe sends.
 func TestProbeThroughProxy(t *testing.T) {
 	bucket := newBucket(t)
@@ -226,8 +240,8 @@ func TestProbeThroughProxy(t *testing.T) {
 			t.Errorf("Probe sent a delete for %s", r.Key)
 		}
 	}
-	if n := len(p.Log()); n != 8 {
-		t.Errorf("proxy saw %d requests, want 8", n)
+	if n := len(p.Log()); n != 23 {
+		t.Errorf("proxy saw %d requests, want 23", n)
 	}
 }
 

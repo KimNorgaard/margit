@@ -26,7 +26,7 @@ margit never generates `.` or `..` as keys, which GCS rejects.
 ## 2. Key namespace
 
 Each prefix in the bucket serves one role and has a fixed write discipline.
-At startup, before opening its listener, every pod creates a fresh `probe/<hex>` object to test conditional writes, adds its public signing keys to `auth/signing-keys` only if they are missing, and then creates `auth/revocations` with a create-only write if it is missing.
+At startup, before opening its listener, every pod creates four fresh `probe/<hex>` objects to test conditional writes, adds its public signing keys to `auth/signing-keys` only if they are missing, and then creates `auth/revocations` with a create-only write if it is missing.
 Organization creation writes `orgs/<org>/org`.
 Repository creation writes the first WAL entry under `repos/<id>/wal/`, the first `repos/<id>/manifest`, and then `names/<org>/<repo>`.
 A Git push uploads a pack pair under `repos/<id>/packs/` (pack data, then its index) only when it adds objects, uploads a WAL entry under `repos/<id>/wal/`, and then compare-and-swaps `repos/<id>/manifest`.
@@ -105,12 +105,12 @@ Full name validation rules and creation procedures are specified in [Spec 6, Nam
 
 ### 3.4. Startup probe identifiers
 
-At startup, a pod writes its conditional-write probe to `probe/<hex>`, where `<hex>` is 32 lowercase hexadecimal characters encoding 128 random bits.
-Each pod start MUST generate a fresh `<hex>` value so concurrent pod starts never write to the same probe key ([Spec 2, The object store contract](02-object-store.md)).
+At startup, a pod writes its conditional-write probe to four keys `probe/<hex>`, where `<hex>` is 32 lowercase hexadecimal characters encoding 128 random bits.
+Each pod start MUST generate fresh `<hex>` values so concurrent pod starts never write to the same probe key ([Spec 2, The object store contract](02-object-store.md)).
 
 ## 4. Immutable and contended objects
 
-Every object in a margit bucket is either immutable or contended, with the startup probe as the single exception.
+Every object in a margit bucket is either immutable or contended, with the startup probe objects as the single exception.
 Separating write-once payloads from small conditional pointers is what lets margit build atomic multi-object commits on top of single-object conditional writes ([Spec 1, Overview and terminology](01-overview.md)).
 
 ### 4.1. Immutable objects
@@ -159,10 +159,11 @@ In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once 
 
 ### 4.3. The startup probe exception
 
-The probe object at `probe/<hex>` is the one key in the bucket that is neither contended nor immutable.
-During startup, a pod creates `probe/<hex>` with a create-only write and then overwrites it once with `If-Match` to verify that the object store enforces both preconditions ([Spec 2, The object store contract](02-object-store.md), [ADR 0007](../adr/0007-cas-probe.md)).
-No other pod writes to that key because `<hex>` contains 128 fresh random bits per pod start.
-The probe MUST NOT delete `probe/<hex>` after it finishes.
+The probe objects at `probe/<hex>` are the only ones in the bucket that are neither contended nor immutable.
+During startup, a pod creates four of them with create-only writes and then overwrites each once with `If-Match` to verify that the object store enforces both preconditions ([Spec 2, The object store contract](02-object-store.md), [ADR 0007](../adr/0007-cas-probe.md), [ADR 0062](../adr/0062-probe-concurrent-writers.md)).
+On three of the keys, four writers in the same pod race to do the overwrite.
+No other pod writes to these keys because each `<hex>` contains 128 fresh random bits.
+The probe MUST NOT delete its `probe/<hex>` objects after it finishes.
 
 ## 5. Discovery
 
@@ -227,7 +228,7 @@ Four kinds of unreferenced objects can exist in the bucket:
   Repository creation writes the first WAL entry and the first manifest under `repos/<id>/` before claiming `names/<org>/<repo>` ([Spec 6, Names and repository creation](06-names.md)).
   If creation fails or crashes before the `NameClaim` lands, the `repos/<id>/` prefix stays in the bucket with no name pointing to it, and the requested name remains free.
 - Old startup probe objects.
-  Every pod start creates a new `probe/<hex>` key and leaves it behind after the startup probe completes ([Spec 2, The object store contract](02-object-store.md)).
+  Every pod start creates four new `probe/<hex>` keys and leaves them behind after the startup probe completes ([Spec 2, The object store contract](02-object-store.md)).
 - Packs that compaction replaced.
   Compaction writes a new pack and a checkpoint without deleting the packs it replaces ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
   WAL entries it folds stay, because the checkpoint chain names them.
