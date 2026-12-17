@@ -71,6 +71,7 @@ Then add the checklists for the class.
 - A bug fix has a test that fails without the fix.
 - A new or changed parser at a trust boundary (pkt-line, manifest and WAL decoding, the policy language, attestations) has a fuzz target with seed inputs.
 - No new interface outside the seams in `docs/principles.md`.
+- A breaking change, or one that needs an operator to act on upgrade, has an entry under Unreleased in `CHANGELOG.md`.
 
 ### Critical
 

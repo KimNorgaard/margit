@@ -34,6 +34,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 - A change to a storage invariant or a policy rule updates `docs/architecture.md` in the same change.
 - A change that builds part of `docs/planned-design.md` moves that part to `docs/architecture.md` and the specs in the same change.
 - A change to a format, bucket key, protocol or guarantee that `docs/spec/` describes, or one that builds something a spec marks as not specified yet, updates the specs in the same change, with the `spec` skill (`.agents/skills/spec/SKILL.md`).
+- A breaking change (`!` in the subject), or one that needs an operator to act on upgrade, adds an entry under Unreleased in `CHANGELOG.md` in the same change.
 - Never weaken a storage invariant or a fail-closed rule to make a test pass.
 - Commit with `git commit -s`, and only when the human you work for asks.
   The sign-off is their certification of the DCO, not yours.
