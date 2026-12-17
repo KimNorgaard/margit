@@ -91,6 +91,7 @@ A precondition failure can also follow a lost reply from an earlier attempt when
 To resolve both precondition failures and unknown outcomes without deleting a contended key, the writer reads the target key back and inspects its immutable ID (`Organization.id` or `NameClaim.repo_id`).
 Recognizing the write by its immutable ID rather than its `writer_token` means a later rewrite of the object cannot hide the original creator's success.
 When a read-back finds the object missing, the writer resends the exact same create-only PUT, keeping the same immutable ID so a delayed earlier attempt cannot appear as a different writer's claim.
+It waits before each resend, 250 to 500 ms before the first and twice as long before each later one, because a store that throttles would refuse resends sent at once.
 
 The create-only PUT and all subsequent read-backs and resends MUST run under an overall deadline of one minute, and each individual PUT or GET request MUST carry a 10-second timeout.
 A writer MUST NOT send a PUT, first or resent, once the deadline has passed on its monotonic clock or on its wall clock, because the monotonic clock stops while a virtual machine is suspended.
