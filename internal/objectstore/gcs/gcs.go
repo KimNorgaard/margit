@@ -87,10 +87,12 @@ func (s *Store) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ver
 	case resp.StatusCode == http.StatusNotModified && q.Has("ifGenerationNotMatch"):
 		_ = resp.Body.Close()
 		return nil, objectstore.ErrNotModified
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, fmt.Errorf("%w: %s: %w", objectstore.ErrNotFound, key, failure(resp))
 	default:
-		return nil, fmt.Errorf("objectstore/gcs: get %s: %w", key, failure(resp))
+		err := failure(resp)
+		if resp.StatusCode == http.StatusNotFound && !errors.Is(err, errNoBucket) {
+			return nil, fmt.Errorf("%w: %s: %w", objectstore.ErrNotFound, key, err)
+		}
+		return nil, fmt.Errorf("objectstore/gcs: get %s: %w", key, err)
 	}
 
 	v := objectstore.Version(resp.Header.Get("X-Goog-Generation"))
@@ -327,10 +329,14 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
-	case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
+	case http.StatusOK, http.StatusNoContent:
 		return nil
 	}
-	return fmt.Errorf("objectstore/gcs: delete %s: %w", key, failure(resp))
+	err = failure(resp)
+	if resp.StatusCode == http.StatusNotFound && !errors.Is(err, errNoBucket) {
+		return nil
+	}
+	return fmt.Errorf("objectstore/gcs: delete %s: %w", key, err)
 }
 
 // retry sends a bodiless request, retrying 429, 5xx and connection errors with
@@ -362,8 +368,13 @@ func (s *Store) retry(ctx context.Context, method, u string) (*http.Response, er
 	}
 }
 
+// errNoBucket has the message of a 404 for a missing bucket. Only the message
+// tells it from the 404 for a missing object, because both have the reason
+// notFound. See docs/adr/0063-missing-buckets-and-probe-gaps.md.
+var errNoBucket = errors.New("The specified bucket does not exist.") //nolint:staticcheck // GCS's text, compared as is
+
 // failure reads an error reply, closes its body, and returns its status and
-// message.
+// message. The error wraps errNoBucket if the bucket doesn't exist.
 func failure(resp *http.Response) error {
 	defer func() { _ = resp.Body.Close() }()
 	var e struct {
@@ -375,6 +386,9 @@ func failure(resp *http.Response) error {
 	msg := strings.TrimSpace(string(b))
 	if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
 		msg = e.Error.Message
+	}
+	if msg == errNoBucket.Error() {
+		return fmt.Errorf("%s: %w", resp.Status, errNoBucket)
 	}
 	return errors.New(resp.Status + ": " + msg)
 }

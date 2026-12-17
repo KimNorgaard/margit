@@ -437,6 +437,36 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+// TestMissingBucket sends the 404 replies of real GCS. A missing bucket must
+// not look like a missing object.
+func TestMissingBucket(t *testing.T) {
+	const jsonBody = `{"error":{"code":404,"message":%q,"errors":[{"message":%[1]q,"domain":"global","reason":"notFound"}]}}`
+	const noBucket, noObject = "The specified bucket does not exist.", "No such object: bkt/k"
+	for _, c := range []struct {
+		name, body string
+		missing    bool // the object is missing, and the bucket isn't
+	}{
+		{"bucket, JSON", fmt.Sprintf(jsonBody, noBucket), false},
+		{"bucket, text", noBucket, false},
+		{"object, JSON", fmt.Sprintf(jsonBody, noObject), true},
+		{"object, text", noObject, true},
+		{"empty", "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, s := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, c.body)
+			})
+			if _, err := s.Get(t.Context(), "k", ""); err == nil || errors.Is(err, objectstore.ErrNotFound) != c.missing {
+				t.Errorf("Get = %v, want ErrNotFound: %v", err, c.missing)
+			}
+			if err := s.Delete(t.Context(), "k"); (err == nil) != c.missing {
+				t.Errorf("Delete = %v, want success: %v", err, c.missing)
+			}
+		})
+	}
+}
+
 // GCS forbids . and .., and as dot segments they could reach the bucket.
 func TestDotKeys(t *testing.T) {
 	srv, s := newServer(t, uploaded("1"))
