@@ -406,6 +406,67 @@ func TestQuarantine(t *testing.T) {
 	}
 }
 
+// A pack that the disk damaged after git wrote it must not be committed.
+func TestDamagedPack(t *testing.T) {
+	e := newEnv(t)
+	c := e.commit()
+	for _, tc := range []struct {
+		name, pattern string
+		back          int
+	}{
+		// The last object is a blob, which the connectivity check doesn't read.
+		{"pack", "*.pack", 21},
+		{"index", "*.idx", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := e.manifest().Version
+			err := e.c.Write(t.Context(), e.id, func(gitDir string, snap manifest.Snapshot) error {
+				q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+				if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
+					return err
+				}
+				defer func() { _ = os.RemoveAll(q) }()
+				git(t, e.src, c+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+				if err := damage(filepath.Join(q, "pack", tc.pattern), tc.back); err != nil {
+					return err
+				}
+				return push.Commit(t.Context(), push.Request{
+					Git: sandbox,
+					WAL: e.w, Admit: e.admit, RepoID: e.id,
+					Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c, "refs/heads/main")),
+				})
+			})
+			if !errors.Is(err, wal.ErrDamagedPack) {
+				t.Errorf("Commit = %v, want ErrDamagedPack", err)
+			}
+			if e.manifest().Version != before {
+				t.Error("a damaged push changed the manifest")
+			}
+			for o, err := range e.s.List(t.Context(), "repos/"+e.id+"/packs/", "") {
+				t.Errorf("a damaged push uploaded %s, %v", o.Key, err)
+			}
+		})
+	}
+}
+
+// damage flips the byte that is back bytes before the end of the one file that
+// matches pattern.
+func damage(pattern string, back int) error {
+	files, err := filepath.Glob(pattern)
+	if err != nil || len(files) != 1 {
+		return fmt.Errorf("files %v: %w", files, err)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		return err
+	}
+	b[len(b)-back] ^= 1
+	if err := os.Remove(files[0]); err != nil {
+		return err
+	}
+	return os.WriteFile(files[0], b, 0o400)
+}
+
 // TestQuarantineEscape checks that Commit doesn't read a pack outside the
 // repository through a symlinked quarantine directory.
 func TestQuarantineEscape(t *testing.T) {

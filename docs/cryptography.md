@@ -49,7 +49,9 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | Issuer part of a human subject | SHA-256, truncated to 128 bits |
 | PKCE challenge of the browser login | SHA-256 |
 | Git object IDs | SHA-1 with collision detection, computed by `git` |
+| Checksum at the end of each pack and index, checked before an upload and before a repack reads an index ([Spec 5](spec/05-wal.md)) | SHA-1, computed by margit |
 
+The pack checksum finds damage by a disk and protects against no attacker.
 margit stores SHA-1 repositories only.
 
 ### Random values
@@ -127,7 +129,7 @@ With the v1.26.0 module:
 
 | Inside the module | Outside the module |
 |---|---|
-| ML-DSA, ECDSA with P-256, P-384 and P-521, RSA, Ed25519, SHA-256, SHA-384, SHA-512, HMAC and the random bit generator | Every hash `git` computes |
+| ML-DSA, ECDSA with P-256, P-384 and P-521, RSA, Ed25519, SHA-256, SHA-384, SHA-512, HMAC and the random bit generator | Every hash `git` computes, and the SHA-1 margit computes over packs and indexes |
 | TLS key exchange with NIST curves and ML-KEM, key derivation and AES-GCM | X25519, ChaCha20-Poly1305, and X.509 and PKCS#8 parsing |
 
 - In FIPS mode, Go's TLS refuses ChaCha20-Poly1305, SHA-1 signatures and X25519 without ML-KEM.
@@ -135,6 +137,7 @@ With the v1.26.0 module:
   margit checks each pack it reads from the bucket against the SHA-384 in the manifest, which is itself unsigned ([B3](threat-model.md#b3-pod-to-object-store)).
   Whether git's SHA-1 is acceptable is for the deployer's assessor to decide.
 - `GODEBUG=fips140=only` makes Go refuse other algorithms.
+  margit turns that off for its pack checksum alone, with `fips140.WithoutEnforcement`.
   There, `crypto/hmac` also panics on a key under 14 bytes.
   An S3 secret access key under 10 bytes fails this way, because Signature Version 4 puts `AWS4` in front of it.
 

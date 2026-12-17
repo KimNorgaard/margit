@@ -3,7 +3,9 @@ package compact_test
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -728,15 +730,59 @@ func TestRepackGeometric(t *testing.T) {
 	}
 }
 
+// TestDamagedPack checks that compaction refuses a new pack that the disk
+// damaged after git wrote it. git here damages the pack it made.
+func TestDamagedPack(t *testing.T) {
+	e := newEnv(t)
+	for range compact.RepackAt {
+		e.push()
+	}
+	before := e.snap().Version
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+[ "$1" = pack-objects ] || exec ` + git + ` "$@"
+for base; do :; done
+hash=$(` + git + ` "$@") || exit 1
+chmod u+w "$base-$hash.pack"
+printf XXXX | dd of="$base-$hash.pack" bs=1 seek=12 conv=notrunc 2>/dev/null
+echo "$hash"
+`
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := compact.New(e.h, gitexectest.PassThrough(t), t.TempDir(), time.Now).Compact(t.Context(), repoID, 0); !errors.Is(err, wal.ErrDamagedPack) {
+		t.Errorf("Compact = %v, want ErrDamagedPack", err)
+	}
+	if e.snap().Version != before {
+		t.Error("a damaged pack changed the manifest")
+	}
+}
+
+// zeroPack returns a pack of n zero bytes with valid checksums.
+func zeroPack(n int) *wal.Pack {
+	var sum, index [sha1.Size]byte
+	fips140.WithoutEnforcement(func() {
+		sum = sha1.Sum(make([]byte, n-sha1.Size))
+		index = sha1.Sum(sum[:])
+	})
+	data := append(make([]byte, n-sha1.Size), sum[:]...)
+	return &wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(append(sum[:], index[:]...))}
+}
+
 // TestRepackProgression checks that 16 packs that already form a
 // progression are left alone, and only the fold is written. Compaction never
-// downloads them, so their bytes needn't be packs.
+// downloads them, so they need only valid checksums.
 func TestRepackProgression(t *testing.T) {
 	e := newEnv(t)
 	e.push()
 	for i := range compact.RepackAt - 1 {
 		updates := []*margitv1.RefUpdate{{Ref: fmt.Appendf(nil, "refs/tags/t%d", i), NewOid: e.head}}
-		e.write(updates, &wal.Pack{Data: bytes.NewReader(make([]byte, 1<<(i+10))), Index: bytes.NewReader(nil)})
+		e.write(updates, zeroPack(1<<(i+10)))
 	}
 	before := e.snap().Manifest.GetPacks()
 	if compact.Rollup(before) != nil {

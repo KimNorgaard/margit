@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 // TestPackMissingObjects checks that pack refuses a new pack that lacks an
@@ -63,6 +64,37 @@ func TestPackBadHash(t *testing.T) {
 	_, _, err := pack(t.Context(), gitexectest.PassThrough(t), gitDir, t.TempDir(), 0)
 	if err == nil || !strings.Contains(err.Error(), "hash") {
 		t.Fatalf("pack = %v, want a hash error", err)
+	}
+}
+
+// TestPackDamagedIndex checks that pack refuses a downloaded index that the
+// disk damaged. git would copy the object under the wrong ID into the new pack.
+func TestPackDamagedIndex(t *testing.T) {
+	gitDir := filepath.Join(t.TempDir(), "r.git")
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", `git init -q --bare "$0" && cd "$0" && printf x | git hash-object -w --stdin | git pack-objects -q objects/pack/pack`, gitDir)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make pack: %v: %s", err, out)
+	}
+	idx, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*.idx"))
+	if err != nil || len(idx) != 1 {
+		t.Fatalf("index: %v %v", idx, err)
+	}
+	b, err := os.ReadFile(idx[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The last byte of the only object ID, after the header and the fan-out.
+	b[8+256*4+19] ^= 1
+	if err := os.Remove(idx[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(idx[0], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pack(t.Context(), gitexectest.PassThrough(t), gitDir, t.TempDir(), 1); !errors.Is(err, wal.ErrDamagedPack) {
+		t.Fatalf("pack = %v, want ErrDamagedPack", err)
 	}
 }
 

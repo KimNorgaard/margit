@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -208,7 +207,7 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 				ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
 				var p *wal.Pack
 				if !compacting {
-					p = &wal.Pack{Data: strings.NewReader("pack " + next), Index: strings.NewReader("index " + next)}
+					p = fakePack(next)
 				}
 				_, err = w.Push(ctx, wal.Actor{}, repo, snap, move(cur, next), p, nil)
 				cancel()

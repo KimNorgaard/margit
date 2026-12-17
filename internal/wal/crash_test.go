@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -161,7 +160,7 @@ func TestCrash(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 				defer cancel()
 				_, err := wal.NewWriter(cs, guard(t, cs), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
-					&wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}, nil)
+					fakePack(""), nil)
 
 				casSent := step == "manifest"
 				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) != casSent {

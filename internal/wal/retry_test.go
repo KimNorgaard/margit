@@ -139,7 +139,7 @@ func TestPushRetry(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			r := &rival{writerStore: s, s: s, t: t, times: 1, write: tc.write}
-			pack := &wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}
+			pack := fakePack("")
 			updates := tc.updates
 			if updates == nil {
 				updates = move(oidA, oidB)
@@ -286,7 +286,7 @@ func TestCrashRetry(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 				defer cancel()
 				_, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
-					&wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}, noRecheck)
+					fakePack(""), noRecheck)
 
 				casSent := step == "manifest"
 				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) != casSent {
@@ -446,7 +446,7 @@ func TestLinearizableRetry(t *testing.T) {
 				call = h.now()
 				ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
 				u := []*margitv1.RefUpdate{{Ref: []byte(ref), OldOid: refs[ref], NewOid: next}}
-				_, err = w.Push(ctx, wal.Actor{}, repo, snap, u, &wal.Pack{Data: strings.NewReader("pack " + next), Index: strings.NewReader("index " + next)}, noRecheck)
+				_, err = w.Push(ctx, wal.Actor{}, repo, snap, u, fakePack(next), noRecheck)
 				cancel()
 				ret := h.now()
 				var res string

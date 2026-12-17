@@ -11,7 +11,6 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -197,15 +196,23 @@ func (c *Compactor) repack(ctx context.Context, repoID string, rollup []*margitv
 
 	id := ulid.New(c.now())
 	prefix := "repos/" + repoID + "/packs/" + id
-	d, err := upload(ctx, c.s, prefix+".pack", data)
+	d, err := gitexec.Open(filepath.Dir(data), filepath.Base(data))
 	if err != nil {
 		return nil, err
 	}
-	i, err := upload(ctx, c.s, prefix+".idx", index)
+	defer d.Close() //nolint:errcheck // Read only.
+	i, err := gitexec.Open(filepath.Dir(index), filepath.Base(index))
 	if err != nil {
 		return nil, err
 	}
-	return &margitv1.Pack{Data: d, Index: i}, nil
+	defer i.Close() //nolint:errcheck // Read only.
+
+	// Packs can be large, so the uploads run under the caller's context.
+	p, err := (&wal.Pack{Data: d, Index: i}).Upload(ctx, c.s, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("compact: %w", err)
+	}
+	return p, nil
 }
 
 // pack merges the n packs in gitDir with pack-objects --stdin-packs, writing
@@ -266,13 +273,18 @@ func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string, n int) (
 	return data, index, nil
 }
 
-// objectIDs adds the object IDs of a pack index to ids.
+// objectIDs adds the object IDs of a pack index to ids. show-index doesn't
+// check the index, and a damaged ID in an old one would hide a lost object.
 func objectIDs(ctx context.Context, git *gitexec.Runner, idx string, ids map[string]bool) error {
 	f, err := gitexec.Open(filepath.Dir(idx), filepath.Base(idx))
 	if err != nil {
 		return err
 	}
 	defer f.Close() //nolint:errcheck // Read only.
+	if err := wal.CheckSum(f); err != nil {
+		return fmt.Errorf("compact: %s: %w", filepath.Base(idx), err)
+	}
+
 	// Outside a repository, git can't tell the hash from the index. Some
 	// versions crash instead of assuming SHA-1.
 	cmd := git.Command(ctx, "", gitexec.NoAccess, nil, "show-index", "--object-format=sha1")
@@ -291,28 +303,6 @@ func objectIDs(ctx context.Context, git *gitexec.Runner, idx string, ids map[str
 		ids[fields[1]] = true
 	}
 	return sc.Err()
-}
-
-// upload writes the file at path create-only under key. Packs can be large, so
-// it runs under the caller's context.
-func upload(ctx context.Context, s objectstore.Putter, key, path string) (*margitv1.ObjectRef, error) {
-	f, err := gitexec.Open(filepath.Dir(path), filepath.Base(path))
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close() //nolint:errcheck // Read only.
-	h := sha512.New384()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return nil, fmt.Errorf("compact: hash %s: %w", key, err)
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	if _, err := s.Put(ctx, key, f, n, objectstore.CreateOnly()); err != nil {
-		return nil, fmt.Errorf("compact: upload %s: %w", key, err)
-	}
-	return &margitv1.ObjectRef{Key: key, Size: uint64(n), Sha384: h.Sum(nil)}, nil //nolint:gosec // io.Copy never returns a negative count.
 }
 
 func (c *Compactor) putCheckpoint(ctx context.Context, p *plan) error {

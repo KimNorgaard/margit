@@ -115,7 +115,7 @@ func TestPush(t *testing.T) {
 	g := guard(t, s)
 	w := wal.NewWriter(s, g, signingtest.Signer(), clock)
 
-	pack := &wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}
+	pack := fakePack("")
 	got, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), pack, nil)
 	if err != nil {
 		t.Fatalf("Push: %v", err)
@@ -165,10 +165,11 @@ func TestPush(t *testing.T) {
 	if !strings.HasSuffix(data, ".pack") || strings.TrimSuffix(data, ".pack")+".idx" != index {
 		t.Errorf("pack keys = %s, %s, want one ULID", data, index)
 	}
-	for body, ref := range map[string]*margitv1.ObjectRef{"pack data": p.GetData(), "pack index": p.GetIndex()} {
+	packData, packIndex := fakeFiles("")
+	for body, ref := range map[string]*margitv1.ObjectRef{packData: p.GetData(), packIndex: p.GetIndex()} {
 		sum := sha512.Sum384([]byte(body))
 		if ref.GetSize() != uint64(len(body)) || !bytes.Equal(ref.GetSha384(), sum[:]) {
-			t.Errorf("%s descriptor = %v", body, ref)
+			t.Errorf("%q descriptor = %v", body, ref)
 		}
 	}
 
@@ -247,7 +248,7 @@ func TestPushStale(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			before := keys(t, s)
-			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, fakePack(""), nil)
 			if !errors.Is(err, wal.ErrStale) {
 				t.Fatalf("got %v, want ErrStale", err)
 			}
@@ -271,7 +272,7 @@ func TestPushInvalidRefs(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
 			before := keys(t, s)
-			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, fakePack(""), nil)
 			if !errors.Is(err, manifest.ErrRefs) {
 				t.Fatalf("got %v, want manifest.ErrRefs", err)
 			}
@@ -295,7 +296,7 @@ func TestPushUploadFails(t *testing.T) {
 				snap := setup(t, s)
 				s.Add(fake.Rule{Op: fake.OpPut, Key: key, Fault: f})
 				_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB),
-					&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+					fakePack(""), nil)
 				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) {
 					t.Fatalf("got %v, want a definite error", err)
 				}
@@ -314,7 +315,7 @@ func TestPushIndexAfterData(t *testing.T) {
 	snap := setup(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/packs/*.pack", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 	if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB),
-		&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil); err == nil {
+		fakePack(""), nil); err == nil {
 		t.Fatal("Push succeeded with a failed pack data upload")
 	}
 	for _, k := range keys(t, s) {
@@ -535,7 +536,7 @@ func TestPushConflict(t *testing.T) {
 			snap := setup(t, s)
 			change(t, s, snap)
 			before := keys(t, s)
-			pack := &wal.Pack{Data: strings.NewReader("pack data"), Index: strings.NewReader("pack index")}
+			pack := fakePack("")
 			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), pack, nil)
 			if !errors.Is(err, wal.ErrConflict) {
 				t.Fatalf("got %v, want ErrConflict", err)
@@ -675,7 +676,8 @@ func (c *cancelAfterEntry) Put(ctx context.Context, key string, body io.ReadSeek
 func TestPushPackAtEnd(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
-	data, index := strings.NewReader("pack data"), strings.NewReader("pack index")
+	packData, packIndex := fakeFiles("")
+	data, index := strings.NewReader(packData), strings.NewReader(packIndex)
 	for _, r := range []*strings.Reader{data, index} {
 		if _, err := r.Seek(0, io.SeekEnd); err != nil {
 			t.Fatal(err)
@@ -698,7 +700,7 @@ func TestPushPackAtEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha512.Sum384(b)
-	if string(b) != "pack data" || ref.GetSize() != uint64(len(b)) || !bytes.Equal(ref.GetSha384(), sum[:]) {
+	if string(b) != packData || ref.GetSize() != uint64(len(b)) || !bytes.Equal(ref.GetSha384(), sum[:]) {
 		t.Fatalf("stored %q with descriptor %v", b, ref)
 	}
 }
@@ -719,7 +721,7 @@ func stepClock(step time.Duration) func() time.Time {
 func TestCommitDelay(t *testing.T) {
 	for name, write := range map[string]func(*wal.Writer, manifest.Snapshot) (manifest.Snapshot, error){
 		"push": func(w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
-			return w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+			return w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), fakePack(""), nil)
 		},
 		"default branch": func(w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
 			return w.SetDefaultBranch(t.Context(), wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
@@ -844,7 +846,7 @@ func TestCommitDelayCountsPackUpload(t *testing.T) {
 	now := clock()
 	slow := slowPacks{Store: s, now: &now, d: wal.MaxCommitDelay / 2}
 	w := wal.NewWriter(slow, guard(t, slow), signingtest.Signer(), func() time.Time { return now })
-	_, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+	_, err := w.Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), fakePack(""), nil)
 	if !errors.Is(err, wal.ErrCommitDelay) {
 		t.Fatalf("got %v, want ErrCommitDelay", err)
 	}
@@ -943,7 +945,7 @@ func TestPushPackDeadline(t *testing.T) {
 			defer cancel()
 			start := time.Now()
 			_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
-				&wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}, nil)
+				fakePack(""), nil)
 			if (err == nil) != tc.ok {
 				t.Fatalf("deadline %v: got %v, want success %v", tc.deadline, err, tc.ok)
 			}

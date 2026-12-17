@@ -47,7 +47,7 @@ func sized(t *testing.T, s *fake.Store, size int) manifest.Snapshot {
 }
 
 func pack() *wal.Pack {
-	return &wal.Pack{Data: strings.NewReader("d"), Index: strings.NewReader("i")}
+	return fakePack("")
 }
 
 // TestPushManifestSize checks that Push refuses a push that grows the
