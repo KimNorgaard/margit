@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -221,6 +221,7 @@ An attacker who can write the head can restore an older head, which is validly s
 Closing that gap needs a copy of the head outside the bucket, which is a deployment's choice, not a format.
 
 A deployment that needs deletions to be detectable or impossible SHOULD store `audit/` in a bucket with object versioning or S3 Object Lock in compliance mode, and SHOULD keep the object store's access logs.
+The audit log shares its bucket with everything else, so Object Lock there needs a retention set on each object under `audit/`, and not a default retention on the bucket ([Spec 2, The object store contract](02-object-store.md), Section 7.2).
 
 ## 10. Not specified yet
 
@@ -232,6 +233,7 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 
 - S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
 - B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 2, The object store contract](02-object-store.md).
 - [Spec 3, Bucket layout](03-bucket-layout.md).
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
