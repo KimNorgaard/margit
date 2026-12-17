@@ -166,6 +166,7 @@ func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) i
 			in.StartAfter = &after
 		}
 		pages := s3.NewListObjectsV2Paginator(s.client, in)
+		token := ""
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -181,7 +182,10 @@ func (s *Store) listFrom(ctx context.Context, prefix, delimiter, after string) i
 				err = errors.New("reply without IsTruncated")
 			case *page.IsTruncated && aws.ToString(page.NextContinuationToken) == "":
 				err = errors.New("truncated page without a continuation token")
+			case *page.IsTruncated && *page.NextContinuationToken == token:
+				err = errors.New("reply repeats the continuation token")
 			}
+			token = aws.ToString(page.NextContinuationToken)
 			if err != nil {
 				yield(objectstore.Entry{}, fmt.Errorf("objectstore/s3: list %s: %w", prefix, err))
 				return

@@ -347,11 +347,11 @@ func TestPutInvalid(t *testing.T) {
 func TestList(t *testing.T) {
 	srv, s := newServer(t,
 		func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"items":[{"name":"p/a","size":"3","generation":"5","updated":"2026-12-10T10:00:00Z"},`+
+			_, _ = io.WriteString(w, `{"kind":"storage#objects","items":[{"name":"p/a","size":"3","generation":"5","updated":"2026-12-10T10:00:00Z"},`+
 				`{"name":"p/c","size":"1","generation":"6","updated":"2026-12-10T11:00:00Z"}],"prefixes":["p/b/"],"nextPageToken":"t1"}`)
 		},
 		func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"prefixes":["p/d/"]}`)
+			_, _ = io.WriteString(w, `{"kind":"storage#objects","prefixes":["p/d/"]}`)
 		},
 	)
 	var got []string
@@ -376,10 +376,18 @@ func TestListErrors(t *testing.T) {
 		"status":   status(http.StatusForbidden),
 		"bad json": func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{") },
 		"bad size": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"x","generation":"1","updated":"2026-12-10T10:00:00Z"}]}`)
+			_, _ = io.WriteString(w, `{"kind":"storage#objects","items":[{"name":"a","size":"x","generation":"1","updated":"2026-12-10T10:00:00Z"}]}`)
+		},
+		"repeated page token": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"kind":"storage#objects","nextPageToken":"t"}`)
+		},
+		"empty object": func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "{}") },
+		"null":         func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "null") },
+		"other kind": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"kind":"storage#object","name":"a"}`)
 		},
 		"no updated time": func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"1","generation":"1"}]}`)
+			_, _ = io.WriteString(w, `{"kind":"storage#objects","items":[{"name":"a","size":"1","generation":"1"}]}`)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -397,7 +405,7 @@ func TestListErrors(t *testing.T) {
 
 func TestListEarlyStop(t *testing.T) {
 	srv, s := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"items":[{"name":"a","size":"1","generation":"1","updated":"2026-12-10T10:00:00Z"}],"prefixes":["b/"],"nextPageToken":"t"}`)
+		_, _ = io.WriteString(w, `{"kind":"storage#objects","items":[{"name":"a","size":"1","generation":"1","updated":"2026-12-10T10:00:00Z"}],"prefixes":["b/"],"nextPageToken":"t"}`)
 	})
 	for _, err := range s.List(t.Context(), "", "") {
 		if err != nil {
