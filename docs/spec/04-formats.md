@@ -456,7 +456,9 @@ Pod clocks disagree, so a lease carries no expiry time.
 A process instead watches the lease's version.
 A process MUST NOT take over a lease with a non-empty `holder` until it has seen the same version of the lease for 30 seconds, measured on its own monotonic clock from its first read of that version.
 It MAY take a free lease at once.
-The holder renews every 10 seconds by rewriting the lease, which gives the lease a new version and restarts every observer's wait.
+The holder renews at least every 10 seconds by rewriting the lease, which gives the lease a new version and restarts every observer's wait.
+Pods start a renew 5 to 7.5 seconds after the last one and give it up, with its read-back, after 10 seconds.
+A request that hangs then leaves time for another renew before the deadline below.
 
 The holder records its monotonic time before it sends each write.
 It MUST stop the work the lease covers 20 seconds after the send of its last write that landed, whether or not it has learned that the lease was taken.

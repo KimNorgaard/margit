@@ -369,6 +369,38 @@ func TestContextEndsWhenLost(t *testing.T) {
 	})
 }
 
+// TestRenewAfterHang checks that a renew whose write hangs leaves time for
+// another one, whether the first landed or not.
+func TestRenewAfterHang(t *testing.T) {
+	for name, hang := range map[string]fake.Fault{
+		"never lands": fake.Delay(time.Hour),
+		"lands":       fake.DelayReply(time.Hour),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := fake.New(nil)
+				a := New(s, key, holderA, time.Now)
+				acquire(t, a)
+				work, cancel := a.Context(t.Context())
+				defer cancel()
+
+				time.Sleep(RenewEvery / 2)
+				s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: hang})
+				if err := a.Renew(t.Context()); err == nil || errors.Is(err, ErrLost) {
+					t.Fatalf("Renew = %v, want a retryable error", err)
+				}
+				if err := a.Renew(t.Context()); err != nil {
+					t.Fatalf("second Renew: %v", err)
+				}
+				time.Sleep(Validity - time.Second)
+				if work.Err() != nil {
+					t.Error("the work ended although the second renew landed")
+				}
+			})
+		})
+	}
+}
+
 // TestRenewHangStopsAtDeadline checks that a renew whose write hangs returns
 // ErrLost at the deadline.
 func TestRenewHangStopsAtDeadline(t *testing.T) {
@@ -378,6 +410,7 @@ func TestRenewHangStopsAtDeadline(t *testing.T) {
 		acquire(t, a)
 		s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Delay(time.Hour)})
 		start := time.Now()
+		time.Sleep(Validity - renewTimeout/2)
 		if err := a.Renew(t.Context()); !errors.Is(err, ErrLost) {
 			t.Fatalf("Renew = %v, want ErrLost", err)
 		}
