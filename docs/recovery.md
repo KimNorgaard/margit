@@ -35,7 +35,8 @@ Back up both, and the list in `-trusted-key-ids`.
 
 **Never turn on versioning or object lock for margit's bucket on Ceph RGW.**
 With either, concurrent pushes to a repository all succeed there and all but one are lost ([#543](https://github.com/KimNorgaard/margit/issues/543)).
-The startup check doesn't detect it.
+The startup probe usually detects it, and the pod then refuses to start.
+Pods that were running when it was turned on don't notice.
 Without versioning, an earlier manifest can come only from a [backup](#backup).
 
 On other stores, turn on bucket versioning, because a manifest is overwritten by every push and only an old version of it can bring back an earlier state.

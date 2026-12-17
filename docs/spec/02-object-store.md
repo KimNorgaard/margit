@@ -22,8 +22,8 @@ A worse store accepts `If-Match` or `If-None-Match` headers and ignores them, le
 That failure is silent data loss.
 
 This specification states the exact contract between margit and its object store, using the vocabulary and BCP 14 keywords defined in [Spec 1, Overview and terminology](01-overview.md).
-The startup probe in Section 6 verifies the single-writer part of this contract every time a pod starts, and the conformance suite in Section 7 verifies concurrent atomicity before a backend is considered supported.
-Design history for this contract is recorded in [ADR 0004](../adr/0004-object-store.md), [ADR 0006](../adr/0006-backend-matrix.md), [ADR 0007](../adr/0007-cas-probe.md), and [ADR 0011](../adr/0011-gcs-store.md).
+The startup probe in Section 6 verifies conditional writes every time a pod starts, with a small race between concurrent writers, and the conformance suite in Section 7 verifies the whole contract before a backend is considered supported.
+Design history for this contract is recorded in [ADR 0004](../adr/0004-object-store.md), [ADR 0006](../adr/0006-backend-matrix.md), [ADR 0007](../adr/0007-cas-probe.md), [ADR 0011](../adr/0011-gcs-store.md), and [ADR 0062](../adr/0062-probe-concurrent-writers.md).
 
 ## 2. Operations
 
@@ -269,23 +269,24 @@ On every start, the pod MUST generate a fresh key `probe/<hex>`, where `<hex>` i
 A fresh key per start prevents pods starting together from colliding on one key and avoids reusing keys across restarts.
 Nothing sorts probe keys, so the suffix is random hex rather than a ULID.
 
-The probe uses four payloads, bodies A, B, C, and D, that MUST have equal byte length and different content.
+Steps 1 to 8 use four payloads, bodies A, B, C, and D, that MUST have equal byte length and different content.
 Equal-length bodies expose a store that derives object versions from size alone.
 
-The probe MUST enforce an overall deadline of 30 seconds across all eight steps.
+The probe MUST enforce an overall deadline of 30 seconds across all nine steps.
 The probe MUST NOT retry a write, including one that returns unknown outcome.
 A `GET` changes nothing in the store, so a client's ordinary read retries MAY repeat one.
 Clients classify permanent 4xx rejections as unknown outcome alongside transient faults, so retrying cannot separate a brief outage from an unsupported store.
-When a transient store outage fails the probe, the pod exits, the orchestrator restarts it with backoff, and the next start probes a fresh key.
+When a transient store outage fails the probe, the pod exits, the orchestrator restarts it with backoff, and the next start probes fresh keys.
 
-The probe MUST NOT delete `probe/<hex>`.
-Step 4 overwrites `probe/<hex>`, making it the only non-contended object in the bucket that is ever overwritten.
+The probe MUST NOT delete a `probe/<hex>` object.
+Step 4 overwrites the object of steps 1 to 8, and each race in step 9 overwrites its own.
+No other object outside the contended ones ([Spec 3, Bucket layout](03-bucket-layout.md)) is ever overwritten.
 Garbage collection deletes old `probe/` objects after the retention window using the store's `LastModified` timestamp.
 
 ### 6.2. Probe steps
 
-The pod MUST run the eight steps below strictly in order and stop at the first failure.
-Any result other than the expected outcome, including an unexpected unknown outcome, fails the probe.
+The pod MUST run the nine steps below strictly in order and stop at the first failure.
+In steps 1 to 8, any result other than the expected outcome, including an unexpected unknown outcome, fails the probe.
 
 | Step | Request | Expected result | Failure caught |
 | --- | --- | --- | --- |
@@ -297,6 +298,7 @@ Any result other than the expected outcome, including an unexpected unknown outc
 | 6 | GET (unconditional) | Body C and version `vC` | Read-after-write lag, or rejected writes in step 3 or step 5 modified the object |
 | 7 | GET `If-None-Match` with `vC` | Not modified | Store ignores `If-None-Match` on GET |
 | 8 | GET `If-None-Match` with `vA` | Body C and version `vC` | Conditional GET on a stale version fails to return the current object |
+| 9 | Three races of four concurrent `If-Match` PUTs (Section 6.3) | One winner in each race | Store checks the condition and writes in separate steps |
 
 Step 4 MUST send `vA` verbatim as returned by step 2, which catches stores that compare entity tags strictly when a client alters quoting.
 Because bodies A and C have identical byte length, step 4 also catches stores whose version changes only when the object length changes.
@@ -321,13 +323,37 @@ sequenceDiagram
     Store-->>Pod: not modified
     Pod->>Store: 8. GET If-None-Match vA
     Store-->>Pod: body C, version vC
+    Pod->>Store: 9. Three races of four PUT If-Match
+    Store-->>Pod: one winner in each race
 ```
 
-### 6.3. Why the probe skips concurrency
+### 6.3. Concurrent writers
 
-The startup probe does not test concurrent writers.
-Running dozens of racing writers on every pod start adds request load to boot, while a small race of two or three writers can pass against a non-atomic store by chance.
-Concurrent atomicity belongs in the conformance test suite rather than in pod startup.
+Steps 1 to 8 send one request at a time, and a store can pass them all and still let concurrent writers overwrite each other.
+Ceph RGW does that on a bucket with versioning ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+Step 9 therefore lets writers race.
+
+The pod MUST run three races in parallel after step 8, each on a fresh `probe/<hex>` key of its own.
+In each race it creates the object with a create-only PUT, and then sends four concurrent `If-Match` PUTs with the version that the create returned.
+The five bodies of a race MUST have equal byte length and different content.
+If a writer repeated the created body on a store that derives versions from content, the created version would come back, and a second writer would rightly succeed.
+
+| Result of a race | Probe |
+| --- | --- |
+| One PUT succeeds and at least one returns precondition failed | Passes |
+| Two or more PUTs succeed | Fails, because the store would lose pushes |
+| Anything else, including a failed create | Fails |
+
+The pod MUST fail the probe unless every race passes.
+The two remaining writers of a race that passes may get any result but success.
+Google Cloud Storage answers some of them with HTTP 429, which a client classifies as unknown outcome.
+A pod MUST also fail the probe when its deadline passes during step 9, because a writer that the deadline cut off doesn't show that the store refused it.
+
+The race is small because some stores run writers to one key one after the other.
+SeaweedFS takes about a second for each on a bucket with versioning, so 32 writers would use up the 30 seconds.
+A store that isn't atomic can still pass by chance, so the conformance suite races 32 writers before a backend is considered supported.
+The probe also says nothing about a bucket whose versioning is turned on after the pod started.
+[ADR 0062](../adr/0062-probe-concurrent-writers.md) records the measurements.
 
 ## 7. Conformance testing
 
@@ -379,7 +405,8 @@ Ceph RGW is not part of automated runs.
 We ran the suite by hand against version 20.2.5 on one node with an in-memory OSD on 2026-12-17.
 It passed on a bucket without versioning.
 With versioning or object lock it failed every test with concurrent conditional writes, and up to 32 of 32 writers succeeded where one may ([#543](https://github.com/KimNorgaard/margit/issues/543)).
-A versioned bucket on Ceph RGW therefore doesn't satisfy this contract, and the startup probe doesn't detect it, because it sends one request at a time.
+A versioned bucket on Ceph RGW therefore doesn't satisfy this contract.
+Step 9 of the startup probe failed there in 20 of 20 runs with versioning and 5 of 5 with object lock.
 
 A bucket with a default object lock retention can require a checksum on every PUT, which Section 5.3 doesn't send.
 versitygw does, so no PUT succeeds there ([#544](https://github.com/KimNorgaard/margit/issues/544)).

@@ -1,7 +1,7 @@
 # 1. Overview and terminology
 
 - Status: draft
-- Updated: 2026-12-13
+- Updated: 2026-12-17
 
 ## Abstract
 
@@ -107,7 +107,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 
 1. Keys for write-once objects MUST NOT be reused or overwritten.
    Every pack, pack index, and signed WAL entry receives a fresh ULID in its key and is uploaded with a create-only write, so a delayed request or a local cache can never observe two different payloads under one key.
-   The startup probe object at `probe/<hex>` is the one non-contended object that is ever overwritten, and each pod start chooses a new random 128-bit key for it ([Spec 2, The object store contract](02-object-store.md)).
+   The startup probe objects at `probe/<hex>` are the only non-contended objects that are ever overwritten, and each pod start chooses new random 128-bit keys for them ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Every mutation of a contended object MUST be a conditional write.
    Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, and `auth/revocations` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
@@ -147,7 +147,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
     Refusing an unknown schema version fails closed on incompatible layouts, while typed WAL `Entry` bodies allow consumers to skip entry types they do not recognize ([Spec 4, Data formats](04-formats.md)).
 
 1. A pod MUST run the conditional-write startup probe and MUST refuse to start if the probe fails.
-    Because some S3-compatible stores misimplement or ignore `If-Match` or create-only headers, each pod verifies eight probe steps covering conditional writes and reads against a fresh `probe/<hex>` key before serving requests ([Spec 2, The object store contract](02-object-store.md)).
+    Because some S3-compatible stores misimplement or ignore `If-Match` or create-only headers, each pod verifies conditional writes and reads, and a small race between concurrent writers, against fresh `probe/<hex>` keys before serving requests ([Spec 2, The object store contract](02-object-store.md)).
 
 ## 6. The series
 

@@ -15,7 +15,7 @@ The first two are [non-goals](architecture.md#non-goals).
   Use a server with local disks, such as GitLab with Gitaly.
 - **Object stores without conditional writes.**
   Every push is published by a conditional write on the repository's manifest.
-  A pod refuses to start when its startup probe finds conditional writes missing or wrong ([ADR 0007](adr/0007-cas-probe.md)).
+  A pod refuses to start when its startup probe finds conditional writes missing or wrong ([ADR 0007](adr/0007-cas-probe.md), [ADR 0062](adr/0062-probe-concurrent-writers.md)).
 - **Hiding branches or paths from people who can read the repository.**
   The repository is the read boundary.
   Under Git protocol v2, anyone who can read a repository can fetch any object in it by ID, including objects from deleted branches ([ADR 0027](adr/0027-protocol-v2-wants.md)).

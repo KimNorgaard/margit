@@ -129,9 +129,11 @@ margit supports S3-compatible stores and Google Cloud Storage.
 ### Conditional writes
 
 Every push is published by a conditional write on the repository's manifest, so the store must honor `If-None-Match: *` and `If-Match` on `PUT`, or the GCS generation preconditions.
-At startup each pod runs a probe of eight requests against a fresh `probe/<id>` key ([ADR 0007](adr/0007-cas-probe.md)).
+At startup each pod runs a probe of 23 small requests against four fresh `probe/<id>` keys ([ADR 0007](adr/0007-cas-probe.md), [ADR 0062](adr/0062-probe-concurrent-writers.md)).
+It takes up to about 3 seconds on SeaweedFS and 2 on Google Cloud Storage, and well under a second on the other stores we tested.
 A pod whose probe fails logs the failing step and exits, and Kubernetes restarts it with backoff.
-The probe doesn't test concurrent writers, so a store that passes it can still lose races.
+The probe includes small races between concurrent writers, which a store that loses races can still pass by chance.
+It runs only at startup, so it doesn't notice versioning that is turned on while pods run.
 
 ### Unresponsive store
 
@@ -193,7 +195,7 @@ The table lists those limits.
 Google Cloud Storage limits how often one object is written, so it takes fewer pushes per repository than S3.
 See [Sizing](#sizing) before you choose it for a busy repository.
 AWS S3 is the reference for the conditional-write semantics that margit relies on, but no automated run covers it ([Spec 2](spec/02-object-store.md)).
-Ceph RGW 20.2.5 loses concurrent pushes when the bucket has versioning or object lock ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+Ceph RGW 20.2.5 loses concurrent pushes when the bucket has versioning or object lock ([#543](https://github.com/KimNorgaard/margit/issues/543)), and a pod refuses to start on such a bucket when its probe detects that.
 Garage is reported to ignore some conditional headers (unverified).
 MinIO's community edition was archived in 2026.
 versitygw's posix backend on btrfs can leave an object out of a listing while it is replaced, so keep its directory on ext4 or tmpfs ([Spec 2](spec/02-object-store.md#72-tested-backends)).
