@@ -848,6 +848,37 @@ func TestWriteForgets(t *testing.T) {
 	}
 }
 
+// A killed receive-pack leaves its quarantine, and no later request may come
+// to remove it.
+func TestWriteRemovesQuarantine(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	killed := errors.New("killed")
+	if err := e.c.Write(t.Context(), repoID, func(gitDir string, _ manifest.Snapshot) error {
+		q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-x", "pack")
+		if err := os.MkdirAll(q, 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(q, "tmp_pack_x"), []byte("x"), 0o600); err != nil {
+			return err
+		}
+		return killed
+	}); !errors.Is(err, killed) {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(e.gitDir(), "objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "pack" {
+		t.Errorf("objects holds %v after a killed push, want only pack", entries)
+	}
+	if len(e.packFiles()) != 2 {
+		t.Errorf("pack files %q, want the two of the first push", e.packFiles())
+	}
+}
+
 // TestFetch checks that Fetch writes a repository with only the packs it is
 // given, refuses a bad key and a corrupt file, and that git can read it.
 func TestFetch(t *testing.T) {

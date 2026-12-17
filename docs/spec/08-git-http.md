@@ -158,7 +158,8 @@ A cached snapshot below the high-water `seq` is older than a manifest this pod h
 Otherwise it releases the shared lock, acquires the exclusive lock, reconciles, adopts the reconciled snapshot as the new target, releases the exclusive lock, and checks again under the shared lock.
 A different version at the same `seq` still triggers reconciliation, because compaction rewrites the live pack set without advancing `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
-For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-pack` until it exits, forgets the cached snapshot, and releases the lock.
+For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-pack` until it exits, forgets the cached snapshot, deletes everything in `objects/` except `objects/pack/`, and releases the lock.
+That removes the quarantine directory of a killed `git receive-pack`, which can be as large as the push.
 Forgetting the snapshot after every push forces the next request to reconcile away the loose refs and migrated objects that `git receive-pack` wrote into the cache.
 
 Every Git child process MUST run in its own process group and with an environment built from scratch containing only `PATH`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`, and, when validated, `GIT_PROTOCOL` (plus the hook socket path and push ID passed to `git receive-pack`, and the quarantine object directory and repository alternate passed to the pre-commit object checks).
