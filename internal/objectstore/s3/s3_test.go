@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/KimNorgaard/margit/internal/faultproxy"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -54,11 +55,17 @@ func config() (aws.Config, func(*awss3.Options)) {
 // newBucket creates an empty bucket and returns its name.
 func newBucket(t *testing.T) string {
 	t.Helper()
+	return createBucket(t, &awss3.CreateBucketInput{})
+}
+
+func createBucket(t *testing.T, in *awss3.CreateBucketInput) string {
+	t.Helper()
 	cfg, opts := config()
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	bucket := "contract-" + hex.EncodeToString(b)
-	if _, err := awss3.NewFromConfig(cfg, opts).CreateBucket(t.Context(), &awss3.CreateBucketInput{Bucket: &bucket}); err != nil {
+	in.Bucket = &bucket
+	if _, err := awss3.NewFromConfig(cfg, opts).CreateBucket(t.Context(), in); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
 	return bucket
@@ -76,6 +83,47 @@ func TestContract(t *testing.T) {
 	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
 		t.Helper()
 		return s3.New(cfg, newBucket(t), opts)
+	})
+}
+
+// TestContractVersioned runs the contract on a bucket with versioning, which
+// docs/recovery.md asks for. A delete there leaves a delete marker.
+func TestContractVersioned(t *testing.T) {
+	cfg, opts := config()
+	client := awss3.NewFromConfig(cfg, opts)
+	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
+		t.Helper()
+		bucket := newBucket(t)
+		if _, err := client.PutBucketVersioning(t.Context(), &awss3.PutBucketVersioningInput{
+			Bucket:                  &bucket,
+			VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+		}); err != nil {
+			t.Fatalf("turn on versioning: %v", err)
+		}
+		return s3.New(cfg, bucket, opts)
+	})
+}
+
+// TestContractLocked runs the contract on a bucket whose object lock keeps
+// every version for a day.
+func TestContractLocked(t *testing.T) {
+	cfg, opts := config()
+	client := awss3.NewFromConfig(cfg, opts)
+	objectstoretest.Run(t, func(t *testing.T) objectstoretest.Store {
+		t.Helper()
+		bucket := createBucket(t, &awss3.CreateBucketInput{ObjectLockEnabledForBucket: aws.Bool(true)})
+		if _, err := client.PutObjectLockConfiguration(t.Context(), &awss3.PutObjectLockConfigurationInput{
+			Bucket: &bucket,
+			ObjectLockConfiguration: &types.ObjectLockConfiguration{
+				ObjectLockEnabled: types.ObjectLockEnabledEnabled,
+				Rule: &types.ObjectLockRule{DefaultRetention: &types.DefaultRetention{
+					Mode: types.ObjectLockRetentionModeGovernance, Days: aws.Int32(1),
+				}},
+			},
+		}); err != nil {
+			t.Fatalf("turn on object lock: %v", err)
+		}
+		return s3.New(cfg, bucket, opts)
 	})
 }
 
