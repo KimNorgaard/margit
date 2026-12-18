@@ -1631,3 +1631,27 @@ func TestRestoreForgetsProgressInsideEntry(t *testing.T) {
 		t.Fatalf("events = %q, want every event of the new entry 2, %q", s.ids, want)
 	}
 }
+
+// TestStartEdges checks that an entry exactly startAge old can be the start,
+// and that the start search works when compaction left the manifest without
+// entries.
+func TestStartEdges(t *testing.T) {
+	for _, folded := range []bool{false, true} {
+		t.Run(fmt.Sprint("folded=", folded), func(t *testing.T) {
+			e := newEnv(t)
+			seq := e.push(create("refs/heads/old", oidA))
+			if folded {
+				e.fold(2)
+			}
+			e.clock.add(startAge)
+			r := newReceiver(t, "s")
+			e.sweep(e.bridge(r.webhook("flux", "acme/app")))
+			if got := r.got(); len(got) != 0 {
+				t.Fatalf("events = %+v, want none before the start", got)
+			}
+			if d := e.delivered()["flux"]; d != seq {
+				t.Fatalf("start = %d, want %d", d, seq)
+			}
+		})
+	}
+}
