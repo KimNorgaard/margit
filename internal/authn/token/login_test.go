@@ -42,6 +42,29 @@ func TestLogin(t *testing.T) {
 	}
 }
 
+// A login state of exactly maxLogin bytes opens.
+func TestOpenLoginLongest(t *testing.T) {
+	k := key(t, 1)
+	for n := 1; ; n++ {
+		ls := login(now.Add(LoginLifetime))
+		ls.State = strings.Repeat("s", n)
+		s, err := SealLogin(k, ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s) < maxLogin {
+			continue
+		}
+		if len(s) > maxLogin {
+			t.Fatalf("no state length gives a login state of %d bytes", maxLogin)
+		}
+		if _, err := OpenLogin(Keys{k.ID: k}, s, now); err != nil {
+			t.Fatalf("a login state of %d bytes: %v", maxLogin, err)
+		}
+		return
+	}
+}
+
 func TestOpenLoginRefused(t *testing.T) {
 	k := key(t, 1)
 	keys := Keys{k.ID: k}

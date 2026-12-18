@@ -1,6 +1,7 @@
 package signing_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -9,10 +10,12 @@ import (
 	"crypto/x509"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -101,6 +104,31 @@ func TestVerifySkips(t *testing.T) {
 	}
 }
 
+// gets counts reads, to show which verifications reach the store.
+type gets struct {
+	objectstore.Getter
+	n atomic.Int32
+}
+
+func (g *gets) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	g.n.Add(1)
+	return g.Getter.Get(ctx, key, ifNoneMatch)
+}
+
+// A signature by a key ID that is neither trusted nor revoked reads nothing.
+func TestVerifyUntrustedReadsNothing(t *testing.T) {
+	s, other := newSigner(t), newSigner(t)
+	st, _ := published(t, s)
+	g := &gets{Getter: st}
+	v := signing.NewVerifier(g, ids(s), nil)
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, other)); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want ErrSignature", err)
+	}
+	if n := g.n.Load(); n != 0 {
+		t.Errorf("%d reads, want none", n)
+	}
+}
+
 // TestVerifyWeakerKeys checks that a trusted ML-DSA-65 or P-256 key can't
 // stand in for ML-DSA-87 or P-384.
 func TestVerifyWeakerKeys(t *testing.T) {
@@ -179,6 +207,23 @@ func TestVerifyReadsRotatedKeys(t *testing.T) {
 	}
 	if err := v.Verify(t.Context(), "scope", msg, sign(t, old)); err != nil {
 		t.Errorf("old key after rotation: %v", err)
+	}
+}
+
+func TestVerifyKeyMissingAfterRefresh(t *testing.T) {
+	old, next := newSigner(t), newSigner(t)
+	st, _ := published(t, old)
+	v := signing.NewVerifier(st, append(ids(old), ids(next)...), nil)
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, old)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new version of the key set still lacks next's keys.
+	if _, err := signing.Publish(t.Context(), st, newSigner(t).PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Verify(t.Context(), "scope", msg, sign(t, next)); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want ErrSignature", err)
 	}
 }
 

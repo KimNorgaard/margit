@@ -407,6 +407,37 @@ func TestRevokePruneAge(t *testing.T) {
 	}
 }
 
+// A revocation exactly pruneAge old is still written and kept.
+func TestRevokePruneAgeExact(t *testing.T) {
+	at := now.Truncate(time.Millisecond)
+	edge := at.Add(-pruneAge)
+	keptID := ulid.New(edge)
+	s := fake.New(clock)
+	put(t, s, &margitv1.Revocations{
+		SchemaVersion: RevocationsSchemaVersion,
+		TokenIds:      []string{keptID},
+		Subjects:      []*margitv1.SubjectRevocation{{Subject: "kept", Before: timestamppb.New(edge)}},
+	}, nil)
+	edgeID := ulid.New(edge)
+	if err := RevokeID(t.Context(), s, edgeID, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeSubject(t.Context(), s, "alice", edge, at); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := stored(t, s)
+	if !slices.Equal(r.GetTokenIds(), []string{keptID, edgeID}) {
+		t.Errorf("IDs %v, want %s and %s", r.GetTokenIds(), keptID, edgeID)
+	}
+	subjects := make([]string, 0, len(r.GetSubjects()))
+	for _, sr := range r.GetSubjects() {
+		subjects = append(subjects, sr.GetSubject())
+	}
+	if !slices.Equal(subjects, []string{"kept", "alice"}) {
+		t.Errorf("subjects %v, want kept and alice", subjects)
+	}
+}
+
 // hungGetter answers no read that starts before until, and slow ones after it.
 type hungGetter struct {
 	objectstore.Getter

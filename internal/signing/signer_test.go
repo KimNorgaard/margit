@@ -83,6 +83,16 @@ func keyDir(t *testing.T, replace map[string][]byte) string {
 	return dir
 }
 
+// noFile returns a directory with the valid keys except f.
+func noFile(t *testing.T, f string) string {
+	t.Helper()
+	dir := keyDir(t, nil)
+	if err := os.Remove(filepath.Join(dir, f)); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func pkcs8PEM(t *testing.T, k any) []byte {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(k)
@@ -122,8 +132,9 @@ func TestLoadSignerRefuses(t *testing.T) {
 			signing.MLDSA87File:   valid(signing.ECDSAP384File),
 			signing.ECDSAP384File: valid(signing.MLDSA87File),
 		}),
-		"no PEM":   keyDir(t, map[string][]byte{signing.MLDSA87File: []byte("not a key")}),
-		"no files": t.TempDir(),
+		"no PEM":        keyDir(t, map[string][]byte{signing.MLDSA87File: []byte("not a key")}),
+		"no files":      t.TempDir(),
+		"no ECDSA file": noFile(t, signing.ECDSAP384File),
 	} {
 		if _, err := signing.LoadSigner(dir); err == nil {
 			t.Errorf("%s: LoadSigner succeeded", name)

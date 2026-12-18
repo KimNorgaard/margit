@@ -84,6 +84,27 @@ func TestMaxLifetime(t *testing.T) {
 	}
 }
 
+// A token of exactly MaxLen bytes is issued and verifies.
+func TestMaxLen(t *testing.T) {
+	k := key(t, 1)
+	for n := 1; ; n++ {
+		tok, _, err := Issue(k, Claims{Subject: strings.Repeat("s", n)}, now, time.Hour)
+		if err != nil {
+			t.Fatalf("subject of %d bytes: %v", n, err)
+		}
+		if len(tok) < MaxLen {
+			continue
+		}
+		if len(tok) > MaxLen {
+			t.Fatalf("no subject length gives a token of %d bytes", MaxLen)
+		}
+		if _, err := Verify(Keys{k.ID: k}, tok, now); err != nil {
+			t.Fatalf("a token of %d bytes: %v", MaxLen, err)
+		}
+		return
+	}
+}
+
 func TestIssueRefused(t *testing.T) {
 	k := key(t, 1)
 	for name, tc := range map[string]struct {
@@ -234,6 +255,26 @@ func TestLoadKeys(t *testing.T) {
 	}
 	if len(keys) != 2 {
 		t.Errorf("loaded %d keys, want 2", len(keys))
+	}
+}
+
+// A key file of the largest size is read whole.
+func TestLoadKeysLongest(t *testing.T) {
+	dir := t.TempDir()
+	secret := bytes.Repeat([]byte{7}, maxKey)
+	if err := os.WriteFile(filepath.Join(dir, "k"), secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := LoadKeys(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := NewKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := keys[want.ID]; !ok || len(keys) != 1 {
+		t.Errorf("loaded %v, want only the key of all %d bytes", keys, maxKey)
 	}
 }
 

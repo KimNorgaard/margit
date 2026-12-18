@@ -76,6 +76,12 @@ func count(ks *margitv1.KeySet, k []byte) int {
 	return n
 }
 
+func TestDecodeNotProtobuf(t *testing.T) {
+	if _, err := signing.Decode([]byte{0xff}); err == nil {
+		t.Error("Decode accepted bytes that aren't a key set")
+	}
+}
+
 func TestDecodeSchemaVersion(t *testing.T) {
 	for _, v := range []uint32{0, 2} {
 		_, err := signing.Decode(marshal(t, &margitv1.KeySet{SchemaVersion: v}))

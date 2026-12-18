@@ -68,6 +68,7 @@ func TestCheck(t *testing.T) {
 		{"admin reads organization", alice("acme/*:admin"), authz.Read, org, false},
 		{"admin writes organization", alice("acme/*:admin"), authz.Write, org, false},
 		{"admin on invalid organization", alice("acme/*:admin"), authz.Admin, authz.Resource{Org: "-acme"}, false},
+		{"admin on invalid repository", alice("acme/*:admin"), authz.Admin, authz.Resource{Org: "acme", Repo: "a.git"}, false},
 		{"admin on host", alice("acme/*:admin"), authz.Admin, host, false},
 		{"host admin", alice("host:admin"), authz.HostAdmin, host, true},
 		{"host admin among scopes", alice("acme/app:read", "host:admin"), authz.HostAdmin, host, true},
