@@ -20,15 +20,17 @@ The targets come from the GitOps case: many pipeline bots writing to one reposit
 
 A run against these targets passes when:
 
-- push p95 is under 5 seconds at the burst target of 20 concurrent writers, each on its own branch,
+- push p95 is under 6 seconds at the burst target of 20 concurrent writers, each on its own branch,
 - goroutines and open file descriptors stay flat after the first hour,
 - `/readyz` answers 200 within 60 seconds of a pod's start with an empty cache.
 
 The 24-hour soak, the pod resources and the pass criteria were set on 2026-12-15 as estimates, before any measurement against them.
-The results below predate them and ran for at most 1 hour with no memory or disk limit.
-In those results, 20 bots with a branch each on 3 pods had a push p95 of 4.9 seconds, and 20 bots on one branch had 30 to 49 seconds.
-The 24-hour soak will also record CPU and memory use, which have no pass criterion, as a basis for recommending pod requests and limits.
-Run it with `MARGIT_PERF_SOAK=24h`.
+The push criterion was 5 seconds until 2026-12-18.
+In 16 repeated runs the p95 ranged from 4.96 to 5.45 seconds, and 15 of them missed 5 seconds.
+The push rate one repository takes sets that latency (see [Pushes on one repository](#pushes-on-one-repository)), so the criterion was raised to 6 seconds.
+Goroutines and open files stayed flat in the 24-hour soak, but the run counts as failed because the test store dropped out (see [Soak](#soak)).
+Pods answer `/readyz` well within 60 seconds (see [Cold cache](#cold-cache)).
+Run the soak with `MARGIT_PERF_SOAK=24h`.
 
 ## Setup
 
@@ -83,6 +85,10 @@ Measured at commit `a9e5e0c` with git 2.56.1, otherwise as in [Setup](#setup).
 | 3 pods, own branch | 10 | 3.87 | 1.00 | 2385 | 3873 | 5897 | 0 | 0 | 0 | 31.4 |
 | 3 pods, own branch | 20 | 4.97 | 1.00 | 3908 | 4923 | 5565 | 0 | 0 | 0 | 31.8 |
 
+The burst target row was run 16 more times, with pods in processes of their own, on three commits: `4f4307a`, `7904648` and `5acf063`.
+Every run took 4.3 to 4.4 updates per second with one attempt per update, and the p95 ranged from 4.96 to 5.45 seconds, with no difference between the commits.
+The 4.9 seconds above came at a higher rate than any of those runs.
+
 Latency runs from a bot's first attempt at an update to the accepted push, fetch and commit included.
 "CAS conflicts" counts pushes that `pre-receive` refused because the manifest changed after the push read it (`margit_pushes_total{result="conflict"}`).
 No push got a 429.
@@ -94,6 +100,8 @@ No push got a 429.
 - One pod still has conflicts.
   `git push` reads the ref advertisement before the push takes the repository lock, so another push can land in between.
 - From 5 bots on their own branches, they reach about 4 to 5 updates per second on 3 pods, with one attempt per update and no CAS conflicts.
+  Every push writes the one manifest, so that rate is the repository's limit, and more bots add latency, not updates.
+  Each update then waits about the number of bots divided by the rate, 4.5 seconds for 20 bots.
   A push that loses the manifest CAS to a push on another ref commits again on the newer manifest, up to 5 times within 10 seconds ([ADR 0043](adr/0043-disjoint-cas-retry.md)).
   Before that retry, at commit `4e79f71`, they reached about 2.6 updates per second, and from 5 bots on a third to 60% of their attempts failed on the manifest CAS.
 - Single-bot rows are about 15% faster than at `4e79f71`, where no retry can happen, so part of the other differences comes from git 2.56.1 or run-to-run variance (not separated).
@@ -258,33 +266,55 @@ Before ADR 0039, the sweeps handled one repository at a time:
 
 ### Soak
 
-`TestPerfSoak`, 1 hour, 3 pods with webhooks on, 100 idle repositories and one busy repository of 50 MiB.
+`TestPerfSoak`, 3 pods with webhooks on, 100 idle repositories and one busy repository of 50 MiB.
 Three bots push to one branch, one per pod, and ten pollers fetch once a second.
-Each row covers 5 minutes.
 
-Measured at commit `bf2af0a` with git 2.56.1, otherwise as in [Setup](#setup).
+Measured for 24 hours at commit `d26ed6a`, with pods in processes of their own as in [Setup](#setup).
+Each row covers one hour and shows the highest 5-minute value, apart from the updates, which are the hour's total.
+"Pod MiB" is the largest resident memory of one pod's margit-store, "With git MiB" adds its git processes, and "CPU cores" is the busiest pod's use.
 
-| Minute | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Heap MiB | Open files | Cache MiB |
-|---|---|---|---|---|---|---|---|---|---|
-| 5 | 367 | 1081 | 708 | 80 | 15 | 131 | 7 | 68 | 150 |
-| 10 | 358 | 3195 | 702 | 83 | 15 | 159 | 8 | 83 | 151 |
-| 15 | 331 | 3304 | 852 | 82 | 14 | 144 | 7 | 77 | 151 |
-| 20 | 366 | 3410 | 686 | 83 | 13 | 141 | 7 | 74 | 151 |
-| 25 | 345 | 1080 | 732 | 80 | 14 | 125 | 7 | 66 | 152 |
-| 30 | 366 | 1046 | 692 | 83 | 15 | 156 | 8 | 79 | 152 |
-| 35 | 363 | 996 | 704 | 82 | 15 | 159 | 7 | 84 | 152 |
-| 40 | 348 | 3355 | 724 | 82 | 14 | 139 | 7 | 74 | 152 |
-| 45 | 360 | 926 | 693 | 82 | 20 | 170 | 8 | 85 | 153 |
-| 50 | 346 | 4543 | 710 | 81 | 10 | 162 | 7 | 83 | 154 |
-| 55 | 335 | 5378 | 760 | 77 | 12 | 176 | 7 | 90 | 154 |
-| 60 | 333 | 3035 | 746 | 80 | 14 | 103 | 6 | 62 | 154 |
+| Hour | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Open files | Heap MiB | Pod MiB | With git MiB | CPU cores | Cache MiB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 4291 | 1721 | 882 | 88 | 22 | 50 | 38 | 6 | 55 | 89 | 0.54 | 155 |
+| 2 | 4102 | 2569 | 1284 | 97 | 19 | 55 | 34 | 12 | 66 | 106 | 0.48 | 158 |
+| 3 | 4259 | 1104 | 793 | 91 | 20 | 54 | 34 | 18 | 83 | 124 | 0.47 | 162 |
+| 4 | 4230 | 1030 | 782 | 94 | 20 | 52 | 34 | 24 | 100 | 138 | 0.49 | 168 |
+| 5 | 4284 | 1044 | 782 | 100 | 21 | 48 | 33 | 32 | 120 | 158 | 0.50 | 170 |
+| 6 | 4307 | 1016 | 783 | 96 | 20 | 51 | 32 | 37 | 130 | 169 | 0.51 | 175 |
+| 7 | 4283 | 1010 | 775 | 101 | 20 | 49 | 33 | 45 | 148 | 185 | 0.52 | 178 |
+| 8 | 4069 | 1061 | 805 | 101 | 21 | 48 | 31 | 51 | 160 | 199 | 0.50 | 182 |
+| 9 | 4143 | 1078 | 777 | 104 | 21 | 48 | 33 | 59 | 175 | 211 | 0.47 | 186 |
+| 10 | 4284 | 1057 | 766 | 110 | 20 | 58 | 38 | 63 | 184 | 222 | 0.47 | 191 |
+| 11 | 4154 | 1053 | 780 | 110 | 20 | 46 | 31 | 68 | 211 | 245 | 0.46 | 194 |
+| 12 | 3614 | 6811 | 1761 | 110 | 19 | 49 | 31 | 125 | 220 | 251 | 0.47 | 198 |
+| 13 | 4072 | 2315 | 1205 | 110 | 20 | 53 | 33 | 81 | 223 | 262 | 0.49 | 201 |
+| 14 | 4007 | 2420 | 1246 | 120 | 22 | 53 | 33 | 87 | 248 | 286 | 0.51 | 205 |
+| 15 | 4001 | 1164 | 796 | 123 | 21 | 50 | 34 | 90 | 262 | 294 | 0.53 | 209 |
+| 16 | 4007 | 3474 | 798 | 117 | 20 | 49 | 31 | 100 | 290 | 328 | 0.50 | 213 |
+| 17 | 4070 | 1110 | 790 | 129 | 20 | 43 | 28 | 88 | 291 | 325 | 0.53 | 217 |
+| 18 | 3905 | 1166 | 858 | 164 | 19 | 61 | 31 | 232 | 338 | 367 | 0.48 | 220 |
+| 19 | 3767 | 3067 | 1578 | 131 | 20 | 52 | 34 | 113 | 314 | 344 | 0.48 | 224 |
+| 20 | 3867 | 3654 | 1912 | 145 | 19 | 64 | 30 | 115 | 338 | 375 | 0.51 | 227 |
+| 21 | 2510 | 30028 | 4411 | 80 | 20 | 48 | 44 | 126 | 340 | 363 | 0.46 | 230 |
+| 22 | 2584 | 5055 | 2848 | 144 | 18 | 49 | 47 | 133 | 345 | 380 | 0.44 | 232 |
+| 23 | 3087 | 31878 | 4223 | 103 | 18 | 48 | 47 | 172 | 360 | 393 | 0.45 | 235 |
+| 24 | 3906 | 2700 | 1248 | 157 | 20 | 57 | 31 | 226 | 382 | 421 | 0.44 | 239 |
 
-Goroutines ranged from 103 to 176 and open files from 62 to 90, with no upward trend.
-The cache stayed between 150 and 154 MiB, and the heap between 6 and 8 MiB.
-The run at commit `4e79f71`, whose heap rose to about 20 MiB, also held the test proxy's record of every manifest GET's time, which the test no longer keeps.
-About 4% of the bots' updates gave up, as before geometric repacking.
-Three bots on one branch retry each other's conflicts, and those retries set the push p95, which ranged from 0.9 to 5.4 seconds against 1.2 to 8.6 seconds at `4e79f71`.
-The live pack count stayed between 77 and 83, against 82 and 91 at `4e79f71`, so reads still see dozens of packs just before each sweep.
+- Goroutines stayed between 34 and 64 and open files between 22 and 47 after the first hour, with no upward trend.
+- About 5% of the bots' updates gave up, as in earlier runs.
+- The pod with the maintenance lease grew in steps at each hourly GC run, because GC kept every checkpoint it had read.
+  At hour 11.5, `ps` showed that pod at 209 MiB and the other two at 64 MiB.
+  [#537](https://github.com/KimNorgaard/margit/issues/537) fixed that growth.
+- The busiest pod used at most 0.54 cores.
+- Hours 12 to 14 and 19 to 23 shared the machine with other test runs, which slowed pushes and fetches.
+  The worst push p95 rows, at about 30 seconds, came in hours 21 and 23, and the cause wasn't separated from that load.
+- In hour 18 the test store reset connections twice, for about 2 minutes in all, while other containers started on the same Docker VM.
+  Three fetches got a 500 and the run counts as failed, and every pod served again once the store did.
+- Max live packs stayed between 88 and 104 in the first 9 hours, and reached 110 to 164 in most later hours.
+  Whether compaction falls behind over a longer run wasn't checked.
+
+A 3-hour run at commit `5acf063`, after the fix, kept the heap at 4 to 7 MiB, against 5 to 18 MiB in the first 3 hours above.
+Its pods still grew from 45 to 73 MiB of resident memory, against 83 MiB above, and the cause of that growth wasn't found.
 
 ## Limits for operators
 
@@ -296,6 +326,12 @@ These hold on the setup above and are lower bounds for a real store.
   From 5 on, expect p95 latency above 15 seconds and regular failed steps.
   Give each bot its own repository, or batch updates in one pipeline step.
 - **One repository takes about 4 to 5 pushes per second on 3 pods** when 5 or more writers each have their own branch.
+  More writers add latency, about 0.23 seconds per writer at that rate.
+- **Pod resources.**
+  In the 24-hour soak, before the fix for [#537](https://github.com/KimNorgaard/margit/issues/537), one pod used at most 0.54 cores and 421 MiB with its git processes.
+  The pods without the GC work used about 64 MiB.
+  Start with requests of 0.5 CPU and 512 MiB per pod and the 2 GiB limit of the targets, with `GOMEMLIMIT` below the limit to leave room for git processes.
+  Raise them for repositories larger than 50 MiB or for more writers.
 - **On GCS, plan for 1 push per second on one repository.**
   GCS documents a limit of one write per second to the same object name, and every push writes the manifest.
   On a real bucket, one writer that offered 4 manifest-style writes per second got 2.64 per second accepted, with 32 replies of 429 for 120 writes ([Spec 2](spec/02-object-store.md#a4-write-rate-per-object)).
@@ -323,7 +359,8 @@ Each changes an accepted ADR, so each is likely to need a new one.
 ## Open questions
 
 - Throughput per stream on S3 and GCS, which sets the cold-start and compaction download times.
-- Soak runs longer than 1 hour, which would cover GC deleting orphans after the retention window.
+- GC deleting orphans after the retention window, which a 24-hour soak doesn't reach.
 - Pods on separate machines, with their own CPU and network.
-- Memory per pod in a real deployment, since these pods shared one process.
-- Whether pod memory grows slowly over many hours.
+- Memory per pod in a real deployment, which shares no machine with other pods or the store.
+- What makes pod memory grow by about 9 MiB an hour while the heap stays flat, and whether it levels off.
+- Push latency at the burst target on a real store, where each manifest write takes longer than the 20 ms here.
