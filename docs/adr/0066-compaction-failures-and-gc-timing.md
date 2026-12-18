@@ -1,6 +1,6 @@
 # 0066. Compaction failures, rollup size and GC timing
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Feature: none, storage audit findings [#581](https://github.com/KimNorgaard/margit/issues/581), [#582](https://github.com/KimNorgaard/margit/issues/582), [#584](https://github.com/KimNorgaard/margit/issues/584) and [#585](https://github.com/KimNorgaard/margit/issues/585)
 - Supersedes: the first row of the table in "GC" and the compaction of every due repository each minute in "Maintenance" in [0029](0029-compaction-and-gc.md), GC after a sweep in "Maintenance" in [0039](0039-concurrent-sweeps.md), and step 4 of "Rule" and the repack step in "Compaction" in [0042](0042-geometric-repacking.md)

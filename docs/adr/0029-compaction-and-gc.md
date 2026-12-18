@@ -1,6 +1,6 @@
 # 0029. Compaction, retention and GC
 
-- Status: accepted, compaction inside the sweep in "Maintenance" superseded by [0039](0039-concurrent-sweeps.md), the repack step and the 16-pack trigger superseded by [0042](0042-geometric-repacking.md)
+- Status: accepted, compaction inside the sweep in "Maintenance" superseded by [0039](0039-concurrent-sweeps.md), the repack step and the 16-pack trigger superseded by [0042](0042-geometric-repacking.md), the first row of the table in "GC" and the compaction of every due repository each minute superseded by [0066](0066-compaction-failures-and-gc-timing.md)
 - Date: 2026-12-12
 - Feature: Compaction, retention and GC (phase 1), [#21](https://github.com/KimNorgaard/margit/issues/21)
 
