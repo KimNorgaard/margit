@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	mrand "math/rand/v2"
 	"slices"
 	"strings"
@@ -344,9 +345,15 @@ func apply(m *margitv1.Manifest, updates []*margitv1.RefUpdate) (*margitv1.Manif
 	if len(updates) == 0 {
 		return nil, fmt.Errorf("%w: no ref updates", ErrStale)
 	}
-	refs := make(map[string]string, len(m.GetRefs()))
-	for _, r := range m.GetRefs() {
-		refs[string(r.GetName())] = r.GetOid()
+	next, err := nextManifest(m)
+	if err != nil {
+		return nil, err
+	}
+
+	// The clone's refs keep unknown fields, so a push moves them in place.
+	refs := make(map[string]*margitv1.Ref, len(next.GetRefs()))
+	for _, r := range next.GetRefs() {
+		refs[string(r.GetName())] = r
 	}
 	seen := make(map[string]bool, len(updates))
 	for _, u := range updates {
@@ -355,26 +362,20 @@ func apply(m *margitv1.Manifest, updates []*margitv1.RefUpdate) (*margitv1.Manif
 			return nil, fmt.Errorf("%w: %q updated twice", ErrStale, name)
 		}
 		seen[name] = true
-		if refs[name] != u.GetOldOid() {
-			return nil, fmt.Errorf("%w: %q is at %q, not %q", ErrStale, name, refs[name], u.GetOldOid())
+		r := refs[name]
+		if r.GetOid() != u.GetOldOid() {
+			return nil, fmt.Errorf("%w: %q is at %q, not %q", ErrStale, name, r.GetOid(), u.GetOldOid())
 		}
-		if u.GetNewOid() == "" {
+		switch {
+		case u.GetNewOid() == "":
 			delete(refs, name)
-		} else {
-			refs[name] = u.GetNewOid()
+		case r == nil:
+			refs[name] = &margitv1.Ref{Name: []byte(name), Oid: u.GetNewOid()}
+		default:
+			r.Oid = u.GetNewOid()
 		}
 	}
-
-	next, err := nextManifest(m)
-	if err != nil {
-		return nil, err
-	}
-	sorted := make([]*margitv1.Ref, 0, len(refs))
-	for name, oid := range refs {
-		sorted = append(sorted, &margitv1.Ref{Name: []byte(name), Oid: oid})
-	}
-	slices.SortFunc(sorted, func(a, b *margitv1.Ref) int { return bytes.Compare(a.GetName(), b.GetName()) })
-	next.Refs = sorted
+	next.Refs = slices.SortedFunc(maps.Values(refs), func(a, b *margitv1.Ref) int { return bytes.Compare(a.GetName(), b.GetName()) })
 	return next, nil
 }
 

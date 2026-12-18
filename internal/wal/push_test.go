@@ -235,6 +235,42 @@ func TestPushKeepsUnknownFields(t *testing.T) {
 	}
 }
 
+// A push keeps the unknown fields of the refs it moves and of those it leaves
+// alone, and doesn't change the snapshot it builds on.
+func TestPushKeepsUnknownRefFields(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	m := proto.CloneOf(snap.Manifest)
+	m.Refs = append(m.Refs, &margitv1.Ref{Name: []byte("refs/heads/other"), Oid: oidA})
+	want := map[string]string{}
+	for _, r := range m.GetRefs() {
+		name := string(r.GetName())
+		want[name] = string(protowire.AppendString(protowire.AppendTag(nil, 99, protowire.BytesType), name))
+		r.ProtoReflect().SetUnknown([]byte(want[name]))
+	}
+	w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock)
+	snap.Manifest = m
+	before := proto.CloneOf(m)
+
+	updates := append(move(oidA, oidB), &margitv1.RefUpdate{Ref: []byte("refs/heads/new"), NewOid: oidB})
+	got, err := w.Push(t.Context(), wal.Actor{}, repo, snap, updates, nil, nil)
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	want["refs/heads/new"] = ""
+	if len(got.Manifest.GetRefs()) != len(want) {
+		t.Fatalf("refs %v, want %d", got.Manifest.GetRefs(), len(want))
+	}
+	for _, r := range got.Manifest.GetRefs() {
+		if u := string(r.ProtoReflect().GetUnknown()); u != want[string(r.GetName())] {
+			t.Errorf("%s has unknown fields %q, want %q", r.GetName(), u, want[string(r.GetName())])
+		}
+	}
+	if !proto.Equal(snap.Manifest, before) {
+		t.Errorf("Push changed its snapshot to %v, want %v", snap.Manifest, before)
+	}
+}
+
 func TestPushStale(t *testing.T) {
 	tests := map[string][]*margitv1.RefUpdate{
 		"wrong old OID":   move(oidB, oidA),
