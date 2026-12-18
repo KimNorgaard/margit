@@ -9,22 +9,24 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/KimNorgaard/margit/badge)](https://scorecard.dev/viewer/?uri=github.com/KimNorgaard/margit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17946/badge)](https://www.bestpractices.dev/projects/17946)
 
-margit is a Git server that keeps repositories in S3.
-Server pods are stateless and the bucket is the only storage they need.
-Authorization and ref policy run inside the server, and a pull request layer can be deployed separately on top.
+margit is a self-hosted Git server for teams that need highly available repository storage and an audit trail for branch and tag updates.
+Stateless pods serve Git over HTTP from S3 or GCS.
+Each repository's [signed log](docs/spec/11-audit-log.md) records the authenticated identity behind each push.
+Pipelines that share a token appear under the same identity.
 
-The feature set is narrow and opinionated.
-It covers what I needed and couldn't get from existing servers.
+The goal is to enforce change control at the Git server, whether a developer pushes directly, a pipeline updates a deployment or a reviewer merges a pull request.
+Today margit controls repository access with scoped tokens.
+Relationship-based authorization, protected branches, required reviews and CI checks are planned.
 
 ## Status
 
 margit is under development and not ready for use.
-Phase 1 is being built.
+Core storage is complete.
 
 | Phase | Milestone | Status |
 |---|---|---|
 | 0 | [Foundations](https://github.com/KimNorgaard/margit/milestone/1) | Done |
-| 1 | [Core storage](https://github.com/KimNorgaard/margit/milestone/2) | In progress |
+| 1 | [Core storage](https://github.com/KimNorgaard/margit/milestone/2) | Done |
 | 2 | [ReBAC and lifecycle](https://github.com/KimNorgaard/margit/milestone/3) | Planned |
 | 3 | [Ref policy](https://github.com/KimNorgaard/margit/milestone/4) | Planned |
 | 4 | [Transports and signatures](https://github.com/KimNorgaard/margit/milestone/5) | Planned |
@@ -34,14 +36,37 @@ Phase 1 is being built.
 Phases 1 to 3 cover the core use case.
 Per-feature status is on the [margit project](https://github.com/users/KimNorgaard/projects/2) board.
 
+## Who margit is for
+
+margit is for teams that need to host Git themselves and keep it available when a server pod or node goes down.
+It's a good fit when they already operate highly available object storage.
+
+### Use cases
+
+- **Air-gapped GitOps.** In an isolated network, Flux and Tekton can't reach public Git providers such as GitHub.
+  Multiple margit pods can serve the same repositories from an internal S3-compatible store without a shared filesystem or block-level replication.
+- **Kubernetes and internal developer platforms.** Platform teams can provision a repository for each service through the Storage API and give pipeline jobs scoped access.
+- **Private and sovereign clouds.** Providers can offer Git alongside their existing object storage and keep repository data within their infrastructure.
+- **Regulated environments.** Operators can audit ref updates in the signed repository log.
+  Planned ref rules will let them require approvals and passing CI checks before a protected branch advances.
+- **Embedded Git infrastructure.** A software vendor can use margit behind its own product to version customer configuration.
+  The product can create repositories, browse history and compare revisions through the [Storage API](docs/spec/13-storage-api.md) while providing its own user interface.
+
+GitOps alone is rarely a reason to run another Git server if Flux and Tekton can already reach one that meets your availability requirements.
+For a homelab or a small team with one server, a disk-backed Git server is simpler.
+Teams looking for a full GitHub replacement should also check [what margit leaves out](#not-included).
+
 ## Motivation
 
-I needed a Git server for Flux and Tekton on Kubernetes with:
+I needed a Git server for an air-gapped Kubernetes environment where public Git providers are out of reach.
+Tekton pipelines build and update artifacts from source repositories.
+Several pipelines can then write artifact references to the same GitOps repository, where Flux picks up the changes.
+Pipelines that share a branch need to handle rejected pushes and [backend write limits](docs/performance.md#limits-for-operators).
+Git needs to stay available throughout that process without a shared filesystem or block-level replication.
 
-- highly available storage without block-level replication or a shared filesystem
-- relationship-based authorization (ReBAC)
-- enforceable ref rules, signed commits and attributable pushes
-- no built-in CI, because Tekton already does that
+I also wanted Git to use the same relationship-based authorization (ReBAC) model as the other services in the environment.
+For example, membership in a team that owns a service should determine who can update its repository.
+The plan is to use OpenFGA for those decisions and enforce ref rules in margit.
 
 Existing projects didn't fit, or I couldn't contribute what was missing:
 
@@ -55,10 +80,10 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
   A conditional write on a small manifest publishes each push.
 - Pods keep a disposable local cache and run the `git` binary for pack work.
 - Smart HTTP first, SSH later.
-- Authorization goes through OpenFGA, or a built-in authorizer for small deployments.
-- Approvals and status checks are signed entries in the repository's WAL, so ref rules are enforced without a database.
-- Pull requests, review and the web UI are an optional layer that reads the WAL.
-- Webhooks are delivered at least once, for Tekton Triggers and Flux receivers.
+- The built-in authorizer checks repository visibility and token scopes.
+- Push webhooks use at-least-once delivery and stable event IDs so receivers can identify duplicates.
+- The [planned design](docs/planned-design.md) stores approvals and status checks as signed WAL entries.
+  The Git server will enforce ref rules independently of the optional pull request and review UI.
 
 Details are in [docs/architecture.md](docs/architecture.md), and the design of unbuilt features is in [docs/planned-design.md](docs/planned-design.md).
 How to deploy it is in [docs/deployment.md](docs/deployment.md).
