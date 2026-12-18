@@ -205,7 +205,7 @@ func TestPushes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = e.c.Read(t.Context(), e.id, target, func(gitDir string, _ manifest.Snapshot) error {
+	err = e.c.Read(t.Context(), e.id, target, func(_ context.Context, gitDir string, _ manifest.Snapshot) error {
 		git(t, "", "", "--git-dir="+gitDir, "fsck", "--full", "--strict")
 		if got := git(t, "", "", "--git-dir="+gitDir, "rev-parse", c2+"^{commit}"); got != c2 {
 			return fmt.Errorf("cache has %s, want %s", got, c2)

@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha512"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -27,44 +29,74 @@ var errReplaced = errors.New("cache: file replaced")
 
 // Check compares every cached file with the manifest its repository was
 // reconciled to, and drops what differs, so the next request fetches it
-// again. It returns early when ctx ends. See docs/adr/0061-cache-checks.md.
-func (c *Cache) Check(ctx context.Context) {
+// again. It returns early when ctx ends. It ends the pass with an error when
+// the process runs out of file descriptors or memory, because such an error
+// says nothing about the file. See docs/adr/0061-cache-checks.md and
+// docs/adr/0065-cache-lock-waits.md.
+func (c *Cache) Check(ctx context.Context) error {
 	c.mu.Lock()
 	repos := maps.Clone(c.repos)
 	c.mu.Unlock()
 	p := &pacer{ctx: ctx, buf: make([]byte, checkChunk)}
 	for id, r := range repos {
-		if ctx.Err() != nil {
-			return
+		if err := c.checkMeta(ctx, id, r); err != nil {
+			return ignoreEnd(ctx, err)
 		}
-		c.checkMeta(id, r)
-		r.RLock()
+		if err := r.RLock(ctx); err != nil {
+			return ignoreEnd(ctx, err)
+		}
 		packs := r.packs
 		r.RUnlock()
 		for name, pack := range packs {
-			c.checkPack(p, id, r, name, pack)
+			if err := c.checkPack(p, id, r, name, pack); err != nil {
+				return ignoreEnd(ctx, err)
+			}
 		}
 	}
+	return nil
+}
+
+// ignoreEnd returns nil once ctx has ended, which is how a pass stops.
+func ignoreEnd(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	return nil
+}
+
+// exhausted reports whether err says only that the process ran out of a
+// resource.
+func exhausted(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
 }
 
 // checkMeta compares the files next to the packs. Without a snapshot,
 // receive-pack may have changed them, and the next reconcile rewrites them.
-func (c *Cache) checkMeta(id string, r *repo) {
-	r.RLock()
+func (c *Cache) checkMeta(ctx context.Context, id string, r *repo) error {
+	if err := r.RLock(ctx); err != nil {
+		return err
+	}
 	snap := r.snap
 	var bad []string
 	if snap != nil {
 		for _, f := range metaFiles(snap.Manifest) {
-			if b, err := os.ReadFile(filepath.Join(c.gitDir(id), f.name)); err != nil || !bytes.Equal(b, f.data) {
+			b, err := os.ReadFile(filepath.Join(c.gitDir(id), f.name))
+			if exhausted(err) {
+				r.RUnlock()
+				return fmt.Errorf("cache: check %s: %w", f.name, err)
+			}
+			if err != nil || !bytes.Equal(b, f.data) {
 				bad = append(bad, f.name)
 			}
 		}
 	}
 	r.RUnlock()
 	if len(bad) == 0 {
-		return
+		return nil
 	}
-	r.Lock()
+	if err := r.Lock(ctx); err != nil {
+		return err
+	}
 	if r.snap == snap {
 		r.snap = nil
 	}
@@ -72,10 +104,11 @@ func (c *Cache) checkMeta(id string, r *repo) {
 	for _, name := range bad {
 		c.corrupt(id, name)
 	}
+	return nil
 }
 
 // checkPack compares a pack's two files and drops both if one differs.
-func (c *Cache) checkPack(p *pacer, id string, r *repo, name string, pack *margitv1.Pack) {
+func (c *Cache) checkPack(p *pacer, id string, r *repo, name string, pack *margitv1.Pack) error {
 	for _, half := range []struct {
 		ext string
 		ref *margitv1.ObjectRef
@@ -84,7 +117,9 @@ func (c *Cache) checkPack(p *pacer, id string, r *repo, name string, pack *margi
 		path := filepath.Join(c.gitDir(id), file)
 
 		// The lock isn't held while hashing, so a large pack delays no push.
-		r.RLock()
+		if err := r.RLock(p.ctx); err != nil {
+			return err
+		}
 		f, err := os.Open(path)
 		cached := r.snap != nil && r.packs[name] != nil
 		r.RUnlock()
@@ -95,33 +130,44 @@ func (c *Cache) checkPack(p *pacer, id string, r *repo, name string, pack *margi
 			err = p.compare(f, path, ref)
 		}
 		dropped := false
-		if err != nil && !errors.Is(err, errReplaced) && p.ctx.Err() == nil {
-			dropped = c.drop(id, r, name, path, f)
+		if exhausted(err) {
+			// Kept for the next pass.
+		} else if err != nil && !errors.Is(err, errReplaced) && p.ctx.Err() == nil {
+			if lerr := r.Lock(p.ctx); lerr == nil {
+				dropped, err = c.drop(id, r, name, path, f)
+				r.Unlock()
+			}
 		}
 		if f != nil {
 			_ = f.Close()
 		}
+		if exhausted(err) {
+			return fmt.Errorf("cache: check %s: %w", file, err)
+		}
 		if dropped {
 			c.corrupt(id, file)
-			return
+			return nil
 		}
 	}
+	return nil
 }
 
 // drop deletes the pack's files and forgets the snapshot, unless the file at
-// path isn't the one that was checked anymore. f is nil if it didn't open.
-func (c *Cache) drop(id string, r *repo, name, path string, f *os.File) bool {
-	r.Lock()
-	defer r.Unlock()
+// path isn't the one that was checked anymore. f is nil if it didn't open. It
+// returns the error of an open that ran out of resources, and drops nothing
+// then. The caller holds r exclusive.
+func (c *Cache) drop(id string, r *repo, name, path string, f *os.File) (bool, error) {
 	if f != nil {
 		if !sameFile(path, f) {
-			return false
+			return false, nil
 		}
 	} else if g, err := os.Open(path); err == nil {
 		_ = g.Close()
-		return false
+		return false, nil
+	} else if exhausted(err) {
+		return false, err
 	} else if errors.Is(err, fs.ErrNotExist) && (r.snap == nil || r.packs[name] == nil) {
-		return false
+		return false, nil
 	}
 	r.snap = nil
 	if err := removePack(filepath.Dir(path), name); err != nil {
@@ -132,7 +178,7 @@ func (c *Cache) drop(id string, r *repo, name, path string, f *os.File) bool {
 		r.bad[name] = true
 	}
 	c.measure(id, r)
-	return true
+	return true, nil
 }
 
 // corrupt reports a changed file. The caller holds no lock.

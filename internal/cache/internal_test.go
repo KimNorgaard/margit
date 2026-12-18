@@ -65,7 +65,7 @@ func TestDropKeepsOtherFile(t *testing.T) {
 	} {
 		t.Run(label, func(t *testing.T) {
 			ca := New(t.TempDir(), nil, nil, Options{})
-			r := &repo{packs: map[string]*margitv1.Pack{name: {}}}
+			r := &repo{rwLock: newRWLock(), packs: map[string]*margitv1.Pack{name: {}}}
 			if c.cached {
 				r.snap = &manifest.Snapshot{}
 			}
@@ -87,8 +87,8 @@ func TestDropKeepsOtherFile(t *testing.T) {
 			if c.replaced {
 				write(t, path, "new")
 			}
-			if got := ca.drop(testID, r, name, path, f); got != c.want {
-				t.Errorf("drop = %v, want %v", got, c.want)
+			if got, err := ca.drop(testID, r, name, path, f); got != c.want || err != nil {
+				t.Errorf("drop = %v, %v, want %v", got, err, c.want)
 			}
 			if exists(path) != (!c.want && !c.gone) {
 				t.Errorf("file exists %v after drop = %v", exists(path), c.want)

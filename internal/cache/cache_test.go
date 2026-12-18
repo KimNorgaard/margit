@@ -172,7 +172,7 @@ func (e *env) current() manifest.Snapshot {
 func (e *env) readAt(target manifest.Snapshot) manifest.Snapshot {
 	e.t.Helper()
 	var got manifest.Snapshot
-	if err := e.c.Read(e.t.Context(), repoID, target, func(_ string, s manifest.Snapshot) error {
+	if err := e.c.Read(e.t.Context(), repoID, target, func(_ context.Context, _ string, s manifest.Snapshot) error {
 		got = s
 		return nil
 	}); err != nil {
@@ -216,7 +216,7 @@ func TestReadServesManifest(t *testing.T) {
 	c1 := e.commit()
 	e.push("refs/heads/main", "", c1, c1)
 
-	err := e.c.Read(t.Context(), repoID, e.current(), func(gitDir string, s manifest.Snapshot) error {
+	err := e.c.Read(t.Context(), repoID, e.current(), func(_ context.Context, gitDir string, s manifest.Snapshot) error {
 		if s.Version != e.snap.Version {
 			t.Errorf("fn got version %q, want %q", s.Version, e.snap.Version)
 		}
@@ -379,7 +379,7 @@ func TestDownloadFailures(t *testing.T) {
 				e.s.Add(fake.Rule{Op: fake.OpGet, Key: key, Times: 1, Fault: f})
 
 				ran := false
-				err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error {
+				err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error {
 					ran = true
 					return nil
 				})
@@ -427,7 +427,7 @@ func TestPackKeyRefused(t *testing.T) {
 					Index: &margitv1.ObjectRef{Key: keys[1], Size: 1, Sha384: []byte{1}},
 				}}
 			})
-			err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
+			err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error { return nil })
 			if !errors.Is(err, cache.ErrPackKey) {
 				t.Fatalf("Read = %v, want ErrPackKey", err)
 			}
@@ -461,7 +461,7 @@ func TestPackSizeRefused(t *testing.T) {
 					})
 				}
 			})
-			err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
+			err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error { return nil })
 			if err == nil || errors.Is(err, cache.ErrPackSize) != tc.refused {
 				t.Errorf("Read = %v, want ErrPackSize %v", err, tc.refused)
 			}
@@ -475,7 +475,7 @@ func TestZeroTargetRefused(t *testing.T) {
 	c1 := e.commit()
 	e.push("refs/heads/main", "", c1, c1)
 	e.read()
-	err := e.c.Read(t.Context(), repoID, manifest.Snapshot{}, func(string, manifest.Snapshot) error {
+	err := e.c.Read(t.Context(), repoID, manifest.Snapshot{}, func(context.Context, string, manifest.Snapshot) error {
 		t.Fatal("fn ran with a zero target")
 		return nil
 	})
@@ -486,12 +486,13 @@ func TestZeroTargetRefused(t *testing.T) {
 
 func TestRepoIDRefused(t *testing.T) {
 	e := newEnv(t)
-	fn := func(string, manifest.Snapshot) error { return nil }
+	read := func(context.Context, string, manifest.Snapshot) error { return nil }
+	write := func(string, manifest.Snapshot) error { return nil }
 	for _, id := range []string{"", "../x", "a/b", strings.ToLower(repoID), repoID + ".git"} {
-		if err := e.c.Read(t.Context(), id, e.snap, fn); !errors.Is(err, cache.ErrRepoID) {
+		if err := e.c.Read(t.Context(), id, e.snap, read); !errors.Is(err, cache.ErrRepoID) {
 			t.Errorf("Read(%q) = %v, want ErrRepoID", id, err)
 		}
-		if err := e.c.Write(t.Context(), id, fn); !errors.Is(err, cache.ErrRepoID) {
+		if err := e.c.Write(t.Context(), id, write); !errors.Is(err, cache.ErrRepoID) {
 			t.Errorf("Write(%q) = %v, want ErrRepoID", id, err)
 		}
 	}
@@ -554,7 +555,7 @@ func TestFailedReconcileForgets(t *testing.T) {
 	packs := e.snap.Manifest.GetPacks()
 	e.s.Add(fake.Rule{Op: fake.OpGet, Key: packs[len(packs)-1].GetData().GetKey(), Times: 2, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 
-	fn := func(string, manifest.Snapshot) error {
+	fn := func(context.Context, string, manifest.Snapshot) error {
 		t.Fatal("fn ran on a repository whose reconcile failed")
 		return nil
 	}
@@ -601,7 +602,7 @@ func TestFullDiskRemovesDownloads(t *testing.T) {
 			skip := 3
 			for _, want := range tt.errs {
 				e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*", Skip: skip, Times: 1, Fault: fake.Fail(want)})
-				err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
+				err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error { return nil })
 				if !errors.Is(err, want) {
 					t.Fatalf("Read = %v, want %v", err, want)
 				}
@@ -638,7 +639,7 @@ func TestSameSeqNewVersionEndsRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var got manifest.Snapshot
-	if err := e.c.Read(ctx, repoID, old, func(_ string, s manifest.Snapshot) error {
+	if err := e.c.Read(ctx, repoID, old, func(_ context.Context, _ string, s manifest.Snapshot) error {
 		got = s
 		return nil
 	}); err != nil {
@@ -712,7 +713,7 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 		prev = c
 	}
 
-	check := func(gitDir string, s manifest.Snapshot) error {
+	check := func(_ context.Context, gitDir string, s manifest.Snapshot) error {
 		b, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
 		if err != nil {
 			return err
@@ -766,7 +767,7 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 		wg.Go(func() {
 			for !done.Load() {
 				err := e.c.Write(t.Context(), repoID, func(gitDir string, s manifest.Snapshot) error {
-					if err := check(gitDir, s); err != nil {
+					if err := check(t.Context(), gitDir, s); err != nil {
 						return err
 					}
 					return os.WriteFile(filepath.Join(gitDir, "packed-refs.lock"), nil, 0o600)
@@ -780,7 +781,7 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 	}
 	wg.Go(func() {
 		for !done.Load() {
-			e.c.Check(t.Context())
+			checkPass(t, e.c, t.Context())
 		}
 	})
 	wg.Wait()
@@ -790,7 +791,7 @@ func runConcurrent(t *testing.T, maxBytes int64) {
 	}
 
 	// Inside fn, because with a budget the repository is evicted after it.
-	err := e.c.Read(t.Context(), repoID, e.current(), func(gitDir string, _ manifest.Snapshot) error {
+	err := e.c.Read(t.Context(), repoID, e.current(), func(_ context.Context, gitDir string, _ manifest.Snapshot) error {
 		if got := git(t, gitDir, nil, "--git-dir=.", "rev-parse", "refs/heads/main"); got != prev {
 			return fmt.Errorf("main = %s, want %s", got, prev)
 		}
@@ -808,7 +809,7 @@ func TestReconcileWaitsForRead(t *testing.T) {
 	e := newEnv(t)
 	c1 := e.commit()
 	e.push("refs/heads/main", "", c1, c1)
-	err := e.c.Read(t.Context(), repoID, e.current(), func(gitDir string, s manifest.Snapshot) error {
+	err := e.c.Read(t.Context(), repoID, e.current(), func(_ context.Context, gitDir string, s manifest.Snapshot) error {
 		c2 := e.commit()
 		e.push("refs/heads/main", c1, c2, c2, "^"+c1)
 		newer := e.current()
@@ -819,7 +820,7 @@ func TestReconcileWaitsForRead(t *testing.T) {
 			}
 		})
 		go func() {
-			reconciled <- e.c.Read(context.WithoutCancel(t.Context()), repoID, newer, func(string, manifest.Snapshot) error { return nil })
+			reconciled <- e.c.Read(context.WithoutCancel(t.Context()), repoID, newer, func(context.Context, string, manifest.Snapshot) error { return nil })
 		}()
 
 		// Nothing shows that the reconcile waits, so give it time to run.
@@ -980,7 +981,7 @@ func TestReconcileRefusesForged(t *testing.T) {
 	c2 := e.commit()
 	e.rewrite(func(m *margitv1.Manifest) { m.Refs[0].Oid = c2 })
 
-	err := e.c.Read(t.Context(), repoID, e.snap, func(string, manifest.Snapshot) error {
+	err := e.c.Read(t.Context(), repoID, e.snap, func(context.Context, string, manifest.Snapshot) error {
 		t.Error("Read served a forged manifest")
 		return nil
 	})

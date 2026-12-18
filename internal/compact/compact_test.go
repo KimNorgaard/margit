@@ -186,7 +186,7 @@ func (e *env) clone() string {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	err = cache.New(e.t.TempDir(), e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{}).Read(e.t.Context(), repoID, target, func(gitDir string, _ manifest.Snapshot) error {
+	err = cache.New(e.t.TempDir(), e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{}).Read(e.t.Context(), repoID, target, func(_ context.Context, gitDir string, _ manifest.Snapshot) error {
 		dir = gitDir
 		return nil
 	})

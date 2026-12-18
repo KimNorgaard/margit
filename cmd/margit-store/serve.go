@@ -283,7 +283,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
 	repos, claims := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log)), names.NewCache(st)
-	defer startCacheChecks(ctx, repos)()
+	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(smarthttp.Config{
 		Guard: guard, Names: claims,
@@ -511,13 +511,15 @@ func withAPI(next, api http.Handler) http.Handler {
 var cacheCheckEvery = time.Hour
 
 // startCacheChecks checks c again and again until the returned func stops it.
-func startCacheChecks(ctx context.Context, c *cache.Cache) (stop func()) {
+func startCacheChecks(ctx context.Context, c *cache.Cache, log *slog.Logger) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			c.Check(ctx)
+			if err := c.Check(ctx); err != nil {
+				log.WarnContext(ctx, "cache check stopped", "error", err)
+			}
 			select {
 			case <-time.After(cacheCheckEvery):
 			case <-ctx.Done():

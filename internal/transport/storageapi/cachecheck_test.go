@@ -1,6 +1,7 @@
 package storageapi_test
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"net/http"
@@ -24,7 +25,7 @@ func TestCheckedIndex(t *testing.T) {
 	src.push("refs/heads/main", src.commit(src.tree("100644 blob "+blobs[0]+"\ta", "100644 blob "+blobs[1]+"\tb")))
 
 	var idx string
-	if err := e.c.Read(t.Context(), id, read(t, e, id), func(dir string, _ manifest.Snapshot) error {
+	if err := e.c.Read(t.Context(), id, read(t, e, id), func(_ context.Context, dir string, _ manifest.Snapshot) error {
 		m, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "*.idx"))
 		if err != nil || len(m) != 1 {
 			t.Fatalf("indexes %v, %v", m, err)
@@ -69,7 +70,9 @@ func TestCheckedIndex(t *testing.T) {
 	if got := get(); got != "two" {
 		t.Fatalf("the changed index gives %q, so this test checks nothing", got)
 	}
-	e.c.Check(t.Context())
+	if err := e.c.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if got := get(); got != "one" {
 		t.Fatalf("after the check, a is %q, want %q", got, "one")
 	}

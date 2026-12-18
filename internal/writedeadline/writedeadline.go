@@ -4,8 +4,14 @@ package writedeadline
 
 import (
 	"net/http"
+	"sync"
 	"time"
 )
+
+// Tight is the time each 64 KiB may take once a response is tightened, so a
+// client must read at least 256 KiB per second. See
+// docs/adr/0065-cache-lock-waits.md.
+const Tight = 250 * time.Millisecond
 
 // Handler runs h with a response writer that moves the connection's write
 // deadline d ahead before each write, each 64 KiB of a write, and each flush.
@@ -27,7 +33,60 @@ func Handler(h http.Handler, d time.Duration) http.Handler {
 type writer struct {
 	http.ResponseWriter
 	rc *http.ResponseController
+
+	// mu keeps Tighten from setting its deadline between a write's read of d
+	// and the deadline that write sets.
+	mu sync.Mutex
 	d  time.Duration
+}
+
+// extend moves the write deadline d ahead.
+func (w *writer) extend() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rc.SetWriteDeadline(time.Now().Add(w.d))
+}
+
+// Tighten makes each later 64 KiB of the response, and a write that is
+// already blocked, fail when it takes longer than Tight. It reports whether w
+// came from Handler.
+func Tighten(w http.ResponseWriter) bool {
+	x := find(w)
+	if x == nil {
+		return false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.d = min(x.d, Tight)
+	_ = x.rc.SetWriteDeadline(time.Now().Add(x.d))
+	return true
+}
+
+// find returns the writer from Handler that w wraps, or nil.
+func find(w http.ResponseWriter) *writer {
+	for {
+		switch x := w.(type) {
+		case *writer:
+			return x
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = x.Unwrap()
+		default:
+			return nil
+		}
+	}
+}
+
+// TightenWhen tightens w once ch closes, until stop is called.
+func TightenWhen(w http.ResponseWriter, ch <-chan struct{}) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			Tighten(w)
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
 }
 
 // chunk bounds the bytes a write sends under one deadline, so a large write
@@ -39,7 +98,7 @@ func (w *writer) Write(p []byte) (n int, err error) {
 		return w.ResponseWriter.Write(p)
 	}
 	for len(p) > 0 {
-		if err := w.rc.SetWriteDeadline(time.Now().Add(w.d)); err != nil {
+		if err := w.extend(); err != nil {
 			return n, err
 		}
 		m, err := w.ResponseWriter.Write(p[:min(len(p), chunk)])
@@ -54,7 +113,7 @@ func (w *writer) Write(p []byte) (n int, err error) {
 
 // FlushError is what http.ResponseController.Flush calls.
 func (w *writer) FlushError() error {
-	if err := w.rc.SetWriteDeadline(time.Now().Add(w.d)); err != nil {
+	if err := w.extend(); err != nil {
 		return err
 	}
 	return w.rc.Flush()
