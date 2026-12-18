@@ -1,6 +1,6 @@
 # 0065. Waiting for the cache lock
 
-- Status: accepted
+- Status: accepted, the 250-millisecond deadline per 64 KiB chunk, the 256 KiB per second sentence and the 250 milliseconds for a blocked write in "Slow clients while a writer waits", and the slow-client bound in "Consequences" superseded by [0067](0067-tight-deadline-and-send-buffer.md)
 - Date: 2026-12-18
 - Feature: none, storage audit findings [#601](https://github.com/KimNorgaard/margit/issues/601), [#602](https://github.com/KimNorgaard/margit/issues/602) and [#603](https://github.com/KimNorgaard/margit/issues/603)
 - Supersedes: the `sync.RWMutex` in "Package" in [0016](0016-local-cache.md), and the read error rule in "What happens on a mismatch" in [0061](0061-cache-checks.md)
