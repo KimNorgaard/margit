@@ -803,3 +803,26 @@ func TestUnnamedManifestUnread(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoredPack checks that a replaced pack whose checkpoint is old but
+// which was just restored stays for the whole window after its restore.
+func TestRestoredPack(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	replaced := e.pack(named)
+	ck := e.checkpoint(named, nil, []*margitv1.Pack{replaced}, nil)
+	e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+
+	// An operator restores the pack from a backup.
+	for _, k := range []string{replaced.GetData().GetKey(), replaced.GetIndex().GetKey()} {
+		if err := e.s.Delete(t.Context(), k); err != nil {
+			t.Fatal(err)
+		}
+		e.put(k, []byte("restored"))
+	}
+	e.check()
+	e.clock.add(gc.Retention + time.Second)
+	e.check(replaced.GetData().GetKey(), replaced.GetIndex().GetKey())
+}

@@ -339,14 +339,16 @@ GCRead(x) ==
   /\ SetGC(x, [gc[x] EXCEPT !.pc = "list", !.live = Live(man), !.chain = Chain(man.ck)])
   /\ UNCHANGED <<now, obj, man, net, push, comp, reader, hw, top, acc, cache, restarts, forges, viol, hist, named>>
 
-\* A replaced pack ages from the checkpoint that replaced it.
+\* A replaced pack ages from the later of its own upload and the checkpoint
+\* that replaced it, so a restored pack stays (ADR 0066).
 GCList(x) ==
   /\ gc[x].pc = "list"
   /\ LET cutoff == IF Broken = "lateClock" THEN now + S - R ELSE gc[x].cutoff
          Since(k) ==
-           LET cks == {ck \in gc[x].chain : k \in ck[4]} IN
-           IF cks = {} \/ Broken = "packOwnAge" THEN obj[k]
-           ELSE obj[CHOOSE a \in cks : \A b \in cks : obj[a] >= obj[b]]
+           LET cks == {ck \in gc[x].chain : k \in ck[4]}
+               ckTime == obj[CHOOSE a \in cks : \A b \in cks : obj[a] >= obj[b]]
+           IN IF cks = {} \/ Broken = "packOwnAge" THEN obj[k]
+              ELSE IF obj[k] > ckTime THEN obj[k] ELSE ckTime
      IN SetGC(x, [gc[x] EXCEPT !.pc = "delete", !.live = {}, !.chain = {},
                     !.del = {k \in DOMAIN obj \ gc[x].live : Since(k) < cutoff}])
   /\ UNCHANGED <<now, obj, man, net, push, comp, reader, hw, top, acc, cache, restarts, forges, viol, hist, named>>

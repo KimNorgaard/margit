@@ -177,7 +177,7 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   It deletes nothing.
   It leaves a large pack alone until the smaller ones add up to half its size, so pods mostly download small merged packs ([ADR 0042](adr/0042-geometric-repacking.md)).
 - **GC** deletes an object only when no current state references it and it is older than the retention window of 7 days.
-  A pack that compaction replaced ages from the checkpoint that replaced it.
+  A pack that compaction replaced must be older than the window and so must the checkpoint that replaced it, so a pack an operator restores stays.
   It skips what it can't read whole, because damaged metadata can make live objects look unreferenced ([ADR 0060](adr/0060-corrupt-metadata.md)).
 - WAL entries that were committed are never deleted.
 

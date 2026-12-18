@@ -205,14 +205,15 @@ func (g *GC) repo(ctx context.Context, id string) error {
 		if l.objects[o] {
 			continue
 		}
-		at := e.LastModified
 		if ck, ok := l.replaced[o]; ok {
-			// A chain checkpoint missing from the listing counts as young.
-			if at, ok = modified[ck]; !ok {
+			// A chain checkpoint missing from the listing counts as young. The
+			// pack's own age counts too, because an operator may have just
+			// restored it.
+			if at, ok := modified[ck]; !ok || !g.old(at) {
 				continue
 			}
 		}
-		if g.old(at) {
+		if g.old(e.LastModified) {
 			dead = append(dead, e.Key)
 		}
 	}
