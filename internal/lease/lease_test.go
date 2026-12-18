@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -614,4 +615,79 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("Decode accepted schema version %d", l.GetSchemaVersion())
 		}
 	})
+}
+
+// A holder answers TryAcquire without a request, so a store outage doesn't
+// make it think it lost the lease.
+func TestAcquireWhileHeld(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	s.Add(fake.Rule{Fault: fake.Fail(errors.New("store down"))})
+	if !acquire(t, a) {
+		t.Fatal("TryAcquire = false for the holder")
+	}
+}
+
+// Store errors are returned, and a write that failed outright holds nothing.
+func TestAcquireErrors(t *testing.T) {
+	errStore := errors.New("store down")
+	for name, setup := range map[string]func(*fake.Store){
+		"read":  func(s *fake.Store) { s.Add(fake.Rule{Op: fake.OpGet, Fault: fake.Fail(errStore)}) },
+		"write": func(s *fake.Store) { s.Add(fake.Rule{Op: fake.OpPut, Fault: fake.Fail(errStore)}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := fake.New(nil), newClock()
+			a := New(s, key, holderA, c.now)
+			setup(s)
+			if ok, err := a.TryAcquire(t.Context()); ok || !errors.Is(err, errStore) || a.Held() {
+				t.Fatalf("TryAcquire = %v, %v, held %v, want the store error", ok, err, a.Held())
+			}
+		})
+	}
+}
+
+func TestAcquireUndecodable(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	if _, err := s.Put(t.Context(), key, strings.NewReader("\xff"), 1, objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := New(s, key, holderA, c.now).TryAcquire(t.Context()); ok || err == nil {
+		t.Fatalf("TryAcquire = %v, %v, want an error", ok, err)
+	}
+}
+
+// A renew that fails outright keeps the lease until its deadline, so the next
+// renew can try again.
+func TestRenewFails(t *testing.T) {
+	s, c := fake.New(nil), newClock()
+	a := New(s, key, holderA, c.now)
+	acquire(t, a)
+	errStore := errors.New("store down")
+	s.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.Fail(errStore)})
+	if err := a.Renew(t.Context()); !errors.Is(err, errStore) || errors.Is(err, ErrLost) || !a.Held() {
+		t.Fatalf("Renew = %v, held %v, want the store error with the lease held", err, a.Held())
+	}
+	if err := a.Renew(t.Context()); err != nil {
+		t.Fatalf("second Renew: %v", err)
+	}
+}
+
+// A holder whose clock ran slow releases a lease another process took. The
+// release must leave that holder's lease alone.
+func TestReleaseAfterTakeOver(t *testing.T) {
+	s, ca, cb := fake.New(nil), newClock(), newClock()
+	a, b := New(s, key, holderA, ca.now), New(s, key, holderB, cb.now)
+	acquire(t, a)
+	acquire(t, b)
+	cb.add(TTL)
+	if !acquire(t, b) || !a.Held() {
+		t.Fatal("setup: B didn't take over, or A gave up")
+	}
+	if err := a.Release(t.Context()); err != nil {
+		t.Fatalf("Release = %v, want nil for a lost lease", err)
+	}
+	if got, _ := stored(t, s); !bytes.Equal(got.GetHolder(), holderB) {
+		t.Fatalf("holder = %x after A's Release, want B", got.GetHolder())
+	}
 }
