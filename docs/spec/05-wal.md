@@ -141,6 +141,9 @@ The next manifest carries:
 - The updated `default_branch`, if the entry changes it.
 
 The writer computes each `ObjectRef`'s byte `size` and `sha384` digest from the bytes it uploads.
+Before it uploads a pack, the writer MUST check that the pack and the index each end with the SHA-1 of the bytes before it, and that the index names that pack, and MUST NOT upload either file otherwise.
+It MUST also stop before the commit when the bytes it sent don't match the recorded digest.
+A disk can damage a file after Git wrote it, and the recorded digest would then make every pod accept the damage, or refuse a pack that the commit named.
 Every upload before the manifest MUST use a create-only PUT, and SDK retries MUST be disabled on every PUT ([Spec 2, The object store contract](02-object-store.md)).
 The writer MUST send the uploads in this order:
 
@@ -403,6 +406,7 @@ A compaction reads the manifest and builds everything on that snapshot:
 
 1. If the manifest lists 16 packs or more and the rollup below holds at least two packs, the compactor downloads only the rollup's packs and writes one pack that holds every object of those packs, whether a ref reaches it or not.
    It MUST check that the new index names every object ID that the rollup's indexes name, and stop before any upload if one is missing.
+   It MUST check every downloaded index against the SHA-1 at its end before it reads object IDs from it, and MUST check the new pack and its index as a push does (Section 3.2).
    It uploads the pack data, then the index, under one fresh ULID, each with a create-only PUT.
 1. It folds the entries at the head of `Manifest.entries` that are old enough (Section 8.2).
 1. It uploads a `Checkpoint` with a create-only PUT.

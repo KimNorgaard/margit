@@ -106,11 +106,6 @@ type Actor struct {
 	RequestID string
 }
 
-// Pack is a pack and its index, uploaded with a push.
-type Pack struct {
-	Data, Index io.ReadSeeker
-}
-
 // Writer commits WAL entries. See docs/adr/0010-wal-write-path.md.
 type Writer struct {
 	s      objectstore.Putter
@@ -157,15 +152,9 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 	var p *margitv1.Pack
 	if pack != nil {
 		id := ulid.New(now)
-		data, err := w.upload(ctx, "repos/"+repoID+"/packs/"+id+".pack", pack.Data)
-		if err != nil {
+		if p, err = pack.Upload(ctx, w.s, "repos/"+repoID+"/packs/"+id); err != nil {
 			return manifest.Snapshot{}, err
 		}
-		index, err := w.upload(ctx, "repos/"+repoID+"/packs/"+id+".idx", pack.Index)
-		if err != nil {
-			return manifest.Snapshot{}, err
-		}
-		p = &margitv1.Pack{Data: data, Index: index}
 		next.Packs = append(next.Packs, p)
 	}
 
@@ -416,10 +405,6 @@ func entryPrefix(repoID string, seq uint64) string {
 
 // upload writes body create-only and returns its descriptor.
 func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*margitv1.ObjectRef, error) {
-	// The caller may hand over a file it just wrote, positioned at its end.
-	if _, err := body.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("wal: rewind %s: %w", key, err)
-	}
 	h := sha512.New384()
 	n, err := io.Copy(h, body)
 	if err != nil {
