@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-18
 
 ## Abstract
 
@@ -415,16 +415,22 @@ A compaction reads the manifest and builds everything on that snapshot:
 
 A compaction with nothing to fold and no rollup writes nothing.
 
-The rollup is the set of packs that `git repack --geometric=2` would merge, ranked by the data size the manifest records.
-The compactor sorts the packs by size, smallest first, and ties by key.
+The rollup is the set of packs that `git repack --geometric=2` would merge, ranked by the data size the manifest records, within a limit of 4 GiB.
+The compactor leaves out every pack over 2 GiB, then sorts the rest by size, smallest first, and ties by key.
 From the largest down, it keeps packs while each is at most half the one above it.
 The packs below that run are the rollup.
 While twice the rollup's size exceeds the smallest pack of the run, that pack joins the rollup.
+While the rollup holds more than 4 GiB, its largest pack leaves it.
 The packs left over each hold at least twice the bytes of everything smaller, so there are about log2 of the repository size over the push size of them.
 
 We repack this way because a full repack rewrites the whole repository, and every pod that serves it then downloads the whole repository again.
 A pod downloads only the packs it lacks, so after a rollup it downloads the merged pack and nothing else.
 The rollup takes in the largest pack once the packs below it reach half its size, so no full repack is ever scheduled ([ADR 0042](../adr/0042-geometric-repacking.md)).
+
+The limit exists because S3 takes at most 5 GiB in one `PutObject`, and git reuses the stored objects of the input packs, so a merged pack is about the size of its inputs or smaller.
+A pack over 2 GiB is never merged again.
+Without that rule, packs between 2 and 4 GiB never form a progression, and the limit alone would merge one of them with each new small pack.
+A repository therefore gains one live pack for every 2 to 4 GiB ([ADR 0066](../adr/0066-compaction-failures-and-gc-timing.md)).
 
 The new pack keeps unreachable objects because the server serves any object in a live pack to a fetch, reachable or not ([Spec 8, Git over HTTP](08-git-http.md)).
 Dropping them would also repeat the failures that [prior art](../prior-art.md#compaction-keeps-every-object) records, where a repack lost an object that a ref still needed.

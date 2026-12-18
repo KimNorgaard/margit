@@ -176,6 +176,8 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
 - **Compaction** merges small packs into one and folds old entries into a checkpoint, then commits by CAS.
   It deletes nothing.
   It leaves a large pack alone until the smaller ones add up to half its size, so pods mostly download small merged packs ([ADR 0042](adr/0042-geometric-repacking.md)).
+  A merge takes in at most 4 GiB and never a pack over 2 GiB, because S3 takes at most 5 GiB in one PUT.
+  See [ADR 0066](adr/0066-compaction-failures-and-gc-timing.md).
 - **GC** deletes an object only when no current state references it and it is older than the retention window of 7 days.
   A pack that compaction replaced must be older than the window and so must the checkpoint that replaced it, so a pack an operator restores stays.
   It skips what it can't read whole, because damaged metadata can make live objects look unreferenced ([ADR 0060](adr/0060-corrupt-metadata.md)).

@@ -800,6 +800,11 @@ func TestRepackProgression(t *testing.T) {
 	}
 }
 
+const (
+	mib = 1 << 20
+	gib = 1 << 30
+)
+
 func TestRollup(t *testing.T) {
 	packs := func(sizes ...uint64) []*margitv1.Pack {
 		out := make([]*margitv1.Pack, len(sizes))
@@ -820,6 +825,10 @@ func TestRollup(t *testing.T) {
 		{"cascade", []uint64{100, 3, 1, 1, 1}, []uint64{1, 1, 1, 3}},
 		{"absorbs the largest", []uint64{8, 3, 3, 3}, []uint64{3, 3, 3, 8}},
 		{"equal", []uint64{7, 7}, []uint64{7, 7}},
+		{"large packs left out", []uint64{gib * 3, gib * 5 / 2, mib, mib}, []uint64{mib, mib}},
+		{"half the limit still merges", []uint64{gib * 2, gib * 2, mib}, []uint64{mib, gib * 2}},
+		{"largest removed to fit", []uint64{gib * 2, gib * 2, gib + 1, mib}, []uint64{mib, gib + 1, gib * 2}},
+		{"one left after fitting", []uint64{gib * 2, gib*2 + 1, mib}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := packs(tc.sizes...)
@@ -844,5 +853,37 @@ func TestRollup(t *testing.T) {
 	})
 	if len(got) != 2 || got[0].GetData().GetKey() != "a" {
 		t.Fatalf("Rollup = %v, want a then b", got)
+	}
+}
+
+// TestRollupLargeRepository simulates a repository of large packs that gets a
+// small pack per push. No pack over half of MaxRollup is rewritten, and no
+// rollup is over MaxRollup.
+func TestRollupLargeRepository(t *testing.T) {
+	live := []*margitv1.Pack{
+		{Data: &margitv1.ObjectRef{Key: "a", Size: gib * 3}},
+		{Data: &margitv1.ObjectRef{Key: "b", Size: gib * 5 / 2}},
+	}
+	for i := range 1000 {
+		live = append(live, &margitv1.Pack{Data: &margitv1.ObjectRef{Key: fmt.Sprintf("p%04d", i), Size: 10 * mib}})
+		if len(live) < compact.RepackAt {
+			continue
+		}
+		rollup := compact.Rollup(live)
+		var total uint64
+		for _, p := range rollup {
+			if p.GetData().GetSize() > compact.MaxRollup/2 {
+				t.Fatalf("push %d: the rollup rewrites a pack of %d bytes", i, p.GetData().GetSize())
+			}
+			total += p.GetData().GetSize()
+		}
+		if total > compact.MaxRollup {
+			t.Fatalf("push %d: rollup of %d bytes", i, total)
+		}
+		if rollup == nil {
+			continue
+		}
+		live = slices.DeleteFunc(live, func(p *margitv1.Pack) bool { return slices.Contains(rollup, p) })
+		live = append(live, &margitv1.Pack{Data: &margitv1.ObjectRef{Key: fmt.Sprintf("m%04d", i), Size: total}})
 	}
 }

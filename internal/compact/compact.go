@@ -32,6 +32,11 @@ import (
 // Rollup picks.
 const RepackAt = 16
 
+// MaxRollup bounds the data that one repack merges, so the merged pack stays
+// below the 5 GiB that S3 takes in one PutObject. See
+// docs/adr/0066-compaction-failures-and-gc-timing.md.
+const MaxRollup = 4 << 30
+
 const (
 	// requestTimeout bounds each checkpoint upload and manifest request, as
 	// in ADR 0010.
@@ -155,9 +160,13 @@ func leading(repoID string, entries []*margitv1.ObjectRef, foldTo uint64) ([]*ma
 // ranked by data size, as git repack --geometric=2 picks them. The packs it
 // leaves form a progression in which each is at least twice the next smaller
 // one and twice the merged pack. It returns nil when fewer than 2 packs would
-// merge. See docs/adr/0042-geometric-repacking.md.
+// merge. Packs over half of MaxRollup never merge, and the rollup holds at
+// most MaxRollup. See docs/adr/0042-geometric-repacking.md and
+// docs/adr/0066-compaction-failures-and-gc-timing.md.
 func Rollup(packs []*margitv1.Pack) []*margitv1.Pack {
-	p := slices.Clone(packs)
+	// Packs between half and all of MaxRollup never form a progression, so
+	// without this a large repository would merge one of them with each push.
+	p := slices.DeleteFunc(slices.Clone(packs), func(x *margitv1.Pack) bool { return x.GetData().GetSize() > MaxRollup/2 })
 	slices.SortFunc(p, func(a, b *margitv1.Pack) int {
 		return cmp.Or(cmp.Compare(a.GetData().GetSize(), b.GetData().GetSize()), strings.Compare(a.GetData().GetKey(), b.GetData().GetKey()))
 	})
@@ -172,6 +181,10 @@ func Rollup(packs []*margitv1.Pack) []*margitv1.Pack {
 	for split > 0 && split < len(p) && 2*total > p[split].GetData().GetSize() {
 		total += p[split].GetData().GetSize()
 		split++
+	}
+	for split > 0 && total > MaxRollup {
+		split--
+		total -= p[split].GetData().GetSize()
 	}
 	if split < 2 {
 		return nil
