@@ -99,9 +99,12 @@ func TestTurns(t *testing.T) {
 	b := e.bridge(Webhook{Name: "slow", Repos: []string{"acme/*", "zeta/*"}})
 	// The first send waits until the sweep has queued both repositories, or
 	// under load acme's first turn can end before zeta is queued. The delay
-	// stands in for that load.
+	// slows the sweep's read of zeta, so the test fails without the wait.
 	e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/" + other + "/*", Fault: fake.Delay(100 * time.Millisecond)})
 	queued := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(queued) }) }
+	defer release()
 	s := &sends{on: func(n int) error {
 		if n == 0 {
 			<-queued
@@ -115,7 +118,7 @@ func TestTurns(t *testing.T) {
 	}
 	b.startSenders(t.Context())
 	b.sweep(t.Context())
-	close(queued)
+	release()
 	b.senders.Wait()
 
 	if len(s.ids) != 21 {
