@@ -27,13 +27,18 @@ const (
 	// may take the lease over.
 	TTL = 30 * time.Second
 
-	// RenewEvery is how often a holder renews.
+	// RenewEvery is the longest a holder waits between renews. Both callers
+	// renew at about half of it.
 	RenewEvery = 10 * time.Second
 
 	// Validity is how long after sending its last write that landed a holder
 	// may work. It is shorter than TTL, so a holder stops before any other
 	// pod can take over.
 	Validity = 20 * time.Second
+
+	// renewTimeout bounds one Renew. When a request hangs, a holder that
+	// renews well before RenewEvery can then renew again before its deadline.
+	renewTimeout = Validity / 2
 )
 
 var (
@@ -208,7 +213,7 @@ func (l *Lease) Renew(ctx context.Context) error {
 	}
 
 	// A write that hangs past the deadline can't keep the lease.
-	ctx, cancel := context.WithTimeout(ctx, l.left())
+	ctx, cancel := context.WithTimeout(ctx, min(l.left(), renewTimeout))
 	defer cancel()
 	err := l.write(ctx, l.cur, l.holder, objectstore.IfMatch(l.version))
 	if errors.Is(err, errNotRenewed) && l.Held() {
