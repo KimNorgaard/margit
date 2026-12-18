@@ -431,8 +431,8 @@ func (m *Maintainer) compact(ctx context.Context, j job) {
 	m.mu.Lock()
 	repack := !m.repackBackoff[j.id].waits(start)
 	m.mu.Unlock()
-	_, err := m.cfg.Compactor.Compact(ctx, j.id, m.foldable(j.id), repack)
-	m.backOff(ctx, j.id, repack, err)
+	got, err := m.cfg.Compactor.Compact(ctx, j.id, m.foldable(j.id), repack)
+	m.backOff(ctx, j.id, repack, got.Manifest != nil, err)
 	switch {
 	case err == nil:
 		m.cfg.CompactSeconds.Observe(m.cfg.Now().Sub(start).Seconds())
@@ -446,9 +446,12 @@ func (m *Maintainer) compact(ctx context.Context, j job) {
 }
 
 // backOff updates id's backoffs after a compaction that tried to repack when
-// repack is set and returned err. ErrConflict and a canceled context aren't
-// failures.
-func (m *Maintainer) backOff(ctx context.Context, id string, repack bool, err error) {
+// repack is set, returned a snapshot when got is set, and returned err.
+// ErrConflict and a canceled context aren't failures. Only a compaction that
+// succeeded clears the repack backoff, and only one that returned a snapshot
+// without a fold error clears the other, so an error before the repack, or a
+// failed repack with nothing to fold, keeps the waits doubling.
+func (m *Maintainer) backOff(ctx context.Context, id string, repack, got bool, err error) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -459,11 +462,11 @@ func (m *Maintainer) backOff(ctx context.Context, id string, repack bool, err er
 	switch {
 	case repackErr != nil:
 		m.repackBackoff[id] = m.repackBackoff[id].fail(now)
-	case repack:
+	case repack && err == nil:
 		delete(m.repackBackoff, id)
 	}
 	switch {
-	case foldErr == nil:
+	case foldErr == nil && got:
 		delete(m.compactBackoff, id)
 	case !errors.Is(foldErr, compact.ErrConflict):
 		m.compactBackoff[id] = m.compactBackoff[id].fail(now)

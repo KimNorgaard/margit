@@ -167,32 +167,39 @@ func TestBackOff(t *testing.T) {
 		}
 	}
 
-	m.backOff(ctx, repoID, true, errRepack)
+	m.backOff(ctx, repoID, true, true, errRepack)
 	check("failed repack", true, false)
-	m.backOff(ctx, repoID, false, nil)
+	m.backOff(ctx, repoID, false, true, nil)
 	check("fold alone", true, false)
-	m.backOff(ctx, repoID, true, nil)
+	m.backOff(ctx, repoID, true, true, nil)
 	check("successful repack", false, false)
 
-	m.backOff(ctx, repoID, true, compact.ErrConflict)
+	m.backOff(ctx, repoID, true, true, compact.ErrConflict)
 	check("conflict", false, false)
-	m.backOff(ctx, repoID, true, errors.Join(errRepack, compact.ErrConflict))
+	m.backOff(ctx, repoID, true, true, errors.Join(errRepack, compact.ErrConflict))
 	check("failed repack and conflict", true, false)
-	m.backOff(ctx, repoID, true, nil)
+	m.backOff(ctx, repoID, true, true, nil)
 
-	m.backOff(ctx, repoID, true, errors.Join(errRepack, errFold))
+	m.backOff(ctx, repoID, true, true, errors.Join(errRepack, errFold))
 	check("both failed", true, true)
-	m.backOff(ctx, repoID, true, nil)
+	// A failed repack with nothing to fold returns no snapshot, and keeps
+	// the backoff of the whole compaction.
+	m.backOff(ctx, repoID, true, false, errRepack)
+	check("failed repack, nothing folded", true, true)
+	// An error before the repack doesn't clear the repack backoff.
+	m.backOff(ctx, repoID, true, false, errFold)
+	check("failed manifest read", true, true)
+	m.backOff(ctx, repoID, true, true, nil)
 	check("success", false, false)
 
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	m.backOff(canceled, repoID, true, errors.Join(errRepack, context.Canceled))
+	m.backOff(canceled, repoID, true, true, errors.Join(errRepack, context.Canceled))
 	check("canceled", false, false)
 
 	// The wait doubles from FirstBackoff up to MaxBackoff.
 	for _, want := range []time.Duration{5, 10, 20, 40, 60, 60} {
-		m.backOff(ctx, repoID, true, errFold)
+		m.backOff(ctx, repoID, true, true, errFold)
 		if got := m.compactBackoff[repoID].until.Sub(e.clock.now()); got != want*time.Minute {
 			t.Fatalf("wait %v, want %v", got, want*time.Minute)
 		}
@@ -201,7 +208,7 @@ func TestBackOff(t *testing.T) {
 	// A repository that fails for days still waits, and the shift never
 	// overflows.
 	for range 100 {
-		m.backOff(ctx, repoID, true, errFold)
+		m.backOff(ctx, repoID, true, true, errFold)
 	}
 	if got := m.compactBackoff[repoID].until.Sub(e.clock.now()); got != MaxBackoff {
 		t.Fatalf("wait %v after 100 failures, want %v", got, MaxBackoff)

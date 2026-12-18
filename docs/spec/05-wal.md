@@ -510,7 +510,8 @@ The first failure waits 5 minutes, and each further failure in a row doubles the
 
 A compaction whose repack and fold both fail backs off both.
 A lost race (Section 8.3) and a canceled compaction are not failures, although a repack that failed before a lost race still backs off the repack.
-A repack that succeeds clears the repack backoff, and a compaction whose fold succeeds clears the backoff of the whole compaction.
+A compaction that succeeds clears the repack backoff, and one that lands its fold, or finds nothing to do, clears the backoff of the whole compaction.
+An error before the repack, or a failed repack with nothing to fold, clears neither, so the waits keep doubling.
 The holder keeps the backoffs in memory, so a new holder starts with none and spends at most one failed try per repository.
 
 Correctness does not depend on the lease.
