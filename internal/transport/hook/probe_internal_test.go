@@ -27,3 +27,9 @@ func TestProbeRemoved(t *testing.T) {
 		t.Fatalf("probe left behind: %v", err)
 	}
 }
+
+func TestProbeWriteFails(t *testing.T) {
+	if err := probeExec(t.Context(), filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("probeExec succeeded without its directory")
+	}
+}

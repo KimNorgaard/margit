@@ -3,13 +3,17 @@ package hook_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/transport/hook"
@@ -273,5 +277,110 @@ func TestRun(t *testing.T) {
 	}
 	if len(*calls) != 1 {
 		t.Fatalf("commit ran for a refused hook: %d calls", len(*calls))
+	}
+}
+
+// TestRunFailures checks that every failure to reach the server or read its
+// answer refuses the push, without the details.
+func TestRunFailures(t *testing.T) {
+	e := newEnv(t)
+	vars, done := e.s.Register(e.gitDir, func(string, []byte) hook.Response { return hook.Response{} })
+	defer done()
+	registered := func(name string) string {
+		for _, v := range vars {
+			if k, val, _ := strings.Cut(v, "="); k == name {
+				return val
+			}
+		}
+		return ""
+	}
+
+	// This socket closes every connection without an answer.
+	mute := filepath.Join(t.TempDir(), "mute.sock")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", mute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	withSocket := func(sock string) func(string) string {
+		return func(name string) string {
+			if name == hook.EnvSocket {
+				return sock
+			}
+			return registered(name)
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		stdin  io.Reader
+		getenv func(string) string
+	}{
+		{"stdin fails", iotest.ErrReader(errors.New("broken pipe")), registered},
+		{"no server", strings.NewReader("line\n"), withSocket(filepath.Join(t.TempDir(), "none.sock"))},
+		{"no answer", strings.NewReader("line\n"), withSocket(mute)},
+	} {
+		var stderr bytes.Buffer
+		if code := hook.Run(t.Context(), tc.stdin, &stderr, tc.getenv); code != 1 || stderr.String() != "margit: push refused, pre-receive couldn't reach the server\n" {
+			t.Errorf("%s: Run = %d, %q", tc.name, code, stderr.String())
+		}
+	}
+}
+
+// TestMalformedRequest checks that the server closes a connection whose
+// request doesn't decode, without an answer and without a commit.
+func TestMalformedRequest(t *testing.T) {
+	e := newEnv(t)
+	calls, commit := recorder(hook.Response{})
+	_, done := e.s.Register(e.gitDir, commit)
+	defer done()
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", filepath.Join(filepath.Dir(e.s.HooksDir()), "hook.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("{\"push_id\": 1}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := io.ReadAll(conn); err != nil || len(b) != 0 {
+		t.Fatalf("answer = %q, %v, want none", b, err)
+	}
+	if len(*calls) != 0 {
+		t.Fatal("commit ran for a malformed request")
+	}
+}
+
+func TestListenFails(t *testing.T) {
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := t.TempDir()
+	if err := os.Mkdir(filepath.Join(readOnly, "hooks"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]string{"run is a file": notDir}
+
+	// Root writes to a read-only directory anyway.
+	if os.Geteuid() != 0 {
+		dirs["hooks read-only"] = readOnly
+	}
+	for name, dir := range dirs {
+		if s, err := hook.Listen(t.Context(), dir, "margit-store", slog.New(slog.DiscardHandler)); err == nil {
+			_ = s.Close()
+			t.Errorf("%s: Listen succeeded", name)
+		}
 	}
 }
