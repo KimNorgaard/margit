@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-18
 
 ## Abstract
 
@@ -415,16 +415,26 @@ A compaction reads the manifest and builds everything on that snapshot:
 
 A compaction with nothing to fold and no rollup writes nothing.
 
-The rollup is the set of packs that `git repack --geometric=2` would merge, ranked by the data size the manifest records.
-The compactor sorts the packs by size, smallest first, and ties by key.
+If step 1 fails, the compaction still folds, with no replaced packs in the checkpoint, and then reports the failure.
+A repack that fails every time therefore never lets the entries grow past the manifest size cap.
+The holder can also ask for a compaction without step 1 (Section 8.4).
+
+The rollup is the set of packs that `git repack --geometric=2` would merge, ranked by the data size the manifest records, within a limit of 4 GiB.
+The compactor leaves out every pack over 2 GiB, then sorts the rest by size, smallest first, and ties by key.
 From the largest down, it keeps packs while each is at most half the one above it.
 The packs below that run are the rollup.
 While twice the rollup's size exceeds the smallest pack of the run, that pack joins the rollup.
+While the rollup holds more than 4 GiB, its largest pack leaves it.
 The packs left over each hold at least twice the bytes of everything smaller, so there are about log2 of the repository size over the push size of them.
 
 We repack this way because a full repack rewrites the whole repository, and every pod that serves it then downloads the whole repository again.
 A pod downloads only the packs it lacks, so after a rollup it downloads the merged pack and nothing else.
 The rollup takes in the largest pack once the packs below it reach half its size, so no full repack is ever scheduled ([ADR 0042](../adr/0042-geometric-repacking.md)).
+
+The limit exists because S3 takes at most 5 GiB in one `PutObject`, and git reuses the stored objects of the input packs, so a merged pack is about the size of its inputs or smaller.
+A pack over 2 GiB is never merged again.
+Without that rule, packs between 2 and 4 GiB never form a progression, and the limit alone would merge one of them with each new small pack.
+A repository therefore gains one live pack for every 2 to 4 GiB ([ADR 0066](../adr/0066-compaction-failures-and-gc-timing.md)).
 
 The new pack keeps unreachable objects because the server serves any object in a live pack to a fetch, reachable or not ([Spec 8, Git over HTTP](08-git-http.md)).
 Dropping them would also repeat the failures that [prior art](../prior-art.md#compaction-keeps-every-object) records, where a repack lost an object that a ref still needed.
@@ -490,11 +500,27 @@ A repository joins the queue again only after its compaction ends, so a busy rep
 The holder takes the fold bound when the compaction starts, from manifests it read at least the fold age earlier, so a compaction that waited in the queue folds nothing too young.
 A holder that loses the lease cancels its compactions and stops, and a new holder starts with an empty queue.
 
+A compaction that fails backs off its repository, so one that always fails does not download its rollup and leave an orphan pack every minute.
+The first failure waits 5 minutes, and each further failure in a row doubles the wait, up to 1 hour.
+
+| Failure | What backs off |
+| --- | --- |
+| The repack (Section 8.1, step 1) | The repack. The repository is due only by its entries, and its compactions skip step 1 |
+| The checkpoint upload, the compare-and-swap or anything else | The whole compaction. The repository is not queued |
+
+A compaction whose repack and fold both fail backs off both.
+A lost race (Section 8.3) and a canceled compaction are not failures, although a repack that failed before a lost race still backs off the repack.
+A compaction that succeeds clears the repack backoff, and one that lands its fold, or finds nothing to do, clears the backoff of the whole compaction.
+An error before the repack, or a failed repack with nothing to fold, clears neither, so the waits keep doubling.
+The holder keeps the backoffs in memory, so a new holder starts with none and spends at most one failed try per repository.
+
 Correctness does not depend on the lease.
 A paused holder can still send one more compare-and-swap after another pod has taken over, and the rules of Section 8.3 make that safe.
 Two compactions of one repository at once waste work and lose nothing.
 
 The lease holder also runs garbage collection once an hour ([Spec 3, Bucket layout](03-bucket-layout.md)).
+It runs one garbage collection at a time beside the sweeps, so a slow run delays no compaction.
+A holder that stops waits for garbage collection to end, as for its compactions, before it frees the lease.
 
 ## 9. What this protocol learned from prior systems
 

@@ -698,7 +698,7 @@ func crashReconcile(t *testing.T, seed *crashSeed) {
 		t.Parallel()
 		e := newCrashEnv(t, seed, hit)
 		e.startFilled()
-		_, err := compact.New(e.store, gitexectest.Runner(), t.TempDir(), time.Now).Compact(t.Context(), seed.repoID, e.manifest().Manifest.GetSeq())
+		_, err := compact.New(e.store, gitexectest.Runner(), t.TempDir(), time.Now).Compact(t.Context(), seed.repoID, e.manifest().Manifest.GetSeq(), true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -742,7 +742,7 @@ func crashCompactCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = compact.New(st, gitexectest.Runner(), args[2], time.Now).Compact(context.Background(), args[3], math.MaxUint64)
+	_, err = compact.New(st, gitexectest.Runner(), args[2], time.Now).Compact(context.Background(), args[3], math.MaxUint64, true)
 	return err
 }
 

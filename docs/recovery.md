@@ -153,6 +153,7 @@ margit admin verify acme/widgets
 ```
 
 Pods need no restart.
+GC keeps a restored pack for at least 7 days after the restore, even one that compaction had replaced.
 If the object was deleted and the bucket has versioning, copy the last version back, as [Restore a manifest](#restore-a-manifest) shows.
 
 Without a copy, the repository can't be repaired.

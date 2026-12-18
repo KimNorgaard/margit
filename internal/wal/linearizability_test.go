@@ -334,7 +334,7 @@ func compactLoop(t *testing.T, s writerStore, h *history, client int, done <-cha
 		}
 		call := h.now()
 		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
-		got, err := c.Compact(ctx, repo, foldTo)
+		got, err := c.Compact(ctx, repo, foldTo, true)
 		cancel()
 		ret := h.now()
 		var res string

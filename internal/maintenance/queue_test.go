@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"iter"
 	"strings"
 	"sync"
 	"testing"
@@ -242,7 +243,7 @@ func TestHoldPanicReleases(t *testing.T) {
 	m := e.maintainer()
 	m.cfg.Now = time.Now
 	m.lease = lease.New(e.s, LeaseKey, []byte("0123456789abcdef"), time.Now)
-	m.cfg.GC = nil
+	m.cfg.Store = panicList{m.cfg.Store}
 	if ok, err := m.lease.TryAcquire(t.Context()); !ok || err != nil {
 		t.Fatalf("TryAcquire = %v, %v", ok, err)
 	}
@@ -259,4 +260,11 @@ func TestHoldPanicReleases(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("hold hung after a panic")
 	}
+}
+
+// panicList panics when the sweep lists repositories.
+type panicList struct{ store }
+
+func (panicList) List(context.Context, string, string) iter.Seq2[objectstore.Entry, error] {
+	panic("list")
 }

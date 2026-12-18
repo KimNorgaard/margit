@@ -74,6 +74,7 @@ func TestCompactSeconds(t *testing.T) {
 		t.Fatalf("count = %v after a failed compaction, want 0", count)
 	}
 
+	e.clock.add(FirstBackoff)
 	before := e.clock.now()
 	e.sweep(m)
 	if e.snap().Manifest.GetCheckpoint() == nil {

@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-18
 
 ## Abstract
 
@@ -255,18 +255,20 @@ Each request times out after 10 seconds at the writer, but a proxy between the w
 
 Age comes from the store's `LastModified` in LIST results, compared with the pod's clock.
 A pod clock that runs ahead by minutes shortens the window by minutes, which the 6-day margin absorbs.
-One pod runs garbage collection once an hour, under the maintenance lease ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+One pod runs garbage collection once an hour, under the maintenance lease and beside its compactions ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 Correctness does not depend on the lease, because two runs at once delete only what each would delete alone.
 
 | Key | Deleted when |
 | --- | --- |
-| `repos/<id>/packs/<ulid>.pack` or `.idx`, not in `Manifest.packs`, named in the `replaced` packs of a checkpoint on the chain | That checkpoint is older than the window |
+| `repos/<id>/packs/<ulid>.pack` or `.idx`, not in `Manifest.packs`, named in the `replaced` packs of a checkpoint on the chain | That checkpoint and the object are both older than the window |
 | The same keys, not in `Manifest.packs` and named by no checkpoint on the chain | The object is older than the window |
 | `repos/<id>/wal/<seq>-<ulid>` or `repos/<id>/checkpoints/<ulid>`, not in the manifest and not on the chain | The object is older than the window |
 | `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
 | `probe/<hex>` | The object is older than the window |
 
 A replaced pack counts its age from the checkpoint that replaced it, because that is when it stopped being live.
+Its own age counts too, because an operator may have just restored it from a backup, and a restore is a promise to keep it ([ADR 0066](../adr/0066-compaction-failures-and-gc-timing.md)).
+A pack is always uploaded before the checkpoint that replaces it, so its own age matters only after a restore.
 A pod that read the previous manifest just before the compaction may still download it.
 The checkpoint is uploaded up to 60 seconds before the compare-and-swap that retires the pack is sent, and the store may apply that write later still.
 A replaced pack therefore stays readable for 7 days less those 60 seconds, the delivery delay and the clock difference.

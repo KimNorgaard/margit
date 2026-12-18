@@ -23,7 +23,7 @@ func TestResendsUnchanged(t *testing.T) {
 	e.push()
 	before := e.snap()
 	e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	_, err := e.compactor().Compact(t.Context(), repoID, 2)
+	_, err := e.compactor().Compact(t.Context(), repoID, 2, true)
 	if !errors.Is(err, compact.ErrUnknownOutcome) || !strings.Contains(err.Error(), "unchanged") {
 		t.Fatalf("Compact = %v, want ErrUnknownOutcome for an unchanged manifest", err)
 	}
@@ -42,7 +42,7 @@ func TestMergesExhausted(t *testing.T) {
 			e.push()
 		}
 	}
-	if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrConflict) {
+	if _, err := e.compactor().Compact(t.Context(), repoID, 2, true); !errors.Is(err, compact.ErrConflict) {
 		t.Fatalf("Compact = %v, want ErrConflict", err)
 	}
 	if e.snap().Manifest.GetCheckpoint() != nil {
@@ -82,7 +82,7 @@ func TestFailureAfterSend(t *testing.T) {
 					}
 				}
 			}
-			_, err := e.compactor().Compact(ctx, repoID, 2)
+			_, err := e.compactor().Compact(ctx, repoID, 2, true)
 			if !errors.Is(err, compact.ErrUnknownOutcome) || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Fatalf("Compact = %v, want ErrUnknownOutcome with %v", err, tc.want)
 			}
@@ -125,7 +125,7 @@ func TestPlanNoLongerApplies(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrConflict) {
+			if _, err := e.compactor().Compact(t.Context(), repoID, 2, true); !errors.Is(err, compact.ErrConflict) {
 				t.Fatalf("Compact = %v, want ErrConflict", err)
 			}
 			if string(e.snap().Manifest.GetWriterToken()) != "forged" {
@@ -144,23 +144,27 @@ func TestLandedCheckUnreadable(t *testing.T) {
 	e.h.before = func(key string) {
 		if strings.Contains(key, "/checkpoints/") {
 			e.h.before = nil
-			if _, err := e.compactor().Compact(t.Context(), repoID, 1); err != nil {
+			if _, err := e.compactor().Compact(t.Context(), repoID, 1, true); err != nil {
 				t.Fatal(err)
 			}
 			e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/checkpoints/*", Fault: fake.Fail(errors.New("down"))})
 		}
 	}
-	if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, compact.ErrUnknownOutcome) {
+	if _, err := e.compactor().Compact(t.Context(), repoID, 2, true); !errors.Is(err, compact.ErrUnknownOutcome) {
 		t.Fatalf("Compact = %v, want ErrUnknownOutcome", err)
 	}
 }
 
-// A failure before any upload is returned and writes nothing.
+// A failure before any upload is returned and writes nothing. A failed
+// repack doesn't stop a fold, so the pack download fails with nothing to fold.
 func TestFailsBeforeUpload(t *testing.T) {
 	errStore := errors.New("down")
-	for name, r := range map[string]fake.Rule{
-		"manifest read": {Op: fake.OpGet, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(errStore)},
-		"pack download": {Op: fake.OpGet, Key: "repos/*/packs/*", Fault: fake.Fail(errStore)},
+	for name, tc := range map[string]struct {
+		rule   fake.Rule
+		foldTo uint64
+	}{
+		"manifest read": {fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(errStore)}, 2},
+		"pack download": {fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*", Fault: fake.Fail(errStore)}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -168,8 +172,8 @@ func TestFailsBeforeUpload(t *testing.T) {
 				e.push()
 			}
 			before := e.snap().Version
-			e.s.Add(r)
-			if _, err := e.compactor().Compact(t.Context(), repoID, 2); !errors.Is(err, errStore) {
+			e.s.Add(tc.rule)
+			if _, err := e.compactor().Compact(t.Context(), repoID, tc.foldTo, true); !errors.Is(err, errStore) {
 				t.Fatalf("Compact = %v, want the store error", err)
 			}
 			if e.snap().Version != before {
