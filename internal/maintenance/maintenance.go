@@ -261,7 +261,9 @@ func (m *Maintainer) check(ctx context.Context, name string) {
 		org, repo := path.Split(name)
 		c, err := names.Read(ctx, m.cfg.Store, strings.TrimSuffix(org, "/"), repo)
 		if err != nil {
-			m.cfg.Log.ErrorContext(ctx, "read name claim", "repo", name, "error", err)
+			if ctx.Err() == nil {
+				m.cfg.Log.ErrorContext(ctx, "read name claim", "repo", name, "error", err)
+			}
 			return
 		}
 		id = c.GetRepoId()
@@ -271,7 +273,9 @@ func (m *Maintainer) check(ctx context.Context, name string) {
 	}
 	snap, err := manifest.Read(ctx, m.cfg.Store, id)
 	if err != nil {
-		m.cfg.Log.ErrorContext(ctx, "read manifest", "repo", name, "error", err)
+		if ctx.Err() == nil {
+			m.cfg.Log.ErrorContext(ctx, "read manifest", "repo", name, "error", err)
+		}
 		return
 	}
 	if due(snap.Manifest, m.observe(id, snap.Manifest.GetSeq())) {
