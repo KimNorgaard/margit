@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -272,6 +273,48 @@ func TestPushAtomicSwap(t *testing.T) {
 	}
 	if got := e.refs(); !equal(got, want) {
 		t.Fatalf("refs after atomic swap back = %v, want %v", got, want)
+	}
+}
+
+// TestPushRandom sends random pushes over names that nest. git must not refuse
+// a ref of a push that landed.
+func TestPushRandom(t *testing.T) {
+	const pushes = 80
+	e := newEnv(t, allow)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	zero := strings.Repeat("0", 40)
+	oids := []string{zero, zero, commitFile(t, w, "a", []byte("a")), commitFile(t, w, "b", []byte("b"))}
+	git(t, w, "push", "-q", "origin", "main")
+
+	names := []string{"refs/heads/a", "refs/heads/a/b", "refs/heads/a/b/c", "refs/heads/a-x", "refs/heads/d"}
+	r := mathrand.New(mathrand.NewPCG(7, 9))
+	landed := 0
+	for range pushes {
+		before := e.refs()
+		caps := "\x00report-status" + []string{"", " atomic"}[r.IntN(2)]
+		var body strings.Builder
+		for _, i := range r.Perm(len(names))[:1+r.IntN(4)] {
+			old := before[names[i]]
+			if old == "" {
+				old = zero
+			}
+			body.WriteString(pkt(old + " " + oids[r.IntN(len(oids))] + " " + names[i] + caps))
+			caps = ""
+		}
+		body.WriteString("0000" + string(emptyPack()))
+		_, reply := e.do(http.MethodPost, "/acme/widgets/git-receive-pack",
+			http.Header{"Content-Type": {"application/x-git-receive-pack-request"}}, strings.NewReader(body.String()))
+		if equal(before, e.refs()) {
+			continue
+		}
+		landed++
+		if bytes.Contains(reply, []byte("ng ")) {
+			t.Errorf("refs %q, push %q landed, and git replied %q", before, body.String(), reply)
+		}
+	}
+	if landed < pushes/5 {
+		t.Errorf("only %d of %d pushes landed, so the test covers little", landed, pushes)
 	}
 }
 

@@ -37,6 +37,7 @@ func TestCheckNamesModel(t *testing.T) {
 			}
 		}
 		want := true
+		pushed := map[string]bool{} // the names so far, true for a delete
 		picked := r.Perm(len(names))[:1+r.IntN(5)]
 		updates := make([]*margitv1.RefUpdate, 0, len(picked))
 		for _, i := range picked {
@@ -46,12 +47,19 @@ func TestCheckNamesModel(t *testing.T) {
 				u.NewOid = testOID
 			}
 			updates = append(updates, u)
+			remove := u.GetNewOid() == ""
+			for other, removed := range pushed {
+				if removed && remove && nested(map[string]bool{other: true}, n) {
+					want = false
+				}
+			}
+			pushed[n] = remove
 			switch {
 			case !want:
-			case u.GetNewOid() == "":
-				delete(refs, n)
 			case nested(refs, n):
 				want = false
+			case remove:
+				delete(refs, n)
 			default:
 				refs[n] = true
 			}
