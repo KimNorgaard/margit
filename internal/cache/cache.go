@@ -171,9 +171,14 @@ func (c *Cache) Write(ctx context.Context, repoID string, fn func(gitDir string,
 		return err
 	}
 
-	// receive-pack may have changed the files.
-	defer func() { r.snap = nil }()
-	defer c.measure(repoID, r)
+	// receive-pack may have changed the files. Killed, it leaves its quarantine
+	// in objects, which can be as large as the push. The next reconcile tries
+	// again when the removal fails.
+	defer func() {
+		r.snap = nil
+		_ = clearDir(filepath.Join(c.gitDir(repoID), "objects"), map[string]bool{"pack": true})
+		c.measure(repoID, r)
+	}()
 	return fn(c.gitDir(repoID), snap)
 }
 
@@ -551,15 +556,23 @@ func prune(dir string, packs map[string]*margitv1.Pack) error {
 		filepath.Join(dir, "objects"):         set("pack"),
 		filepath.Join(dir, "objects", "pack"): packFiles,
 	} {
-		entries, err := os.ReadDir(d)
-		if err != nil {
-			return fmt.Errorf("cache: %w", err)
+		if err := clearDir(d, keep); err != nil {
+			return err
 		}
-		for _, e := range entries {
-			if !keep[e.Name()] {
-				if err := os.RemoveAll(filepath.Join(d, e.Name())); err != nil {
-					return fmt.Errorf("cache: %w", err)
-				}
+	}
+	return nil
+}
+
+// clearDir deletes every entry of dir that keep doesn't name.
+func clearDir(dir string, keep map[string]bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("cache: %w", err)
+	}
+	for _, e := range entries {
+		if !keep[e.Name()] {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return fmt.Errorf("cache: %w", err)
 			}
 		}
 	}

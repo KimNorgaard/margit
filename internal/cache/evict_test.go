@@ -265,6 +265,23 @@ func TestWriteCountsWhatGitWrites(t *testing.T) {
 	f.want([]string{a}, []string{b})
 }
 
+// A killed push's quarantine is gone before the walk, so it evicts nothing.
+func TestWriteDoesNotCountQuarantine(t *testing.T) {
+	f := newFleet(t)
+	a, b := f.repo(1000), f.repo(1000)
+	sizes := f.measure(a, b)
+	f.open(sizes[0]+sizes[1]+1000, nil)
+	f.read(b)
+	f.read(a)
+	err := f.c.Write(t.Context(), a, func(gitDir string, _ manifest.Snapshot) error {
+		return os.WriteFile(filepath.Join(gitDir, "objects", "tmp_objdir-incoming-x"), make([]byte, 2000), 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.want([]string{a, b}, nil)
+}
+
 func TestFailedReconcileMeasured(t *testing.T) {
 	f := newFleet(t)
 	a := f.repo(8000)
