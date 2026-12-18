@@ -49,7 +49,10 @@ func RevokeAudited(ctx context.Context, st getPutter, aw *audit.Writer, a wal.Ac
 	if (id == "") == (subject == "") {
 		return time.Time{}, fmt.Errorf("%w: revoke exactly one of a token ID and a subject", ErrInvalid)
 	}
-	ctx, cancel := context.WithTimeout(ctx, revokeTimeout)
+
+	// Once the event is written, a client that disconnects must not stop the
+	// revocation it records.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	if id != "" {
 		if err := record(ctx, aw, a, &margitv1.TokenRevoked{TokenId: id}); err != nil {
