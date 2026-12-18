@@ -2,6 +2,7 @@ package token_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -210,5 +212,47 @@ func TestRevokeAuditedAuditFails(t *testing.T) {
 	}
 	if len(r.GetTokenIds()) != 0 || len(r.GetSubjects()) != 0 {
 		t.Errorf("revocations %v, want none without an event", r)
+	}
+}
+
+// disconnects cancels the request when the revocations are written, as a
+// client that gives up after the audit event does.
+type disconnects struct {
+	*fake.Store
+	cancel context.CancelFunc
+}
+
+func (d disconnects) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if key == token.RevocationsKey {
+		d.cancel()
+	}
+	return d.Store.Put(ctx, key, body, size, cond)
+}
+
+func TestRevokeAuditedClientGone(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	st := fake.New(func() time.Time { return now })
+	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	id := ulid.New(now)
+	if _, err := token.RevokeAudited(ctx, disconnects{st, cancel}, audit.NewWriter(st, signingtest.Signer(), time.Now), actor, id, "", now); err != nil {
+		t.Fatal(err)
+	}
+	o, err := st.Get(t.Context(), token.RevocationsKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := token.DecodeRevocations(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(r.GetTokenIds(), id) {
+		t.Errorf("revocations %v, want %s", r, id)
 	}
 }
