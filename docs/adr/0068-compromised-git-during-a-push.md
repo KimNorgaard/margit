@@ -1,6 +1,6 @@
 # 0068. Compromised git during a push
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Feature: none, storage audit finding [#640](https://github.com/KimNorgaard/margit/issues/640)
 
