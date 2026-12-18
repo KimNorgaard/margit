@@ -625,10 +625,16 @@ const writeIdle = 60 * time.Second
 // cut long clones and pushes.
 var idleTimeout = 120 * time.Second
 
+// newHTTPServer returns the server for h. ConnContext lets writedeadline read
+// each connection's send buffer.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout, ConnContext: writedeadline.ConnContext}
+}
+
 // serveHTTP serves h on ln until ctx ends, then waits for running requests.
 // Kubernetes bounds the wait with the termination grace period.
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout, ConnContext: writedeadline.ConnContext}
+	srv := newHTTPServer(h)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {

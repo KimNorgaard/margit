@@ -2,6 +2,8 @@ package writedeadline
 
 import (
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -55,5 +57,29 @@ func TestTightDeadline(t *testing.T) {
 	}
 	if got, want := tightFor(0), 250*time.Millisecond; got != want {
 		t.Fatalf("tightFor(0) = %v, want %v", got, want)
+	}
+}
+
+// With ConnContext, Handler's writer can read the connection's send buffer.
+func TestHandlerFindsConn(t *testing.T) {
+	got := make(chan bool, 1)
+	srv := httptest.NewUnstartedServer(Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		x := find(w)
+		got <- x != nil && x.sendBuffer() > 0
+	}), time.Minute))
+	srv.Config.ConnContext = ConnContext
+	srv.Start()
+	defer srv.Close()
+	req, err := http.NewRequestWithContext(t.Context(), "GET", srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if !<-got {
+		t.Fatal("the writer can't read the send buffer")
 	}
 }

@@ -220,7 +220,9 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, access{
 				authn: allow.authn, authz: allow.authz, admit: allow.admit,
-				wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, 5*time.Second) },
+				// Longer than a tightened deadline, so only tightening cuts
+				// the slow clone in time.
+				wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, time.Minute) },
 			})
 			w := bigRepo(t, e)
 			started := make(chan struct{})
@@ -254,8 +256,8 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 				t.Fatalf("push: %v\n%s", err, out)
 			}
 			// The push takes about 1.5 seconds with its own upload, and the
-			// clone loses the lock within one tightened deadline, at most
-			// the 5 seconds before tightening.
+			// clone loses the lock within one tightened deadline, about 5.5
+			// seconds with a 4 MiB send buffer on Linux.
 			if !tc.finishes && time.Since(start) > 12*time.Second {
 				t.Fatalf("the push waited %v behind a slow clone", time.Since(start))
 			}
