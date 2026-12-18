@@ -536,7 +536,7 @@ The table lists the subsystems whose lessons are still to be collected.
 | Subsystem | Sources |
 |---|---|
 | Repository rename and transfer (#33) | Gitea |
-| Ref policy, signatures, CODEOWNERS, status checks (phase 3) | Gitea |
+| Ref policy, signatures, CODEOWNERS, status checks | Gitea |
 | SSH transport (#45), Git LFS (#48) | Gitea, Gogs and Forgejo security advisories |
 
 Forgejo's tracker mostly repeats Gitea's, so use only its advisories.

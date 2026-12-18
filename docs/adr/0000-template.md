@@ -2,7 +2,7 @@
 
 - Status: proposed | accepted | superseded by NNNN
 - Date: YYYY-MM-DD
-- Feature: the row in `docs/features.md` this implements
+- Feature: affected rows in `docs/features.md` and their issue links, or `none` and the relevant finding or fix
 
 ## Context
 

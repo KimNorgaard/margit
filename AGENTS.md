@@ -13,15 +13,18 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
   If a task needs a feature that isn't there, stop and ask.
   Bug fixes, documentation, dependency updates and upkeep of existing code and CI need no row.
   New tools, workflows and capabilities do.
-- Don't start implementing a feature until it has an accepted ADR in `docs/adr/`.
-  If there isn't one, write the ADR with the `adr` skill (`.agents/skills/adr/SKILL.md`) as a separate change and stop there.
+- Apply [When an ADR is required](CONTRIBUTING.md#when-an-adr-is-required) to features, fixes and audit findings.
+  If a required decision is missing, write the ADR with the `adr` skill (`.agents/skills/adr/SKILL.md`) as a separate change and stop until it is accepted.
+  If no new decision is needed, implement the approved feature from its issue and record local choices in the pull request.
 - Name the feature's issue in every feature pull request, with `Part of #N` or, in the last one, `Closes #N`.
   Other pull requests reference their issue with `#N`, or `Closes #N` if they resolve it, when they have one.
-- Move the feature's issue in the [margit project](https://github.com/users/KimNorgaard/projects/2) to ADR when you start an ADR, and to In progress when you start implementing.
+- Follow [From issue to implementation](CONTRIBUTING.md#from-issue-to-implementation) in the [margit project](https://github.com/users/KimNorgaard/projects/2).
+  Skip ADR when no decision is outstanding.
+  Move the feature to In progress when implementation starts.
   If you can't access the project, ask the human to move it.
   The project holds only the features in `docs/features.md`.
   Other issues, such as audit and review findings, stay off it, even when they need an ADR.
-- Follow the accepted ADR.
+- Follow all applicable accepted ADRs.
   If the implementation needs to diverge from it, stop and ask.
   Don't edit an accepted ADR, except to mark it superseded.
 - [docs/prior-art.md](docs/prior-art.md) lists bugs from similar projects.

@@ -23,17 +23,22 @@ Relationship-based authorization, protected branches, required reviews and CI ch
 margit is under development and not ready for use.
 Core storage is complete.
 
-| Phase | Milestone | Status |
-|---|---|---|
-| 0 | [Foundations](https://github.com/KimNorgaard/margit/milestone/1) | Done |
-| 1 | [Core storage](https://github.com/KimNorgaard/margit/milestone/2) | Done |
-| 2 | [ReBAC and lifecycle](https://github.com/KimNorgaard/margit/milestone/3) | Planned |
-| 3 | [Ref policy](https://github.com/KimNorgaard/margit/milestone/4) | Planned |
-| 4 | [Transports and signatures](https://github.com/KimNorgaard/margit/milestone/5) | Planned |
-| 5 | [Forge](https://github.com/KimNorgaard/margit/milestone/6) | Planned |
-| 6 | [Web UI](https://github.com/KimNorgaard/margit/milestone/7) | Planned |
+The next goal is to use margit for its own development.
+Start with browsing private repositories, then review and merge changes with required CI checks.
+Policy and forge design can proceed during the [initial storage audit](docs/storage-audit.md#entry-and-exit).
+Once the audit meets its exit criteria, implementation and ongoing storage assurance can proceed in parallel.
 
-Phases 1 to 3 cover the core use case.
+| Milestone | Goal |
+|---|---|
+| [Foundations](https://github.com/KimNorgaard/margit/milestone/1) | Project layout, CI, backend contracts and compatibility policy. |
+| [Core storage](https://github.com/KimNorgaard/margit/milestone/2) | Serve Git over HTTP from object storage with scoped access, a signed log and disposable caches. |
+| [Repository access and browsing](https://github.com/KimNorgaard/margit/milestone/7) | Browse private repositories using built-in access controls. Work on repository lifecycle and recovery in parallel with the browser. |
+| [Reviewed changes](https://github.com/KimNorgaard/margit/milestone/4) | Use margit to review its own changes. Protect the target branch, collect approvals and CI results, and merge through the same admission checks as a push. |
+| [Relationship-based access and policy](https://github.com/KimNorgaard/margit/milestone/3) | Use OpenFGA for teams and membership. Add workload identity, ownership rules and external admission checks. |
+| [Git compatibility](https://github.com/KimNorgaard/margit/milestone/5) | Support SSH, trusted proxies, signed commits, push certificates and Git LFS. |
+| [Review tooling](https://github.com/KimNorgaard/margit/milestone/6) | Extend the web review workflow to CLI users with pull requests, status and approvals. |
+| [Storage assurance](https://github.com/KimNorgaard/margit/milestone/8) | Check the commit protocol, crash recovery, traceability and build inputs alongside product work. |
+
 Per-feature status is on the [margit project](https://github.com/users/KimNorgaard/projects/2) board.
 
 ## Who margit is for
