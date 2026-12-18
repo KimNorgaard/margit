@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-18
 
 ## Abstract
 
@@ -163,6 +163,16 @@ For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-p
 That removes the quarantine directory of a killed `git receive-pack`, which can be as large as the push.
 Forgetting the snapshot after every push forces the next request to reconcile away the loose refs and migrated objects that `git receive-pack` wrote into the cache.
 
+A waiting exclusive lock holds back later shared ones, as it must, or a steady stream of fetches would keep a push out forever.
+The cost is that one slow reader can stall every request for the repository on that pod after a push, and a client that has gone away should not keep anyone waiting ([ADR 0065](../adr/0065-cache-lock-waits.md)).
+
+- A pod MUST stop waiting for a repository lock when the request's context ends, and then holds no part of the lock.
+- While a request waits for the exclusive lock, the pod MUST fail every response written under the shared lock whose client takes longer than 250 milliseconds to accept a 64 KiB chunk.
+
+Only time that a write is blocked counts, so time Git spends before it writes, or a wait for a read slot, does not.
+With no request waiting, only the 60-second stall deadline applies, and a clone over a slow link may take hours.
+A buffered advertisement holds no lock while it reaches the client, so the rule does not apply to it.
+
 Every Git child process MUST run in its own process group and with an environment built from scratch containing only `PATH`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`, and, when validated, `GIT_PROTOCOL` (plus the hook socket path and push ID passed to `git receive-pack`, and the quarantine object directory and repository alternate passed to the pre-commit object checks).
 Building the environment from scratch keeps object-store credentials away from Git and hooks, and disabling system and global configuration prevents host settings from changing Git's behavior.
 When an HTTP client disconnects, the pod MUST kill the entire Git process group before releasing the repository lock, because `git upload-pack` spawns `git pack-objects` and killing only the parent would leave a child reading the repository after the lock is released ([ADR 0017](../adr/0017-clone-and-fetch.md)).
@@ -182,6 +192,12 @@ Each pod therefore checks its cache in the background, starting a pass one hour 
 The next request then reconciles and downloads or writes the file again.
 If the pod could not delete the pack, reconciliation tries again and fails the request when it still cannot.
 Hashing holds no repository lock and is limited to 50 MiB per second.
+
+An open or read error that reports exhausted file descriptors or memory says nothing about the file.
+
+- A pass MUST NOT treat `EMFILE`, `ENFILE` or `ENOMEM` from opening or reading a cached file as a mismatch.
+
+The pass ends there and deletes nothing, and the next pass starts over ([ADR 0065](../adr/0065-cache-lock-waits.md)).
 
 ## 5. Fetch
 
