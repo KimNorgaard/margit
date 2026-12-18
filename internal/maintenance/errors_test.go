@@ -88,7 +88,7 @@ func TestErrorsLogged(t *testing.T) {
 	}{
 		"gc": {
 			fake.Rule{Op: fake.OpList, Fault: fake.Fail(errStore)},
-			func(ctx context.Context, m *Maintainer) { m.collect(ctx) }, "msg=gc ",
+			func(ctx context.Context, m *Maintainer) { <-m.collect(ctx, nil) }, "msg=gc ",
 		},
 		"sweep": {
 			fake.Rule{Op: fake.OpList, Key: "names/", Fault: fake.Fail(errStore)},

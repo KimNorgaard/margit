@@ -58,6 +58,10 @@ var (
 	// whether it landed.
 	ErrUnknownOutcome = errors.New("compact: outcome unknown")
 
+	// ErrRepack wraps the error of a repack that failed. The fold may still
+	// have landed.
+	ErrRepack = errors.New("compact: repack failed")
+
 	// ErrMissingObjects means the new pack lacks an object of the old packs.
 	// Compact stops before any upload.
 	ErrMissingObjects = errors.New("compact: new pack lacks objects")
@@ -97,13 +101,18 @@ type plan struct {
 	ref      *margitv1.ObjectRef
 }
 
-// Compact merges the packs that Rollup picks when the manifest lists RepackAt
-// packs or more, and folds the entries with seq up to foldTo into a new
-// checkpoint. It returns
-// the snapshot that holds the compaction, or the current one when there was
-// nothing to do. The caller must pass a foldTo whose entries are old enough
-// for every writer's read-back (ADR 0010).
-func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (manifest.Snapshot, error) {
+// Compact merges the packs that Rollup picks when repack is set and the
+// manifest lists RepackAt packs or more, and folds the entries with seq up to
+// foldTo into a new checkpoint. It returns the snapshot that holds the
+// compaction, or the current one when there was nothing to do. The caller must
+// pass a foldTo whose entries are old enough for every writer's read-back
+// (ADR 0010).
+//
+// A failed repack, which wraps ErrRepack, doesn't stop the fold. Compact then
+// returns the snapshot that holds the fold with the repack error, or both
+// errors joined when the fold fails too. See
+// docs/adr/0066-compaction-failures-and-gc-timing.md.
+func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64, repack bool) (manifest.Snapshot, error) {
 	snap, err := manifest.Read(ctx, c.s, repoID)
 	if err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("compact: %w", err)
@@ -113,7 +122,7 @@ func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (
 		return manifest.Snapshot{}, err
 	}
 	var rollup []*margitv1.Pack
-	if len(snap.Manifest.GetPacks()) >= RepackAt {
+	if repack && len(snap.Manifest.GetPacks()) >= RepackAt {
 		rollup = Rollup(snap.Manifest.GetPacks())
 	}
 	if len(folded) == 0 && rollup == nil {
@@ -121,11 +130,17 @@ func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (
 	}
 
 	p := &plan{repoID: repoID, start: c.now(), folded: folded, previous: snap.Manifest.GetCheckpoint()}
+	var repackErr error
 	if rollup != nil {
-		if p.pack, err = c.repack(ctx, repoID, rollup); err != nil {
-			return manifest.Snapshot{}, err
+		pack, err := c.repack(ctx, repoID, rollup)
+		switch {
+		case err == nil:
+			p.pack, p.replaced = pack, rollup
+		case len(folded) == 0:
+			return manifest.Snapshot{}, repackError{err}
+		default:
+			repackErr = repackError{err}
 		}
-		p.replaced = rollup
 	}
 
 	// GC counts a replaced pack's age from the checkpoint's LastModified, so
@@ -133,10 +148,22 @@ func (c *Compactor) Compact(ctx context.Context, repoID string, foldTo uint64) (
 	ctx, cancel := context.WithTimeout(ctx, wal.CommitTimeout)
 	defer cancel()
 	if err := c.putCheckpoint(ctx, p); err != nil {
-		return manifest.Snapshot{}, err
+		return manifest.Snapshot{}, errors.Join(repackErr, err)
 	}
-	return c.commit(ctx, p, snap)
+	got, err := c.commit(ctx, p, snap)
+	if err != nil {
+		return manifest.Snapshot{}, errors.Join(repackErr, err)
+	}
+	return got, repackErr
 }
+
+// repackError is ErrRepack and wraps the cause. It wraps one error, so that
+// only errors.Join's result holds both a repack error and a fold error.
+type repackError struct{ err error }
+
+func (e repackError) Error() string        { return "compact: repack failed: " + e.err.Error() }
+func (e repackError) Unwrap() error        { return e.err }
+func (e repackError) Is(target error) bool { return target == ErrRepack }
 
 // leading returns the entries at the head of entries with seq up to foldTo.
 func leading(repoID string, entries []*margitv1.ObjectRef, foldTo uint64) ([]*margitv1.ObjectRef, error) {

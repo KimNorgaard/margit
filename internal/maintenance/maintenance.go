@@ -38,6 +38,14 @@ const (
 	// GCEvery is how often the holder runs GC.
 	GCEvery = time.Hour
 
+	// FirstBackoff is how long a repository waits after its first failed
+	// compaction. Each further failure in a row doubles the wait, up to
+	// MaxBackoff. See docs/adr/0066-compaction-failures-and-gc-timing.md.
+	FirstBackoff = 5 * time.Minute
+
+	// MaxBackoff is the longest a repository waits after failed compactions.
+	MaxBackoff = time.Hour
+
 	// FoldAge is how long ago the holder must have seen an entry in a
 	// manifest before it folds it, so the entry's writer finds it during its
 	// read-back (ADR 0010).
@@ -77,8 +85,8 @@ type Maintainer struct {
 	cfg   Config
 	lease *lease.Lease
 
-	// mu guards ids, seen, queue and pending. It is never held across store
-	// I/O.
+	// mu guards ids, seen, queue, pending and the backoffs. It is never held
+	// across store I/O.
 	mu sync.Mutex
 
 	// ids caches name claims, whose repository IDs never change.
@@ -94,6 +102,10 @@ type Maintainer struct {
 	queue   []job
 	pending map[string]bool
 
+	// repackBackoff holds the repositories whose repack failed, and
+	// compactBackoff those whose whole compaction failed.
+	repackBackoff, compactBackoff map[string]*backoff
+
 	// wake tells a compaction goroutine that the queue has work.
 	wake chan struct{}
 
@@ -106,6 +118,29 @@ type Maintainer struct {
 
 type job struct{ name, id string }
 
+// backoff counts failures in a row and holds when the next try may start.
+type backoff struct {
+	fails int
+	until time.Time
+}
+
+// fail records a failure at now in b, which may be nil, and returns it.
+func (b *backoff) fail(now time.Time) *backoff {
+	if b == nil {
+		b = &backoff{}
+	}
+	b.until = now.Add(min(FirstBackoff<<b.fails, MaxBackoff))
+	if FirstBackoff<<b.fails < MaxBackoff {
+		b.fails++
+	}
+	return b
+}
+
+// waits reports whether b, which may be nil, still holds back a try at now.
+func (b *backoff) waits(now time.Time) bool {
+	return b != nil && now.Before(b.until)
+}
+
 type reading struct {
 	seq uint64
 	at  time.Time
@@ -116,15 +151,17 @@ func New(cfg Config) *Maintainer {
 	holder := make([]byte, 16)
 	_, _ = rand.Read(holder)
 	return &Maintainer{
-		cfg:          cfg,
-		lease:        lease.New(cfg.Store, LeaseKey, holder, cfg.Now),
-		ids:          map[string]string{},
-		seen:         map[string][]reading{},
-		pending:      map[string]bool{},
-		wake:         make(chan struct{}, 1),
-		sweepEvery:   SweepEvery,
-		renewEvery:   lease.RenewEvery / 2,
-		acquireEvery: lease.RenewEvery,
+		cfg:            cfg,
+		lease:          lease.New(cfg.Store, LeaseKey, holder, cfg.Now),
+		ids:            map[string]string{},
+		seen:           map[string][]reading{},
+		pending:        map[string]bool{},
+		repackBackoff:  map[string]*backoff{},
+		compactBackoff: map[string]*backoff{},
+		wake:           make(chan struct{}, 1),
+		sweepEvery:     SweepEvery,
+		renewEvery:     lease.RenewEvery / 2,
+		acquireEvery:   lease.RenewEvery,
 	}
 }
 
@@ -160,6 +197,9 @@ func (m *Maintainer) Run(ctx context.Context) {
 func (m *Maintainer) hold(ctx context.Context) {
 	work, cancel := m.lease.Context(ctx)
 	defer cancel()
+	m.mu.Lock()
+	m.repackBackoff, m.compactBackoff = map[string]*backoff{}, map[string]*backoff{}
+	m.mu.Unlock()
 	renewed := make(chan struct{})
 	go func() {
 		defer close(renewed)
@@ -169,15 +209,20 @@ func (m *Maintainer) hold(ctx context.Context) {
 
 	wait := m.startCompactors(work)
 
-	// Compactors stop only when work ends, so a panic must cancel first.
+	// Compactors and GC stop only when work ends, so a panic must cancel
+	// first.
+	var gcDone chan struct{}
 	defer func() {
 		cancel()
 		wait()
+		if gcDone != nil {
+			<-gcDone
+		}
 	}()
 
 	for work.Err() == nil {
 		m.sweep(work)
-		m.collect(work)
+		gcDone = m.collect(work, gcDone)
 		select {
 		case <-work.Done():
 		case <-time.After(m.sweepEvery):
@@ -186,16 +231,30 @@ func (m *Maintainer) hold(ctx context.Context) {
 	<-renewed
 }
 
-// collect runs GC when it last started GCEvery ago or more, or never.
-func (m *Maintainer) collect(ctx context.Context) {
+// collect starts GC on its own goroutine when it last started GCEvery ago or
+// more, or never, and the run that running reports has ended. It returns the
+// channel that the running GC closes when it ends, or nil.
+func (m *Maintainer) collect(ctx context.Context, running chan struct{}) chan struct{} {
+	if running != nil {
+		select {
+		case <-running:
+		default:
+			return running
+		}
+	}
 	now := m.cfg.Now()
 	if ctx.Err() != nil || now.Sub(m.lastGC) < GCEvery {
-		return
+		return nil
 	}
 	m.lastGC = now
-	if err := m.cfg.GC.Run(ctx); err != nil && ctx.Err() == nil {
-		m.cfg.Log.ErrorContext(ctx, "gc", "error", err)
-	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := m.cfg.GC.Run(ctx); err != nil && ctx.Err() == nil {
+			m.cfg.Log.ErrorContext(ctx, "gc", "error", err)
+		}
+	}()
+	return done
 }
 
 // renew renews the lease until it is lost or ctx ends.
@@ -278,7 +337,12 @@ func (m *Maintainer) check(ctx context.Context, name string) {
 		}
 		return
 	}
-	if due(snap.Manifest, m.observe(id, snap.Manifest.GetSeq())) {
+	foldTo := m.observe(id, snap.Manifest.GetSeq())
+	now := m.cfg.Now()
+	m.mu.Lock()
+	whole, repack := m.compactBackoff[id].waits(now), !m.repackBackoff[id].waits(now)
+	m.mu.Unlock()
+	if !whole && due(snap.Manifest, foldTo, repack) {
 		m.enqueue(job{name, id})
 	}
 }
@@ -364,16 +428,63 @@ func (m *Maintainer) compact(ctx context.Context, j job) {
 		m.mu.Unlock()
 	}()
 	start := m.cfg.Now()
-	_, err := m.cfg.Compactor.Compact(ctx, j.id, m.foldable(j.id))
+	m.mu.Lock()
+	repack := !m.repackBackoff[j.id].waits(start)
+	m.mu.Unlock()
+	_, err := m.cfg.Compactor.Compact(ctx, j.id, m.foldable(j.id), repack)
+	m.backOff(ctx, j.id, repack, err)
 	switch {
 	case err == nil:
 		m.cfg.CompactSeconds.Observe(m.cfg.Now().Sub(start).Seconds())
 		m.cfg.Log.InfoContext(ctx, "compacted", "repo", j.name)
-	case errors.Is(err, compact.ErrConflict):
+	case ctx.Err() != nil:
+	case errors.Is(err, compact.ErrConflict) && !errors.Is(err, compact.ErrRepack):
 		m.cfg.Log.InfoContext(ctx, "compaction lost to another write", "repo", j.name, "error", err)
-	case ctx.Err() == nil:
+	default:
 		m.cfg.Log.ErrorContext(ctx, "compact", "repo", j.name, "error", err)
 	}
+}
+
+// backOff updates id's backoffs after a compaction that tried to repack when
+// repack is set and returned err. ErrConflict and a canceled context aren't
+// failures.
+func (m *Maintainer) backOff(ctx context.Context, id string, repack bool, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	repackErr, foldErr := split(err)
+	now := m.cfg.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case repackErr != nil:
+		m.repackBackoff[id] = m.repackBackoff[id].fail(now)
+	case repack:
+		delete(m.repackBackoff, id)
+	}
+	switch {
+	case foldErr == nil:
+		delete(m.compactBackoff, id)
+	case !errors.Is(foldErr, compact.ErrConflict):
+		m.compactBackoff[id] = m.compactBackoff[id].fail(now)
+	}
+}
+
+// split separates the repack error in err from the rest.
+func split(err error) (repackErr, rest error) {
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok { // Only errors.Join holds two errors.
+		errs = j.Unwrap()
+	}
+	var others []error
+	for _, e := range errs {
+		if errors.Is(e, compact.ErrRepack) {
+			repackErr = e
+		} else if e != nil {
+			others = append(others, e)
+		}
+	}
+	return repackErr, errors.Join(others...)
 }
 
 // observe records that id's manifest was at seq now, and returns the highest
@@ -414,11 +525,12 @@ func (m *Maintainer) foldable(id string) uint64 {
 	return foldTo
 }
 
-// due reports whether m needs compaction with entries up to foldTo foldable.
-// Entries run without a gap up to m's seq, so those at or below foldTo are
-// the first len(entries) - (seq - foldTo).
-func due(m *margitv1.Manifest, foldTo uint64) bool {
-	if len(m.GetPacks()) >= compact.RepackAt && compact.Rollup(m.GetPacks()) != nil {
+// due reports whether m needs compaction with entries up to foldTo foldable,
+// counting its packs only when repack is set. Entries run without a gap up to
+// m's seq, so those at or below foldTo are the first len(entries) - (seq -
+// foldTo).
+func due(m *margitv1.Manifest, foldTo uint64, repack bool) bool {
+	if repack && len(m.GetPacks()) >= compact.RepackAt && compact.Rollup(m.GetPacks()) != nil {
 		return true
 	}
 	if foldTo >= m.GetSeq() {

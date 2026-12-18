@@ -415,6 +415,10 @@ A compaction reads the manifest and builds everything on that snapshot:
 
 A compaction with nothing to fold and no rollup writes nothing.
 
+If step 1 fails, the compaction still folds, with no replaced packs in the checkpoint, and then reports the failure.
+A repack that fails every time therefore never lets the entries grow past the manifest size cap.
+The holder can also ask for a compaction without step 1 (Section 8.4).
+
 The rollup is the set of packs that `git repack --geometric=2` would merge, ranked by the data size the manifest records, within a limit of 4 GiB.
 The compactor leaves out every pack over 2 GiB, then sorts the rest by size, smallest first, and ties by key.
 From the largest down, it keeps packs while each is at most half the one above it.
@@ -496,11 +500,26 @@ A repository joins the queue again only after its compaction ends, so a busy rep
 The holder takes the fold bound when the compaction starts, from manifests it read at least the fold age earlier, so a compaction that waited in the queue folds nothing too young.
 A holder that loses the lease cancels its compactions and stops, and a new holder starts with an empty queue.
 
+A compaction that fails backs off its repository, so one that always fails does not download its rollup and leave an orphan pack every minute.
+The first failure waits 5 minutes, and each further failure in a row doubles the wait, up to 1 hour.
+
+| Failure | What backs off |
+| --- | --- |
+| The repack (Section 8.1, step 1) | The repack. The repository is due only by its entries, and its compactions skip step 1 |
+| The checkpoint upload, the compare-and-swap or anything else | The whole compaction. The repository is not queued |
+
+A compaction whose repack and fold both fail backs off both.
+A lost race (Section 8.3) and a canceled compaction are not failures, although a repack that failed before a lost race still backs off the repack.
+A repack that succeeds clears the repack backoff, and a compaction whose fold succeeds clears the backoff of the whole compaction.
+The holder keeps the backoffs in memory, so a new holder starts with none and spends at most one failed try per repository.
+
 Correctness does not depend on the lease.
 A paused holder can still send one more compare-and-swap after another pod has taken over, and the rules of Section 8.3 make that safe.
 Two compactions of one repository at once waste work and lose nothing.
 
 The lease holder also runs garbage collection once an hour ([Spec 3, Bucket layout](03-bucket-layout.md)).
+It runs one garbage collection at a time beside the sweeps, so a slow run delays no compaction.
+A holder that stops waits for garbage collection to end, as for its compactions, before it frees the lease.
 
 ## 9. What this protocol learned from prior systems
 

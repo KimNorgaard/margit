@@ -255,7 +255,7 @@ Each request times out after 10 seconds at the writer, but a proxy between the w
 
 Age comes from the store's `LastModified` in LIST results, compared with the pod's clock.
 A pod clock that runs ahead by minutes shortens the window by minutes, which the 6-day margin absorbs.
-One pod runs garbage collection once an hour, under the maintenance lease ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+One pod runs garbage collection once an hour, under the maintenance lease and beside its compactions ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 Correctness does not depend on the lease, because two runs at once delete only what each would delete alone.
 
 | Key | Deleted when |

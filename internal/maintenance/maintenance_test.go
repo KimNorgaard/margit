@@ -68,10 +68,18 @@ func TestDue(t *testing.T) {
 		// Packs of 1, 2, 4 ... bytes leave nothing to merge.
 		{&margitv1.Manifest{Seq: 1, Packs: progression(compact.RepackAt)}, 0, false},
 	} {
-		if got := due(tc.m, tc.foldTo); got != tc.want {
+		if got := due(tc.m, tc.foldTo, true); got != tc.want {
 			t.Errorf("due(seq %d, %d entries, %d packs, foldTo %d) = %v, want %v",
 				tc.m.GetSeq(), len(tc.m.GetEntries()), len(tc.m.GetPacks()), tc.foldTo, got, tc.want)
 		}
+	}
+
+	// A repository whose repack backs off is due only by the fold rule.
+	if due(&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt)}, 0, false) {
+		t.Error("due without repack counted the packs")
+	}
+	if !due(&margitv1.Manifest{Seq: 300, Entries: entries(300), Packs: packs(compact.RepackAt)}, 300, false) {
+		t.Error("due without repack ignored the entries")
 	}
 }
 
@@ -415,8 +423,7 @@ func TestCollectCanceled(t *testing.T) {
 	m := newEnv(t).maintainer()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	m.collect(ctx)
-	if !m.lastGC.IsZero() {
+	if m.collect(ctx, nil) != nil || !m.lastGC.IsZero() {
 		t.Fatal("a canceled collect set lastGC")
 	}
 }

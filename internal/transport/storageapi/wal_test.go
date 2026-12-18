@@ -46,7 +46,7 @@ func walOn(t *testing.T, e *env) *walEnv {
 	e.org("acme")
 	id := e.repo("acme", "app", true) // 1 create, 2 visibility
 	c := compact.New(e.s, gitexectest.Runner(), t.TempDir(), time.Now)
-	if _, err := c.Compact(t.Context(), id, 2); err != nil {
+	if _, err := c.Compact(t.Context(), id, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	pushRefs(t, e, id, "refs/heads/main", "refs/heads/x\xff") // 3
@@ -55,7 +55,7 @@ func walOn(t *testing.T, e *env) *walEnv {
 	if _, err := e.w.SetDefaultBranch(t.Context(), actor, id, snap, []byte("refs/heads/x\xff")); err != nil { // 4
 		t.Fatal(err)
 	}
-	if _, err := c.Compact(t.Context(), id, 4); err != nil {
+	if _, err := c.Compact(t.Context(), id, 4, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, id, read(t, e, id), margitv1.Visibility_VISIBILITY_PRIVATE); err != nil { // 5
