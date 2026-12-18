@@ -75,7 +75,8 @@ func TestCancelKillsGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 
 	// The background sleep stands in for pack-objects, a child of upload-pack.
-	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\nwait\n", pidFile))
+	// It holds git's stderr, so Run returns in time only if Cancel kills it.
+	fakeGit(t, fmt.Sprintf("sleep 300 &\necho $! > %s\nwait\n", pidFile))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	cmd := gitexectest.PassThrough(t).Command(ctx, "", gitexec.NoAccess, nil, "upload-pack")

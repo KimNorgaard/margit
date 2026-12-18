@@ -59,6 +59,12 @@ func probe(action string, args []string) int {
 		if fd, err = syscall.Socket(family, syscall.SOCK_STREAM, 0); err == nil {
 			_ = syscall.Close(fd)
 		}
+	case "x32":
+		// getpid with the x32 bit, which the filter answers by killing the
+		// process.
+		if _, _, errno := syscall.Syscall(0x40000000|39, 0, 0, 0); errno != 0 {
+			err = errno
+		}
 	case "rlimits":
 		for _, r := range []int{syscall.RLIMIT_CPU, syscall.RLIMIT_DATA, syscall.RLIMIT_NOFILE} {
 			var l syscall.Rlimit
