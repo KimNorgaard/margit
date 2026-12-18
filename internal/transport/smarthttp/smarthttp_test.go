@@ -48,6 +48,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/writedeadline"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -220,7 +221,9 @@ func (e *env) serve(a access) string {
 	if a.wrap != nil {
 		h = a.wrap(h)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ConnContext = writedeadline.ConnContext
+	srv.Start()
 	e.t.Cleanup(srv.Close)
 	return srv.URL
 }

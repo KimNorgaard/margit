@@ -1,6 +1,7 @@
 package cache_test
 
 import (
+	"context"
 	"crypto/sha512"
 	"errors"
 	"os"
@@ -34,7 +35,7 @@ func TestFailedSameSeqReconcileForgets(t *testing.T) {
 	e.rewrite(func(m *margitv1.Manifest) { m.Packs = []*margitv1.Pack{pack} })
 	e.s.Add(fake.Rule{Op: fake.OpGet, Key: p + ".pack", Times: 2, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 	for _, target := range []manifest.Snapshot{e.current(), old} {
-		if err := e.c.Read(t.Context(), repoID, target, func(string, manifest.Snapshot) error {
+		if err := e.c.Read(t.Context(), repoID, target, func(context.Context, string, manifest.Snapshot) error {
 			t.Errorf("served with pack files %q", e.packFiles())
 			return nil
 		}); err == nil {
@@ -59,7 +60,7 @@ func TestReconcileFailsWhenPruneFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(refs, 0o700) })
-	if err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error {
+	if err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error {
 		t.Error("served with a loose ref that the manifest doesn't have")
 		return nil
 	}); err == nil {
@@ -97,7 +98,7 @@ func TestLongerObjectRefused(t *testing.T) {
 	long.Size, long.Sha384 = uint64(len(data)), h[:]
 	pack := &margitv1.Pack{Data: long, Index: e.put(p+".idx", index)}
 	e.rewrite(func(m *margitv1.Manifest) { m.Packs = []*margitv1.Pack{pack} })
-	err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
+	err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error { return nil })
 	if !errors.Is(err, cache.ErrCorrupt) {
 		t.Errorf("Read = %v, want ErrCorrupt", err)
 	}
@@ -114,7 +115,7 @@ func TestCheckLargePack(t *testing.T) {
 	f.read(id)
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		f.c.Check(t.Context())
+		checkPass(t, f.c, t.Context())
 		if d := time.Since(start); d != 100*time.Millisecond {
 			t.Errorf("Check of 5 MiB took %v, want 100ms", d)
 		}
@@ -132,7 +133,7 @@ func TestCheckLargePack(t *testing.T) {
 	if err := os.WriteFile(pack, b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.c.Check(t.Context())
+	checkPass(t, f.c, t.Context())
 	if len(corrupt) != 1 {
 		t.Errorf("reported %q, want the pack with a damaged last byte", corrupt)
 	}

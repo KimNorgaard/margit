@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/writedeadline"
 )
 
 // Variables, so tests can lower them.
@@ -51,10 +53,14 @@ var (
 func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn func(ctx context.Context, g *git) error) bool {
 	ctx, cancel := context.WithTimeout(r.Context(), gitTimeout)
 	defer cancel()
-	err := h.Cache.Read(ctx, c.repoID, c.snap, func(gitDir string, snap manifest.Snapshot) error {
+	err := h.Cache.Read(ctx, c.repoID, c.snap, func(rctx context.Context, gitDir string, snap manifest.Snapshot) error {
 		if err := h.recheck(ctx, c, snap); err != nil {
 			return err
 		}
+
+		// fn may stream to the client under the shared lock, so a client that
+		// reads slowly while a writer waits for the lock loses it.
+		defer writedeadline.TightenWhen(w, cache.Waiting(rctx))()
 		return h.read(ctx, func() error { return fn(ctx, &git{run: h.Git, dir: gitDir, snap: snap}) })
 	})
 	var se *statusError

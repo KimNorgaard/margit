@@ -394,3 +394,61 @@ func TestBlobAbort(t *testing.T) {
 		t.Errorf("read %d of %d bytes, error %v, want a short body and an error", n, len(big), err)
 	}
 }
+
+// The git timeout includes the wait for the cache lock, so a request behind a
+// push that holds it gets its 503 in time. See
+// docs/adr/0065-cache-lock-waits.md.
+func TestGitTimeoutIncludesLockWait(t *testing.T) {
+	b := newBrowseEnv(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.c.Write(context.WithoutCancel(t.Context()), b.src.id, func(string, manifest.Snapshot) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	defer storageapi.SetGitTimeout(500 * time.Millisecond)()
+	start := time.Now()
+	r := b.do("GET", "/-/api/v1/repos/acme/app/tree", "appreader", "")
+	close(release)
+	if r.status != http.StatusServiceUnavailable || time.Since(start) > time.Second {
+		t.Errorf("status %d after %v, want 503 within a second: %s", r.status, time.Since(start), r.body)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A client that stops reading a stream loses it soon after a push starts to
+// wait for the cache lock, long before the git timeout. See
+// docs/adr/0065-cache-lock-waits.md.
+func TestStreamTightensForPush(t *testing.T) {
+	b := newBrowseEnv(t)
+	big := strings.Repeat("x", 64<<20)
+	b.src.push("refs/heads/big", b.src.commit(b.src.tree("100644 blob "+b.src.blob(big)+"\tf")))
+	if r := b.do("GET", "/-/api/v1/repos/acme/app/blob/f?ref=refs/heads/big", "appreader", ""); r.status != http.StatusOK {
+		t.Fatalf("status %d", r.status)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), "GET", b.srv.URL+"/-/api/v1/repos/acme/app/blob/f?ref=refs/heads/big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer appreader")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	start := time.Now()
+	if err := b.c.Write(t.Context(), b.src.id, func(string, manifest.Snapshot) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The stream fails within one tightened deadline, about 5.5 seconds with
+	// a 4 MiB send buffer on Linux.
+	if d := time.Since(start); d > 12*time.Second {
+		t.Fatalf("the push waited %v behind a stream nobody read", d)
+	}
+}

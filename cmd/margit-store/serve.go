@@ -283,7 +283,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
 	repos, claims := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log)), names.NewCache(st)
-	defer startCacheChecks(ctx, repos)()
+	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(smarthttp.Config{
 		Guard: guard, Names: claims,
@@ -511,13 +511,15 @@ func withAPI(next, api http.Handler) http.Handler {
 var cacheCheckEvery = time.Hour
 
 // startCacheChecks checks c again and again until the returned func stops it.
-func startCacheChecks(ctx context.Context, c *cache.Cache) (stop func()) {
+func startCacheChecks(ctx context.Context, c *cache.Cache, log *slog.Logger) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			c.Check(ctx)
+			if err := c.Check(ctx); err != nil {
+				log.WarnContext(ctx, "cache check stopped", "error", err)
+			}
 			select {
 			case <-time.After(cacheCheckEvery):
 			case <-ctx.Done():
@@ -623,10 +625,16 @@ const writeIdle = 60 * time.Second
 // cut long clones and pushes.
 var idleTimeout = 120 * time.Second
 
+// newHTTPServer returns the server for h. ConnContext lets writedeadline read
+// each connection's send buffer.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout, ConnContext: writedeadline.ConnContext}
+}
+
 // serveHTTP serves h on ln until ctx ends, then waits for running requests.
 // Kubernetes bounds the wait with the termination grace period.
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout}
+	srv := newHTTPServer(h)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {

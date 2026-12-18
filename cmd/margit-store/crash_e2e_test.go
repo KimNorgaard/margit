@@ -526,7 +526,7 @@ func (e *crashEnv) checkCache(want string) {
 		e.Fatal(err)
 	}
 	c := cache.New(dir, e.store, guardFor(e.store, e.seed.signer), cache.Options{})
-	if err := c.Read(e.Context(), e.seed.repoID, e.manifest(), func(gitDir string, _ manifest.Snapshot) error {
+	if err := c.Read(e.Context(), e.seed.repoID, e.manifest(), func(_ context.Context, gitDir string, _ manifest.Snapshot) error {
 		mustGit(e.T, gitDir, "fsck", "--full")
 		if got := mustGit(e.T, gitDir, "rev-parse", "refs/heads/main"); got != want {
 			return fmt.Errorf("main is at %s, want %s", got, want)

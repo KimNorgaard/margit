@@ -35,6 +35,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/writedeadline"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -97,7 +98,10 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 		cfg.Guard = wal.NewGuard(cfg.Store, signingtest.Verifier(t, fake.New(time.Now)))
 	}
 	h := storageapi.New(cfg)
-	srv := httptest.NewServer(requestid.Middleware(h))
+	// As in serve, so a response can be tightened.
+	srv := httptest.NewUnstartedServer(writedeadline.Handler(requestid.Middleware(h), time.Minute))
+	srv.Config.ConnContext = writedeadline.ConnContext
+	srv.Start()
 	t.Cleanup(srv.Close)
 	return &env{t: t, s: s, w: w, c: c, srv: srv}
 }

@@ -33,6 +33,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/writedeadline"
 )
 
 const (
@@ -333,7 +334,8 @@ func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 // receive-pack speaks only v0 and v1.
 func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string, snap manifest.Snapshot) { //nolint:revive // argument-limit: the request plus the check, the service and the repository's ID and snapshot
 	var out bytes.Buffer
-	err := h.Cache.Read(r.Context(), repoID, snap, func(gitDir string, snap manifest.Snapshot) error {
+	// The advertisement is buffered, so a slow client doesn't hold the lock.
+	err := h.Cache.Read(r.Context(), repoID, snap, func(_ context.Context, gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
@@ -419,10 +421,14 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	out := &flushWriter{w: w, cancel: cancel}
-	err = h.Cache.Read(r.Context(), repoID, target, func(gitDir string, snap manifest.Snapshot) error {
+	err = h.Cache.Read(r.Context(), repoID, target, func(rctx context.Context, gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
+
+		// The response is written under the shared lock, so a client that
+		// reads slowly while a writer waits for the lock loses it.
+		defer writedeadline.TightenWhen(w, cache.Waiting(rctx))()
 		return h.read(r, func() error {
 			return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 		})

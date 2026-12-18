@@ -3,10 +3,12 @@ package cache_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -108,7 +110,7 @@ func TestCheckRepairs(t *testing.T) {
 				}
 				damage(t, path)
 
-				e.c.Check(t.Context())
+				checkPass(t, e.c, t.Context())
 				rel, err := filepath.Rel(e.gitDir(), path)
 				if err != nil {
 					t.Fatal(err)
@@ -122,7 +124,7 @@ func TestCheckRepairs(t *testing.T) {
 					t.Fatalf("the next Read didn't repair %s: %v", rel, err)
 				}
 				git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full", "--strict")
-				e.c.Check(t.Context())
+				checkPass(t, e.c, t.Context())
 				if len(e.corrupt) != 1 {
 					t.Fatalf("a repaired repository was reported: %q", e.corrupt)
 				}
@@ -135,7 +137,7 @@ func TestCheckLeavesCleanCache(t *testing.T) {
 	e := newChecked(t)
 	e.read()
 	before := e.files()
-	e.c.Check(t.Context())
+	checkPass(t, e.c, t.Context())
 
 	// A Read that downloads a pack fails.
 	e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*", Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
@@ -158,14 +160,14 @@ func TestCheckAfterPush(t *testing.T) {
 		}
 	}
 	write()
-	e.c.Check(t.Context())
+	checkPass(t, e.c, t.Context())
 	if len(e.corrupt) > 0 {
 		t.Fatalf("reported %q after a push", e.corrupt)
 	}
 
 	pack := e.file("objects/pack/*.pack")
 	flip(t, pack)
-	e.c.Check(t.Context())
+	checkPass(t, e.c, t.Context())
 	if len(e.corrupt) != 1 || !strings.HasSuffix(e.corrupt[0], ".pack") {
 		t.Fatalf("reported %q, want the pack", e.corrupt)
 	}
@@ -185,7 +187,7 @@ func TestCheckSkipsEvicted(t *testing.T) {
 	}})
 	f.read(id)
 	f.want(nil, []string{id})
-	f.c.Check(t.Context())
+	checkPass(t, f.c, t.Context())
 }
 
 // hookContext calls hook on its nth Err. Check asks once per repository and
@@ -211,7 +213,7 @@ func during(t *testing.T, f *fleet, id string, hook func()) int {
 		t.Fatalf("%d packs, want 1", n)
 	}
 	ctx := &hookContext{Context: t.Context(), n: 3, hook: hook}
-	f.c.Check(ctx)
+	checkPass(t, f.c, ctx)
 	if ctx.n > 0 {
 		t.Fatal("Check ended before the hook")
 	}
@@ -306,11 +308,11 @@ func TestCheckUndeletablePack(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	e.c.Check(t.Context())
+	checkPass(t, e.c, t.Context())
 	if len(e.corrupt) != 1 {
 		t.Fatalf("reported %q, want the index", e.corrupt)
 	}
-	err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error {
+	err := e.c.Read(t.Context(), repoID, e.current(), func(context.Context, string, manifest.Snapshot) error {
 		t.Error("Read served a pack that failed the check")
 		return nil
 	})
@@ -335,11 +337,69 @@ func TestCheckCanceled(t *testing.T) {
 	pack := f.packs(id)[0]
 	flip(t, pack)
 	ctx, cancel := context.WithCancel(t.Context())
-	f.c.Check(&hookContext{Context: ctx, n: 3, hook: cancel})
+	checkPass(t, f.c, &hookContext{Context: ctx, n: 3, hook: cancel})
 	if ctx.Err() == nil {
 		t.Fatal("Check ended before the cancel")
 	}
 	if _, err := os.Stat(pack); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// checkPass runs one pass and reports its error, which no test here expects.
+func checkPass(t *testing.T, c *cache.Cache, ctx context.Context) {
+	t.Helper()
+	if err := c.Check(ctx); err != nil {
+		t.Errorf("Check: %v", err)
+	}
+}
+
+// With no free file descriptors, Check ends its pass with the error and
+// deletes and reports nothing, because the error says nothing about the
+// files. See docs/adr/0065-cache-lock-waits.md.
+func TestCheckOutOfDescriptors(t *testing.T) {
+	e := newChecked(t)
+	e.read()
+	before := e.files()
+
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		t.Fatal(err)
+	}
+	low := lim
+	low.Cur = 64
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
+		t.Skipf("lower the descriptor limit: %v", err)
+	}
+	var open []*os.File
+	restore := func() {
+		for _, f := range open {
+			_ = f.Close()
+		}
+		open = nil
+		_ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim)
+	}
+	defer restore()
+	for {
+		f, err := os.Open(os.DevNull)
+		if errors.Is(err, syscall.EMFILE) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, f)
+	}
+	err := e.c.Check(t.Context())
+	restore()
+
+	if !errors.Is(err, syscall.EMFILE) {
+		t.Fatalf("Check = %v, want EMFILE", err)
+	}
+	if len(e.corrupt) != 0 {
+		t.Fatalf("reported %q", e.corrupt)
+	}
+	if after := e.files(); !slices.Equal(before, after) {
+		t.Fatalf("files changed from %v to %v", before, after)
 	}
 }

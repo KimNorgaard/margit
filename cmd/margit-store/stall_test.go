@@ -241,3 +241,11 @@ func TestNewStoreGCSCredentialStall(t *testing.T) {
 	}
 	_ = getFails(t, st)
 }
+
+// The server hands each connection to writedeadline, or a tightened response
+// falls back to 250 milliseconds per write and fails fast clients on Linux.
+func TestHTTPServerConnContext(t *testing.T) {
+	if newHTTPServer(http.NotFoundHandler()).ConnContext == nil {
+		t.Fatal("no ConnContext")
+	}
+}

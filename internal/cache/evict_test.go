@@ -82,7 +82,7 @@ func (f *fleet) repo(n int) string {
 
 func (f *fleet) read(id string) {
 	f.t.Helper()
-	if err := f.c.Read(f.t.Context(), id, f.current(id), func(string, manifest.Snapshot) error { return nil }); err != nil {
+	if err := f.c.Read(f.t.Context(), id, f.current(id), func(context.Context, string, manifest.Snapshot) error { return nil }); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -164,7 +164,7 @@ func (f *fleet) hold(id string) func() {
 	in, out, done := make(chan struct{}), make(chan struct{}), make(chan error)
 	target := f.current(id)
 	go func() {
-		done <- f.c.Read(context.WithoutCancel(f.t.Context()), id, target, func(string, manifest.Snapshot) error {
+		done <- f.c.Read(context.WithoutCancel(f.t.Context()), id, target, func(context.Context, string, manifest.Snapshot) error {
 			close(in)
 			<-out
 			return nil
@@ -290,7 +290,7 @@ func TestFailedReconcileMeasured(t *testing.T) {
 	// The download fails before any pack file lands, so the walk replaces
 	// the reservation with nothing and there is nothing to evict.
 	f.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*.pack", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	if err := f.c.Read(t.Context(), a, f.current(a), func(string, manifest.Snapshot) error { return nil }); err == nil {
+	if err := f.c.Read(t.Context(), a, f.current(a), func(context.Context, string, manifest.Snapshot) error { return nil }); err == nil {
 		t.Fatal("Read succeeded with a failing pack download")
 	}
 	if len(f.evicted) != 0 {
@@ -391,7 +391,7 @@ func TestOnEvictWithoutLock(t *testing.T) {
 		// lock if OnEvict ran inside that reconcile.
 		done := make(chan error, 1)
 		go func() {
-			done <- f.c.Read(context.WithoutCancel(t.Context()), b, bt, func(string, manifest.Snapshot) error { return nil })
+			done <- f.c.Read(context.WithoutCancel(t.Context()), b, bt, func(context.Context, string, manifest.Snapshot) error { return nil })
 		}()
 		select {
 		case err := <-done:
