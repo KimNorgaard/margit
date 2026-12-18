@@ -63,7 +63,8 @@ func New(s store, now func() time.Time, log *slog.Logger) *GC {
 
 // Run makes one pass over the bucket. It skips a repository it can't read
 // whole, and returns the first listing or deletion error after finishing
-// everything else, so a failed delete is retried on the next run.
+// everything else, so a failed delete is retried on the next run. It stops
+// when ctx ends.
 func (g *GC) Run(ctx context.Context) error {
 	g.cutoff = g.now().Add(-Retention)
 	named, allNamed, err := g.named(ctx)
@@ -73,6 +74,9 @@ func (g *GC) Run(ctx context.Context) error {
 		allNamed = false
 	}
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			break
+		}
 		if _, ok := named[id]; ok {
 			errs = append(errs, g.repo(ctx, id))
 		} else if allNamed {
@@ -127,6 +131,9 @@ func (g *GC) named(ctx context.Context) (ids map[string]string, all bool, err er
 		}
 		org, repo := path.Split(strings.TrimPrefix(e.Key, "names/"))
 		c, err := names.Read(ctx, g.s, strings.TrimSuffix(org, "/"), repo)
+		if ctx.Err() != nil {
+			return ids, false, fmt.Errorf("gc: read names: %w", ctx.Err())
+		}
 		if err != nil {
 			g.log.ErrorContext(ctx, "gc: read name claim, deleting no unnamed repository", "key", e.Key, "error", err)
 			all = false
@@ -173,6 +180,9 @@ func (g *GC) repo(ctx context.Context, id string) error {
 		g.log.InfoContext(ctx, "gc: skip repository until its next write", "repo", id, "reason", err)
 		return nil
 	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("gc: read repository %s: %w", id, ctx.Err())
+	}
 	if err != nil {
 		g.log.ErrorContext(ctx, "gc: skip repository", "repo", id, "error", err)
 		return nil
@@ -207,11 +217,7 @@ func (g *GC) repo(ctx context.Context, id string) error {
 		}
 	}
 
-	var errs []error
-	for _, k := range dead {
-		errs = append(errs, g.delete(ctx, k))
-	}
-	return errors.Join(errs...)
+	return g.deleteAll(ctx, dead)
 }
 
 // live reads id's manifest and walks its checkpoint chain.
@@ -338,11 +344,7 @@ func (g *GC) unnamed(ctx context.Context, id string) error {
 			keys = append(keys, e.Key)
 		}
 	}
-	var errs []error
-	for _, k := range keys {
-		errs = append(errs, g.delete(ctx, k))
-	}
-	return errors.Join(errs...)
+	return g.deleteAll(ctx, keys)
 }
 
 // probes deletes old startup probe objects.
@@ -361,6 +363,18 @@ func (g *GC) probes(ctx context.Context) error {
 
 func (g *GC) old(at time.Time) bool {
 	return at.Before(g.cutoff)
+}
+
+// deleteAll deletes keys until ctx ends, and returns every error.
+func (g *GC) deleteAll(ctx context.Context, keys []string) error {
+	var errs []error
+	for _, k := range keys {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, fmt.Errorf("gc: delete: %w", err))...)
+		}
+		errs = append(errs, g.delete(ctx, k))
+	}
+	return errors.Join(errs...)
 }
 
 func (g *GC) delete(ctx context.Context, key string) error {
