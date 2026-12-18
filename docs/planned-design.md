@@ -1,8 +1,9 @@
 # Planned design
 
 This document holds the design of features that are not built yet.
-[architecture.md](architecture.md) describes what runs today, and [features.md](features.md) lists every feature with its phase.
-A feature's ADR decides its design, and this document is the starting point for that ADR.
+[architecture.md](architecture.md) describes what runs today, and [features.md](features.md) lists every feature with its milestone.
+Use these notes to scope the feature issue and identify [decisions that need an ADR](../CONTRIBUTING.md#when-an-adr-is-required).
+Accepted ADRs take precedence over these notes.
 When a feature is built, its text moves to `architecture.md` and the [specs](spec/).
 
 ## Overview
@@ -48,9 +49,9 @@ flowchart TB
 
 ## SSH transport
 
-| Transport | Phase | How it works |
+| Transport | Milestone | How it works |
 |---|---|---|
-| SSH | 4 | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
+| SSH | Git compatibility | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
 
 SSH and Smart HTTP run the same git commands and the same hooks.
 Adding SSH means adding a listener and SSH key authentication, and the push path doesn't change.
@@ -59,17 +60,17 @@ For SSH:
 - All pods share one host key, loaded from a Kubernetes Secret, so clients never see a host-key change.
 - On pod termination, the server stops accepting new connections and lets running sessions finish within the termination grace period.
 
-| Client | Credential | Phase |
+| Client | Credential | Milestone |
 |---|---|---|
-| git over SSH | SSH public key registered to a principal through the API | 4 |
+| git over SSH | SSH public key registered to a principal through the API | Git compatibility |
 
 - SSH keys are stored in the bucket per principal, so SSH needs no database either.
 
 ## Trusted-proxy authentication
 
-| Client | Credential | Phase |
+| Client | Credential | Milestone |
 |---|---|---|
-| Behind an identity-aware proxy | Proxy-asserted identity, with mTLS or a shared secret | 4 |
+| Behind an identity-aware proxy | Proxy-asserted identity, with mTLS or a shared secret | Git compatibility |
 
 ## Push certificates
 
@@ -190,6 +191,6 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 - The admission contract in detail: inputs, timeouts and webhook payloads.
 - How admission looks up attestations for a commit efficiently, through an index in the manifest or in checkpoints.
 - The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
-- Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands in phase 4.
+- Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands.
 - Whether the Storage API can start a compaction or a GC run on demand.
   Both run on a schedule today, and the API has only verify and usage.

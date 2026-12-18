@@ -4,8 +4,8 @@
 
 - Pick the boring solution.
   Something clever has to justify the cost of reading it.
-- Build what the current phase needs.
-  Later phases add their own code.
+- Build what the current feature needs.
+  Add code for other features when they need it.
 - No configuration for values that never change.
 - Reject unknown configuration keys.
   Every key has a test that shows it changes behavior.

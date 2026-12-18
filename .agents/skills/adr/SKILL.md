@@ -1,6 +1,6 @@
 ---
 name: adr
-description: Write or review an architecture decision record in docs/adr/. Use before implementing any feature, when asked to write, draft or review an ADR, or when a decision changes an accepted ADR.
+description: Write or review an architecture decision record in docs/adr/ when requested or when a change requires a decision under CONTRIBUTING.md.
 ---
 
 # Writing an ADR
@@ -10,8 +10,15 @@ They should understand it in one read, without looking anything up.
 
 ## Steps
 
-1. Check that the feature is listed in `docs/features.md`.
-   If it isn't, stop and ask.
+1. Apply [When an ADR is required](../../../CONTRIBUTING.md#when-an-adr-is-required).
+   Identify the decision and check whether an accepted ADR already covers it.
+   If no new decision is needed, explain why and record local choices in the implementation pull request.
+   Skip the remaining steps.
+1. For feature work, check that each affected feature is listed in `docs/features.md`.
+   If one is missing, stop and ask.
+   Link all relevant issues when a decision spans features.
+   For a fix or audit finding outside the feature list, write `Feature: none` and cite the finding or issue.
+   Follow the [project workflow](../../../CONTRIBUTING.md#from-issue-to-implementation) for feature issues only.
 1. Read `docs/principles.md`, `docs/architecture.md`, `docs/planned-design.md`, `docs/prior-art.md` and the existing ADRs.
 1. Check the subsystem the ADR covers against [Adding lessons](../../../docs/prior-art.md#adding-lessons) in `docs/prior-art.md`.
    If the subsystem has a row in its table, or the file has no lessons for it, stop and ask the human whether to collect lessons first.

@@ -22,7 +22,8 @@ To review whole packages line by line, use [docs/review-checklist.md](../../../d
    If in doubt, pick the higher class.
 1. Pick the model for the class from the model tiers.
 1. Start the reviewer with a fresh context.
-   Give it the diff, the ADR the change implements, and the checklists for the class.
+   Give it the diff, the relevant issue and accepted ADRs if any, and the checklists for the class.
+   Ask it to check [whether the change requires an ADR](../../../CONTRIBUTING.md#when-an-adr-is-required).
    Don't give it your reasoning or your opinion of the change.
 1. Check every finding against the code or a test.
    Fix the real ones.

@@ -349,7 +349,7 @@ These hold on the setup above and are lower bounds for a real store.
 
 ## Design changes
 
-Each changes an accepted ADR, so each is likely to need a new one.
+Each changes an accepted decision and requires a new ADR.
 
 - Retry the manifest write when pushed refs don't overlap ([#290](https://github.com/KimNorgaard/margit/issues/290)), done in [ADR 0043](adr/0043-disjoint-cas-retry.md).
 - Repack busy repositories geometrically ([#291](https://github.com/KimNorgaard/margit/issues/291)), done in [ADR 0042](adr/0042-geometric-repacking.md).

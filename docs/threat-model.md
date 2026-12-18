@@ -18,10 +18,10 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 
 Out of scope:
 
-- The forge, the web UI and ref policy, which later phases add.
+- The forge, the web UI and ref policy.
 - The operator's object store, network and Kubernetes cluster, beyond what margit requires of them.
   Those requirements are listed under [Deployer requirements](#deployer-requirements).
-- SSH, which phase 4 adds.
+- SSH, planned under Git compatibility.
 - Dependencies and the release pipeline, which the audit's [supply chain](storage-audit.md#dependencies-and-supply-chain) work covers.
 
 ## Method
@@ -274,7 +274,7 @@ See [Accepted risks](#accepted-risks).
 | T4.2 | S | A misconfigured pod signs with a key its peers don't trust, or a key is both trusted and revoked | `serve.go` `loadLocal`, `parseFlags`, `key.go` `keyIDs` | `TestServeUntrustedOwnKey`, `TestRunUsage`, `TestParseFlagsRevoked` | Controlled |
 | T4.3 | S | A weaker algorithm or a single signature is accepted | `verifier.go` `check`, `verify`: ML-DSA-87 and P-384 both required, fixed in code | `TestVerifyWeakerKeys`, `TestVerifySkips` | Controlled |
 | T4.4 | S | A token key holder mints tokens for any subject and scope with no audit event | None | None | Accepted, [Spec 9 §11](spec/09-auth.md) |
-| T4.5 | I | Private keys sit in pod memory and on the Secret volume, with no KMS or HSM | None | None | Accepted for phase 1, for the specialist review in the [audit plan](storage-audit.md#integrity-against-a-bucket-attacker). See T2.6 for who else in the pod can read them |
+| T4.5 | I | Private keys sit in pod memory and on the Secret volume, with no KMS or HSM | None | None | Accepted for core storage, for the specialist review in the [audit plan](storage-audit.md#integrity-against-a-bucket-attacker). See T2.6 for who else in the pod can read them |
 
 ### B5: pod and CLI to identity provider
 
@@ -330,7 +330,7 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | A revoked token works for up to 10 seconds plus one GET (T1.3) | Pods verify tokens locally and revalidate the revocations every 10 seconds |
 | A token key holder mints tokens without an audit event (T4.4) | Tokens are verified locally with HMAC. Token keys are as sensitive as the signing keys |
 | A forgery signed with a revoked key before `-before` is endorsed | The operator picks `-before` from the `key revoke` report ([ADR 0031](adr/0031-signing-key-revocation.md)) |
-| Private keys without a KMS or HSM (T4.5) | Phase 1. The audit's specialist review decides |
+| Private keys without a KMS or HSM (T4.5) | Core storage. The audit's specialist review decides |
 | Plain HTTP from the ingress to the pod (T1.21) | TLS ends at the ingress. A mesh or the cluster network protects the hop |
 | A new signing key's audit event can be lost (T7.2) | The key must be published before anything is signed with it |
 | `host:admin` is full access (T7.3) | It can issue any repository scope. The API never issues it |

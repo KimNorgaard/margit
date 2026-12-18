@@ -13,21 +13,54 @@ If it is accepted, it goes into `features.md` before any code is written.
 
 Each feature in `features.md` has an issue, linked in its row.
 Adding a row means opening its issue in the same change.
-The issue's milestone is the row's phase.
+The issue's milestone matches the row in the feature list.
 Status lives only in the [margit project](https://github.com/users/KimNorgaard/projects/2): Backlog, ADR, Ready, In progress and Done.
 The project holds only these features.
-Other issues, such as audit and review findings, are plain issues with no project item and no phase milestone.
+Other issues, such as audit and review findings, are plain issues with no project item and no feature milestone.
 A feature pull request says `Part of #N` for its feature's issue, and the last one says `Closes #N`.
 Other pull requests reference their issue, if they have one.
 
 ## Architecture decision records
 
-Implementation of a feature starts only after its ADR is accepted.
+### When an ADR is required
+
+Write an ADR when a change makes or revises an architectural decision.
+One decision can cover several features, as in [ADR 0053](docs/adr/0053-ci-drift-checks.md).
+A bug fix or audit finding can also require a decision, as in [ADR 0065](docs/adr/0065-cache-lock-waits.md).
+
+Write an ADR before you:
+
+- Introduce or change a storage invariant, persistent format, bucket layout or guarantee about consistency, durability, recovery or availability.
+- Define or change authentication, authorization, trust boundaries, cryptography, key management, approval validity or policy enforcement.
+- Break a public contract or change a decision in an accepted ADR.
+- Establish a subsystem boundary, introduce a major infrastructure dependency or choose a foundational technology such as the UI framework.
+
+For other changes, consider what a future maintainer needs to know to change the design safely.
+Record the decision if reversing it would require a migration or coordinated changes across subsystems.
+
+An implementation that follows established decisions can proceed without a new ADR.
+Examples include a repository history view, a CLI command that calls an existing API, a compatible endpoint following existing conventions and a fix that restores documented behavior.
+For example, deciding whether approvals survive a rebase requires an ADR.
+Displaying the resulting approval state does not.
+
+### From issue to implementation
+
+Record the scope, acceptance criteria and applicable decisions in the feature issue.
+An approved issue with no outstanding architectural decision moves from Backlog to Ready.
+Record local implementation choices in the pull request.
+
+If a decision is needed, move any affected features to ADR.
+For all changes that require an ADR, including fixes and audit findings, follow these steps:
 
 1. Copy [docs/adr/0000-template.md](docs/adr/0000-template.md) to `docs/adr/NNNN-short-title.md`, using the next free number.
 1. Open a pull request that contains only the ADR, with status `proposed`.
-1. Once it is reviewed and merged as `accepted`, implementation pull requests can start.
-   Each one links the ADR.
+1. Wait until all required decisions are accepted and merged before starting implementation.
+   Move any approved features they cover to Ready.
+   Link the applicable ADRs in implementation pull requests.
+
+Move the feature to In progress when implementation starts and Done when the last pull request merges.
+If implementation reveals a new architectural decision, pause the affected work and return the feature to ADR.
+Both paths have the same review, testing, specification and traceability requirements.
 
 An ADR is never edited after it is accepted, except to set its status to superseded.
 A changed decision gets a new ADR that supersedes the old one.

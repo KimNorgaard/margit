@@ -1,10 +1,10 @@
 # Storage audit plan
 
 Status: planned.
-The work starts when every phase 1 feature in [features.md](features.md) is done.
+The work starts when every core storage feature in [features.md](features.md) is done.
 
 The storage layer is the foundation for everything margit builds on top of it.
-Before phase 2 adds to it, the storage layer gets a full audit.
+Before new features build on it, the storage layer gets a full audit.
 The audit covers consistency, durability, availability, security, dependencies and documentation.
 
 The audit borrows the methods that high-assurance reviews use.
@@ -24,7 +24,7 @@ In scope:
 
 Out of scope:
 
-- The forge, the web UI and ref policy (later phases).
+- The forge, the web UI and ref policy.
 - The operator's object store, network and Kubernetes cluster.
   The audit writes down what margit requires of them (see [Deployer artifacts](#deployer-artifacts)).
 
@@ -32,18 +32,18 @@ Out of scope:
 
 Entry:
 
-- Every phase 1 feature is done.
+- Every core storage feature is done.
 - `serve` verifies WAL entry signatures.
   Without that, the bucket-attacker defenses can't be audited.
-- Specs exist for the parts phase 1 added after the current [spec series](spec/): authentication, authorization, the audit log, webhooks, compaction and GC.
+- Specs exist for the parts core storage added after the current [spec series](spec/): authentication, authorization, the audit log, webhooks, compaction and GC.
 
 Exit:
 
 - Every finding has an issue with a severity: critical, high, medium or low.
-- Critical and high findings are fixed and retested before phase 2 starts.
+- Critical and high findings are fixed and retested before new features build on core storage.
 - Medium and low findings are fixed or accepted, with the reason recorded in the issue.
 
-The [independent review](#independent-review) is not part of the exit, and phase 2 doesn't wait for it.
+The [independent review](#independent-review) is not part of the exit, and other milestones don't wait for it.
 
 ## Order
 

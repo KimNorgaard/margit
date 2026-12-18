@@ -1,6 +1,7 @@
 # UI
 
-Phase 6.
+Start with repository browsing through the Storage API.
+Add review screens alongside the pull request workflow.
 These notes collect references and constraints for when UI work starts.
 
 ## References
