@@ -1,6 +1,6 @@
 # 0039. Concurrent sweeps
 
-- Status: accepted, delivery inside the sweep and nudges on the `Run` goroutine superseded by [0057](0057-webhook-queues.md)
+- Status: accepted, delivery inside the sweep and nudges on the `Run` goroutine superseded by [0057](0057-webhook-queues.md), GC after a sweep in "Maintenance" superseded by [0066](0066-compaction-failures-and-gc-timing.md)
 - Date: 2026-12-14
 - Feature: Webhooks from WAL and Compaction, retention and GC (phase 1), upkeep in [#293](https://github.com/KimNorgaard/margit/issues/293)
 - Supersedes: the sequential sweep in "Event bridge" and the scale claim under "Shard repositories across pods" in [0024](0024-webhooks.md), compaction inside the sweep in "Maintenance" in [0029](0029-compaction-and-gc.md), and the compaction term of the `sizeLimit` rule in "Budget" in [0037](0037-cache-eviction.md)

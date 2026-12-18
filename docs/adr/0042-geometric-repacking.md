@@ -1,6 +1,6 @@
 # 0042. Geometric repacking
 
-- Status: accepted
+- Status: accepted, step 4 of "Rule" and the repack step in "Compaction" superseded by [0066](0066-compaction-failures-and-gc-timing.md)
 - Date: 2026-12-14
 - Feature: Compaction, retention and GC (phase 1), upkeep in [#291](https://github.com/KimNorgaard/margit/issues/291)
 - Supersedes: the repack step and the 16-pack trigger in "Compaction" and "Maintenance" in [0029](0029-compaction-and-gc.md), and the "Geometric repacking" alternative there
