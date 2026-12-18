@@ -452,12 +452,12 @@ Speaking the JSON API with OAuth 2.0 credentials (scope `https://www.googleapis.
 
 | Operation | GCS JSON API request | Result mapping |
 | --- | --- | --- |
-| GET | `GET /storage/v1/b/<bucket>/o/<name>?alt=media` | Version from `x-goog-generation`, HTTP 404 is not found |
-| Conditional GET | `GET /storage/v1/b/<bucket>/o/<name>?alt=media&ifGenerationNotMatch=<v>` | Version from `x-goog-generation`, HTTP 304 is not modified, HTTP 404 is not found |
+| GET | `GET /storage/v1/b/<bucket>/o/<name>?alt=media` | Version from `x-goog-generation`, HTTP 404 is not found, except for a missing bucket |
+| Conditional GET | `GET /storage/v1/b/<bucket>/o/<name>?alt=media&ifGenerationNotMatch=<v>` | Version from `x-goog-generation`, HTTP 304 is not modified, HTTP 404 is not found, except for a missing bucket |
 | PUT create-only | `POST /upload/storage/v1/b/<bucket>/o?uploadType=media&name=<name>&ifGenerationMatch=0` | New version from JSON `generation` field |
 | PUT compare-and-swap | `POST /upload/storage/v1/b/<bucket>/o?uploadType=media&name=<name>&ifGenerationMatch=<v>` | New version from JSON `generation` field |
 | LIST | `GET /storage/v1/b/<bucket>/o?prefix=<p>&delimiter=<d>&startOffset=<k>&pageToken=<t>` | `LastModified` from `updated`, common prefixes from `prefixes`. `startOffset` includes the key itself, so the client skips a key equal to the start key |
-| DELETE | `DELETE /storage/v1/b/<bucket>/o/<name>` | HTTP 404 is success |
+| DELETE | `DELETE /storage/v1/b/<bucket>/o/<name>` | HTTP 404 is success, except for a missing bucket |
 
 Object names in URL path segments MUST be percent-escaped so `/` and other reserved characters remain part of the `<name>` segment.
 Every query parameter value, including `name`, `prefix`, `delimiter`, and `pageToken`, MUST be query-encoded so characters such as `+`, `&`, and `=` in a key cannot change the request.
@@ -479,6 +479,8 @@ That check protects against test emulators that ignore `ifGenerationNotMatch` on
 
 PUT operations use single-request media uploads (`uploadType=media`) with `Content-Length` set to the declared body size.
 Single-request uploads are not resumable, so a failed pack upload starts over from the beginning.
+
+On GET and DELETE, HTTP 404 with the message `The specified bucket does not exist.` MUST be classified as an error other than not found, because GCS sends the same error reason for a missing bucket and a missing object.
 
 A GCS client MUST NOT retry any PUT request.
 On PUT, HTTP 412 MUST be classified as precondition failed.
