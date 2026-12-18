@@ -84,6 +84,27 @@ func fold(t *testing.T, s *fake.Store, id string, n int) {
 	})
 }
 
+// forgeCheckpoint moves the manifest's entries into the checkpoint c, so that
+// only what is wrong with c refuses it. When damaged, the stored bytes differ
+// from the descriptor.
+func forgeCheckpoint(t *testing.T, s *fake.Store, c *margitv1.Checkpoint, damaged bool) {
+	t.Helper()
+	c.Entries = read(t, s).Manifest.GetEntries()
+	b, err := proto.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := checkpoint.Key(repo, checkpointID)
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	ref := descriptor(key, b)
+	if damaged {
+		ref.Sha384[0] ^= 1
+	}
+	forge(t, s, func(m *margitv1.Manifest) { m.Checkpoint, m.Entries = ref, nil })
+}
+
 func descriptor(key string, b []byte) *margitv1.ObjectRef {
 	sum := sha512.Sum384(b)
 	return &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
@@ -156,6 +177,18 @@ func TestGuardRead(t *testing.T) {
 			t.Helper()
 			forge(t, s, func(m *margitv1.Manifest) { m.Refs[0].Oid = oidC })
 		}, refused: true},
+		"damaged checkpoint": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forgeCheckpoint(t, s, &margitv1.Checkpoint{SchemaVersion: checkpoint.SchemaVersion, RepoId: repo}, true)
+		}, refused: true},
+		"checkpoint of another repository": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forgeCheckpoint(t, s, &margitv1.Checkpoint{SchemaVersion: checkpoint.SchemaVersion, RepoId: "01JF0000000000000000000009"}, false)
+		}, refused: true},
+		"checkpoint with an unknown schema version": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			forgeCheckpoint(t, s, &margitv1.Checkpoint{SchemaVersion: checkpoint.SchemaVersion + 1, RepoId: repo}, false)
+		}, refused: true},
 		"entry of another seq": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
 			t.Helper()
 			forge(t, s, func(m *margitv1.Manifest) {
@@ -190,6 +223,11 @@ func TestGuardRead(t *testing.T) {
 			if tc.refused {
 				if !errors.Is(err, wal.ErrStateRefused) || errors.Is(err, objectstore.ErrNotFound) || refusals.Value() != 1 {
 					t.Fatalf("got %v with %v refusals, want ErrStateRefused alone, counted once", err, refusals.Value())
+				}
+
+				// A forged high seq would make every later manifest a rollback.
+				if g.HighWater(repo) != 2 {
+					t.Fatalf("high-water seq %d after a refusal, want 2", g.HighWater(repo))
 				}
 				return
 			}

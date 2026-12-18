@@ -211,6 +211,7 @@ func TestCreateDeadline(t *testing.T) {
 // manifest's own outcome is unknown.
 func TestCreateFailsBeforeClaim(t *testing.T) {
 	for name, r := range map[string]fake.Rule{
+		"organization":    {Op: fake.OpGet, Key: "orgs/*/org", Fault: fake.Fail(errCrash)},
 		"existence check": {Op: fake.OpGet, Key: "names/*/*", Fault: fake.Fail(errCrash)},
 		"entry":           {Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Fail(errCrash)},
 		"entry outcome":   {Op: fake.OpPut, Key: "repos/*/wal/*", Fault: fake.Fail(objectstore.ErrUnknownOutcome)},
@@ -222,6 +223,9 @@ func TestCreateFailsBeforeClaim(t *testing.T) {
 			_, err := createrepo.Create(t.Context(), s, writer(t, s), wal.Actor{}, "acme", "app", nil)
 			if err == nil || errors.Is(err, createrepo.ErrUnknownOutcome) || errors.Is(err, wal.ErrUnknownOutcome) || errors.Is(err, objectstore.ErrUnknownOutcome) {
 				t.Fatalf("got %v, want a definite error", err)
+			}
+			if errors.Is(err, createrepo.ErrNoOrg) || errors.Is(err, createrepo.ErrExists) {
+				t.Fatalf("a store error reads as an answer: %v", err)
 			}
 			if ks := keys(t, s, "names/"); len(ks) != 0 {
 				t.Fatalf("Create claimed %v", ks)
