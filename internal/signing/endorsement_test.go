@@ -156,25 +156,28 @@ func TestVerifyEndorsementRejects(t *testing.T) {
 		},
 		"endorsement not protobuf": func(t *testing.T, r *revocation) {
 			t.Helper()
-			e := []byte{0xff}
-			sigs, err := r.cur.Sign(signing.EndorsementMessage(e))
-			if err != nil {
-				t.Fatal(err)
-			}
 			for _, id := range ids(r.old) {
+				// A valid endorsement with a trailing byte, so only the decode error refuses it.
+				e := append(marshal(t, &margitv1.Endorsement{
+					SchemaVersion: signing.EndorsementSchemaVersion, KeyId: id, Scope: "repo", Digests: [][]byte{signing.Digest(msg)},
+				}), 0xff)
+				sigs, err := r.cur.Sign(signing.EndorsementMessage(e))
+				if err != nil {
+					t.Fatal(err)
+				}
 				put(t, r.st, signing.EndorsementKey(id, "repo"), marshal(t, &margitv1.SignedEndorsement{Endorsement: e, Signatures: sigs}))
 			}
 		},
 		"over 64 MiB": func(t *testing.T, r *revocation) {
 			t.Helper()
-			b, err := signing.Endorse(r.cur, ids(r.old)[0], "repo", [][]byte{signing.Digest(msg)})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			// Unknown fields pad a valid endorsement past the limit.
-			b = protowire.AppendBytes(protowire.AppendTag(b, 1000, protowire.BytesType), make([]byte, 64<<20))
 			for _, id := range ids(r.old) {
+				b, err := signing.Endorse(r.cur, id, "repo", [][]byte{signing.Digest(msg)})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				// Unknown fields pad a valid endorsement past the limit.
+				b = protowire.AppendBytes(protowire.AppendTag(b, 1000, protowire.BytesType), make([]byte, 64<<20))
 				put(t, r.st, signing.EndorsementKey(id, "repo"), b)
 			}
 		},

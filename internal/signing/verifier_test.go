@@ -213,7 +213,8 @@ func TestVerifyReadsRotatedKeys(t *testing.T) {
 func TestVerifyKeyMissingAfterRefresh(t *testing.T) {
 	old, next := newSigner(t), newSigner(t)
 	st, _ := published(t, old)
-	v := signing.NewVerifier(st, append(ids(old), ids(next)...), nil)
+	g := &gets{Getter: st}
+	v := signing.NewVerifier(g, append(ids(old), ids(next)...), nil)
 	if err := v.Verify(t.Context(), "scope", msg, sign(t, old)); err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +223,12 @@ func TestVerifyKeyMissingAfterRefresh(t *testing.T) {
 	if _, err := signing.Publish(t.Context(), st, newSigner(t).PublicKeys()); err != nil {
 		t.Fatal(err)
 	}
+	g.n.Store(0)
 	if err := v.Verify(t.Context(), "scope", msg, sign(t, next)); !errors.Is(err, signing.ErrSignature) {
 		t.Errorf("got %v, want ErrSignature", err)
+	}
+	if n := g.n.Load(); n != 1 {
+		t.Errorf("%d reads, want the key set read once", n)
 	}
 }
 
