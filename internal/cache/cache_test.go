@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -428,6 +429,40 @@ func TestPackKeyRefused(t *testing.T) {
 			err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
 			if !errors.Is(err, cache.ErrPackKey) {
 				t.Fatalf("Read = %v, want ErrPackKey", err)
+			}
+		})
+	}
+}
+
+// Sizes that overflow the cache's accounting would turn eviction off.
+func TestPackSizeRefused(t *testing.T) {
+	const most = 1 << 50
+	for _, tc := range []struct {
+		name    string
+		sizes   [4]uint64 // data and index of two packs
+		refused bool
+	}{
+		{"most", [4]uint64{most - 3, 1, 1, 1}, false},
+		{"sum", [4]uint64{most - 3, 1, 1, 2}, true},
+		{"data", [4]uint64{most + 1, 0, 0, 0}, true},
+		{"index", [4]uint64{0, math.MaxInt64, 0, 0}, true},
+		{"sum that wraps", [4]uint64{1 << 63, 0, 1 << 63, 0}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.rewrite(func(m *margitv1.Manifest) {
+				m.Packs = nil
+				for i := range 2 {
+					key := "repos/" + repoID + "/packs/" + ulid.New(time.Now())
+					m.Packs = append(m.Packs, &margitv1.Pack{
+						Data:  &margitv1.ObjectRef{Key: key + ".pack", Size: tc.sizes[2*i], Sha384: []byte{1}},
+						Index: &margitv1.ObjectRef{Key: key + ".idx", Size: tc.sizes[2*i+1], Sha384: []byte{1}},
+					})
+				}
+			})
+			err := e.c.Read(t.Context(), repoID, e.current(), func(string, manifest.Snapshot) error { return nil })
+			if err == nil || errors.Is(err, cache.ErrPackSize) != tc.refused {
+				t.Errorf("Read = %v, want ErrPackSize %v", err, tc.refused)
 			}
 		})
 	}

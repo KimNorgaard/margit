@@ -135,6 +135,7 @@ Under the exclusive lock, reconciliation executes these steps in order:
 1. Validate every pack key in the manifest.
    Each data key MUST match `repos/<id>/packs/<ulid>.pack` with a valid ULID, and its index key MUST match `repos/<id>/packs/<ulid>.idx` with the same ULID.
    The pod MUST refuse the manifest if any key fails this check, so a manifest cannot direct local writes outside `objects/pack/`.
+   The pod MUST refuse the manifest if the sizes of its packs and indexes add up to more than 1 PiB (2^50 bytes), so that they can't overflow the cache's size accounting.
 1. Download every pack missing from disk.
    A pack counts as present only when both `.pack` and `.idx` exist.
    Each file MUST stream to a temporary file in `objects/pack/`, MUST be verified against the byte size and SHA-384 digest in the manifest's `ObjectRef` ([Spec 4, Data formats](04-formats.md), Invariant 8 of [Spec 1, Overview and terminology](01-overview.md)), and MUST be renamed into place only after both checks pass.

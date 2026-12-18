@@ -33,6 +33,9 @@ var (
 	// packs/ prefix, or one whose data and index keys don't match.
 	ErrPackKey = errors.New("cache: invalid pack key")
 
+	// ErrPackSize means the packs in the manifest add up to more than maxPacks.
+	ErrPackSize = errors.New("cache: packs too large")
+
 	// ErrCorrupt means a downloaded pack file doesn't match the size or hash
 	// the manifest records.
 	ErrCorrupt = errors.New("cache: pack file doesn't match the manifest")
@@ -50,6 +53,10 @@ const config = `[core]
 [maintenance]
 	auto = false
 `
+
+// maxPacks limits the bytes one manifest can name to 1 PiB, so that sums over
+// many repositories fit in an int64. A negative sum would turn eviction off.
+const maxPacks = 1 << 50
 
 // The extensions of a pack's two files.
 const (
@@ -370,7 +377,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.S
 				r.partial = map[string]bool{}
 			}
 			r.partial[name] = true
-			need += int64(p.GetData().GetSize() + p.GetIndex().GetSize()) //nolint:gosec // sizes come from a decoded manifest and fit in int64
+			need += int64(p.GetData().GetSize() + p.GetIndex().GetSize()) //nolint:gosec // At most maxPacks.
 		}
 	}
 	c.reserve(r, need)
@@ -451,15 +458,23 @@ func Fetch(ctx context.Context, g objectstore.Getter, id, gitDir string, packs [
 }
 
 // packNames maps each pack's local name, pack-<ulid>, to the pack. A key
-// outside repos/<id>/packs/ would let the manifest pick a file name.
+// outside repos/<id>/packs/ would let the manifest pick a file name. The sizes
+// add up to at most maxPacks.
 func packNames(id string, packs []*margitv1.Pack) (map[string]*margitv1.Pack, error) {
 	prefix := "repos/" + id + "/packs/"
 	out := make(map[string]*margitv1.Pack, len(packs))
+	left := uint64(maxPacks)
 	for _, p := range packs {
 		data, index := p.GetData().GetKey(), p.GetIndex().GetKey()
 		u, ok := strings.CutSuffix(strings.TrimPrefix(data, prefix), ".pack")
 		if !ok || !ulid.Valid(u) || data != prefix+u+".pack" || index != prefix+u+".idx" {
 			return nil, fmt.Errorf("%w: %q and %q", ErrPackKey, data, index)
+		}
+		for _, size := range []uint64{p.GetData().GetSize(), p.GetIndex().GetSize()} {
+			if size > left {
+				return nil, fmt.Errorf("%w: %q", ErrPackSize, data)
+			}
+			left -= size
 		}
 		out["pack-"+u] = p
 	}
@@ -505,7 +520,7 @@ func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef
 	}
 	defer func() { _ = o.Body.Close() }()
 	// One byte past the size shows a body that is too long.
-	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref, point) //nolint:gosec // sizes come from a decoded manifest and fit in int64
+	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref, point) //nolint:gosec // At most maxPacks.
 }
 
 // writeFile writes src to a temporary file next to dst and renames it into
