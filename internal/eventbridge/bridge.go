@@ -640,7 +640,7 @@ func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error)
 		if err != nil {
 			return last, err
 		}
-		skip := p.b.accepted(rk, sr.seq)
+		skip := p.b.accepted(rk, sr.ref.GetKey())
 		for i, u := range e.GetPush().GetUpdates() {
 			if i < skip {
 				continue
@@ -661,7 +661,7 @@ func (p *pass) send(ctx context.Context, w Webhook, from uint64) (uint64, error)
 			if err := p.b.sendEvent(ctx, w, EventID(p.repo.ID, sr.seq, u.GetRef()), body); err != nil {
 				return last, err
 			}
-			p.b.setAccepted(rk, sr.seq, i+1)
+			p.b.setAccepted(rk, sr.ref.GetKey(), i+1)
 		}
 		last = sr.seq
 	}
