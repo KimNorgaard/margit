@@ -3,10 +3,12 @@ package cache_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -349,5 +351,55 @@ func checkPass(t *testing.T, c *cache.Cache, ctx context.Context) {
 	t.Helper()
 	if err := c.Check(ctx); err != nil {
 		t.Errorf("Check: %v", err)
+	}
+}
+
+// With no free file descriptors, Check ends its pass with the error and
+// deletes and reports nothing, because the error says nothing about the
+// files. See docs/adr/0065-cache-lock-waits.md.
+func TestCheckOutOfDescriptors(t *testing.T) {
+	e := newChecked(t)
+	e.read()
+	before := e.files()
+
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		t.Fatal(err)
+	}
+	low := lim
+	low.Cur = 64
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &low); err != nil {
+		t.Skipf("lower the descriptor limit: %v", err)
+	}
+	var open []*os.File
+	restore := func() {
+		for _, f := range open {
+			_ = f.Close()
+		}
+		open = nil
+		_ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim)
+	}
+	defer restore()
+	for {
+		f, err := os.Open(os.DevNull)
+		if errors.Is(err, syscall.EMFILE) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, f)
+	}
+	err := e.c.Check(t.Context())
+	restore()
+
+	if !errors.Is(err, syscall.EMFILE) {
+		t.Fatalf("Check = %v, want EMFILE", err)
+	}
+	if len(e.corrupt) != 0 {
+		t.Fatalf("reported %q", e.corrupt)
+	}
+	if after := e.files(); !slices.Equal(before, after) {
+		t.Fatalf("files changed from %v to %v", before, after)
 	}
 }

@@ -183,3 +183,82 @@ func TestUnreadGETBody(t *testing.T) {
 		t.Fatalf("connection not closed: %v", err)
 	}
 }
+
+// paced relays at most rate bytes a second and closes started after the first
+// 64 KiB.
+func paced(rate int64, started chan struct{}) func(dst io.Writer, src io.Reader) {
+	var once sync.Once
+	return func(dst io.Writer, src io.Reader) {
+		start := time.Now()
+		buf := make([]byte, 16<<10)
+		var n int64
+		for {
+			m, err := src.Read(buf)
+			if _, werr := dst.Write(buf[:m]); werr != nil || err != nil {
+				return
+			}
+			if n += int64(m); n >= 64<<10 {
+				once.Do(func() { close(started) })
+			}
+			time.Sleep(time.Until(start.Add(time.Duration(n * int64(time.Second) / rate))))
+		}
+	}
+}
+
+// While a push waits for the repository's lock, a clone that reads 64 KiB a
+// second loses its connection, so the push goes through. Without a waiting
+// push, the same clone keeps going. A clone at 4 MiB a second finishes. See
+// docs/adr/0065-cache-lock-waits.md.
+func TestSlowCloneWhilePushWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rate     int64
+		finishes bool
+	}{
+		"slow": {64 << 10, false},
+		"fast": {4 << 20, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, access{
+				authn: allow.authn, authz: allow.authz, admit: allow.admit,
+				wrap: func(h http.Handler) http.Handler { return writedeadline.Handler(h, 5*time.Second) },
+			})
+			w := bigRepo(t, e)
+			started := make(chan struct{})
+			u := proxy(t, e.url, paced(tc.rate, started))
+			cloned := make(chan error, 1)
+			go func() {
+				_, err := gitErr(t, "", "clone", "-q", u+"/acme/widgets", filepath.Join(t.TempDir(), "c"))
+				cloned <- err
+			}()
+			select {
+			case <-started:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the clone never started")
+			}
+			if !tc.finishes {
+				select {
+				case err := <-cloned:
+					t.Fatalf("the clone ended with nobody waiting: %v", err)
+				case <-time.After(2 * time.Second):
+				}
+			}
+
+			commitFile(t, w, "b", []byte("b"))
+			start := time.Now()
+			if out, err := gitErr(t, w, "push", "-q", "origin", "main"); err != nil {
+				t.Fatalf("push: %v\n%s", err, out)
+			}
+			if !tc.finishes && time.Since(start) > 10*time.Second {
+				t.Fatalf("the push waited %v behind a slow clone", time.Since(start))
+			}
+			select {
+			case err := <-cloned:
+				if (err == nil) != tc.finishes {
+					t.Fatalf("clone = %v, want it to finish: %v", err, tc.finishes)
+				}
+			case <-time.After(60 * time.Second):
+				t.Fatal("the clone never ended")
+			}
+		})
+	}
+}

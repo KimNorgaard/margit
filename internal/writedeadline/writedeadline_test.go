@@ -175,3 +175,64 @@ func paced(dst io.Writer, src io.Reader, rate int64) (int64, error) {
 		time.Sleep(time.Until(start.Add(time.Duration(n * int64(time.Second) / rate))))
 	}
 }
+
+// serveLong is serve with a deadline far longer than the tests wait.
+func serveLong(t *testing.T, h http.HandlerFunc) net.Conn {
+	t.Helper()
+	srv := httptest.NewServer(writedeadline.Handler(h, time.Minute))
+	t.Cleanup(srv.Close)
+	c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// TightenWhen fails a write that is already blocked on a client that
+// stopped reading, once its channel closes.
+func TestTightenBlockedWrite(t *testing.T) {
+	done := make(chan error, 1)
+	c := serveLong(t, func(w http.ResponseWriter, _ *http.Request) {
+		waiting := make(chan struct{})
+		defer writedeadline.TightenWhen(w, waiting)()
+		time.AfterFunc(300*time.Millisecond, func() { close(waiting) })
+		_, err := w.Write(make([]byte, 256<<20))
+		done <- err
+	})
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Write = %v, want a deadline error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Write still blocked after Tighten")
+	}
+}
+
+// After Tighten, time the handler spends without writing doesn't count, and a
+// client that reads fast gets the whole response.
+func TestTightenIdleHandler(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 4<<20)
+	c := serveLong(t, func(w http.ResponseWriter, _ *http.Request) {
+		writedeadline.Tighten(w)
+		time.Sleep(time.Second)
+		_, _ = w.Write(body)
+	})
+	resp := get(t, c, bufio.NewReader(c))
+	defer func() { _ = resp.Body.Close() }()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || len(got) != len(body) {
+		t.Fatalf("read %d bytes, %v, want %d", len(got), err, len(body))
+	}
+}
+
+// Tighten reports false for a writer that Handler didn't wrap.
+func TestTightenOther(t *testing.T) {
+	if writedeadline.Tighten(httptest.NewRecorder()) {
+		t.Fatal("Tighten = true for a recorder")
+	}
+}

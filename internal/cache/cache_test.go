@@ -996,3 +996,45 @@ func TestReconcileRefusesForged(t *testing.T) {
 		t.Fatalf("Write: got %v, want ErrStateRefused", err)
 	}
 }
+
+// A Read or Write whose context ends while another request holds the lock
+// returns the context's error at once, so it frees its slot and its spool.
+// See docs/adr/0065-cache-lock-waits.md.
+func TestLockWaitEnds(t *testing.T) {
+	e := newEnv(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- e.c.Write(t.Context(), repoID, func(string, manifest.Snapshot) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	for name, call := range map[string]func(context.Context) error{
+		"Read": func(ctx context.Context) error {
+			return e.c.Read(ctx, repoID, e.current(), func(context.Context, string, manifest.Snapshot) error { return nil })
+		},
+		"Write": func(ctx context.Context) error {
+			return e.c.Write(ctx, repoID, func(string, manifest.Snapshot) error { return nil })
+		},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		got := make(chan error, 1)
+		go func() { got <- call(ctx) }()
+		select {
+		case err := <-got:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s = %v, want DeadlineExceeded", name, err)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s still waits a second after its deadline", name)
+		}
+		cancel()
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
