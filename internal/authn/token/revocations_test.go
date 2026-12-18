@@ -258,6 +258,11 @@ func TestRevocationCache(t *testing.T) {
 	if _, err := c.Revoked(t.Context(), tok); err == nil {
 		t.Fatal("a stale copy answered while the store was unreachable")
 	}
+
+	// The failed read doesn't make the copy fresh.
+	if _, err := c.Revoked(t.Context(), tok); err == nil {
+		t.Fatal("a stale copy answered after a failed read")
+	}
 }
 
 func TestRevocationCacheSubject(t *testing.T) {

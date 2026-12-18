@@ -158,6 +158,7 @@ func TestVerifyRefused(t *testing.T) {
 		"no subject":     with(func(at *margitv1.AccessToken) { at.Subject = "" }),
 		"no expiry":      with(func(at *margitv1.AccessToken) { at.ExpiresAt = nil }),
 		"expired":        craft(t, k, claims(now.Add(-time.Hour), time.Hour), Algorithm),
+		"at its expiry":  craft(t, k, claims(now.Add(-time.Hour), time.Hour+time.Duration(now.Nanosecond())%time.Millisecond), Algorithm),
 		"issued ahead":   craft(t, k, claims(now.Add(MaxSkew+time.Second), time.Hour), Algorithm),
 		"long lifetime":  craft(t, k, claims(now, MaxLifetime+time.Millisecond), Algorithm),
 		"long ID":        with(func(at *margitv1.AccessToken) { at.Id += "0" }),
