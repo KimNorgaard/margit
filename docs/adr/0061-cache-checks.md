@@ -1,6 +1,6 @@
 # 0061. Check cached repositories in the background
 
-- Status: accepted
+- Status: accepted, the read error rule in "What happens on a mismatch" superseded by [0065](0065-cache-lock-waits.md)
 - Date: 2026-12-16
 - Feature: none, storage audit finding [#525](https://github.com/KimNorgaard/margit/issues/525)
 
