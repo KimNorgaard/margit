@@ -386,6 +386,13 @@ The pod MUST run these steps in order:
    Otherwise, when the push has a pack, it uploads `.pack` and `.idx` create-only, then uploads the signed WAL entry create-only and issues the manifest compare-and-swap.
    When another write wins the compare-and-swap, the commit protocol may commit again on the newer manifest, after the pod checks the visibility, the ref names of step 3 and the deletes dropped in step 6 against it (Section 6.1 of Spec 5).
 
+These checks run `git` on the pack the client sent, and they are only as honest as `git` is.
+A pack that gives code execution in `git receive-pack` or `index-pack` can plant objects outside the quarantine, where the checks find them, or rewrite the pack and its index after the checks.
+The commit then stores refs to objects that no pack in the bucket holds, or content under an object ID it doesn't hash to.
+Clones and later pushes of that repository fail until an operator puts back the manifest from before the push.
+That needs bucket versioning or a backup, and it works only until GC deletes the packs that compaction replaced ([Spec 3, section 7](03-bucket-layout.md#7-garbage-collection)).
+The damage stays in the repositories the pusher may push to, and we accept it rather than parse packs a second time ([ADR 0068](../adr/0068-compromised-git-during-a-push.md)).
+
 The pod MUST reply with exit 0 only after the manifest compare-and-swap succeeds, or after a read-back following an ambiguous result confirms that the manifest lists this writer's own entry key (Invariant 7 of [Spec 1, Overview and terminology](01-overview.md)).
 On exit 0, `git receive-pack` moves the quarantined objects into the cache, updates local refs, and streams its status report to the client with `Content-Type: application/x-git-receive-pack-result`.
 If `git receive-pack` fails after response bytes have started, the pod MUST abort the HTTP connection.
