@@ -2,9 +2,13 @@ package gitexec_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -90,5 +94,21 @@ func TestSandboxLayers(t *testing.T) {
 	out, err = sandboxed(t, read, "dial", otherSock)
 	if want := abi < 9; (err == nil) != want {
 		t.Errorf("dial another socket with ABI %d: succeeded %v, want %v: %s", abi, err == nil, want, out)
+	}
+}
+
+// TestSandboxKillsX32 checks that an x32 syscall kills the process, instead
+// of reaching the kernel past the filter's checks on x86-64 numbers.
+func TestSandboxKillsX32(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("x32 exists only on amd64")
+	}
+	out, err := sandboxed(t, []string{"-read", t.TempDir()}, "x32")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("x32 syscall: %v, want the process killed: %s", err, out)
+	}
+	if ws, ok := exit.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGSYS {
+		t.Fatalf("x32 syscall: %v, want SIGSYS: %s", err, out)
 	}
 }

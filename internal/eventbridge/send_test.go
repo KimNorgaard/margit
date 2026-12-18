@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -193,5 +194,21 @@ func TestSendUntrustedCertificate(t *testing.T) {
 	}
 	if reached.Load() {
 		t.Fatal("the receiver got the event")
+	}
+}
+
+// TestSendStatusRange checks the edges of the 2xx range.
+func TestSendStatusRange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		w.WriteHeader(code)
+	}))
+	defer srv.Close()
+	s := NewSender("v1")
+	for code, ok := range map[int]bool{200: true, 299: true, 300: false} {
+		w := Webhook{Name: "flux", URL: srv.URL + "/" + strconv.Itoa(code), secret: []byte("s3cret")}
+		if err := s.Send(t.Context(), w, "id", []byte("{}")); (err == nil) != ok {
+			t.Errorf("%d: Send = %v, want success %v", code, err, ok)
+		}
 	}
 }
