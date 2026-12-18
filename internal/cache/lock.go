@@ -30,6 +30,9 @@ func (l *rwLock) Lock(ctx context.Context) error {
 	if l.sem.TryAcquire(lockUnits) {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	if l.waiters++; l.waiters == 1 {
 		close(l.next)

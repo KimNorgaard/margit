@@ -213,14 +213,17 @@ func TestTightenBlockedWrite(t *testing.T) {
 	}
 }
 
-// After Tighten, time the handler spends without writing doesn't count, and a
-// client that reads fast gets the whole response.
+// After Tighten, time the handler spends without writing doesn't count, so a
+// git process that writes nothing for 20 seconds while a push waits still
+// gets its response to a client that reads fast.
 func TestTightenIdleHandler(t *testing.T) {
+	t.Parallel()
 	body := bytes.Repeat([]byte("x"), 4<<20)
 	c := serveLong(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body[:64<<10])
 		writedeadline.Tighten(w)
-		time.Sleep(time.Second)
-		_, _ = w.Write(body)
+		time.Sleep(20 * time.Second)
+		_, _ = w.Write(body[64<<10:])
 	})
 	resp := get(t, c, bufio.NewReader(c))
 	defer func() { _ = resp.Body.Close() }()
@@ -230,8 +233,34 @@ func TestTightenIdleHandler(t *testing.T) {
 	}
 }
 
-// Tighten reports false for a writer that Handler didn't wrap.
+// After stop, a response sent once the lock is free is held to the earlier
+// deadline, not to Tight.
+func TestTightenWhenStop(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), 32<<20)
+	c := serveLong(t, func(w http.ResponseWriter, _ *http.Request) {
+		waiting := make(chan struct{})
+		close(waiting)
+		stop := writedeadline.TightenWhen(w, waiting)
+		time.Sleep(50 * time.Millisecond)
+		stop()
+		_, _ = w.Write(body)
+	})
+	br := bufio.NewReader(c)
+	resp := get(t, c, br)
+	defer func() { _ = resp.Body.Close() }()
+	// The socket fills while the client waits, so the server's write blocks
+	// for longer than Tight.
+	time.Sleep(time.Second)
+	got, err := io.ReadAll(resp.Body)
+	if err != nil || len(got) != len(body) {
+		t.Fatalf("read %d bytes, %v, want %d", len(got), err, len(body))
+	}
+}
+
+// Tighten reports false for a writer that Handler didn't wrap, and
+// TightenWhen does nothing for it.
 func TestTightenOther(t *testing.T) {
+	writedeadline.TightenWhen(httptest.NewRecorder(), nil)()
 	if writedeadline.Tighten(httptest.NewRecorder()) {
 		t.Fatal("Tighten = true for a recorder")
 	}

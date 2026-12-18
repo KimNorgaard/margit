@@ -414,8 +414,8 @@ func TestGitTimeoutIncludesLockWait(t *testing.T) {
 	start := time.Now()
 	r := b.do("GET", "/-/api/v1/repos/acme/app/tree", "appreader", "")
 	close(release)
-	if r.status != http.StatusServiceUnavailable || time.Since(start) > 2*time.Second {
-		t.Errorf("status %d after %v, want 503 within 2 seconds: %s", r.status, time.Since(start), r.body)
+	if r.status != http.StatusServiceUnavailable || time.Since(start) > time.Second {
+		t.Errorf("status %d after %v, want 503 within a second: %s", r.status, time.Since(start), r.body)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

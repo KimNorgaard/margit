@@ -248,7 +248,9 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 			if out, err := gitErr(t, w, "push", "-q", "origin", "main"); err != nil {
 				t.Fatalf("push: %v\n%s", err, out)
 			}
-			if !tc.finishes && time.Since(start) > 10*time.Second {
+			// The push takes about 1.5 seconds with its own upload, and the
+			// clone loses the lock within a second after the push waits.
+			if !tc.finishes && time.Since(start) > 5*time.Second {
 				t.Fatalf("the push waited %v behind a slow clone", time.Since(start))
 			}
 			select {

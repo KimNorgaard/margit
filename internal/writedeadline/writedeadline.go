@@ -76,17 +76,33 @@ func find(w http.ResponseWriter) *writer {
 	}
 }
 
-// TightenWhen tightens w once ch closes, until stop is called.
+// TightenWhen tightens w once ch closes. stop returns w to its earlier
+// deadline, so a response buffered under a lock and sent after it isn't held
+// to Tight, and no deadline changes after stop returns.
 func TightenWhen(w http.ResponseWriter, ch <-chan struct{}) (stop func()) {
-	done := make(chan struct{})
+	x := find(w)
+	if x == nil {
+		return func() {}
+	}
+	x.mu.Lock()
+	d := x.d
+	x.mu.Unlock()
+	done, exited := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(exited)
 		select {
 		case <-ch:
 			Tighten(w)
 		case <-done:
 		}
 	}()
-	return func() { close(done) }
+	return func() {
+		close(done)
+		<-exited
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.d = d
+	}
 }
 
 // chunk bounds the bytes a write sends under one deadline, so a large write

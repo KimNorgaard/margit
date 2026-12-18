@@ -1038,3 +1038,32 @@ func TestLockWaitEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The context a Read callback gets carries a channel that closes once a Write
+// waits for the repository's lock.
+func TestWaitingInRead(t *testing.T) {
+	e := newEnv(t)
+	done := make(chan error, 1)
+	err := e.c.Read(t.Context(), repoID, e.current(), func(ctx context.Context, _ string, _ manifest.Snapshot) error {
+		waiting := cache.Waiting(ctx)
+		if waiting == nil {
+			return errors.New("no waiting channel")
+		}
+		go func() { done <- e.c.Write(t.Context(), repoID, func(string, manifest.Snapshot) error { return nil }) }()
+		select {
+		case <-waiting:
+			return nil
+		case <-time.After(10 * time.Second):
+			return errors.New("the channel didn't close for a waiting Write")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if cache.Waiting(t.Context()) != nil {
+		t.Fatal("Waiting outside a Read returned a channel")
+	}
+}
