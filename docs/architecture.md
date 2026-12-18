@@ -166,8 +166,9 @@ The cache is disposable, and a pod deletes it at startup because a crash can lea
 - A background check compares cached files with the manifest, because git doesn't hash objects when it reads them ([ADR 0061](adr/0061-cache-checks.md)).
 
 The lock means a long clone delays pushes to the same repository on the same pod, and after a push also delays its other requests there.
-While a push, reconcile or cache check waits for the lock, a client that reads a response under it more slowly than 256 KiB per second loses the response ([ADR 0065](adr/0065-cache-lock-waits.md)).
-So the delay is about the clone's remaining bytes at that rate, under 3 minutes for a 40 MiB repository and about 70 minutes for 1 GiB, plus the time git spends producing them.
+While a push, reconcile or cache check waits for the lock, a client that reads a response under it slowly loses the response ([ADR 0065](adr/0065-cache-lock-waits.md), [ADR 0067](adr/0067-tight-deadline-and-send-buffer.md)).
+A client at 256 KiB per second or faster keeps it, and the rate below which it loses it is between about 128 and 245 KiB per second, depending on the socket's send buffer.
+So the delay is at most the clone's remaining bytes at about 128 KiB per second, under 6 minutes for a 40 MiB repository and up to about 2.3 hours for 1 GiB, plus the time git spends producing them.
 That is acceptable at the [target scale](performance.md#scale-targets).
 The upgrade path is per-request ref views that share one object directory.
 

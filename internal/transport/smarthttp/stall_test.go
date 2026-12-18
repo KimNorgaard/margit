@@ -254,8 +254,9 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 				t.Fatalf("push: %v\n%s", err, out)
 			}
 			// The push takes about 1.5 seconds with its own upload, and the
-			// clone loses the lock within a second after the push waits.
-			if !tc.finishes && time.Since(start) > 5*time.Second {
+			// clone loses the lock within one tightened deadline, at most
+			// the 5 seconds before tightening.
+			if !tc.finishes && time.Since(start) > 12*time.Second {
 				t.Fatalf("the push waited %v behind a slow clone", time.Since(start))
 			}
 			if !tc.finishes {

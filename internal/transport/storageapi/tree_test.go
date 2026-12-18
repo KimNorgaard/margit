@@ -446,7 +446,9 @@ func TestStreamTightensForPush(t *testing.T) {
 	if err := b.c.Write(t.Context(), b.src.id, func(string, manifest.Snapshot) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	// The stream fails within one tightened deadline, about 5.5 seconds with
+	// a 4 MiB send buffer on Linux.
+	if d := time.Since(start); d > 12*time.Second {
 		t.Fatalf("the push waited %v behind a stream nobody read", d)
 	}
 }

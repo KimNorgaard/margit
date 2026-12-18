@@ -628,7 +628,7 @@ var idleTimeout = 120 * time.Second
 // serveHTTP serves h on ln until ctx ends, then waits for running requests.
 // Kubernetes bounds the wait with the termination grace period.
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: idleTimeout, ConnContext: writedeadline.ConnContext}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	select {

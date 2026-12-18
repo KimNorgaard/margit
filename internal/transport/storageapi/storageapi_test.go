@@ -99,7 +99,9 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 	}
 	h := storageapi.New(cfg)
 	// As in serve, so a response can be tightened.
-	srv := httptest.NewServer(writedeadline.Handler(requestid.Middleware(h), time.Minute))
+	srv := httptest.NewUnstartedServer(writedeadline.Handler(requestid.Middleware(h), time.Minute))
+	srv.Config.ConnContext = writedeadline.ConnContext
+	srv.Start()
 	t.Cleanup(srv.Close)
 	return &env{t: t, s: s, w: w, c: c, srv: srv}
 }
