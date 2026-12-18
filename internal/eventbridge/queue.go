@@ -216,10 +216,12 @@ type retry struct {
 	next  time.Time
 	delay time.Duration
 
-	// The webhook accepted the first sent events of entry seq, which the
-	// cursor doesn't cover until the whole entry is accepted.
-	seq  uint64
-	sent int
+	// The webhook accepted the first sent events of the entry at key, which
+	// the cursor doesn't cover until the whole entry is accepted. The key, not
+	// the sequence number, names the entry, because a manifest that an
+	// operator put back gives the number to another entry.
+	entry string
+	sent  int
 }
 
 // due reports whether rk's backoff has passed.
@@ -249,21 +251,22 @@ func (b *Bridge) resetBackoff(rk retryKey) {
 	}
 }
 
-// accepted returns how many events of entry seq the webhook has accepted.
-func (b *Bridge) accepted(rk retryKey, seq uint64) int {
+// accepted returns how many events of the entry at key the webhook has
+// accepted.
+func (b *Bridge) accepted(rk retryKey, key string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if rt := b.retries[rk]; rt.seq == seq {
+	if rt := b.retries[rk]; rt.entry == key {
 		return rt.sent
 	}
 	return 0
 }
 
-func (b *Bridge) setAccepted(rk retryKey, seq uint64, sent int) {
+func (b *Bridge) setAccepted(rk retryKey, key string, sent int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	rt := b.retries[rk]
-	rt.seq, rt.sent = seq, sent
+	rt.entry, rt.sent = key, sent
 	b.retries[rk] = rt
 }
 

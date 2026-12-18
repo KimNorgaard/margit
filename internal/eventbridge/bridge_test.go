@@ -1578,3 +1578,56 @@ func TestSweepWorkersKeepOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestRestoreForgetsProgressInsideEntry checks that what a webhook accepted of
+// an entry carries over to no other entry with its sequence number, which a
+// manifest put back gives to the next push.
+func TestRestoreForgetsProgressInsideEntry(t *testing.T) {
+	e := newEnv(t)
+	snap, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clock.add(2 * startAge)
+	updates, _ := refs(e.repoID, 3)
+	e.push(updates...)
+	b := e.bridge(Webhook{Name: "w", Repos: []string{"acme/app"}})
+	s := &sends{on: func(n int) error {
+		if n == 2 {
+			return errors.New("down")
+		}
+		return nil
+	}}
+	b.sendEvent = s.send
+	e.sweep(b)
+	if len(s.ids) != 2 || e.delivered()["w"] != 1 {
+		t.Fatalf("%d events and cursor at %d, want 2 events of entry 2 and the cursor at 1", len(s.ids), e.delivered()["w"])
+	}
+
+	now, err := manifest.Read(t.Context(), e.s, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.Encode(snap.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Put(t.Context(), manifest.Key(e.repoID), bytes.NewReader(m), int64(len(m)), objectstore.IfMatch(now.Version)); err != nil {
+		t.Fatal(err)
+	}
+	e.w = wal.NewWriter(e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), e.clock.now)
+	want := make([]string, 0, 3)
+	for i := range 3 {
+		ref := fmt.Sprintf("refs/heads/c%03d", i)
+		updates[i] = create(ref, oidB)
+		want = append(want, EventID(e.repoID, 2, []byte(ref)))
+	}
+	e.push(updates...)
+
+	s.ids, s.on = nil, nil
+	e.clock.add(minBackoff)
+	e.sweep(b)
+	if !slices.Equal(s.ids, want) {
+		t.Fatalf("events = %q, want every event of the new entry 2, %q", s.ids, want)
+	}
+}
