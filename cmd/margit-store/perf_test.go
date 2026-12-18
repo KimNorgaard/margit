@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -233,7 +236,8 @@ func (e *perfEnv) spawnPod(extra ...string) int {
 		"serve", "-admin-listen=" + p.admin, "-listen=" + p.addr, "-store=s3", "-bucket=" + e.bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir,
 		"-cache-dir=" + shortDir(e.t), "-cache-max-bytes=" + strconv.Itoa(20<<30), "-trusted-key-ids=" + strings.Join(trustedIDs(e.t), ","), "-s3-endpoint=" + e.purl, "-s3-path-style",
 	}, extra...)...)
-	cmd.Env = append(os.Environ(), "GOMEMLIMIT=2GiB", statsEnv+"="+p.stats)
+	cmd.Env = append(os.Environ(), "GOMEMLIMIT=2GiB", statsEnv+"="+p.stats,
+		profilesEnv+"="+filepath.Join(e.t.ArtifactDir(), fmt.Sprintf("pod-%d", podSeq.Add(1)-1)))
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
 		e.t.Fatal(err)
@@ -929,8 +933,16 @@ func TestPerfCompact(t *testing.T) {
 	}
 }
 
-// statsEnv names the file a pod writes its podStats to.
-const statsEnv = "MARGIT_PERF_STATS"
+// podSeq numbers the pods a test binary starts, so pods started after others
+// stopped don't overwrite their profiles.
+var podSeq atomic.Int64
+
+// statsEnv names the file a pod writes its podStats to, and profilesEnv the
+// directory it writes a heap profile to every hour.
+const (
+	statsEnv    = "MARGIT_PERF_STATS"
+	profilesEnv = "MARGIT_PERF_PROFILES"
+)
 
 // podStats is what a pod's process knows about itself.
 type podStats struct {
@@ -940,6 +952,10 @@ type podStats struct {
 	// CPU is the processor time of the pod and of the git processes it has
 	// waited for, in nanoseconds.
 	CPU int64
+
+	// Memory holds the runtime/metrics memory classes in bytes, which tell
+	// resident memory the heap doesn't account for apart.
+	Memory map[string]uint64
 }
 
 func init() {
@@ -948,12 +964,53 @@ func init() {
 		return
 	}
 	go func() {
-		for ; ; time.Sleep(time.Second) {
+		dir := os.Getenv(profilesEnv)
+		for n := 0; ; n++ {
 			if err := writeStats(name); err != nil {
 				panic(err)
 			}
+			if dir != "" && n%3600 == 0 {
+				// A profile is diagnostic, so failing to write one doesn't
+				// stop the pod under measurement.
+				if err := writeHeap(dir, n/3600); err != nil {
+					fmt.Fprintln(os.Stderr, "heap profile:", err)
+				}
+			}
+			time.Sleep(time.Second)
 		}
 	}()
+}
+
+// writeHeap writes the heap profile of hour h, which go tool pprof reads.
+func writeHeap(dir string, h int) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("heap-%02d.pb.gz", h)))
+	if err != nil {
+		return err
+	}
+	if err := pprof.Lookup("heap").WriteTo(f, 0); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// memoryClasses reads every /memory/classes/ metric of the runtime.
+func memoryClasses() map[string]uint64 {
+	var samples []metrics.Sample
+	for _, d := range metrics.All() {
+		if strings.HasPrefix(d.Name, "/memory/classes/") {
+			samples = append(samples, metrics.Sample{Name: d.Name})
+		}
+	}
+	metrics.Read(samples)
+	m := make(map[string]uint64, len(samples))
+	for _, s := range samples {
+		m[strings.TrimSuffix(strings.TrimPrefix(s.Name, "/memory/classes/"), ":bytes")] = s.Value.Uint64()
+	}
+	return m
 }
 
 func writeStats(name string) error {
@@ -963,7 +1020,7 @@ func writeStats(name string) error {
 	if err != nil {
 		return err
 	}
-	st := podStats{Goroutines: runtime.NumGoroutine(), Files: len(fds), Heap: mem.HeapInuse}
+	st := podStats{Goroutines: runtime.NumGoroutine(), Files: len(fds), Heap: mem.HeapInuse, Memory: memoryClasses()}
 	for _, who := range []int{syscall.RUSAGE_SELF, syscall.RUSAGE_CHILDREN} {
 		var u syscall.Rusage
 		if err := syscall.Getrusage(who, &u); err != nil {
@@ -1024,10 +1081,35 @@ func (e *perfEnv) memory() (pod, tree int64) {
 	return pod, tree
 }
 
+// machine returns the machine's 1-minute load average and the share of its
+// memory that macOS counts as available, in percent.
+func machine(ctx context.Context) (load float64, free int, err error) {
+	out, err := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg", "kern.memorystatus_level").Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("sysctl: %w", err)
+	}
+
+	// vm.loadavg prints "{ 1m 5m 15m }".
+	f := strings.Fields(string(out))
+	if len(f) != 6 {
+		return 0, 0, fmt.Errorf("sysctl: %q", out)
+	}
+	if load, err = strconv.ParseFloat(f[1], 64); err != nil {
+		return 0, 0, fmt.Errorf("load %q: %w", f[1], err)
+	}
+	if free, err = strconv.Atoi(f[5]); err != nil {
+		return 0, 0, fmt.Errorf("free memory %q: %w", f[5], err)
+	}
+	return load, free, nil
+}
+
 // Three pods serve one busy repository and 100 idle ones for
 // MARGIT_PERF_SOAK, with webhooks on: three bots push to one branch, ten
 // pollers fetch once a second each. Every five minutes it reports latency,
-// the live pack count and the resources of the pod that uses the most of each.
+// the live pack count, the resources of the pod that uses the most of each,
+// the machine's highest load and its lowest free memory. Every hour it logs
+// each pod's runtime memory classes, and each pod writes a heap profile to the
+// test's artifacts.
 // CPU is in cores, averaged over the row. The memory of the process is the
 // peak of one sample a second, and the heap is that at the end of the row. The
 // cache is the sum over the pods. A failed fetch or bot step fails the test, but the load goes on.
@@ -1087,9 +1169,10 @@ func TestPerfSoak(t *testing.T) {
 	}
 
 	t.Logf("store delay %s, soak %s", storeDelay(t), soak)
-	t.Logf("| Minute | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Open files | Heap MiB | Pod MiB | With git MiB | CPU cores | Cache MiB |")
-	t.Logf("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	t.Logf("| Minute | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Open files | Heap MiB | Pod MiB | With git MiB | CPU cores | Cache MiB | Load | Free %% |")
+	t.Logf("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 	start, last := time.Now(), time.Now()
+	loggedMachine := false
 	cpu := make([]int64, len(e.pods))
 	for i, p := range e.pods {
 		cpu[i] = p.readStats(t).CPU
@@ -1097,7 +1180,15 @@ func TestPerfSoak(t *testing.T) {
 	for w := 5 * time.Minute; w < soak+5*time.Minute; w += 5 * time.Minute {
 		next := start.Add(min(w, soak))
 		var podMem, treeMem int64
+		// A row without a machine sample shows a load of -1.
+		load, free := -1.0, 100
 		for time.Now().Before(next) {
+			if l, f, err := machine(t.Context()); err == nil {
+				load, free = max(load, l), min(free, f)
+			} else if !loggedMachine {
+				t.Log(err)
+				loggedMachine = true
+			}
 			if snap, err := manifest.Read(t.Context(), e.store, id); err == nil {
 				maxPacks = max(maxPacks, len(snap.Manifest.GetPacks()))
 			}
@@ -1106,8 +1197,12 @@ func TestPerfSoak(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		var top podStats
+		hourly := w%time.Hour == 0 || w >= soak
 		for i, p := range e.pods {
 			st := p.readStats(t)
+			if hourly {
+				t.Logf("pod %d memory classes MiB: %s", i, classesMiB(st.Memory))
+			}
 			top.Goroutines, top.Files, top.Heap = max(top.Goroutines, st.Goroutines), max(top.Files, st.Files), max(top.Heap, st.Heap)
 			top.CPU = max(top.CPU, st.CPU-cpu[i])
 			cpu[i] = st.CPU
@@ -1117,12 +1212,21 @@ func TestPerfSoak(t *testing.T) {
 		cache := e.metric("margit_cache_size_bytes", "")
 		mu.Lock()
 		p, f := slices.Sorted(slices.Values(pushes)), slices.Sorted(slices.Values(fetches))
-		row := fmt.Sprintf("| %.0f | %d | %d | %d | %d | %d | %d | %d | %d | %s | %s | %.2f | %.0f |", time.Since(start).Minutes(), len(p),
+		row := fmt.Sprintf("| %.0f | %d | %d | %d | %d | %d | %d | %d | %d | %s | %s | %.2f | %.0f | %.1f | %d |", time.Since(start).Minutes(), len(p),
 			pct(p, 0.95).Milliseconds(), pct(f, 0.95).Milliseconds(), maxPacks, gaveUp,
-			top.Goroutines, top.Files, top.Heap>>20, mib(podMem), mib(treeMem), cores, cache/(1<<20))
+			top.Goroutines, top.Files, top.Heap>>20, mib(podMem), mib(treeMem), cores, cache/(1<<20), load, free)
 		pushes, fetches, maxPacks, gaveUp = nil, nil, 0, 0
 		mu.Unlock()
 		t.Log(row)
 	}
 	wg.Wait()
+}
+
+// classesMiB formats memory classes in MiB, sorted by name.
+func classesMiB(m map[string]uint64) string {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		fmt.Fprintf(&b, "%s=%.1f ", k, float64(m[k])/(1<<20))
+	}
+	return strings.TrimSpace(b.String())
 }
