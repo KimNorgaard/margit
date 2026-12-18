@@ -258,6 +258,11 @@ func TestRevocationCache(t *testing.T) {
 	if _, err := c.Revoked(t.Context(), tok); err == nil {
 		t.Fatal("a stale copy answered while the store was unreachable")
 	}
+
+	// The failed read doesn't make the copy fresh.
+	if _, err := c.Revoked(t.Context(), tok); err == nil {
+		t.Fatal("a stale copy answered after a failed read")
+	}
 }
 
 func TestRevocationCacheSubject(t *testing.T) {
@@ -404,6 +409,37 @@ func TestRevokePruneAge(t *testing.T) {
 	}
 	if len(r.GetSubjects()) != 1 || r.GetSubjects()[0].GetSubject() != "kept" {
 		t.Errorf("subjects %v, want kept", r.GetSubjects())
+	}
+}
+
+// A revocation exactly pruneAge old is still written and kept.
+func TestRevokePruneAgeExact(t *testing.T) {
+	at := now.Truncate(time.Millisecond)
+	edge := at.Add(-pruneAge)
+	keptID := ulid.New(edge)
+	s := fake.New(clock)
+	put(t, s, &margitv1.Revocations{
+		SchemaVersion: RevocationsSchemaVersion,
+		TokenIds:      []string{keptID},
+		Subjects:      []*margitv1.SubjectRevocation{{Subject: "kept", Before: timestamppb.New(edge)}},
+	}, nil)
+	edgeID := ulid.New(edge)
+	if err := RevokeID(t.Context(), s, edgeID, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeSubject(t.Context(), s, "alice", edge, at); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := stored(t, s)
+	if !slices.Equal(r.GetTokenIds(), []string{keptID, edgeID}) {
+		t.Errorf("IDs %v, want %s and %s", r.GetTokenIds(), keptID, edgeID)
+	}
+	subjects := make([]string, 0, len(r.GetSubjects()))
+	for _, sr := range r.GetSubjects() {
+		subjects = append(subjects, sr.GetSubject())
+	}
+	if !slices.Equal(subjects, []string{"kept", "alice"}) {
+		t.Errorf("subjects %v, want kept and alice", subjects)
 	}
 }
 

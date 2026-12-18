@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -151,6 +152,33 @@ func TestVerifyEndorsementRejects(t *testing.T) {
 			t.Helper()
 			for _, id := range ids(r.old) {
 				put(t, r.st, signing.EndorsementKey(id, "repo"), []byte{0xff})
+			}
+		},
+		"endorsement not protobuf": func(t *testing.T, r *revocation) {
+			t.Helper()
+			for _, id := range ids(r.old) {
+				// A valid endorsement with a trailing byte, so only the decode error refuses it.
+				e := append(marshal(t, &margitv1.Endorsement{
+					SchemaVersion: signing.EndorsementSchemaVersion, KeyId: id, Scope: "repo", Digests: [][]byte{signing.Digest(msg)},
+				}), 0xff)
+				sigs, err := r.cur.Sign(signing.EndorsementMessage(e))
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, r.st, signing.EndorsementKey(id, "repo"), marshal(t, &margitv1.SignedEndorsement{Endorsement: e, Signatures: sigs}))
+			}
+		},
+		"over 64 MiB": func(t *testing.T, r *revocation) {
+			t.Helper()
+			for _, id := range ids(r.old) {
+				b, err := signing.Endorse(r.cur, id, "repo", [][]byte{signing.Digest(msg)})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				// Unknown fields pad a valid endorsement past the limit.
+				b = protowire.AppendBytes(protowire.AppendTag(b, 1000, protowire.BytesType), make([]byte, 64<<20))
+				put(t, r.st, signing.EndorsementKey(id, "repo"), b)
 			}
 		},
 	}
@@ -300,6 +328,33 @@ func TestVerifyEndorsementDepth(t *testing.T) {
 	v = signing.NewVerifier(r.st, trustedIDs, []string{ids(a)[0], ids(b)[0], "unused"})
 	if err := v.Verify(t.Context(), "repo", msg, sign(t, a)); err != nil {
 		t.Errorf("chain of 3 with 3 revoked keys: %v", err)
+	}
+}
+
+// An endorsement of exactly 64 MiB is read whole and counts.
+func TestVerifyEndorsementAtLimit(t *testing.T) {
+	r := newRevocation(t)
+	for _, id := range ids(r.old) {
+		b, err := signing.Endorse(r.cur, id, "repo", [][]byte{signing.Digest(msg)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The tag takes 2 bytes and the length of the padding 4.
+		b = protowire.AppendBytes(protowire.AppendTag(b, 1000, protowire.BytesType), make([]byte, 64<<20-len(b)-6))
+		if len(b) != 64<<20 {
+			t.Fatalf("endorsement of %d bytes", len(b))
+		}
+		put(t, r.st, signing.EndorsementKey(id, "repo"), b)
+	}
+	if err := r.v.Verify(t.Context(), "repo", msg, sign(t, r.old)); err != nil {
+		t.Errorf("an endorsement of 64 MiB: %v", err)
+	}
+}
+
+func TestEndorsementMessage(t *testing.T) {
+	if got := string(signing.EndorsementMessage([]byte("e"))); got != "margit.v1.Endorsement\x00e" {
+		t.Errorf("message %q", got)
 	}
 }
 

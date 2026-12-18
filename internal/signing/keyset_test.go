@@ -76,6 +76,13 @@ func count(ks *margitv1.KeySet, k []byte) int {
 	return n
 }
 
+func TestDecodeNotProtobuf(t *testing.T) {
+	// A valid key set with a trailing byte, so only the decode error refuses it.
+	if _, err := signing.Decode(append(marshal(t, &margitv1.KeySet{SchemaVersion: signing.SchemaVersion}), 0xff)); err == nil {
+		t.Error("Decode accepted bytes that aren't a key set")
+	}
+}
+
 func TestDecodeSchemaVersion(t *testing.T) {
 	for _, v := range []uint32{0, 2} {
 		_, err := signing.Decode(marshal(t, &margitv1.KeySet{SchemaVersion: v}))

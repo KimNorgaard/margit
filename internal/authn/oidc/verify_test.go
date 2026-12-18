@@ -670,6 +670,23 @@ func TestVerifyUnavailable(t *testing.T) {
 	}
 }
 
+// A JWKS of exactly maxJWKS bytes is read whole.
+func TestVerifyJWKSAtLimit(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	set, err := json.Marshal(map[string]any{"keys": []any{jwkJSON(t, keys[0], nil)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	is.keys = func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat(" ", maxJWKS-len(set))))
+		_, _ = w.Write(set)
+	}
+	if _, err := p.Verify(t.Context(), sign(t, keys[0], "", is.claimsFor()), "cli", ""); err != nil {
+		t.Errorf("a JWKS of %d bytes: %v", maxJWKS, err)
+	}
+}
+
 func TestDiscoverRefused(t *testing.T) {
 	is := newIssuer(t)
 	orig := maps.Clone(is.doc)
@@ -730,7 +747,7 @@ func TestVerifyCanceled(t *testing.T) {
 
 func TestUnavailableMark(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
 	get := func() error {
@@ -742,7 +759,7 @@ func TestUnavailableMark(t *testing.T) {
 		return err
 	}
 	if err := get(); !errors.Is(err, ErrUnavailable) {
-		t.Errorf("502: %v, want ErrUnavailable", err)
+		t.Errorf("500: %v, want ErrUnavailable", err)
 	}
 	srv.Close()
 	if err := get(); !errors.Is(err, ErrUnavailable) {
