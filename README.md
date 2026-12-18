@@ -9,9 +9,10 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/KimNorgaard/margit/badge)](https://scorecard.dev/viewer/?uri=github.com/KimNorgaard/margit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17946/badge)](https://www.bestpractices.dev/projects/17946)
 
-margit is a self-hosted Git server for teams that need highly available repository storage and a verifiable record of who changed each branch or tag.
+margit is a self-hosted Git server for teams that need highly available repository storage and an audit trail for branch and tag updates.
 Stateless pods serve Git over HTTP from S3 or GCS.
-Each repository has a signed log of ref updates.
+Each repository's [signed log](docs/spec/11-audit-log.md) records the authenticated identity behind each push.
+Pipelines that share a token appear under the same identity.
 
 The goal is to enforce change control at the Git server, whether a developer pushes directly, a pipeline updates a deployment or a reviewer merges a pull request.
 Today margit controls repository access with scoped tokens.
@@ -60,6 +61,7 @@ Teams looking for a full GitHub replacement should also check [what margit leave
 I needed a Git server for an air-gapped Kubernetes environment where public Git providers are out of reach.
 Tekton pipelines build and update artifacts from source repositories.
 Several pipelines can then write artifact references to the same GitOps repository, where Flux picks up the changes.
+Pipelines that share a branch need to handle rejected pushes and [backend write limits](docs/performance.md#limits-for-operators).
 Git needs to stay available throughout that process without a shared filesystem or block-level replication.
 
 I also wanted Git to use the same relationship-based authorization (ReBAC) model as the other services in the environment.
