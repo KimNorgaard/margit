@@ -71,13 +71,15 @@ func TestRoutesWrapped(t *testing.T) {
 }
 
 // TestUseCaseErrorConflict covers the rows no request can reach on demand: a
-// manifest that changed between the use case's read and its CAS, and an error
-// the table doesn't list.
+// manifest that changed between the use case's read and its CAS, an unknown
+// outcome whose read-back failed, and an error the table doesn't list.
 func TestUseCaseErrorConflict(t *testing.T) {
 	h := &handler{Config: Config{Log: slog.New(slog.DiscardHandler)}}
 	for err, want := range map[error]int{
-		fmt.Errorf("setvisibility: acme/app: %w", wal.ErrConflict): http.StatusConflict,
-		errors.New("something else"):                               http.StatusInternalServerError,
+		fmt.Errorf("setvisibility: acme/app: %w", wal.ErrConflict):                      http.StatusConflict,
+		errors.New("something else"):                                                    http.StatusInternalServerError,
+		fmt.Errorf("%w: read back: %w", wal.ErrUnknownOutcome, objectstore.ErrNotFound): http.StatusServiceUnavailable,
+		fmt.Errorf("%w: read back: %w", wal.ErrUnknownOutcome, wal.ErrStale):            http.StatusServiceUnavailable,
 	} {
 		w := httptest.NewRecorder()
 		h.useCaseError(w, httptest.NewRequestWithContext(t.Context(), "PATCH", "/-/api/v1/repos/acme/app", nil), err)

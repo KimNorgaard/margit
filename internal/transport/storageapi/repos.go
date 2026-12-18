@@ -213,6 +213,11 @@ func toRepository(id, orgName, repoName string, snap manifest.Snapshot) *storage
 // useCaseError answers a use case's error with the status ADR 0033 gives it.
 func (h *handler) useCaseError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	// An unknown outcome can wrap the error of its read-back, such as a 404,
+	// and the change may still have landed.
+	case errors.Is(err, createorg.ErrUnknownOutcome), errors.Is(err, createrepo.ErrUnknownOutcome), errors.Is(err, wal.ErrUnknownOutcome):
+		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "path", r.URL.Path, "error", err)
+		h.error(w, r, http.StatusServiceUnavailable, "the outcome is unknown, read the organization or repository back")
 	case errors.Is(err, names.ErrName), errors.Is(err, refname.ErrInvalid), errors.Is(err, manifest.ErrVisibility):
 		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, wal.ErrStale):
@@ -223,9 +228,6 @@ func (h *handler) useCaseError(w http.ResponseWriter, r *http.Request, err error
 		h.error(w, r, http.StatusConflict, "the repository changed during the request, try again")
 	case errors.Is(err, createrepo.ErrNoOrg), errors.Is(err, objectstore.ErrNotFound):
 		h.error(w, r, http.StatusNotFound, "not found")
-	case errors.Is(err, createorg.ErrUnknownOutcome), errors.Is(err, createrepo.ErrUnknownOutcome), errors.Is(err, wal.ErrUnknownOutcome):
-		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "path", r.URL.Path, "error", err)
-		h.error(w, r, http.StatusServiceUnavailable, "the outcome is unknown, read the organization or repository back")
 	default:
 		h.fail(w, r, err)
 	}
