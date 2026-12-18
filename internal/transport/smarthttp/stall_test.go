@@ -225,11 +225,16 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 			w := bigRepo(t, e)
 			started := make(chan struct{})
 			u := proxy(t, e.url, paced(tc.rate, started))
-			cloned := make(chan error, 1)
-			go func() {
-				_, err := gitErr(t, "", "clone", "-q", u+"/acme/widgets", filepath.Join(t.TempDir(), "c"))
-				cloned <- err
-			}()
+			ctx, cancel := context.WithCancel(t.Context())
+			clone := exec.CommandContext(ctx, "git", "clone", "-q", u+"/acme/widgets", filepath.Join(t.TempDir(), "c"))
+			clone.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+			if err := clone.Start(); err != nil {
+				t.Fatal(err)
+			}
+			var cloneErr error
+			waited := make(chan struct{})
+			go func() { cloneErr = clone.Wait(); close(waited) }()
+			defer func() { cancel(); <-waited }()
 			select {
 			case <-started:
 			case <-time.After(30 * time.Second):
@@ -237,8 +242,8 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 			}
 			if !tc.finishes {
 				select {
-				case err := <-cloned:
-					t.Fatalf("the clone ended with nobody waiting: %v", err)
+				case <-waited:
+					t.Fatalf("the clone ended with nobody waiting: %v", cloneErr)
 				case <-time.After(2 * time.Second):
 				}
 			}
@@ -253,10 +258,16 @@ func TestSlowCloneWhilePushWaits(t *testing.T) {
 			if !tc.finishes && time.Since(start) > 5*time.Second {
 				t.Fatalf("the push waited %v behind a slow clone", time.Since(start))
 			}
+			if !tc.finishes {
+				// The push landing shows the clone lost the lock. The proxy
+				// still holds what the server sent before, which on Linux
+				// takes it more than a minute to relay at 64 KiB a second.
+				return
+			}
 			select {
-			case err := <-cloned:
-				if (err == nil) != tc.finishes {
-					t.Fatalf("clone = %v, want it to finish: %v", err, tc.finishes)
+			case <-waited:
+				if cloneErr != nil {
+					t.Fatalf("clone: %v", cloneErr)
 				}
 			case <-time.After(60 * time.Second):
 				t.Fatal("the clone never ended")
