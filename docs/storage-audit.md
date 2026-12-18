@@ -42,6 +42,8 @@ Exit:
 
 - Every finding has an issue with a severity: critical, high, medium or low.
 - Critical and high findings are fixed and retested before new features build on core storage.
+  The maintainer may instead accept the risk of a high finding in an accepted ADR that states the risk and the reason, and the finding's issue links it.
+  [ADR 0068](adr/0068-compromised-git-during-a-push.md) does this for [#640](https://github.com/KimNorgaard/margit/issues/640).
 - Medium and low findings are fixed or accepted, with the reason recorded in the issue.
 
 The [independent review](#independent-review) is not part of the exit, and other milestones don't wait for it.
@@ -51,7 +53,7 @@ The [independent review](#independent-review) is not part of the exit, and other
 1. Write the threat model and the traceability matrix.
    The other areas use them to decide what to check.
 1. Run consistency, availability, security, dependency and code assurance work in any order.
-1. Fix critical and high findings from step 2.
+1. Fix critical and high findings from step 2, except a high finding the maintainer accepts as Exit describes.
 
 A finding that requires changing a storage invariant or an accepted ADR goes through a new ADR.
 New tools the audit adds, such as a formal model or a fault-testing harness, get a row in `features.md` first, as `AGENTS.md` requires.
