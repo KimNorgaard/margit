@@ -1,6 +1,6 @@
 # 0067. Tight write deadlines and the socket send buffer
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Feature: none, storage audit finding [#602](https://github.com/KimNorgaard/margit/issues/602)
 - Supersedes: the 250-millisecond deadline per 64 KiB chunk, the sentence "A client that reads more slowly than 256 KiB per second fails a write" and the 250 milliseconds that `Tighten` moves a blocked write's deadline to in "Slow clients while a writer waits" in [0065](0065-cache-lock-waits.md), and the bound on how long a slow client blocks other requests in its "Consequences"
