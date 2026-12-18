@@ -6,7 +6,8 @@ The [roadmap](../README.md#status) gives the priorities.
 Each feature has an issue.
 Follow the [ADR criteria](../CONTRIBUTING.md#when-an-adr-is-required) to decide whether it can move directly to Ready.
 
-Start with repository browsing through the Storage API and the built-in authorizer.
+Start with repository browsing using the built-in authorizer.
+The [UI design](ui.md) needs an ADR for browser authentication and API routing.
 The first review workflow needs protected refs, approvals and CI checks.
 It can use scoped tokens before OpenFGA adds team membership and team-based ownership rules.
 The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria.
@@ -46,7 +47,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Point-in-time restore | Storage | Repository access and browsing | Restore a repository to any WAL sequence inside the retention window | [#34](https://github.com/KimNorgaard/margit/issues/34) |
 | Purge objects | Storage | Repository access and browsing | Admin removes named objects that no ref reaches, such as a leaked secret, from packs and the bucket, overriding retention for them | [#147](https://github.com/KimNorgaard/margit/issues/147) |
 | Host baseline policy | Policy | Reviewed changes | Applies to every repo, repo policy can only tighten it | [#35](https://github.com/KimNorgaard/margit/issues/35) |
-| In-repo ref policy | Policy | Reviewed changes | Protected refs, fast-forward only, required signatures, approvals and checks | [#36](https://github.com/KimNorgaard/margit/issues/36) |
+| In-repo ref policy | Policy | Reviewed changes | Protected refs, fast-forward only, approvals and checks. Signature requirements depend on the corresponding verifier (#37 or #47) | [#36](https://github.com/KimNorgaard/margit/issues/36) |
 | Approval attestations | Policy | Reviewed changes | WAL entries bound to a head commit, posted through the Storage API | [#39](https://github.com/KimNorgaard/margit/issues/39) |
 | Required status checks | Policy | Reviewed changes | WAL entries, posted through the Storage API | [#40](https://github.com/KimNorgaard/margit/issues/40) |
 | Commit status compat API | Storage | Reviewed changes | Gitea-compatible subset, so Tekton posts checks unmodified | [#41](https://github.com/KimNorgaard/margit/issues/41) |

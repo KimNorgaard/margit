@@ -1,10 +1,11 @@
 # Storage audit plan
 
-Status: planned.
-The work starts when every core storage feature in [features.md](features.md) is done.
+This plan covers the initial audit of the [core storage milestone](features.md).
 
 The storage layer is the foundation for everything margit builds on top of it.
-Before new features build on it, the storage layer gets a full audit.
+Design work can proceed during the audit.
+Implementation that builds on core storage waits for the [exit criteria](#entry-and-exit).
+Ongoing assurance work continues alongside implementation after that point.
 The audit covers consistency, durability, availability, security, dependencies and documentation.
 
 The audit borrows the methods that high-assurance reviews use.

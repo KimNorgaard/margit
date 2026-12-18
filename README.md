@@ -25,7 +25,8 @@ Core storage is complete.
 
 The next goal is to use margit for its own development.
 Start with browsing private repositories, then review and merge changes with required CI checks.
-Work on storage assurance, policy and the forge can proceed in parallel.
+Policy and forge design can proceed during the [initial storage audit](docs/storage-audit.md#entry-and-exit).
+Once the audit meets its exit criteria, implementation and ongoing storage assurance can proceed in parallel.
 
 | Milestone | Goal |
 |---|---|

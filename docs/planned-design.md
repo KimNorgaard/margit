@@ -10,6 +10,8 @@ When a feature is built, its text moves to `architecture.md` and the [specs](spe
 
 The storage pods gain SSH, OpenFGA and the rest of policy.
 The forge is a second, optional deployment with pull requests, review and the web UI, built from the storage event stream.
+The diagram shows the proposed full deployment.
+The [UI decision](ui.md) will settle how browsing works before review features are available.
 
 ```mermaid
 flowchart TB

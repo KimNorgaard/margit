@@ -1,6 +1,8 @@
 # UI
 
-Start with repository browsing through the Storage API.
+Start with repository browsing.
+Before implementation, decide in an ADR how browser sessions authenticate and how requests reach the Storage API.
+If browsing uses the [planned Forge API proxy](planned-design.md#overview), build that part of #50 alongside #53.
 Add review screens alongside the pull request workflow.
 These notes collect references and constraints for when UI work starts.
 
