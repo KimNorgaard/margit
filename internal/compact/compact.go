@@ -3,7 +3,6 @@
 package compact
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -227,24 +226,29 @@ func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string, n int) (
 		return "", "", err
 	}
 	var stdin strings.Builder
-	want := map[string]bool{}
-	indexes := 0
+	var old []*ids
+	defer func() {
+		for _, x := range old {
+			_ = x.f.Close()
+		}
+	}()
 	for _, f := range files {
 		switch filepath.Ext(f.Name()) {
 		case ".pack":
 			stdin.WriteString(f.Name() + "\n")
 		case ".idx":
-			indexes++
-			if err := objectIDs(ctx, git, filepath.Join(packDir, f.Name()), want); err != nil {
+			x, err := openIDs(filepath.Join(packDir, f.Name()))
+			if err != nil {
 				return "", "", err
 			}
+			old = append(old, x)
 		}
 	}
 
-	// want decides what the new pack must hold, so a missing index would hide
-	// lost objects.
-	if indexes != n {
-		return "", "", fmt.Errorf("compact: %d pack indexes in %s, want %d", indexes, packDir, n)
+	// The old indexes decide what the new pack must hold, so a missing index
+	// would hide lost objects.
+	if len(old) != n {
+		return "", "", fmt.Errorf("compact: %d pack indexes in %s, want %d", len(old), packDir, n)
 	}
 
 	base := filepath.Join(out, "new")
@@ -261,48 +265,17 @@ func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string, n int) (
 	}
 	data, index = base+"-"+hash+".pack", base+"-"+hash+".idx"
 
-	got := map[string]bool{}
-	if err := objectIDs(ctx, git, index, got); err != nil {
+	x, err := openIDs(index)
+	if err != nil {
 		return "", "", err
 	}
-	for oid := range want {
-		if !got[oid] {
-			return "", "", fmt.Errorf("%w: %s", ErrMissingObjects, oid)
-		}
+	defer x.f.Close() //nolint:errcheck // Read only.
+	if oid, err := missing(old, x); err != nil {
+		return "", "", err
+	} else if oid != nil {
+		return "", "", fmt.Errorf("%w: %x", ErrMissingObjects, oid)
 	}
 	return data, index, nil
-}
-
-// objectIDs adds the object IDs of a pack index to ids. show-index doesn't
-// check the index, and a damaged ID in an old one would hide a lost object.
-func objectIDs(ctx context.Context, git *gitexec.Runner, idx string, ids map[string]bool) error {
-	f, err := gitexec.Open(filepath.Dir(idx), filepath.Base(idx))
-	if err != nil {
-		return err
-	}
-	defer f.Close() //nolint:errcheck // Read only.
-	if err := wal.CheckSum(f); err != nil {
-		return fmt.Errorf("compact: %s: %w", filepath.Base(idx), err)
-	}
-
-	// Outside a repository, git can't tell the hash from the index. Some
-	// versions crash instead of assuming SHA-1.
-	cmd := git.Command(ctx, "", gitexec.NoAccess, nil, "show-index", "--object-format=sha1")
-	cmd.Stdin = f
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := gitexec.Run(cmd); err != nil {
-		return err
-	}
-	sc := bufio.NewScanner(&stdout)
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 2 {
-			return fmt.Errorf("compact: show-index line %q", sc.Text())
-		}
-		ids[fields[1]] = true
-	}
-	return sc.Err()
 }
 
 func (c *Compactor) putCheckpoint(ctx context.Context, p *plan) error {
