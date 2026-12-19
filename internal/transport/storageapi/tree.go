@@ -123,7 +123,7 @@ func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *storageap
 	head := make([]byte, min(e.Size, sniffLen))
 	if _, err := io.ReadFull(out, head); err != nil {
 		cancel()
-		_ = cmd.Wait()
+		_ = gitexec.Wait(cmd)
 		return err
 	}
 	if isText(head, e.Size > sniffLen) {
@@ -136,7 +136,7 @@ func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *storageap
 	if d, ok := ctx.Deadline(); ok {
 		if err := http.NewResponseController(w).SetWriteDeadline(d); err != nil {
 			cancel()
-			_ = cmd.Wait()
+			_ = gitexec.Wait(cmd)
 			return err
 		}
 	}
@@ -148,7 +148,7 @@ func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *storageap
 	if err != nil {
 		cancel()
 	}
-	if werr := cmd.Wait(); err != nil || werr != nil {
+	if werr := gitexec.Wait(cmd); err != nil || werr != nil {
 		// git has exited, so the cache lock may go. A short body with
 		// Content-Length makes net/http close the connection anyway, and
 		// this doesn't depend on it.

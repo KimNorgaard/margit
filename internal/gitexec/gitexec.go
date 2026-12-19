@@ -74,8 +74,8 @@ type Runner struct {
 // holds the store credentials.
 //
 // git runs in its own process group, and the whole group is killed when ctx
-// ends. Run also kills it after git exits. upload-pack starts pack-objects,
-// which must not outlive the cache lock.
+// ends. Run and Wait also kill it after git exits. upload-pack starts
+// pack-objects, which must not outlive the cache lock.
 func (r *Runner) Command(ctx context.Context, dir string, access Access, env []string, args ...string) *exec.Cmd {
 	cpu := r.MaxCPU / time.Second
 	if r.MaxCPU%time.Second != 0 {
@@ -112,17 +112,25 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 func Run(cmd *exec.Cmd) error {
 	var stderr capped
 	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if cmd.Process != nil {
-		// ESRCH means the group is already gone. Wait has reaped git, so the
-		// ID is free once the group is empty, but another group can take it
-		// only after the PID space wraps between the reap and this kill.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	err := cmd.Start()
+	if err == nil {
+		err = Wait(cmd)
 	}
 	if err != nil {
 		return fmt.Errorf("gitexec: %v: %w: %s", gitArgs(cmd.Args), err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return nil
+}
+
+// Wait waits for a started cmd and then kills its process group, for a caller
+// that reads git's output itself.
+func Wait(cmd *exec.Cmd) error {
+	err := cmd.Wait()
+	// ESRCH means the group is already gone. Wait has reaped git, so the ID
+	// is free once the group is empty, but another group can take it only
+	// after the PID space wraps between the reap and this kill.
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	return err
 }
 
 // Open opens the file name under dir for reading. git wrote it and may be
