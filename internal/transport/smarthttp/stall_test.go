@@ -133,8 +133,8 @@ func TestStalledClone(t *testing.T) {
 	}
 }
 
-// A slow client that keeps reading completes a clone that lasts longer than
-// the write deadline.
+// A client that keeps reading fast enough completes a clone that lasts longer
+// than the write deadline.
 func TestSlowClone(t *testing.T) {
 	e := newEnv(t, access{
 		authn: allow.authn, authz: allow.authz, admit: allow.admit,

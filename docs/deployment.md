@@ -666,6 +666,7 @@ Git traffic and small responses are unaffected.
 Connection limits per address at the ingress keep one client from using it all.
 
 A client that accepts no response bytes for 60 seconds is disconnected, and its git process stops.
+So can be a client that reads slower than about 16 to 25 KiB per second, depending on the pod's socket send buffer, once the response is larger than the socket buffers hold ([ADR 0069](adr/0069-slow-readers-under-the-stall-deadline.md)).
 
 The pod limits nothing per client address, because behind an ingress it sees only the ingress's address.
 Set request rate and connection limits per address at the ingress.
