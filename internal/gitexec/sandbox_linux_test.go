@@ -65,6 +65,7 @@ func TestSandboxLayers(t *testing.T) {
 		{"read under -read", read, []string{"read", filepath.Join(readDir, "file")}, true},
 		{"read outside", read, []string{"read", filepath.Join(outside, "file")}, false},
 		{"write under -read", read, []string{"write", filepath.Join(readDir, "new")}, false},
+		{"overwrite under -read", read, []string{"write", filepath.Join(readDir, "file")}, false},
 		{"write under -write", write, []string{"write", filepath.Join(writeDir, "new")}, true},
 		{"overwrite under -write", write, []string{"write", filepath.Join(writeDir, "file")}, true},
 		{"write outside", write, []string{"write", filepath.Join(outside, "new")}, false},

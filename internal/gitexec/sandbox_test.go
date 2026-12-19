@@ -152,12 +152,13 @@ func TestCommandArgs(t *testing.T) {
 		access gitexec.Access
 		want   []string
 	}{
-		{gitexec.NoAccess, nil},
+		{gitexec.NoAccess, []string{"-hooks", "/run/hooks"}},
 		{gitexec.Read, []string{"-read", "/repo"}},
 		{gitexec.Write, []string{"-write", "/repo"}},
+		{gitexec.Push, []string{"-hooks", "/run/hooks", "-write", "/repo"}},
 	} {
 		got := r.Command(t.Context(), "/repo", tc.access, nil, "upload-pack", "/repo").Args
-		want := append(append([]string{"/margit-store", "git-sandbox", "-max-cpu", "2", "-max-memory", "1073741824", "-hooks", "/run/hooks"}, tc.want...), "--", "git", "upload-pack", "/repo")
+		want := append(append([]string{"/margit-store", "git-sandbox", "-max-cpu", "2", "-max-memory", "1073741824"}, tc.want...), "--", "git", "upload-pack", "/repo")
 		if !slices.Equal(got, want) {
 			t.Errorf("access %d: args %q, want %q", tc.access, got, want)
 		}

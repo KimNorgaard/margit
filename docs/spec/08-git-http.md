@@ -192,6 +192,11 @@ When an HTTP client disconnects, the pod MUST kill the entire Git process group 
 The pod MUST also kill the group after the Git process exits on its own, before releasing the lock.
 If the OOM killer takes `git upload-pack`, `git pack-objects` keeps running, and the next reconciliation would delete packs it is still reading.
 
+Git runs a `pre-receive` hook named in the repository's own `config` as well as the one in `core.hooksPath`, and both see the push ID.
+A Git process that can write the cached repository can therefore plant a hook that takes over the next push on the pod, with that pusher's rights.
+Every Git process except the `git receive-pack` of a push MUST run without write access to the cached repository and without access to the hooks directory ([ADR 0071](../adr/0071-git-read-paths-and-process-groups.md)).
+Fetches and ref advertisements write nothing, so read access is all they need.
+
 ### 4.4. Checking cached files
 
 A file can change on the pod's disk after its download was verified.

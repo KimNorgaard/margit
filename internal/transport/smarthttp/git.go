@@ -30,7 +30,13 @@ func (h *handler) git(r *http.Request, gitDir string, stdin io.Reader, stdout io
 	if advertise {
 		args = append(args, "--advertise-refs")
 	}
-	cmd := h.Git.Command(r.Context(), gitDir, gitexec.Write, env, append(args, gitDir)...)
+	// Fetches and advertisements write nothing, and only a push runs the
+	// hooks. See docs/adr/0071-git-read-paths-and-process-groups.md.
+	access := gitexec.Read
+	if service == receivePack && !advertise {
+		access = gitexec.Push
+	}
+	cmd := h.Git.Command(r.Context(), gitDir, access, env, append(args, gitDir)...)
 	cmd.Stdin, cmd.Stdout = stdin, stdout
 	return gitexec.Run(cmd)
 }
