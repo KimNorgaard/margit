@@ -1,6 +1,6 @@
 # 0003. Versioning and compatibility
 
-- Status: accepted
+- Status: accepted, "Until margit is declared stable, every release is a pre-release of `0.0.0`" superseded by [0070](0070-release-candidates-for-v0.1.0.md)
 - Date: 2026-12-10
 - Feature: Versioning and compatibility policy (phase 0)
 

@@ -1,6 +1,6 @@
 # 0070. Release candidates for v0.1.0
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
 - Feature: none, supersedes the tag rule of Versioning and compatibility policy ([#8](https://github.com/KimNorgaard/margit/issues/8)) and Release pipeline ([#9](https://github.com/KimNorgaard/margit/issues/9)), [#669](https://github.com/KimNorgaard/margit/issues/669)
 
