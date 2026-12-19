@@ -28,7 +28,8 @@ The 24-hour soak, the pod resources and the pass criteria were set on 2026-12-15
 The push criterion was 5 seconds until 2026-12-18.
 In 16 repeated runs the p95 ranged from 4.96 to 5.45 seconds, and 15 of them missed 5 seconds.
 The push rate one repository takes sets that latency (see [Pushes on one repository](#pushes-on-one-repository)), so the criterion was raised to 6 seconds.
-Goroutines and open files stayed flat in the 24-hour soak, but the run counts as failed because the test store dropped out (see [Soak](#soak)).
+Goroutines and open files stayed flat in the 24-hour soak of 2026-12-18 (see [Soak](#soak)).
+The soak runs 3 bots on one branch, not the burst target, so the push criterion rests on the burst runs in [Pushes on one repository](#pushes-on-one-repository).
 Pods answer `/readyz` well within 60 seconds (see [Cold cache](#cold-cache)).
 Run the soak with `MARGIT_PERF_SOAK=24h`.
 
@@ -58,6 +59,8 @@ The tests have the `e2e` and `perf` build tags, so `just race`, `just e2e` and C
 They run without `-race`, which would distort the timings.
 `MARGIT_PERF_STORE_DELAY` sets the injected latency, `MARGIT_PERF_DURATION` the length of each measured run (default 1 minute), and `MARGIT_PERF_SOAK` the soak (default 1 hour).
 Each test prints its results as the Markdown tables below.
+With `go test -artifacts -outputdir DIR`, every pod writes a heap profile at start and every hour under `DIR/_artifacts`, and the soak logs each pod's `runtime/metrics` memory classes every hour.
+Run the soak with `-timeout 25h` to pass `just perf` its own timeout of 4 hours.
 
 ## Results
 
@@ -269,52 +272,67 @@ Before ADR 0039, the sweeps handled one repository at a time:
 `TestPerfSoak`, 3 pods with webhooks on, 100 idle repositories and one busy repository of 50 MiB.
 Three bots push to one branch, one per pod, and ten pollers fetch once a second.
 
-Measured for 24 hours at commit `d26ed6a`, with pods in processes of their own as in [Setup](#setup).
-Each row covers one hour and shows the highest 5-minute value, apart from the updates, which are the hour's total.
+Measured for 24 hours from 2026-12-18 18:56 CET at commit `7ea860e`, whose code matches `92d9dd2`, with pods in processes of their own as in [Setup](#setup), git 2.54.0 and colima with 4 CPUs, 8 GiB and a 200 GiB disk for versitygw.
+Only `just up`'s containers ran on the Docker VM, apart from a dagger engine that started with the VM and was stopped 6 seconds into the run.
+Each row covers one hour and shows the highest 5-minute value, apart from the updates and give-ups, which are the hour's totals, and free memory, which is the lowest.
 "Pod MiB" is the largest resident memory of one pod's margit-store, "With git MiB" adds its git processes, and "CPU cores" is the busiest pod's use.
+"Load" is the machine's 1-minute load average, and "Free %" the share of memory macOS counts as available (`kern.memorystatus_level`).
 
-| Hour | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Open files | Heap MiB | Pod MiB | With git MiB | CPU cores | Cache MiB |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | 4291 | 1721 | 882 | 88 | 22 | 50 | 38 | 6 | 55 | 89 | 0.54 | 155 |
-| 2 | 4102 | 2569 | 1284 | 97 | 19 | 55 | 34 | 12 | 66 | 106 | 0.48 | 158 |
-| 3 | 4259 | 1104 | 793 | 91 | 20 | 54 | 34 | 18 | 83 | 124 | 0.47 | 162 |
-| 4 | 4230 | 1030 | 782 | 94 | 20 | 52 | 34 | 24 | 100 | 138 | 0.49 | 168 |
-| 5 | 4284 | 1044 | 782 | 100 | 21 | 48 | 33 | 32 | 120 | 158 | 0.50 | 170 |
-| 6 | 4307 | 1016 | 783 | 96 | 20 | 51 | 32 | 37 | 130 | 169 | 0.51 | 175 |
-| 7 | 4283 | 1010 | 775 | 101 | 20 | 49 | 33 | 45 | 148 | 185 | 0.52 | 178 |
-| 8 | 4069 | 1061 | 805 | 101 | 21 | 48 | 31 | 51 | 160 | 199 | 0.50 | 182 |
-| 9 | 4143 | 1078 | 777 | 104 | 21 | 48 | 33 | 59 | 175 | 211 | 0.47 | 186 |
-| 10 | 4284 | 1057 | 766 | 110 | 20 | 58 | 38 | 63 | 184 | 222 | 0.47 | 191 |
-| 11 | 4154 | 1053 | 780 | 110 | 20 | 46 | 31 | 68 | 211 | 245 | 0.46 | 194 |
-| 12 | 3614 | 6811 | 1761 | 110 | 19 | 49 | 31 | 125 | 220 | 251 | 0.47 | 198 |
-| 13 | 4072 | 2315 | 1205 | 110 | 20 | 53 | 33 | 81 | 223 | 262 | 0.49 | 201 |
-| 14 | 4007 | 2420 | 1246 | 120 | 22 | 53 | 33 | 87 | 248 | 286 | 0.51 | 205 |
-| 15 | 4001 | 1164 | 796 | 123 | 21 | 50 | 34 | 90 | 262 | 294 | 0.53 | 209 |
-| 16 | 4007 | 3474 | 798 | 117 | 20 | 49 | 31 | 100 | 290 | 328 | 0.50 | 213 |
-| 17 | 4070 | 1110 | 790 | 129 | 20 | 43 | 28 | 88 | 291 | 325 | 0.53 | 217 |
-| 18 | 3905 | 1166 | 858 | 164 | 19 | 61 | 31 | 232 | 338 | 367 | 0.48 | 220 |
-| 19 | 3767 | 3067 | 1578 | 131 | 20 | 52 | 34 | 113 | 314 | 344 | 0.48 | 224 |
-| 20 | 3867 | 3654 | 1912 | 145 | 19 | 64 | 30 | 115 | 338 | 375 | 0.51 | 227 |
-| 21 | 2510 | 30028 | 4411 | 80 | 20 | 48 | 44 | 126 | 340 | 363 | 0.46 | 230 |
-| 22 | 2584 | 5055 | 2848 | 144 | 18 | 49 | 47 | 133 | 345 | 380 | 0.44 | 232 |
-| 23 | 3087 | 31878 | 4223 | 103 | 18 | 48 | 47 | 172 | 360 | 393 | 0.45 | 235 |
-| 24 | 3906 | 2700 | 1248 | 157 | 20 | 57 | 31 | 226 | 382 | 421 | 0.44 | 239 |
+| Hour | Updates | Push p95 ms | Fetch p95 ms | Max live packs | Gave up | Goroutines | Open files | Heap MiB | Pod MiB | With git MiB | CPU cores | Cache MiB | Load | Free % |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 4379 | 994 | 765 | 86 | 217 | 50 | 31 | 6 | 53 | 88 | 0.45 | 155 | 12.1 | 79 |
+| 2 | 4221 | 1045 | 775 | 82 | 218 | 62 | 38 | 7 | 59 | 96 | 0.49 | 159 | 12.9 | 82 |
+| 3 | 4266 | 1021 | 770 | 83 | 226 | 61 | 35 | 7 | 67 | 103 | 0.45 | 163 | 14.6 | 86 |
+| 4 | 4272 | 1031 | 767 | 84 | 222 | 51 | 31 | 7 | 70 | 107 | 0.45 | 166 | 12.6 | 86 |
+| 5 | 4194 | 1023 | 766 | 82 | 220 | 61 | 35 | 8 | 76 | 112 | 0.51 | 170 | 11.7 | 86 |
+| 6 | 4261 | 1475 | 767 | 84 | 217 | 50 | 32 | 9 | 78 | 114 | 0.44 | 175 | 12.6 | 86 |
+| 7 | 4171 | 1041 | 774 | 82 | 210 | 53 | 33 | 9 | 80 | 116 | 0.47 | 179 | 12.4 | 87 |
+| 8 | 4179 | 1308 | 782 | 80 | 210 | 61 | 39 | 10 | 88 | 127 | 0.44 | 182 | 13.5 | 86 |
+| 9 | 4219 | 1067 | 779 | 82 | 213 | 52 | 31 | 10 | 91 | 129 | 0.45 | 186 | 11.0 | 86 |
+| 10 | 4143 | 1152 | 776 | 83 | 209 | 61 | 35 | 10 | 91 | 129 | 0.48 | 190 | 17.8 | 85 |
+| 11 | 4194 | 1027 | 774 | 82 | 219 | 52 | 32 | 13 | 91 | 129 | 0.46 | 195 | 12.1 | 85 |
+| 12 | 4157 | 4498 | 769 | 83 | 203 | 54 | 32 | 12 | 91 | 125 | 0.44 | 198 | 11.6 | 85 |
+| 13 | 4207 | 3114 | 783 | 84 | 210 | 58 | 40 | 13 | 91 | 128 | 0.46 | 202 | 10.8 | 85 |
+| 14 | 4212 | 1176 | 757 | 85 | 218 | 56 | 34 | 13 | 93 | 127 | 0.43 | 206 | 11.0 | 81 |
+| 15 | 4166 | 1138 | 773 | 82 | 213 | 52 | 32 | 14 | 95 | 130 | 0.45 | 210 | 13.2 | 82 |
+| 16 | 4280 | 1037 | 773 | 84 | 224 | 54 | 38 | 15 | 93 | 132 | 0.46 | 214 | 13.5 | 83 |
+| 17 | 4205 | 1038 | 764 | 85 | 218 | 67 | 38 | 15 | 93 | 132 | 0.52 | 218 | 11.0 | 76 |
+| 18 | 4120 | 1058 | 774 | 81 | 209 | 61 | 35 | 15 | 95 | 133 | 0.45 | 222 | 12.3 | 83 |
+| 19 | 4104 | 3284 | 774 | 81 | 210 | 60 | 35 | 16 | 95 | 133 | 0.45 | 226 | 16.3 | 77 |
+| 20 | 4117 | 1053 | 779 | 82 | 209 | 51 | 31 | 16 | 95 | 131 | 0.49 | 230 | 11.4 | 77 |
+| 21 | 4186 | 1056 | 767 | 84 | 217 | 62 | 37 | 17 | 96 | 130 | 0.47 | 235 | 10.4 | 76 |
+| 22 | 4175 | 1252 | 766 | 83 | 215 | 53 | 32 | 37 | 97 | 136 | 0.45 | 238 | 11.3 | 77 |
+| 23 | 4097 | 1138 | 797 | 82 | 212 | 54 | 33 | 28 | 98 | 257 | 0.46 | 242 | 15.7 | 83 |
+| 24 | 4226 | 1024 | 775 | 84 | 219 | 50 | 31 | 37 | 99 | 138 | 0.45 | 245 | 11.5 | 78 |
 
-- Goroutines stayed between 34 and 64 and open files between 22 and 47 after the first hour, with no upward trend.
-- About 5% of the bots' updates gave up, as in earlier runs.
-- The pod with the maintenance lease grew in steps at each hourly GC run, because GC kept every checkpoint it had read.
-  At hour 11.5, `ps` showed that pod at 209 MiB and the other two at 64 MiB.
-  [#537](https://github.com/KimNorgaard/margit/issues/537) fixed that growth.
-- The busiest pod used at most 0.54 cores.
-- Hours 12 to 14 and 19 to 23 shared the machine with other test runs, which slowed pushes and fetches.
-  The worst push p95 rows, at about 30 seconds, came in hours 21 and 23, and the cause wasn't separated from that load.
-- In hour 18 the test store reset connections twice, for about 2 minutes in all, while other containers started on the same Docker VM.
-  Three fetches got a 500 and the run counts as failed, and every pod served again once the store did.
-- Max live packs stayed between 88 and 104 in the first 9 hours, and reached 110 to 164 in most later hours.
-  Whether compaction falls behind over a longer run wasn't checked.
+- The run passed, with no failed fetch or bot step.
+  It meets the criterion for goroutines and open files.
+  It doesn't measure the push criterion at the burst target or `/readyz` after a cold start, which [Pushes on one repository](#pushes-on-one-repository) and [Cold cache](#cold-cache) cover.
+- Goroutines stayed between 35 and 67 and open files between 22 and 40 after the first hour, with no upward trend.
+- Compaction keeps up.
+  Max live packs stayed between 74 and 86 in every 5-minute row.
+- With the test running, the load had a median of 9.6 over the 5-minute rows, and 90% of them stayed under 12.1, on 12 cores.
+  The highest loads, 17.8 in hour 10, 16.3 in hour 19 and 15.7 in hour 23, came in rows whose push p95 stayed at about 1 second.
+- The push p95 rose to 4.5 seconds in one row of hour 12, and to about 3 seconds in hours 13 and 19, in rows with a load of 7.9 to 11.5.
+  Three bots share one branch, and 5% of their 100,751 updates gave up after 10 attempts, as in earlier runs.
+- The busiest pod used at most 0.52 cores, and at most 99 MiB, or 138 MiB with its git processes.
+  One row in hour 23 reached 257 MiB with git processes.
 
-A 3-hour run at commit `5acf063`, after the fix, kept the heap at 4 to 7 MiB, against 5 to 18 MiB in the first 3 hours above.
-Its pods still grew from 45 to 73 MiB of resident memory, against 83 MiB above, and the cause of that growth wasn't found.
+The pods' memory, from the hourly memory classes and heap profiles:
+
+- The two pods without the maintenance lease grew from 26 to 31 MiB of runtime memory.
+  Most of that, 3.3 to 9.0 MiB, is the runtime's memory profile buckets, one for each allocation stack seen, which grew more slowly each hour.
+  Their runtime memory grew by less than 1 MiB in the last 6 hours, so it levels off.
+- The pod with the lease grew from 30 to 71 MiB of runtime memory.
+  Its live heap objects grew from 4 to 13 MiB, about 90 bytes per push.
+  The heap profiles put about half of the growth they sample in the sets GC builds of every object history references, and the rest in other stacks too small to tell apart ([#659](https://github.com/KimNorgaard/margit/issues/659)).
+  19 MiB more is heap memory released to the OS, which macOS still counts as resident (inferred from the totals).
+- The largest pod's resident memory grew about 0.5 MiB an hour after hour 9, against 5 MiB an hour before.
+
+The first 24-hour soak, at commit `d26ed6a`, counts as failed.
+The test store reset connections for about 2 minutes in hour 18 while other containers started on the same Docker VM, and three fetches got a 500.
+Other test runs shared the machine in hours 12 to 14 and 19 to 23, when the push p95 reached about 30 seconds.
+It ran before the fix for [#537](https://github.com/KimNorgaard/margit/issues/537), and the pod with the lease grew to 382 MiB.
 
 ## Limits for operators
 
@@ -328,8 +346,8 @@ These hold on the setup above and are lower bounds for a real store.
 - **One repository takes about 4 to 5 pushes per second on 3 pods** when 5 or more writers each have their own branch.
   More writers add latency, about 0.23 seconds per writer at that rate.
 - **Pod resources.**
-  In the 24-hour soak, before the fix for [#537](https://github.com/KimNorgaard/margit/issues/537), one pod used at most 0.54 cores and 421 MiB with its git processes.
-  The pods without the GC work used about 64 MiB.
+  In the 24-hour soak, the busiest pod used at most 0.52 cores and 99 MiB, or 138 MiB with its git processes apart from one 5-minute row at 257 MiB.
+  The pod with the maintenance lease grows with the bucket's push history, about 90 bytes per push ([#659](https://github.com/KimNorgaard/margit/issues/659)).
   Start with requests of 0.5 CPU and 512 MiB per pod and the 2 GiB limit of the targets, with `GOMEMLIMIT` below the limit to leave room for git processes.
   Raise them for repositories larger than 50 MiB or for more writers.
 - **On GCS, plan for 1 push per second on one repository.**
@@ -362,5 +380,4 @@ Each changes an accepted decision and requires a new ADR.
 - GC deleting orphans after the retention window, which a 24-hour soak doesn't reach.
 - Pods on separate machines, with their own CPU and network.
 - Memory per pod in a real deployment, which shares no machine with other pods or the store.
-- What makes pod memory grow by about 9 MiB an hour while the heap stays flat, and whether it levels off.
 - Push latency at the burst target on a real store, where each manifest write takes longer than the 20 ms here.
