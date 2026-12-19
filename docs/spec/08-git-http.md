@@ -176,7 +176,17 @@ Only time that a write is blocked counts, so time Git spends before it writes, o
 With no request waiting, only the 60-second stall deadline applies, and a clone over a slow link may take hours.
 A buffered advertisement holds no lock while it reaches the client, so the rule does not apply to it.
 
-Every Git child process MUST run in its own process group and with an environment built from scratch containing only `PATH`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`, and, when validated, `GIT_PROTOCOL` (plus the hook socket path and push ID passed to `git receive-pack`, and the quarantine object directory and repository alternate passed to the pre-commit object checks).
+Every Git child process MUST run in its own process group and with an environment built from scratch that holds only these variables:
+
+- `PATH`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_NO_REPLACE_OBJECTS=1`.
+- `GIT_CONFIG_COUNT=3` with the `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` pairs that set `core.bigFileThreshold=50m`, `pack.windowMemory=100m` and `pack.threads=4`.
+  They bound the memory of Git's delta search, which otherwise grows with the number of cores on the node.
+- `GIT_PROTOCOL`, when the client's value is validated.
+- For `git receive-pack`, `MARGIT_HOOK_SOCKET` with the hook socket path and `MARGIT_PUSH_ID` with the push ID.
+- For the pre-commit object checks of a push with a quarantine, `GIT_OBJECT_DIRECTORY` naming the quarantine and `GIT_ALTERNATE_OBJECT_DIRECTORIES` naming the repository's `objects/` directory.
+- For Storage API reads and compaction, `GIT_DIR` naming the repository.
+  Storage API reads also set `GIT_LITERAL_PATHSPECS=1`, so a path is never a pattern.
+
 Building the environment from scratch keeps object-store credentials away from Git and hooks, and disabling system and global configuration prevents host settings from changing Git's behavior.
 When an HTTP client disconnects, the pod MUST kill the entire Git process group before releasing the repository lock, because `git upload-pack` spawns `git pack-objects` and killing only the parent would leave a child reading the repository after the lock is released ([ADR 0017](../adr/0017-clone-and-fetch.md)).
 The pod MUST also kill the group after the Git process exits on its own, before releasing the lock.
