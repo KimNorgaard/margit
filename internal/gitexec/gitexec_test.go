@@ -71,6 +71,37 @@ func TestRunError(t *testing.T) {
 	}
 }
 
+// A git that prints past a Buffer's limit fails Run, whether the broken pipe
+// kills it or it exits 0 anyway.
+func TestBuffer(t *testing.T) {
+	for _, script := range []string{
+		"head -c 100000 /dev/zero\n",
+		"trap '' PIPE\nhead -c 100000 /dev/zero 2>/dev/null\nexit 0\n",
+	} {
+		fakeGit(t, script)
+		out := gitexec.NewBuffer(10)
+		cmd := gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "version")
+		cmd.Stdout = out
+		if err := gitexec.Run(cmd); err == nil {
+			t.Errorf("%q: Run succeeded with %d bytes held", script, len(out.Bytes()))
+		}
+		if len(out.Bytes()) > 10 {
+			t.Errorf("%q: Buffer holds %d bytes, want at most 10", script, len(out.Bytes()))
+		}
+	}
+
+	fakeGit(t, "printf 0123456789\n")
+	out := gitexec.NewBuffer(10)
+	cmd := gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "version")
+	cmd.Stdout = out
+	if err := gitexec.Run(cmd); err != nil || string(out.Bytes()) != "0123456789" {
+		t.Fatalf("Run = %v with %q, want the 10 bytes", err, out.Bytes())
+	}
+	if _, err := out.Write([]byte("x")); !errors.Is(err, gitexec.ErrTooLarge) {
+		t.Fatalf("Write past the limit = %v, want ErrTooLarge", err)
+	}
+}
+
 func TestCancelKillsGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 

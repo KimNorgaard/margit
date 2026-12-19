@@ -322,23 +322,36 @@ func objectEnv(gitDir, quarantine string) []string {
 // checkTypes refuses a branch that would point at anything but a commit.
 func checkTypes(ctx context.Context, git *gitexec.Runner, gitDir string, env []string, updates []*margitv1.RefUpdate) error {
 	var in bytes.Buffer
+	var oids []string
 	for _, u := range updates {
 		if u.GetNewOid() != "" && strings.HasPrefix(string(u.GetRef()), headsPrefix) {
 			in.WriteString(u.GetNewOid() + "\n")
+			oids = append(oids, u.GetNewOid())
 		}
 	}
-	if in.Len() == 0 {
+	if len(oids) == 0 {
 		return nil
 	}
 	cmd := git.Command(ctx, gitDir, gitexec.Read, env, "--git-dir="+gitDir, "cat-file", catFileFormat)
-	var out bytes.Buffer
-	cmd.Stdin, cmd.Stdout = &in, &out
+
+	// An answer line is the OID, a space and a type, at most twice its line
+	// of input.
+	out := gitexec.NewBuffer(2 * in.Len())
+	cmd.Stdin, cmd.Stdout = &in, out
 	if err := gitexec.Run(cmd); err != nil {
 		return err
 	}
-	for line := range strings.Lines(out.String()) {
-		if id, typ, _ := strings.Cut(strings.TrimSpace(line), " "); typ != commitObjectType {
-			return refused("%s isn't a commit, so no branch can point at it", id)
+	lines := strings.SplitAfter(string(out.Bytes()), "\n")
+	if len(lines) != len(oids)+1 || lines[len(oids)] != "" {
+		return fmt.Errorf("push: cat-file answered %d lines for %d objects", len(lines)-1, len(oids))
+	}
+	for i, oid := range oids {
+		id, typ, _ := strings.Cut(strings.TrimSuffix(lines[i], "\n"), " ")
+		if id != oid {
+			return fmt.Errorf("push: cat-file answered %q for %s", id, oid)
+		}
+		if typ != commitObjectType {
+			return refused("%s isn't a commit, so no branch can point at it", oid)
 		}
 	}
 	return nil

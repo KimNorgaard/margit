@@ -67,6 +67,23 @@ func TestPackBadHash(t *testing.T) {
 	}
 }
 
+// A pack-objects that prints more than a hash fails pack, and nothing holds
+// what it printed.
+func TestPackOutputCap(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nhead -c 100000 /dev/zero\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	gitDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(gitDir, "objects", "pack"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pack(t.Context(), gitexectest.PassThrough(t), gitDir, t.TempDir(), 0); err == nil || strings.Contains(err.Error(), "hash") {
+		t.Fatalf("pack = %v, want a git failure", err)
+	}
+}
+
 // TestPackDamagedIndex checks that pack refuses a downloaded index that the
 // disk damaged. git would copy the object under the wrong ID into the new pack.
 func TestPackDamagedIndex(t *testing.T) {
