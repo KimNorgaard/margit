@@ -34,6 +34,10 @@ const (
 	maxUpdates = 8 << 20
 )
 
+// requestWait bounds the read of a request, which the hook sends as soon as it
+// connects.
+var requestWait = 10 * time.Second
+
 // Request is what the hook sends. The byte fields hold the quarantine path
 // and the ref update lines as git gave them, because ref names need not be
 // UTF-8.
@@ -54,9 +58,10 @@ type Commit func(quarantine string, updates []byte) Response
 
 // Server answers the hooks of registered pushes.
 type Server struct {
-	dir string
-	ln  net.Listener
-	log *slog.Logger
+	dir  string
+	ln   net.Listener
+	log  *slog.Logger
+	wait time.Duration
 
 	mu     sync.Mutex
 	pushes map[string]*push
@@ -92,7 +97,7 @@ func Listen(ctx context.Context, dir, command string, log *slog.Logger) (*Server
 	if err != nil {
 		return nil, fmt.Errorf("hook: %w", err)
 	}
-	s := &Server{dir: dir, ln: ln, log: log, pushes: map[string]*push{}}
+	s := &Server{dir: dir, ln: ln, log: log, wait: requestWait, pushes: map[string]*push{}}
 	go s.serve()
 	return s, nil
 }
@@ -128,8 +133,9 @@ func (s *Server) Close() error {
 
 // Register registers a push to the repository at gitDir. It returns the
 // variables receive-pack needs and a function that ends the registration once
-// any running commit has returned. The hook of a push can call commit once.
-func (s *Server) Register(gitDir string, commit Commit) (env []string, done func()) {
+// any running commit has returned, and reports whether the hook called. The
+// hook of a push can call commit once.
+func (s *Server) Register(gitDir string, commit Commit) (env []string, done func() (called bool)) {
 	b := make([]byte, 16)
 	// crypto/rand.Read never returns an error.
 	_, _ = rand.Read(b)
@@ -139,13 +145,15 @@ func (s *Server) Register(gitDir string, commit Commit) (env []string, done func
 	s.pushes[id] = p
 	s.mu.Unlock()
 	env = []string{EnvSocket + "=" + s.ln.Addr().String(), EnvPushID + "=" + id}
-	return env, func() {
+	return env, func() bool {
 		s.mu.Lock()
 		delete(s.pushes, id)
 		s.mu.Unlock()
 		p.mu.Lock()
+		defer p.mu.Unlock()
+		called := p.used
 		p.used = true
-		p.mu.Unlock()
+		return called
 	}
 }
 
@@ -171,6 +179,10 @@ func (s *Server) serve() {
 
 func (s *Server) handle(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(s.wait)); err != nil {
+		s.log.Error("hook request", "error", err)
+		return
+	}
 	var req Request
 	if err := json.NewDecoder(io.LimitReader(conn, maxRequest)).Decode(&req); err != nil {
 		s.log.Error("hook request", "error", err)
