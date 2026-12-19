@@ -1,6 +1,6 @@
 # 0071. Git read paths and process groups
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
 - Feature: none, storage audit findings [#642](https://github.com/KimNorgaard/margit/issues/642) and [#646](https://github.com/KimNorgaard/margit/issues/646)
 

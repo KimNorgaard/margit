@@ -1,6 +1,6 @@
 # 0054. Git sandbox revisions
 
-- Status: accepted
+- Status: accepted, the `Runner.Hooks` row superseded by [0071](0071-git-read-paths-and-process-groups.md)
 - Date: 2026-12-14
 - Feature: none, storage audit finding [#342](https://github.com/KimNorgaard/margit/issues/342)
 

@@ -1,6 +1,6 @@
 # 0049. Git sandbox
 
-- Status: accepted, the Landlock ABI, the path table, the hooks path, the socket scopes, the `O_NOFOLLOW` open and `RLIMIT_DATA` on other operating systems superseded by [0054](0054-git-sandbox-revisions.md)
+- Status: accepted, the Landlock ABI, the path table, the hooks path, the socket scopes, the `O_NOFOLLOW` open and `RLIMIT_DATA` on other operating systems superseded by [0054](0054-git-sandbox-revisions.md), the access of `upload-pack` and the advertisements and the seccomp filter superseded by [0071](0071-git-read-paths-and-process-groups.md)
 - Date: 2026-12-14
 - Feature: none, storage audit finding [#342](https://github.com/KimNorgaard/margit/issues/342)
 
