@@ -190,6 +190,8 @@ Every Git child process MUST run in its own process group and with an environmen
 Building the environment from scratch keeps object-store credentials away from Git and hooks, and disabling system and global configuration prevents host settings from changing Git's behavior.
 When an HTTP client disconnects, the pod MUST kill the entire Git process group before releasing the repository lock, because `git upload-pack` spawns `git pack-objects` and killing only the parent would leave a child reading the repository after the lock is released ([ADR 0017](../adr/0017-clone-and-fetch.md)).
 The pod MUST also kill the group after the Git process exits on its own, before releasing the lock.
+The pod MUST prevent Git and every process it starts from leaving that process group, because a process that left it would outlive the kill and keep its access to the repository after the lock is released ([ADR 0071](../adr/0071-git-read-paths-and-process-groups.md)).
+margit's sandbox fails `setsid` and `setpgid` with `EPERM`.
 If the OOM killer takes `git upload-pack`, `git pack-objects` keeps running, and the next reconciliation would delete packs it is still reading.
 
 Git runs a `pre-receive` hook named in the repository's own `config` as well as the one in `core.hooksPath`, and both see the push ID.

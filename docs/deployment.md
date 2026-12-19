@@ -89,7 +89,7 @@ The git sandbox limits what it can do inside the pod.
 Every `git` process starts through `margit-store git-sandbox`, which sets rlimits, a seccomp filter and a Landlock domain before it runs `git` ([ADR 0049](adr/0049-git-sandbox.md)).
 `git` can then read the directory its command names, and write it only for `receive-pack` and for compaction, which works in its own directory.
 It can read and run files under `/usr`, `/bin`, `/lib`, `/lib64` and the `margit-store` executable, and only `receive-pack` can run the hooks ([ADR 0071](adr/0071-git-read-paths-and-process-groups.md)).
-It can open no network socket.
+It can open no network socket or leave its process group.
 
 - The node needs Linux 5.19 or later with Landlock in the kernel's LSM list (Landlock ABI 2).
 - The runtime's seccomp profile must allow `landlock_create_ruleset`, `landlock_add_rule` and `landlock_restrict_self`.

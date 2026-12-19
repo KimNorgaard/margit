@@ -54,9 +54,12 @@ type insn struct {
 	jt, jf int
 }
 
-// installSeccomp kills a syscall from a foreign architecture or the x32 ABI,
-// and fails socket() for families other than AF_UNIX and io_uring_setup with
-// EPERM.
+// installSeccomp kills a syscall from a foreign architecture or the x32 ABI.
+// It fails socket() for families other than AF_UNIX with EPERM, and also
+// io_uring_setup, setsid and setpgid. A process that left git's process group would
+// outlive the kill that ends the command, and keep its access after the
+// repository lock is released. See
+// docs/adr/0071-git-read-paths-and-process-groups.md.
 func installSeccomp() error {
 	var arch uint32
 	switch runtime.GOARCH {
@@ -82,6 +85,8 @@ func installSeccomp() error {
 	}
 	prog = append(prog,
 		insn{code: jeq, k: unix.SYS_IO_URING_SETUP, jt: eperm, jf: next},
+		insn{code: jeq, k: unix.SYS_SETSID, jt: eperm, jf: next},
+		insn{code: jeq, k: unix.SYS_SETPGID, jt: eperm, jf: next},
 		insn{code: jeq, k: unix.SYS_SOCKET, jt: next, jf: allow},
 		insn{code: ld, k: seccompArg0},
 		insn{code: jeq, k: unix.AF_UNIX, jt: allow, jf: eperm},
