@@ -1,6 +1,6 @@
 # 0069. Slow readers under the stall deadline
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-19
 - Feature: none, storage audit finding [#636](https://github.com/KimNorgaard/margit/issues/636)
 - Supersedes: "A client that accepts no bytes for 60 seconds fails the write", "A clone over a slow link keeps moving, so it never reaches the deadline" and "A slow client that keeps reading completes a clone that lasts longer than the write deadline" in [0050](0050-read-and-request-limits.md), and "a client may read about 64 KiB a minute" and "It would fail slow clones that block nobody, and the threat model allows clones that take hours" in [0065](0065-cache-lock-waits.md)
