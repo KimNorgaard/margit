@@ -7,11 +7,30 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+## v0.1.0-rc.1 (2026-12-19)
+
+The first release candidate for `v0.1.0` ([ADR 0070](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0070-release-candidates-for-v0.1.0.md)).
+It has no compatibility promise.
+The next release candidate may change bucket formats, the Storage API, flags and configuration, upgrades use `Recreate`, and its notes say when buckets must be recreated.
+`v0.1.0` tags the commit of the last release candidate, once an ADR declares the bucket formats and the Storage API stable.
+That ADR is written only when no change to a bucket format, the Storage API or the configuration has merged since that release candidate, and no critical or high finding is open.
+
+### Security fixes
+
+These were found and fixed before this release, and affect only builds of `main`.
+
+- **Critical:** a client with read access, anonymous on a public repository, who got code execution in `git upload-pack` could plant a hook in the pod's cache of that repository.
+  The next push on that pod ran the hook, which committed ref updates of its own with the pusher's identity and rights.
+  Only `receive-pack` now gets the hooks directory, the hook socket and write access to the repository ([#642](https://github.com/KimNorgaard/margit/issues/642), [#676](https://github.com/KimNorgaard/margit/pull/676), [ADR 0071](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0071-git-read-paths-and-process-groups.md)).
+- **High:** a compromised `git` process that left its process group outlived the repository lock, and could change the repository while another request worked on it.
+  A `git` process can no longer leave its group, and the group is killed after every `git` command ([#646](https://github.com/KimNorgaard/margit/issues/646), [#677](https://github.com/KimNorgaard/margit/pull/677), [#673](https://github.com/KimNorgaard/margit/issues/673), [#678](https://github.com/KimNorgaard/margit/pull/678), ADR 0071).
+
 ### Known issues
 
-- **Critical:** a client with read access, anonymous on a public repository, who gets code execution in `git upload-pack` can plant a hook in the pod's cache of that repository.
-  The next push on that pod runs the hook, which commits ref updates of its own with the pusher's identity and rights ([#642](https://github.com/KimNorgaard/margit/issues/642)).
-  It is fixed before `v0.1.0`.
+- A pusher who gets code execution in `git receive-pack` can commit refs to objects that the bucket lacks, or that differ from the objects with those IDs.
+  The damage stays in repositories that the pusher may push to, and the WAL entry names the pusher.
+  `margit admin verify` doesn't detect it yet ([#652](https://github.com/KimNorgaard/margit/issues/652)).
+  Repair the repository by restoring its manifest from before the push ([recovery](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#restore-a-manifest), [ADR 0068](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0068-compromised-git-during-a-push.md)).
 
 ### Buckets
 
@@ -30,10 +49,12 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - **Breaking:** a pod refuses to start on a Ceph RGW bucket with versioning or object lock, because RGW loses concurrent pushes there.
   A pod can still start there by chance, so a successful start doesn't prove that the bucket is safe.
   Use a bucket without either ([#549](https://github.com/KimNorgaard/margit/pull/549)).
+- **Breaking:** a pod refuses an S3 `GET` reply without a `Content-Length` or an `ETag`.
+  Behind a proxy that removes either header, it exits at startup, so configure the proxy to keep them ([#576](https://github.com/KimNorgaard/margit/pull/576)).
 
 ### Upgrading from a build of main
 
-The items about Linux, the cache volume and Ceph RGW above also apply to older builds of `main`.
+The items about Linux, the cache volume, Ceph RGW and S3 replies above also apply to older builds of `main`.
 The items below don't affect `v0.0.0-alpha.1`, which had no webhooks and stored no repositories.
 
 - **Breaking:** a pod with a webhook secret under 32 bytes exits at startup.
@@ -44,5 +65,26 @@ The items below don't affect `v0.0.0-alpha.1`, which had no webhooks and stored 
 - Check whether the path in `-cache-dir` contains `[`.
   If it does, older builds replaced the packs of repositories with 16 packs or more with an empty pack, and GC deletes the originals 7 days later.
   Stop all pods and copy the bucket before you upgrade, so the originals can be restored ([#565](https://github.com/KimNorgaard/margit/pull/565)).
-- **Breaking:** a pod refuses an S3 `GET` reply without a `Content-Length` or an `ETag`.
-  Behind a proxy that removes either header, it exits at startup, so configure the proxy to keep them ([#576](https://github.com/KimNorgaard/margit/pull/576)).
+
+### Changes
+
+`v0.0.0-alpha.1` only started on a bucket.
+This release serves repositories.
+
+- **Git over HTTP:** clone, fetch and push, with a pre-receive check of every push before it commits.
+  A pod limits concurrent pushes and read `git` processes, and fails responses and request bodies that stall.
+- **Authentication:** access tokens MACed with the keys in `-token-key-dir`, OIDC login in the browser and in the CLI, exchange of OIDC ID tokens for access tokens, and token revocation that reaches every pod within 10 seconds.
+- **Authorization:** repositories are private or public, and tokens carry `read`, `write` or `admin` scopes per repository or organization, or `host:admin`, which only `margit-store token issue` issues.
+- **Storage API** under `/-/api/v1`, described by an OpenAPI document: organizations, repositories, refs, trees, files, history, compare, tokens, usage, the audit log, the WAL and `verify`.
+- **CLI** `margit`: `auth login`, `status` and `logout`, a git credential helper with `setup-git`, and `org`, `repo` and `admin` commands.
+- **Integrity:** every WAL entry is signed and names the actor and request.
+  Pods refuse a rolled-back or forged manifest, check cached files and new packs against their checksums, and `margit-store key revoke` revokes a compromised signing key.
+- **Audit log** of signed events for host actions, read through the Storage API.
+- **Webhooks:** signed push events, delivered right after the push commits, with a queue per webhook.
+- **Maintenance:** one pod at a time holds a lease and compacts repositories, repacking small packs geometrically and folding WAL entries into checkpoints.
+  GC deletes unreferenced objects after the retention window.
+- **Cache:** `-cache-max-bytes` evicts the least recently used repositories.
+- **Operations:** health endpoints and Prometheus metrics on `-admin-listen`.
+- **Sandbox:** every `git` process runs in a Landlock and seccomp sandbox and in its own process group, which is killed after the command.
+- **Object store:** the startup probe refuses more broken stores, hung requests time out, writes resend with backoff, and the GCS store no longer follows redirects.
+- **Image:** git is pinned, the image holds the licence texts of its Alpine packages, and the release carries their sources.
