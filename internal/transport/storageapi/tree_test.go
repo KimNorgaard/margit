@@ -364,15 +364,28 @@ func TestBlobAbort(t *testing.T) {
 	if r := b.do("GET", "/-/api/v1/repos/acme/app/blob/f?ref=refs/heads/big", "appreader", ""); r.status != http.StatusOK || len(r.body) != len(big) {
 		t.Fatalf("status %d, %d bytes", r.status, len(r.body))
 	}
+	// A timeout that ends before git's first byte gets a complete 503, so a
+	// slow start retries with a longer one.
 	defer storageapi.SetGitTimeout(500 * time.Millisecond)()
-	req, err := http.NewRequestWithContext(t.Context(), "GET", b.srv.URL+"/-/api/v1/repos/acme/app/blob/f?ref=refs/heads/big", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer appreader")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	var res *http.Response
+	for d := 500 * time.Millisecond; ; d *= 2 {
+		storageapi.SetGitTimeout(d)
+		req, err := http.NewRequestWithContext(t.Context(), "GET", b.srv.URL+"/-/api/v1/repos/acme/app/blob/f?ref=refs/heads/big", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer appreader")
+		res, err = http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode == http.StatusOK {
+			break
+		}
+		_ = res.Body.Close()
+		if d >= 4*time.Second {
+			t.Fatalf("status %d with a %v timeout, want 200", res.StatusCode, d)
+		}
 	}
 	defer func() { _ = res.Body.Close() }()
 	// The client reads nothing, so the socket fills while the server still
