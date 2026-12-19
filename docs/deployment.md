@@ -43,10 +43,13 @@ Releases are listed on [GitHub](https://github.com/KimNorgaard/margit/releases),
 - `tini` runs as PID 1 and reaps `git` processes that are orphaned when a request's process group is killed ([#172](https://github.com/KimNorgaard/margit/issues/172)).
   Keep it as the entrypoint.
 
-Verify an image before you deploy it:
+Verify an image before you deploy it.
+Name the release workflow and the tag, because without them an attestation from any workflow in the repository passes ([Verifying a release](dependencies.md#verifying-a-release)):
 
 ```sh
-gh attestation verify oci://ghcr.io/kimnorgaard/margit-store:<tag> -R KimNorgaard/margit
+tag=<tag>
+gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaard/margit \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml --source-ref "refs/tags/$tag"
 ```
 
 Pin the image by digest in the manifest.

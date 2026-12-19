@@ -387,6 +387,7 @@ The separate scope `host:admin` covers host actions, such as creating an organiz
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
+  Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).
 
 [Spec 11](spec/11-audit-log.md) defines the log.
 
