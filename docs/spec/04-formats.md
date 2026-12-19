@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-19
 
 ## Abstract
 
@@ -536,7 +536,7 @@ Every change to a `margit.v1` message MUST obey these rules:
 ### 6.2. Release compatibility policy
 
 margit follows [Semantic Versioning 2.0.0](https://semver.org/).
-Until the bucket formats and storage API are declared stable at `v0.1.0`, every release is a pre-release of `0.0.0`, such as `v0.0.0-alpha.1` and `v0.0.0-alpha.2` ([ADR 0003](../adr/0003-versioning.md)).
+Until the bucket formats and storage API are declared stable at `v0.1.0`, every release is a pre-release, either of `0.0.0`, such as `v0.0.0-alpha.1`, or a release candidate for `0.1.0`, such as `v0.1.0-rc.1` ([ADR 0003](../adr/0003-versioning.md), [ADR 0070](../adr/0070-release-candidates-for-v0.1.0.md)).
 
 Before `v0.1.0`, there is no compatibility between pre-releases.
 Any pre-release may change bucket formats, rolling upgrades across pre-releases are not supported, and existing buckets may need to be recreated when upgrading.
