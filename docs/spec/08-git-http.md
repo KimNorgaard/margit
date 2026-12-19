@@ -169,11 +169,11 @@ The cost is that one slow reader can stall every request for the repository on t
 - A pod MUST stop waiting for a repository lock when the request's context ends, and then holds no part of the lock.
 - While a request waits for the exclusive lock, the pod MUST fail every response written under the shared lock whose write is blocked for longer than it takes to send a third of the socket's send buffer plus 64 KiB at 256 KiB per second, and at least 250 milliseconds.
 
-Linux wakes a blocked write only after about a third of the send buffer has drained, and it grows the buffer to 4 MiB by default, so a fixed time per chunk would fail fast clients ([ADR 0067](../adr/0067-tight-deadline-and-send-buffer.md)).
+Linux wakes a blocked write only after about a third of the send buffer has drained, and it grows the buffer up to 4 MiB by default, so a fixed time per chunk would fail fast clients ([ADR 0067](../adr/0067-tight-deadline-and-send-buffer.md)).
 The pod reads the buffer size before each write, and never allows more than the 60-second stall deadline.
 A client that reads at 256 KiB per second or faster keeps its response, and one below about 128 to 245 KiB per second, depending on the buffer, loses it.
 Only time that a write is blocked counts, so time Git spends before it writes, or a wait for a read slot, does not.
-With no request waiting, only the 60-second stall deadline applies, and a clone over a slow link may take hours.
+With no request waiting, only the 60-second stall deadline applies, and a clone over a link above about 25 KiB per second may take hours (Section 8.2).
 A buffered advertisement holds no lock while it reaches the client, so the rule does not apply to it.
 
 Every Git child process MUST run in its own process group and with an environment built from scratch that holds only these variables:
@@ -506,9 +506,11 @@ A response holds resources while the pod writes it.
 A fetch holds a `git upload-pack` process and the repository's shared lock, and the lock keeps pushes to that repository on the pod waiting.
 A client that stops reading would hold all of it for as long as its connection stays open.
 
-The pod MUST fail a response on the Git and Storage API listener when the client accepts no response bytes for 60 seconds.
-The pod restarts this deadline before each write, before each 64 KiB of a larger write, and before each flush.
-A slow client that keeps reading never reaches it, and time that git spends building a pack without output doesn't count.
+The pod MUST fail a response on the Git and Storage API listener when one write of up to 64 KiB, or one flush, doesn't complete within 60 seconds.
+The pod restarts this deadline before each write, before each 64 KiB of a larger write, and before each flush, so time that git spends building a pack without output doesn't count.
+A client that stops reading fails within 60 seconds.
+A client that reads slowly can fail too, once the response is larger than the kernel's buffers hold, because on Linux a write blocked on a full send buffer is woken only when about a third of the buffer is free.
+Measured on Linux 6.8, a reader must drain 37% of the send buffer within the 60 seconds, which is about 16 KiB per second with the 2.5 MiB buffer a slow reader reached, and about 25 KiB per second with the 4 MiB `tcp_wmem` maximum ([ADR 0069](../adr/0069-slow-readers-under-the-stall-deadline.md)).
 When the handler finishes, the pod restarts the deadline once more, so the bytes written after it are bounded too, and the deadline is cleared before the next request on the connection.
 
 When a write of `git upload-pack` or `git receive-pack` output fails, the pod MUST stop the git process at once.
@@ -519,7 +521,7 @@ When the pod answers a request without reading its whole body, such as a refused
 Reading the rest to reuse the connection would hold it, with no deadline, for a client that stopped sending, and the response would wait behind that read.
 
 The pod MUST close a keep-alive connection that sends no new request for 120 seconds.
-It sets no bound on a whole request, because a clone of a large repository over a slow link may take hours and still keep moving.
+It sets no bound on a whole request, because a clone of a large repository over a link above about 25 KiB per second may take hours and still keep moving.
 
 ### 8.3. Read slots
 

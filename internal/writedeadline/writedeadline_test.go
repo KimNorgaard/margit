@@ -63,8 +63,8 @@ func TestStalledClient(t *testing.T) {
 	}
 }
 
-// A client that keeps reading gets a large write that takes longer than the
-// deadline.
+// A client that keeps reading fast enough gets a large write that takes longer
+// than the deadline.
 func TestSlowClient(t *testing.T) {
 	body := bytes.Repeat([]byte("x"), 16<<20)
 	c := serve(t, func(w http.ResponseWriter, _ *http.Request) {

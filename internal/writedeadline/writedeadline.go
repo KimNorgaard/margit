@@ -1,5 +1,6 @@
-// Package writedeadline fails a response whose client stops reading it. See
-// docs/adr/0050-read-and-request-limits.md.
+// Package writedeadline fails a response whose client stops reading it, or
+// reads it too slowly. See docs/adr/0050-read-and-request-limits.md and
+// docs/adr/0069-slow-readers-under-the-stall-deadline.md.
 package writedeadline
 
 import (
@@ -31,8 +32,9 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 
 // Handler runs h with a response writer that moves the connection's write
 // deadline d ahead before each write, each 64 KiB of a write, and each flush.
-// A client that accepts no bytes for d fails the write, and time the handler
-// spends without writing doesn't count.
+// A write that doesn't complete within d fails, and time the handler spends
+// without writing doesn't count. Once the send buffer is full, a client that
+// doesn't free a third of it within d fails too.
 //
 // When h returns, the deadline moves d ahead once more, so the rest of the
 // response that net/http writes afterwards is bounded too. net/http clears
@@ -157,7 +159,7 @@ func TightenWhen(w http.ResponseWriter, ch <-chan struct{}) (stop func()) {
 }
 
 // chunk bounds the bytes a write sends under one deadline, so a large write
-// to a slow client that keeps reading doesn't fail.
+// to a client that keeps reading fast enough doesn't fail.
 const chunk = 64 << 10
 
 func (w *writer) Write(p []byte) (n int, err error) {
