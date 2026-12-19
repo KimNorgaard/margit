@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -95,6 +96,18 @@ func TestSandboxLayers(t *testing.T) {
 	out, err = sandboxed(t, read, "dial", otherSock)
 	if want := abi < 9; (err == nil) != want {
 		t.Errorf("dial another socket with ABI %d: succeeded %v, want %v: %s", abi, err == nil, want, out)
+	}
+}
+
+// TestSandboxKeepsGroup checks that git can't leave the process group that
+// Run and Cancel kill. The probe isn't a group leader, so both calls would
+// succeed without the filter.
+func TestSandboxKeepsGroup(t *testing.T) {
+	for _, action := range []string{"setsid", "setpgid"} {
+		out, err := sandboxed(t, []string{"-read", t.TempDir()}, action)
+		if err == nil || !strings.Contains(out, syscall.EPERM.Error()) {
+			t.Errorf("%s: %v: %s, want %v", action, err, out, syscall.EPERM)
+		}
 	}
 }
 

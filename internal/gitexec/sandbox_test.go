@@ -65,6 +65,10 @@ func probe(action string, args []string) int {
 		if _, _, errno := syscall.Syscall(0x40000000|39, 0, 0, 0); errno != 0 {
 			err = errno
 		}
+	case "setsid":
+		_, err = syscall.Setsid()
+	case "setpgid":
+		err = syscall.Setpgid(0, 0)
 	case "rlimits":
 		for _, r := range []int{syscall.RLIMIT_CPU, syscall.RLIMIT_DATA, syscall.RLIMIT_NOFILE} {
 			var l syscall.Rlimit
