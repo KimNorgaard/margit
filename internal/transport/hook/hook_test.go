@@ -101,7 +101,9 @@ func TestCommit(t *testing.T) {
 		// Ref names need not be UTF-8, and git puts a /./ in the path.
 		updates := []byte("0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/caf\xe9\n")
 		code, stderr := e.hook(vars, e.gitDir+"/./objects/tmp_objdir-incoming-abc", updates)
-		done()
+		if !done() {
+			t.Error("done reports no hook call")
+		}
 		if code != resp.Exit || !strings.Contains(stderr, resp.Message) {
 			t.Errorf("hook = %d, %q, want %d with %q", code, stderr, resp.Exit, resp.Message)
 		}
@@ -109,6 +111,32 @@ func TestCommit(t *testing.T) {
 		if len(*calls) != 1 || (*calls)[0].quarantine != want.quarantine || !bytes.Equal((*calls)[0].updates, want.updates) {
 			t.Errorf("commit calls = %q, want %q", *calls, want)
 		}
+	}
+}
+
+func TestNotCalled(t *testing.T) {
+	e := newEnv(t)
+	_, commit := recorder(hook.Response{})
+	_, done := e.s.Register(e.gitDir, commit)
+	if done() {
+		t.Fatal("done reports a hook call that never happened")
+	}
+}
+
+// A connection that sends no request is closed once the request wait ends.
+func TestRequestWait(t *testing.T) {
+	defer hook.SetRequestWait(50 * time.Millisecond)()
+	e := newEnv(t)
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", filepath.Join(filepath.Dir(e.s.HooksDir()), "hook.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("read = %d, %v, want EOF", n, err)
 	}
 }
 

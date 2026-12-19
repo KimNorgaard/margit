@@ -764,3 +764,21 @@ func TestPushEntryHoldsNoCredential(t *testing.T) {
 		t.Errorf("%d push entries, want 1", pushes)
 	}
 }
+
+// A pre-receive hook that git can't run, as one removed after startup, makes
+// git accept the push without the hook. The client must not see it succeed.
+func TestPushHookMissing(t *testing.T) {
+	e := newEnv(t, allow)
+	w := newWork(t, e.url+"/acme/widgets")
+	commitFile(t, w, "a", []byte("a"))
+	if err := os.Remove(filepath.Join(e.run, "hooks", "pre-receive")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := gitErr(t, w, "push", "origin", "main")
+	if err == nil {
+		t.Fatalf("push without the hook succeeded:\n%s", out)
+	}
+	if got := e.refs(); len(got) != 0 {
+		t.Fatalf("refs = %v, want none", got)
+	}
+}

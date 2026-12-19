@@ -486,6 +486,12 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		return
 	}
 	atomic := atomicPush(spool)
+
+	// git sends a probe of a bare flush before a large push, and receive-pack
+	// runs no hook for a request without commands.
+	var head [4]byte
+	_, _ = spool.ReadAt(head[:], 0)
+	commands := string(head[:]) != "0000"
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		h.fail(w, r, err)
 		return
@@ -505,12 +511,37 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 				Atomic: atomic, Retried: func() { h.Retries.Inc() },
 			})
 		})
-		defer done()
 		err := h.git(r.WithContext(ctx), gitDir, spool, out, receivePack, false, env)
 		failpoint.Hit("push-received")
+
+		// git treats a hook it can't run as missing and updates the refs
+		// without it. receive-pack also skips the hook when it refuses every
+		// command first, as on an unpack error, which the client sees.
+		if called := done(); err == nil && commands && !called {
+			if moved, rerr := h.refsMoved(r, gitDir, snap); rerr != nil || moved {
+				err = errors.Join(errHookNotCalled, rerr)
+			}
+		}
 		return err
 	})
 	h.finish(w, r, out, err)
+}
+
+var errHookNotCalled = errors.New("receive-pack exited without calling the pre-receive hook")
+
+// refsMoved reports whether gitDir's refs differ from snap's.
+func (h *handler) refsMoved(r *http.Request, gitDir string, snap manifest.Snapshot) (bool, error) {
+	var got bytes.Buffer
+	cmd := h.Git.Command(r.Context(), gitDir, gitexec.Read, nil, "--git-dir="+gitDir, "for-each-ref", "--format=%(objectname) %(refname)")
+	cmd.Stdout = &got
+	if err := gitexec.Run(cmd); err != nil {
+		return false, err
+	}
+	var want bytes.Buffer
+	for _, ref := range snap.Manifest.GetRefs() {
+		fmt.Fprintf(&want, "%s %s\n", ref.GetOid(), ref.GetName())
+	}
+	return !bytes.Equal(got.Bytes(), want.Bytes()), nil
 }
 
 // atomicPush reports whether a receive-pack request body asks for the atomic

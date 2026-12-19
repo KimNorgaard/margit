@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-18
+- Updated: 2026-12-19
 
 ## Abstract
 
@@ -339,6 +339,8 @@ The quarantine path and ref update lines MUST be sent as raw bytes (for example,
 A push ID is valid for exactly one callback, so the pod MUST reject any callback with an unknown push ID or a second callback for the same push.
 When `GIT_QUARANTINE_PATH` is set, the pod cleans the path lexically and MUST reject any path that is not a `tmp_objdir-incoming-*` directory directly inside the repository's `objects/` directory (symlinks are resolved once for the whole cache directory at startup, so paths compare equal).
 Any of those callback validation failures replies with exit 1 and `margit: push refused`.
+The hook sends its request as soon as it connects, so the pod MUST close a callback connection that hasn't delivered the whole request within 10 seconds.
+Otherwise a process that connects and sends nothing holds a connection open for as long as it likes, and enough of them leave no file descriptors for real hooks.
 For a push that only deletes refs, Git leaves `GIT_QUARANTINE_PATH` unset.
 
 The commit runs under the HTTP request's context.
@@ -397,6 +399,12 @@ The pod MUST reply with exit 0 only after the manifest compare-and-swap succeeds
 On exit 0, `git receive-pack` moves the quarantined objects into the cache, updates local refs, and streams its status report to the client with `Content-Type: application/x-git-receive-pack-result`.
 If `git receive-pack` fails after response bytes have started, the pod MUST abort the HTTP connection.
 If `git receive-pack` fails after `pre-receive` has exited 0, the push is already durable in the bucket and the next fetch shows it.
+
+Git treats a hook it can't execute as missing.
+If the `pre-receive` hook disappears or loses its execute permission after the pod starts, `git receive-pack` updates the cache's refs, exits 0 and reports success for a push that never reached the bucket.
+`git receive-pack` also skips the hook when it refuses every command before running it, as on an unpack error, and then reports the refusal to the client itself.
+So when `git receive-pack` exits 0 for a request with at least one command and the hook never called back, the pod MUST compare the cache's refs with the snapshot and treat any difference as a failure of `git receive-pack`.
+A request whose body starts with a flush packet has no commands, as in the probe Git sends before a large push.
 Because all ref updates in a push form one WAL entry and one manifest compare-and-swap, a multi-ref push commits or fails as a whole whether or not the client passed `--atomic`.
 
 ### 6.3. Why one hook, not two
