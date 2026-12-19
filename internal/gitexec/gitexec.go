@@ -42,12 +42,18 @@ var waitDelay = time.Minute
 type Access int
 
 const (
-	// NoAccess names no directory.
+	// NoAccess names no directory. It gets the hooks, so serve's startup
+	// probe applies their rules too.
 	NoAccess Access = iota
 	// Read lets git read the directory.
 	Read
 	// Write lets git read and write the directory.
 	Write
+	// Push is Write plus the hooks directory and hook.sock, for receive-pack
+	// only. git runs hooks from the repository's config too, so a command
+	// that can write the repository could plant one for a later push. See
+	// docs/adr/0071-git-read-paths-and-process-groups.md.
+	Push
 )
 
 // Runner starts git through the git-sandbox subcommand of Exe. See
@@ -55,7 +61,8 @@ const (
 type Runner struct {
 	// Exe is the margit-store executable.
 	Exe string
-	// Hooks is the hooks directory, next to hook.sock. Empty means none.
+	// Hooks is the hooks directory, next to hook.sock, which only Push and
+	// NoAccess commands get. Empty means none.
 	Hooks string
 	// MaxCPU and MaxMemory are git's RLIMIT_CPU and RLIMIT_DATA.
 	MaxCPU    time.Duration
@@ -79,13 +86,15 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 		"-max-cpu", strconv.FormatInt(int64(cpu), 10),
 		"-max-memory", strconv.FormatUint(r.MaxMemory, 10),
 	}
-	if r.Hooks != "" {
+	if r.Hooks != "" && (access == Push || access == NoAccess) {
 		sandbox = append(sandbox, "-hooks", r.Hooks)
 	}
 	switch access {
 	case Read:
 		sandbox = append(sandbox, "-read", dir)
 	case Write:
+		sandbox = append(sandbox, "-write", dir)
+	case Push:
 		sandbox = append(sandbox, "-write", dir)
 	case NoAccess:
 	}

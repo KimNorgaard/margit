@@ -240,7 +240,7 @@ Maintenance:
 - Is the environment built from scratch, without credentials? ([Spec 8, section 4.3](spec/08-git-http.md#43-locking-and-process-isolation))
 - Can client input become an option, a configuration value, a path or a protocol version that was not validated?
 - Does every git process run in the sandbox, and does a sandbox that can't be set up stop the process? ([ADR 0049](adr/0049-git-sandbox.md))
-- Does the sandbox give each command only the access it needs?
+- Does the sandbox give each command only the access it needs, so that only a push's `receive-pack` can write the cached repository or run hooks, including a hook named in the repository's `config`? ([ADR 0071](adr/0071-git-read-paths-and-process-groups.md))
 - Are CPU time, memory and open files limited, and does git inherit no other file descriptor?
 - Is every file git wrote opened without following symlinks, and checked to be a regular file?
 - Is git's output treated as untrusted, with bounds on its length?
