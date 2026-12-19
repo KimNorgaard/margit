@@ -84,10 +84,6 @@ The tag message becomes the release notes.
 1. Verify an archive and the image as [Verifying a release](dependencies.md#verifying-a-release) describes.
    Those commands also check the workflow and the tag.
 1. Read the notes on the release page.
-1. Only for the release after `v0.0.0-alpha.1`, close [#509](https://github.com/KimNorgaard/margit/issues/509):
-    - [Delete](#delete-an-image) the `v0.0.0-alpha.1` image and its attestation, which are 7 package versions.
-    - Remove the sentence about `v0.0.0-alpha.1` from [Licences and sources](dependencies.md#licences-and-sources).
-    - Remove this step.
 
 ## When a run fails
 

@@ -322,7 +322,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o mar
 
 - Each archive has an SPDX file next to it, which lists the Go modules.
 - The image has an SPDX document for each architecture, attached to its index.
-  In `v0.0.0-alpha.1` it lists `git` and the other Alpine packages.
+  In `v0.1.0-rc.1` it lists `git` and the other Alpine packages.
 
 ### Licences and sources
 
@@ -336,7 +336,6 @@ The build fails if a package has no licence file.
 Then read the package's licence, and add it to the exceptions in `fetch-image-sources.sh`.
 
 Never delete the source files of a release while its image is public, because GPL-2.0 requires both.
-`v0.0.0-alpha.1` has neither the licence texts nor the sources.
 
 ### Verifying a release
 
