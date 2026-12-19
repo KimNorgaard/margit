@@ -3,8 +3,15 @@
 Release notes for operators, newest first.
 A pull request with a breaking change, or one that needs an operator to act on upgrade, adds its entry under Unreleased.
 Before `v0.1.0`, any release may change formats, APIs, flags and configuration, and rolling upgrades are not supported ([ADR 0003](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0003-versioning.md)).
+This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0070-release-candidates-for-v0.1.0.md)).
 
 ## Unreleased
+
+### Known issues
+
+- **Critical:** a client with read access, anonymous on a public repository, who gets code execution in `git upload-pack` can plant a hook in the pod's cache of that repository.
+  The next push on that pod runs the hook, which commits ref updates of its own with the pusher's identity and rights ([#642](https://github.com/KimNorgaard/margit/issues/642)).
+  It is fixed before `v0.1.0`.
 
 ### Buckets
 

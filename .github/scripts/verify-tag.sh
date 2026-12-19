@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refuses a release tag that ADR 0015 doesn't allow, and prints the tag object SHA.
+# Refuses a release tag that ADR 0015 and ADR 0070 don't allow, and prints the tag object SHA.
 set -euo pipefail
 : "${TAG:?}" "${SHA:?}" "${REPO:?}" "${IMAGE:?}" "${GH_TOKEN:?}"
 

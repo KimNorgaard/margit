@@ -1,7 +1,7 @@
 # Releasing
 
 How an admin cuts a release.
-The pipeline is described in [ADR 0015](adr/0015-release-pipeline.md) and [ADR 0018](adr/0018-release-attestations.md), and the version rules in [ADR 0003](adr/0003-versioning.md).
+The pipeline is described in [ADR 0015](adr/0015-release-pipeline.md) and [ADR 0018](adr/0018-release-attestations.md), and the version rules in [ADR 0003](adr/0003-versioning.md) and [ADR 0070](adr/0070-release-candidates-for-v0.1.0.md).
 
 A pushed tag starts the release.
 Once it is published, its tag and files can't be changed.
@@ -9,8 +9,12 @@ The tag message becomes the release notes.
 
 ## Version
 
-- Every release before `v0.1.0` is `v0.0.0-<pre-release>`, such as `v0.0.0-rc.1`.
-  `v0.1.0-rc.1` is not valid.
+- Every release before `v0.1.0` is `v0.0.0-<pre-release>`, such as `v0.0.0-alpha.2`, or a release candidate `v0.1.0-rc.N`, such as `v0.1.0-rc.1`.
+  `N` starts at 1 and has no leading zero.
+- After `v0.1.0-rc.1`, tag only release candidates.
+  The check below still accepts `v0.0.0-` names.
+- `v0.1.0` needs the ADR that declares the bucket formats and the Storage API stable, and tags the commit of the last release candidate.
+  That ADR also widens the tag check and says how the changelog is prepared, because the steps below tag a new commit.
 - `.github/scripts/check-tag-name.sh <tag>` checks a name.
 
 ## Before the tag
@@ -52,7 +56,7 @@ The tag message becomes the release notes.
    Name the commit, because `main` can have moved since:
 
    ```sh
-   tag=v0.0.0-rc.1
+   tag=v0.1.0-rc.1
    commit=<merge commit SHA>
    git fetch origin
    notes="$(mktemp)"
