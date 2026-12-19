@@ -1,6 +1,6 @@
 # 0050. Read slots, stall deadlines and a manifest size cap
 
-- Status: accepted
+- Status: accepted, "A client that accepts no bytes for 60 seconds fails the write", "A clone over a slow link keeps moving, so it never reaches the deadline" and "A slow client that keeps reading completes a clone that lasts longer than the write deadline" superseded by [0069](0069-slow-readers-under-the-stall-deadline.md)
 - Date: 2026-12-14
 - Feature: none, a storage audit finding ([#344](https://github.com/KimNorgaard/margit/issues/344), T1.19 and T2.9 in [threat-model.md](../threat-model.md))
 
