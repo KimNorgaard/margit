@@ -160,6 +160,34 @@ func gitArgs(args []string) []string {
 	return args[1:]
 }
 
+// ErrTooLarge is returned by a Buffer's Write past its limit.
+var ErrTooLarge = errors.New("gitexec: output too large")
+
+// Buffer holds git's stdout up to a limit. A write past it fails, which ends
+// git with a broken pipe and fails Run, so a compromised git can't make the
+// server hold all it prints.
+type Buffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+// NewBuffer returns a Buffer that holds at most limit bytes.
+func NewBuffer(limit int) *Buffer {
+	return &Buffer{limit: limit}
+}
+
+func (b *Buffer) Write(p []byte) (int, error) {
+	if len(p) > b.limit-b.buf.Len() {
+		return 0, ErrTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+// Bytes returns what was written.
+func (b *Buffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
 // capped keeps the first maxStderr bytes written to it.
 type capped struct{ bytes.Buffer }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -70,6 +71,9 @@ type env struct {
 
 	// retried, if set, is the pushes' Retried.
 	retried func()
+
+	// git, if set, runs git in place of the sandbox.
+	git *gitexec.Runner
 
 	// ctx is the context pushes run with, t.Context() unless a test
 	// replaces it.
@@ -134,12 +138,19 @@ func (e *env) push(lines string, revs []string) error {
 			}
 		}
 		return push.Commit(e.ctx, push.Request{
-			Git: sandbox,
+			Git: e.runner(),
 			WAL: e.w, Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 		})
 	})
+}
+
+func (e *env) runner() *gitexec.Runner {
+	if e.git != nil {
+		return e.git
+	}
+	return sandbox
 }
 
 func (e *env) manifest() manifest.Snapshot {
@@ -598,7 +609,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 		}
 		return push.Commit(e.ctx, push.Request{
-			Git: sandbox,
+			Git: e.runner(),
 			WAL: e.w, Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
@@ -679,5 +690,47 @@ func (e *env) mustPush(lines string, revs []string) {
 	e.t.Helper()
 	if err := e.push(lines, revs); err != nil {
 		e.t.Fatal(err)
+	}
+}
+
+// A cat-file answer that doesn't name each object once, in order, fails the
+// push. Only a compromised git gives one.
+func TestCatFileAnswer(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("1", 40)
+	for _, tc := range []struct {
+		name   string
+		answer func(c1 string) string
+	}{
+		{"no line", func(string) string { return "" }},
+		{"another object", func(string) string { return other + " commit\n" }},
+		{"extra line", func(c1 string) string { return c1 + " commit\n" + other + " commit\n" }},
+		{"no newline", func(c1 string) string { return c1 + " commit" }},
+		{"past the cap", func(c1 string) string { return strings.Repeat(c1+" commit\n", 1000) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			c1 := e.commit()
+			dir := t.TempDir()
+			answer := filepath.Join(dir, "answer")
+			if err := os.WriteFile(answer, []byte(tc.answer(c1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = cat-file ]; then cat >/dev/null; cat %q; exit 0; fi; done\nexec %q \"$@\"\n", answer, realGit)
+			if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			e.git = gitexectest.PassThrough(t)
+			if err := e.push(line(zero, c1, "refs/heads/main"), []string{c1}); err == nil {
+				t.Fatal("push succeeded")
+			}
+			if got := e.refs(); len(got) != 0 {
+				t.Fatalf("refs = %v, want none", got)
+			}
+		})
 	}
 }

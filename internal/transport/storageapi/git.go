@@ -17,6 +17,10 @@ import (
 	"github.com/KimNorgaard/margit/internal/writedeadline"
 )
 
+// maxOutput bounds the stdout output keeps. A tree entry's name comes from
+// the request path, which net/http bounds at 1 MiB with the other headers.
+const maxOutput = 2 << 20
+
 // Variables, so tests can lower them.
 var (
 	// gitTimeout bounds a request's git work, the cache's reconcile included.
@@ -150,13 +154,14 @@ func (g *git) command(ctx context.Context, args ...string) *exec.Cmd {
 	return g.run.Command(ctx, g.dir, gitexec.Read, []string{"GIT_DIR=" + g.dir, "GIT_LITERAL_PATHSPECS=1"}, args...)
 }
 
-// output runs git with args and returns its stdout.
+// output runs git with args and returns its stdout, which holds an object ID,
+// a count or one tree entry.
 func (g *git) output(ctx context.Context, args ...string) ([]byte, error) {
-	var out strings.Builder
+	out := gitexec.NewBuffer(maxOutput)
 	cmd := g.command(ctx, args...)
-	cmd.Stdout = &out
+	cmd.Stdout = out
 	err := gitexec.Run(cmd)
-	return []byte(out.String()), err
+	return out.Bytes(), err
 }
 
 const badRevision = "a revision must be a full ref name or a 40-character object ID"

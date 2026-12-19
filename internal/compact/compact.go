@@ -294,12 +294,13 @@ func pack(ctx context.Context, git *gitexec.Runner, gitDir, out string, n int) (
 	base := filepath.Join(out, "new")
 	cmd := git.Command(ctx, out, gitexec.Write, []string{"GIT_DIR=" + gitDir}, "pack-objects", "--stdin-packs", "--quiet", base)
 	cmd.Stdin = strings.NewReader(stdin.String())
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	// pack-objects prints the pack's hash.
+	stdout := gitexec.NewBuffer(1 << 10)
+	cmd.Stdout = stdout
 	if err := gitexec.Run(cmd); err != nil {
 		return "", "", err
 	}
-	hash := strings.TrimSpace(stdout.String())
+	hash := strings.TrimSpace(string(stdout.Bytes()))
 	if hash == "" || strings.Trim(hash, "0123456789abcdef") != "" {
 		return "", "", fmt.Errorf("compact: pack-objects printed hash %q", hash)
 	}

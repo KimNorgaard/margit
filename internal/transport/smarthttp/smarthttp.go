@@ -37,8 +37,14 @@ import (
 )
 
 const (
-	maxBody         = 10 << 20
-	maxPktLine      = 65520
+	maxBody    = 10 << 20
+	maxPktLine = 65520
+
+	// maxAdvertisement bounds a buffered advertisement. A manifest holds at
+	// most 2 MiB of refs, and each ref and its peeled tag take about twice
+	// their size in it.
+	maxAdvertisement = 16 << 20
+
 	v2Advertisement = "000eversion 2\n"
 	uploadPack      = "upload-pack"
 	receivePack     = "receive-pack"
@@ -333,16 +339,16 @@ func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 // repository, and git fetch --prune would delete every remote-tracking ref.
 // receive-pack speaks only v0 and v1.
 func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string, snap manifest.Snapshot) { //nolint:revive // argument-limit: the request plus the check, the service and the repository's ID and snapshot
-	var out bytes.Buffer
 	// The advertisement is buffered, so a slow client doesn't hold the lock.
+	out := gitexec.NewBuffer(maxAdvertisement)
 	err := h.Cache.Read(r.Context(), repoID, snap, func(_ context.Context, gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
 		}
 		if service == receivePack {
-			return h.git(r, gitDir, nil, &out, service, true, nil)
+			return h.git(r, gitDir, nil, out, service, true, nil)
 		}
-		return h.read(r, func() error { return h.git(r, gitDir, nil, &out, service, true, nil) })
+		return h.read(r, func() error { return h.git(r, gitDir, nil, out, service, true, nil) })
 	})
 	if h.refused(w, r, err) || h.busy(w, r, err) {
 		return
@@ -531,9 +537,10 @@ var errHookNotCalled = errors.New("receive-pack exited without calling the pre-r
 
 // refsMoved reports whether gitDir's refs differ from snap's.
 func (h *handler) refsMoved(r *http.Request, gitDir string, snap manifest.Snapshot) (bool, error) {
-	var got bytes.Buffer
+	// The refs take about as much as the advertisement does.
+	got := gitexec.NewBuffer(maxAdvertisement)
 	cmd := h.Git.Command(r.Context(), gitDir, gitexec.Read, nil, "--git-dir="+gitDir, "for-each-ref", "--format=%(objectname) %(refname)")
-	cmd.Stdout = &got
+	cmd.Stdout = got
 	if err := gitexec.Run(cmd); err != nil {
 		return false, err
 	}
