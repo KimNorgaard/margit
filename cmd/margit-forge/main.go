@@ -1,0 +1,133 @@
+// Command margit-forge is the margit forge server. It serves the web UI.
+// See docs/adr/0074-web-ui-architecture.md.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/transport/webui"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// errUsage means the command line was invalid and the reason is already
+// printed. main exits 2 for it.
+var errUsage = errors.New("usage")
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	switch {
+	case errors.Is(err, errUsage):
+		os.Exit(2)
+	case err != nil:
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)).Error("margit-forge failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	switch {
+	case len(args) > 0 && args[0] == "serve":
+		return serve(ctx, args[1:], stderr)
+	case len(args) == 1 && args[0] == "version":
+		_, err := fmt.Fprintln(stdout, "margit-forge", version())
+		return err
+	}
+	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge version")
+	return errUsage
+}
+
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "unknown"
+}
+
+func serve(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("margit-forge serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	listen := fs.String("listen", ":8090", "HTTP listen `address`")
+	storage := fs.String("storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	msg := checkStorageURL(*storage)
+	if fs.NArg() > 0 {
+		msg = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
+	}
+	if msg != "" {
+		_, _ = fmt.Fprintln(stderr, msg)
+		fs.Usage()
+		return errUsage
+	}
+
+	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
+	if err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
+
+	// The nil token source makes every call anonymous.
+	return serveHTTP(ctx, ln, webui.New(client.New(*storage, nil, nil), log))
+}
+
+// checkStorageURL returns what is wrong with -storage-url, or "".
+func checkStorageURL(v string) string {
+	if v == "" {
+		return "-storage-url is required"
+	}
+	u, err := url.Parse(v)
+	// url.Parse drops an empty fragment, so the raw string is checked for #.
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery ||
+		strings.Contains(v, "#") || (u.Path != "" && u.Path != "/") {
+		return "-storage-url must be https://host[:port] with no user, path, query or fragment"
+	}
+	if u.Scheme != "https" {
+		return "-storage-url must use https"
+	}
+	return ""
+}
+
+// serveHTTP serves h on ln until ctx ends, then waits for running requests.
+// The write timeout covers the 40 seconds a page may wait for storage and
+// leaves a slow client time to read it.
+func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
+	srv := &http.Server{
+		Handler:        h,
+		ReadTimeout:    10 * time.Second,
+		WriteTimeout:   2 * time.Minute,
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 32 << 10,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	if err := srv.Shutdown(context.WithoutCancel(ctx)); err != nil {
+		return err
+	}
+	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

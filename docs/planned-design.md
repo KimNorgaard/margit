@@ -11,7 +11,7 @@ When a feature is built, its text moves to `architecture.md` and the [specs](spe
 The storage pods gain SSH, OpenFGA and the rest of policy.
 The forge is a second, optional deployment with pull requests, review and the web UI, built from the storage event stream.
 The diagram shows the proposed full deployment.
-For initial browsing, the [forge UI](adr/0074-web-ui-architecture.md) calls the Storage API directly from the server.
+The forge UI that runs today browses public repositories and calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
 The diagram includes the later Forge API.
 
 ```mermaid

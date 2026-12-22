@@ -860,6 +860,32 @@ Clients that don't use the CLI call the Storage API directly, with a `host:admin
 
 The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
 
+## Web UI
+
+`margit-forge serve` is an optional process that shows public repositories in a browser ([ADR 0074](adr/0074-web-ui-architecture.md)).
+A visitor enters an organization name, picks a repository and browses its directories.
+It has no sign-in, file view or history yet.
+Releases don't include it, so build it with `just build`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-listen` | `:8090` | Listen address, plain HTTP |
+| `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
+
+- Give it a host name of its own, apart from the one of `margit-store`, and terminate TLS at the ingress.
+- It keeps no state and needs no bucket access, keys or database.
+- It calls the Storage API without credentials and never forwards the browser's.
+- Set request rate and connection limits per address at its ingress.
+  A repository or directory page makes two Storage API calls, and an organization's page makes one for every 30 repositories.
+  Storage sees them all coming from the forge.
+- `GET /` answers without calling storage, so it works as a probe.
+
+To try it locally, point the forge at the HTTPS origin of your store and open <http://localhost:8090>.
+
+```sh
+just run margit-forge serve -listen=localhost:8090 -storage-url=https://git.example.com
+```
+
 ## Webhooks
 
 `-webhooks` names a JSON file with the webhooks that receive push events ([ADR 0024](adr/0024-webhooks.md), [Spec 10](spec/10-webhooks.md)).
