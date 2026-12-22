@@ -44,6 +44,13 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Repository rename and transfer | Storage | Repository access and browsing | Serialized through the manifest, redirects on the old name | [#33](https://github.com/KimNorgaard/margit/issues/33) |
 | Point-in-time restore | Storage | Repository access and browsing | Restore a repository to any WAL sequence inside the retention window | [#34](https://github.com/KimNorgaard/margit/issues/34) |
 | Purge objects | Storage | Repository access and browsing | Admin removes named objects that no ref reaches, such as a leaked secret, from packs and the bucket, overriding retention for them | [#147](https://github.com/KimNorgaard/margit/issues/147) |
+| Canonical accounts and external identity bindings | Identity | Reviewed changes | Stable account IDs across clients, external identities and existing audit history | [#715](https://github.com/KimNorgaard/margit/issues/715) |
+| Automatic and restricted account provisioning | Identity | Reviewed changes | First sign-in or administrator pre-provisioning, with safe concurrent creation | [#716](https://github.com/KimNorgaard/margit/issues/716) |
+| Suspend accounts and revoke access across sign-in methods | Identity | Reviewed changes | Account-wide suspension and revocation across tokens, sessions and pods | [#717](https://github.com/KimNorgaard/margit/issues/717) |
+| Expose authenticated caller identity through the Storage API | Storage | Reviewed changes | Resolve the authenticated caller for the CLI and forge through the public API | [#718](https://github.com/KimNorgaard/margit/issues/718) |
+| Define and implement PostgreSQL persistence for forge collaboration | Forge | Reviewed changes | Decide what survives a projection rebuild, then cover migrations, backup and recovery | [#719](https://github.com/KimNorgaard/margit/issues/719) |
+| Forge profiles and automatic username assignment | Forge | Reviewed changes | One profile per account, operator-configured handles and collision handling | [#720](https://github.com/KimNorgaard/margit/issues/720) |
+| Find users and select reviewers | Forge | Reviewed changes | Search within the caller's visibility and assign reviewers by account ID | [#721](https://github.com/KimNorgaard/margit/issues/721) |
 | Host baseline policy | Policy | Reviewed changes | Applies to every repo, repo policy can only tighten it | [#35](https://github.com/KimNorgaard/margit/issues/35) |
 | In-repo ref policy | Policy | Reviewed changes | Protected refs, fast-forward only, approvals and checks. Signature requirements depend on the corresponding verifier (#37 or #47) | [#36](https://github.com/KimNorgaard/margit/issues/36) |
 | Approval attestations | Policy | Reviewed changes | WAL entries bound to a head commit, posted through the Storage API | [#39](https://github.com/KimNorgaard/margit/issues/39) |
@@ -73,10 +80,27 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Image package check | All | Storage assurance | Pins `git` in the `margit-store` image, tests against it, and reports daily when Alpine has newer versions of `git`, the libraries it links or the root certificates | [#449](https://github.com/KimNorgaard/margit/issues/449) |
 | Git check in admin verify | Storage | Storage assurance | Optional mode of `margit admin verify` that finds missing objects and forged pack indexes with git | [#652](https://github.com/KimNorgaard/margit/issues/652) |
 
+## Accounts and collaboration
+
+Start the account identity and forge persistence decisions in parallel.
+Resolve the authenticated account before recording a pull request or an [approval](https://github.com/KimNorgaard/margit/issues/39).
+A second login for the same account must not count as an independent reviewer.
+The first implementation can use one OIDC issuer and the existing scope map.
+An issuer can give the same person a different subject for each client.
+The [account decision](https://github.com/KimNorgaard/margit/issues/715) must explain how to establish a common identity across clients or refuse unsupported configurations before provisioning duplicate accounts.
+Never infer a binding from an email address or username.
+Keep Git access and the [lightweight browser](adr/0074-web-ui-architecture.md) usable without Postgres.
+
+The [persistence proposal](https://github.com/KimNorgaard/margit/issues/719) asks whether Postgres should own profiles, pull requests, versions and comments.
+The [current design](planned-design.md#forge) treats Postgres as a rebuildable projection.
+Reconcile [the one-source-of-truth rule](principles.md#one-source-of-truth) and [the pull request proposal](https://github.com/KimNorgaard/margit/pull/714) in that decision before implementing collaboration writes.
+Storage must resolve account bindings and enforce suspensions without depending on the forge database.
+Git state, approvals and required checks remain storage responsibilities.
+
 ## Later
 
 Not scheduled.
-None of these change the storage format if the versioned formats from core storage are in place.
+Items with tracking issues stay outside the delivery milestones until scheduled.
 
 | Feature | Notes |
 |---|---|
@@ -87,7 +111,18 @@ None of these change the storage format if the versioned formats from core stora
 | Quotas and limits | Push size, repository size, per-principal rate limits, enforced at admission |
 | Mirroring | Pull mirrors for migrating off other hosts, push mirrors for DR copies |
 | Declarative configuration | Orgs, repositories, teams and policy as Kubernetes CRDs or a Terraform provider |
-| SCIM provisioning | Sync users and groups from the IdP into OpenFGA |
+| [Restrict access by authentication provider](https://github.com/KimNorgaard/margit/issues/722) | Limit grants by sign-in method and keep linked credentials from combining privileges |
+| [Support multiple OIDC issuers](https://github.com/KimNorgaard/margit/issues/723) | Separate trust settings for each issuer and support existing single-issuer deployments |
+| [Administer external identity links](https://github.com/KimNorgaard/margit/issues/724) | Audit binding changes and prevent conflicting ownership |
+| [Migrate accounts between identity providers](https://github.com/KimNorgaard/margit/issues/725) | Move users between providers without losing attribution or access history |
+| [Map external groups to organization and team membership](https://github.com/KimNorgaard/margit/issues/726) | Map issuer-qualified groups to teams and roles in #31 and #32 |
+| [Rename usernames and reserve previous handles](https://github.com/KimNorgaard/margit/issues/727) | Keep mentions and historical references stable and prevent handle reuse |
+| [Self-service account linking](https://github.com/KimNorgaard/margit/issues/728) | Require fresh proof of control of both identities and explicit operator opt-in |
+| [SCIM provisioning and deprovisioning](https://github.com/KimNorgaard/margit/issues/729) | Provision and deactivate directory users and synchronize group membership |
+| [Personal preferences and notification settings](https://github.com/KimNorgaard/margit/issues/730) | Keep preferences and subscriptions with the account across providers |
+| [Evaluate native SAML authentication](https://github.com/KimNorgaard/margit/issues/731) | Assess direct support against federation through an OIDC broker |
+| [Index Git metadata for last-change information in the file browser](https://github.com/KimNorgaard/margit/issues/732) | Show last-change messages and ages for files and directories at the selected revision |
+| [Associate verified email addresses with commit authors](https://github.com/KimNorgaard/margit/issues/733) | Respect privacy and distinguish profile matches from proof of authorship |
 | Merge queue | For busy repositories, built on the CAS ref update |
 | Notifications | Email and Slack, built from the event stream |
 | Tracing | OpenTelemetry traces |
