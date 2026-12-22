@@ -33,6 +33,7 @@ var (
 
 	// aReadBack is a push's second manifest GET.
 	aReadBack = faultproxy.Rule{Op: faultproxy.OpGet, Key: "repos/*/manifest", Skip: 1}
+	aList     = faultproxy.Rule{Op: faultproxy.OpList, Key: "repos/" + repo + "/"}
 	aPackGet  = faultproxy.Rule{Op: faultproxy.OpGet, Key: "repos/*/packs/*.pack"}
 )
 
@@ -167,6 +168,60 @@ var histories = map[string]func(t *testing.T) *conformance{
 		return crashed(t, faultproxy.DelayReply(time.Hour))
 	},
 
+	// a1 leaves an entry that lost its seq to b1, and a2 leaves a pack and an
+	// entry that no manifest names.
+	"gc deletes what failed pushes left": func(t *testing.T) *conformance {
+		t.Helper()
+		h := newConformance(t, false, 1, "a1", "a2", "a3", "b1")
+		a, b, g := h.pod("a"), h.pod("b"), h.newGC()
+		h.want(a.push("a1", "init", before(firstCAS, func() { h.want(b.push("b1", "init"), resOK) })), resOK)
+		h.want(a.push("a2", "init", casRule(slowDown, 0, 4)), resUnknown)
+		h.want(a.push("a3", "init"), resOK)
+		h.tick(3)
+		g.run("g1", 0)
+		h.tick(1)
+		g.run("g2", 4)
+		a.read("r1")
+		return h
+	},
+
+	// The packs that c1 replaced are old before the checkpoint that replaced
+	// them is. g2 has read that checkpoint before, and g3 is on another pod.
+	"gc deletes replaced packs": func(t *testing.T) *conformance {
+		t.Helper()
+		h := newConformance(t, false, compact.RepackAt, "a1", "a2")
+		a, g := h.pod("a"), h.newGC()
+		h.want(a.push("a1", "init"), resOK)
+		h.tick(2)
+		h.want(h.compact("c1"), resOK)
+		h.tick(3)
+		g.run("g1", 0)
+		h.want(a.push("a2", "init"), resOK)
+		h.tick(1)
+		g.run("g2", 2*(compact.RepackAt+1))
+		h.newGC().run("g3", 0)
+		h.pod("b").read("r1")
+		return h
+	},
+
+	// While GC waits for its listing, a push and a compaction land and the window
+	// passes. Nothing they wrote is in the manifest that GC read.
+	"gc runs for longer than the window": func(t *testing.T) *conformance {
+		t.Helper()
+		h := newConformance(t, false, compact.RepackAt, "a1", "a2", "a3")
+		a := h.pod("a")
+		h.want(a.push("a1", "init", casRule(slowDown, 0, 4)), resUnknown)
+		h.tick(4)
+		h.newGC().run("g1", 3, before(aList, func() {
+			h.want(a.push("a2", "init"), resOK)
+			h.want(h.compact("c1"), resOK)
+			h.tick(4)
+		}))
+		h.want(a.push("a3", "init"), resOK)
+		a.read("r1")
+		return h
+	},
+
 	// Every pod runs pushes and reads at once, while compactions run.
 	"concurrent": func(t *testing.T) *conformance {
 		t.Helper()
@@ -219,8 +274,8 @@ func crashed(t *testing.T, f faultproxy.Fault) *conformance {
 	return h
 }
 
-// TestConformance checks histories of pushes, compactions and cache reads
-// against the TLA+ model. MARGIT_TLC_JAR is the path of TLC, which
+// TestConformance checks histories of pushes, compactions, GC runs and cache
+// reads against the TLA+ model. MARGIT_TLC_JAR is the path of TLC, which
 // `just conformance` sets.
 func TestConformance(t *testing.T) {
 	jar := tlcJar(t)
@@ -297,7 +352,7 @@ func lost(rs []histRequest) int {
 func TestConformanceRejects(t *testing.T) {
 	jar := tlcJar(t)
 	recorded := map[string]*conformance{}
-	for _, name := range []string{"resend", "retry on a newer manifest", "compaction", "compaction merges with a push", "compactions conflict", "reads wait for the cache", "a pod dies after its CAS landed"} {
+	for _, name := range []string{"resend", "retry on a newer manifest", "compaction", "compaction merges with a push", "compactions conflict", "reads wait for the cache", "a pod dies after its CAS landed", "gc deletes replaced packs", "gc runs for longer than the window"} {
 		recorded[name] = histories[name](t)
 	}
 	if t.Failed() {
@@ -420,6 +475,47 @@ func TestConformanceRejects(t *testing.T) {
 			},
 			"a restarted pod that trusts its old check": func(_ []histActor, rs []histRequest) []histRequest {
 				return without(rs, nth(rs, "r2", opGetEntry, 0))
+			},
+		},
+		"gc deletes replaced packs": {
+			"a delete within the window": func(_ []histActor, rs []histRequest) []histRequest {
+				return without(rs, nth(rs, "clock", opTick, 5))
+			},
+			"a delete of a live pack": func(_ []histActor, rs []histRequest) []histRequest {
+				rs[nth(rs, "g2", opDelete, 0)].key = rs[nth(rs, "c1", opPutPack, 0)].key
+				return rs
+			},
+			"a delete of a committed entry": func(_ []histActor, rs []histRequest) []histRequest {
+				rs[nth(rs, "g2", opDelete, 0)].key = rs[nth(rs, "a1", opPutEntry, 0)].key
+				return rs
+			},
+			"a delete of a checkpoint on the chain": func(_ []histActor, rs []histRequest) []histRequest {
+				rs[nth(rs, "g2", opDelete, 0)].key = rs[nth(rs, "c1", opPutCheckpoint, 0)].key
+				return rs
+			},
+			"a delete before the walk": func(_ []histActor, rs []histRequest) []histRequest {
+				return without(rs, nth(rs, "g1", opGetCheckpoint, 0))
+			},
+			"a run that skips the repository": func(_ []histActor, rs []histRequest) []histRequest {
+				return slices.DeleteFunc(rs, func(r histRequest) bool { return r.actor == "g3" && r.op != opReadClock })
+			},
+			"a run that doesn't read the chain": func(_ []histActor, rs []histRequest) []histRequest {
+				return without(rs, nth(rs, "g3", opGetCheckpoint, 0))
+			},
+			"a delete before the listing": func(_ []histActor, rs []histRequest) []histRequest {
+				return swap(rs, nth(rs, "g2", opList, 0), nth(rs, "g2", opDelete, 0))
+			},
+		},
+		"gc runs for longer than the window": {
+			"a clock read after the manifest": func(_ []histActor, rs []histRequest) []histRequest {
+				return swap(rs, nth(rs, "g1", opReadClock, 0), nth(rs, "g1", opGetManifest, 0))
+			},
+			"a listing before the manifest": func(_ []histActor, rs []histRequest) []histRequest {
+				return swap(rs, nth(rs, "g1", opGetManifest, 0), nth(rs, "g1", opList, 0))
+			},
+			"a delete of what landed during the run": func(_ []histActor, rs []histRequest) []histRequest {
+				rs[nth(rs, "g1", opDelete, 0)].key = rs[nth(rs, "a2", opPutEntry, 0)].key
+				return rs
 			},
 		},
 	}

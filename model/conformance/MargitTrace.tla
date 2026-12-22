@@ -4,10 +4,12 @@
 (* Margit. internal/wal/conformance_e2e_test.go writes the module History, *)
 (* which holds:                                                            *)
 (*                                                                         *)
-(* Log          the store requests and pod restarts, each with its actor,  *)
-(*              which is a push, a compaction, a read or a restarted pod   *)
-(* PushInfo, CompInfo, ReadInfo  what each actor did, with its result. An  *)
-(*              actor starts after the actors in its after set returned    *)
+(* Log          the store requests, pod restarts, clock ticks and clock    *)
+(*              reads of GC, each with its actor, which is a push, a       *)
+(*              compaction, a read, a GC run, a restarted pod or the clock *)
+(* PushInfo, CompInfo, ReadInfo, GCInfo  what each actor did, with its     *)
+(*              result. An actor starts after the actors in its after set  *)
+(*              returned. A GC run has the runs before it on its pod       *)
 (* FirstVersion the version of the manifest the history starts from        *)
 (* FirstObjects object key -> <<"pack", name>> or <<"entry">>, for the     *)
 (*              objects that manifest names                                *)
@@ -20,10 +22,12 @@ EXTENDS Margit, History
 TracePushes == DOMAIN PushInfo
 TraceCompactions == DOMAIN CompInfo
 TraceReaders == DOMAIN ReadInfo
+TraceGCs == DOMAIN GCInfo
 TracePods == {PushInfo[x].pod : x \in TracePushes} \cup {ReadInfo[x].pod : x \in TraceReaders}
 TraceInitPacks == {k \in {FirstObjects[q] : q \in DOMAIN FirstObjects} : k[1] = "pack"}
 Logged == 1..Len(Log)
 TraceRestarts == Cardinality({i \in Logged : Log[i].op = "restart"})
+TraceTicks == Cardinality({i \in Logged : Log[i].op = "tick"})
 
 VARIABLES
   done,    \* requests that took effect
@@ -31,7 +35,9 @@ VARIABLES
   sent,    \* CAS request -> the CAS in net
   objs,    \* object key -> the model's key
   fetched, \* reader or compaction -> the pack files it downloaded
+           \* GC run -> the checkpoints it read and the objects it deleted
   served,  \* reader -> the manifest its result is from
+           \* GC run -> the manifest it read
   trusted  \* pod -> the manifests whose head entry it read since it started
 
 extra == <<ver, sent, objs, fetched, served, trusted>>
@@ -41,7 +47,7 @@ With(f, k, v) == [q \in DOMAIN f \cup {k} |-> IF q = k THEN v ELSE f[q]]
 \* A request takes effect after every request that ended before it started.
 \* Requests that overlap may take effect in any order.
 Before == [i \in Logged |-> {j \in Logged : Log[j].end < Log[i].start}]
-Mine == [x \in Pushes \cup Compactions \cup Readers |-> {i \in Logged : Log[i].actor = x}]
+Mine == [x \in Pushes \cup Compactions \cup Readers \cup GCs |-> {i \in Logged : Log[i].actor = x}]
 Ready(i) == i \notin done /\ Before[i] \subseteq done
 
 PodOf(x) == IF x \in Pushes THEN PushInfo[x].pod ELSE ReadInfo[x].pod
@@ -57,8 +63,8 @@ TraceInit ==
   /\ ver = [v \in {FirstVersion} |-> M0]
   /\ sent = [i \in {} |-> 0]
   /\ objs = [k \in DOMAIN FirstObjects |-> IF FirstObjects[k][1] = "pack" THEN FirstObjects[k] ELSE InitEntry]
-  /\ fetched = [x \in Readers \cup Compactions |-> {}]
-  /\ served = [x \in Readers |-> NoMan]
+  /\ fetched = [x \in Readers \cup Compactions \cup GCs |-> {}]
+  /\ served = [x \in Readers \cup GCs |-> NoMan]
   /\ trusted = [p \in Pods |-> {}]
 
 Named(keys) == {objs[k] : k \in Range(keys)}
@@ -138,7 +144,7 @@ Reconcile(x) ==
 \* Steps that a request shows.
 
 Take(i) == done' = done \cup {i}
-OK(r) == r.store = 200 /\ r.client = 200
+OK(r) == r.store = r.client /\ r.store \in {200, 204}
 IsCurrent(r) == OK(r) /\ r.version \in DOMAIN ver /\ ver[r.version] = man
 
 GetManifest(i) ==
@@ -176,6 +182,10 @@ GetImmutable(i) ==
               \/ x \in Compactions /\ comp[x].tries > 0 /\ k[1] = "checkpoint"
               \/ x \in Compactions /\ comp[x].pc = "done" /\ k[1] = "checkpoint"
            /\ UNCHANGED <<trusted, fetched>>
+        \/ /\ r.op = "get checkpoint"
+           /\ x \in GCs /\ served[x] # NoMan /\ k \in Chain(served[x].ck)
+           /\ fetched' = [fetched EXCEPT ![x] = @ \cup {k}]
+           /\ UNCHANGED trusted
         \/ /\ r.op \in {"get pack", "get index"}
            /\ \/ x \in Readers /\ reader[x].pc = "lock" /\ k \in m.packs
               \/ x \in Compactions /\ comp[x].pc = "pack" /\ k \in comp[x].replaced
@@ -260,18 +270,61 @@ RestartPod(i) ==
   /\ Take(i) /\ UNCHANGED <<ver, sent, objs, fetched, served>>
 
 -----------------------------------------------------------------------------
-\* A step can disable one of another actor in three ways: it replaces the manifest
-\* or a pod's cache, takes a cache's lock, or raises a high-water seq that a read
-\* is about to note. TLC tries every order of these steps. Every other step stays
-\* possible until it is taken, so one order of those is enough. This holds while
-\* nothing deletes objects.
+\* Garbage collection. The model walks the chain in the step that reads the
+\* manifest. The log shows it later, which is the same because the chain is
+\* immutable.
+
+Tock(i) == Log[i].op = "tick" /\ Ready(i) /\ Tick /\ Take(i) /\ UNCHANGED extra
+
+GCReadClock(i) ==
+  /\ Log[i].op = "read clock" /\ GCClock(Log[i].actor)
+  /\ Take(i) /\ UNCHANGED extra
+
+GCGetManifest(i) ==
+  LET r == Log[i] IN
+  /\ r.op = "get manifest" /\ IsCurrent(r) /\ r.actor \in GCs /\ GCRead(r.actor)
+  /\ served' = [served EXCEPT ![r.actor] = man]
+  /\ Take(i) /\ UNCHANGED <<ver, sent, objs, fetched, trusted>>
+
+GCListAll(i) ==
+  /\ Log[i].op = "list" /\ OK(Log[i]) /\ GCList(Log[i].actor)
+  /\ Take(i) /\ UNCHANGED extra
+
+\* Only an operator changes an object between the two listings, and the model has
+\* none.
+GCListAgain(i) ==
+  /\ Log[i].op = "list again" /\ OK(Log[i]) /\ gc[Log[i].actor].pc = "delete"
+  /\ Take(i) /\ UNCHANGED <<vars, extra>>
+
+Walked(x) == Chain(served[x].ck) \subseteq UNION {fetched[y] : y \in {x} \cup GCInfo[x].earlier}
+
+\* The first half of a pack that goes is the delete of the pack. GC may leave
+\* objects that the model's GC would delete.
+Delete(i) ==
+  LET r == Log[i] x == r.actor IN
+  /\ r.op = "delete" /\ OK(r) /\ r.key \in DOMAIN objs /\ Walked(x)
+  /\ LET k == objs[r.key] IN
+     IF k[1] = "pack" /\ k \in fetched[x] THEN UNCHANGED <<vars, fetched>>
+     ELSE /\ k \in gc[x].del /\ GCDelete(x) /\ gc'[x].del = gc[x].del \ {k}
+          /\ fetched' = [fetched EXCEPT ![x] = @ \cup {k}]
+  /\ Take(i) /\ UNCHANGED <<ver, sent, objs, served, trusted>>
+
+-----------------------------------------------------------------------------
+\* A step can disable one of another actor in four ways: it replaces the manifest
+\* or a pod's cache, takes a cache's lock, raises a high-water seq that a read is
+\* about to note, or deletes an object. TLC tries every order of these steps.
+\* Every other step stays possible until it is taken, so one order of those is
+\* enough. The clock ticks only while no push, compaction or read runs.
 
 Local(x) ==
   \/ x \in Pushes /\ SilentPush(x)
   \/ x \in Compactions /\ SilentComp(x)
   \/ x \in Readers /\ SilentRead(x)
   \/ \E i \in Mine[x] :
-       /\ Ready(i)
+       /\ x \in GCs /\ Ready(i)
+       /\ GCReadClock(i) \/ GCGetManifest(i) \/ GCListAll(i) \/ GCListAgain(i) \/ GetImmutable(i)
+  \/ \E i \in Mine[x] :
+       /\ x \notin GCs /\ Ready(i)
        /\ \/ GetManifest(i) \/ GetImmutable(i) \/ PutPack(i) \/ PutIndex(i)
           \/ PutEntry(i) \/ PutCheckpoint(i) \/ Send(i) \/ NotApplied(i)
 
@@ -281,14 +334,16 @@ Raises(x) ==
 
 Racing ==
   \/ \E x \in Pushes \cup Readers : Local(x) /\ Raises(x)
-  \/ \E i \in Logged : Ready(i) /\ (Applied(i) \/ LockAndGet(i))
+  \/ \E i \in Logged : Ready(i) /\ (Applied(i) \/ LockAndGet(i) \/ Delete(i))
   \/ \E x \in Readers : Reconcile(x)
 
 TraceNext ==
-  LET actors == {x \in Pushes \cup Compactions \cup Readers : ENABLED (Local(x) /\ ~Raises(x))}
+  LET actors == {x \in Pushes \cup Compactions \cup Readers \cup GCs : ENABLED (Local(x) /\ ~Raises(x))}
       restarting == {i \in Logged : ENABLED RestartPod(i)}
+      ticking == {i \in Logged : ENABLED Tock(i)}
   IN CASE actors # {} -> LET x == CHOOSE x \in actors : TRUE IN Local(x) /\ ~Raises(x)
        [] actors = {} /\ restarting # {} -> RestartPod(CHOOSE i \in restarting : TRUE)
+       [] actors = {} /\ restarting = {} /\ ticking # {} -> Tock(CHOOSE i \in ticking : TRUE)
        [] OTHER -> Racing
 
 TraceSpec == TraceInit /\ [][TraceNext]_traceVars
@@ -300,6 +355,7 @@ NotAccepted ==
   \/ done # Logged
   \/ \E x \in Pushes : push[x].pc # "done" \/ push[x].res # PushInfo[x].result
   \/ \E x \in Readers : served[x] = NoMan
+  \/ \E x \in GCs : gc[x].pc # "delete" \/ ~Walked(x)
   \/ \E x \in Compactions :
        \/ comp[x].pc # "done"
        \/ CompInfo[x].result = "ok" /\ ~Landed(x)
