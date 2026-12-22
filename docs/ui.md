@@ -3,9 +3,19 @@
 Start with repository browsing.
 [ADR 0074](adr/0074-web-ui-architecture.md) describes how the forge renders pages and calls the Storage API through `pkg/client`.
 Browsing does not depend on the Forge API (#50).
-Today it shows public repositories, their branches, tags, directories, text files, commit history and commit diffs ([how to run it](deployment.md#web-ui)).
-[Sign-in](adr/0075-browser-sessions.md) comes next.
-Add review screens alongside the pull request workflow.
+Today it shows repositories, their branches, tags, directories, text files, commit history and commit diffs ([how to run it](deployment.md#web-ui)).
+Anyone can browse public repositories.
+Users who [sign in](deployment.md#sign-in) can also browse the private repositories they can read ([ADR 0075](adr/0075-browser-sessions.md)).
+
+- The header has a Sign in link, or a Sign out button for a signed-in user.
+  Without the sign-in flags it has neither.
+- After sign-in the user lands on the home page.
+- An organization page marks private repositories.
+- A repository the visitor can't read gives the same page as a missing one.
+- The session cookie expires with the session after 8 hours, and the user then browses anonymously.
+- A cookie whose session storage refuses, such as a revoked one, gives an error page with a sign-in link.
+
+Next, add review screens alongside the pull request workflow.
 
 ## Design reference
 

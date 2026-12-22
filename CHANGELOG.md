@@ -7,6 +7,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+- Before enabling optional browser sign-in, exclude `sessions/*` from bucket backups and restores.
+  An older backup can predate a user's logout.
+
 ## v0.1.0-rc.1 (2026-12-19)
 
 The first release candidate for `v0.1.0` ([ADR 0070](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0070-release-candidates-for-v0.1.0.md)).

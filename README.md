@@ -24,7 +24,8 @@ margit is under development and not ready for use.
 Core storage is complete.
 
 The next goal is to use margit for its own development.
-Start with browsing private repositories, then review and merge changes with required CI checks.
+An optional [web UI](docs/deployment.md#web-ui) browses public repositories, and private ones after OIDC sign-in.
+Reviewing and merging changes with required CI checks comes next.
 Policy and forge design can proceed during the [initial storage audit](docs/storage-audit.md#entry-and-exit).
 Once the audit meets its exit criteria, implementation and ongoing storage assurance can proceed in parallel.
 

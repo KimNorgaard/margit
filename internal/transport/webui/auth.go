@@ -370,6 +370,10 @@ func failAuth(err error) (int, *view, bool) {
 		return http.StatusForbidden, v, true
 	case errors.Is(err, errLogout):
 		v.Title, v.Message = "Sign-out not confirmed", "You may still be signed in. Use Sign out to try again."
+		if statusCode(err) == http.StatusUnauthorized {
+			v.Message = "Storage rejected this session. Sign in again to continue. Contact an administrator if you need to confirm sign-out."
+			v.OfferSignIn = true
+		}
 		return http.StatusServiceUnavailable, v, true
 	case errors.Is(err, errUnavailable):
 		v.Title, v.Message = "Sign-in unavailable", "Your sign-in can't be checked right now. Try again in a few seconds."

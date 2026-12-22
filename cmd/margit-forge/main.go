@@ -1,5 +1,5 @@
 // Command margit-forge is the margit forge server. It serves the web UI.
-// See docs/adr/0074-web-ui-architecture.md.
+// See docs/adr/0074-web-ui-architecture.md and docs/adr/0075-browser-sessions.md.
 package main
 
 import (
@@ -64,10 +64,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8090", "HTTP listen `address`")
 	storage := fs.String("storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
+	var ac authConfig
+	addAuthFlags(fs, &ac)
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
-	msg := checkStorageURL(*storage)
+	signIn, msg := ac.check()
+	if m := checkURL("storage-url", *storage); m != "" {
+		msg = m
+	}
 	if fs.NArg() > 0 {
 		msg = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
 	}
@@ -77,6 +82,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return errUsage
 	}
 
+	var auth *webui.Auth
+	if signIn {
+		var err error
+		if auth, err = newAuth(ctx, ac, *storage); err != nil {
+			return err
+		}
+	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
 	if err != nil {
@@ -84,23 +96,23 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 
-	// The nil token source makes every call anonymous.
-	return serveHTTP(ctx, ln, webui.New(client.New(*storage, nil, nil), nil, log))
+	// The nil token source makes every call without a session anonymous.
+	return serveHTTP(ctx, ln, webui.New(client.New(*storage, nil, nil), auth, log))
 }
 
-// checkStorageURL returns what is wrong with -storage-url, or "".
-func checkStorageURL(v string) string {
+// checkURL returns what is wrong with the value v of the flag name, or "".
+func checkURL(name, v string) string {
 	if v == "" {
-		return "-storage-url is required"
+		return "-" + name + " is required"
 	}
 	u, err := url.Parse(v)
 	// url.Parse drops an empty fragment, so the raw string is checked for #.
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery ||
 		strings.Contains(v, "#") || (u.Path != "" && u.Path != "/") {
-		return "-storage-url must be https://host[:port] with no user, path, query or fragment"
+		return "-" + name + " must be https://host[:port] with no user, path, query or fragment"
 	}
 	if u.Scheme != "https" {
-		return "-storage-url must use https"
+		return "-" + name + " must use https"
 	}
 	return ""
 }

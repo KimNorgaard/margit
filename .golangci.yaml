@@ -88,12 +88,24 @@ linters:
             - golang.org/x/oauth2
             - google.golang.org/protobuf
             - github.com/KimNorgaard/margit/pkg
-        # The forge reaches storage only through pkg/client
+        # The forge reaches storage only through pkg/client and never imports a
+        # store package, not even internal/authn/oidc
         # (docs/adr/0001-project-layout.md, docs/adr/0074-web-ui-architecture.md).
+        # A trailing $ allows only that exact package.
         forge:
           list-mode: strict
           files:
             - "**/cmd/margit-forge/**"
+          allow:
+            - $gostd
+            - golang.org/x/oauth2$
+            - github.com/coreos/go-oidc/v3/oidc$
+            - github.com/go-jose/go-jose/v4$
+            - github.com/KimNorgaard/margit/internal/transport/webui$
+            - github.com/KimNorgaard/margit/pkg/client$
+        webui:
+          list-mode: strict
+          files:
             - "**/internal/transport/webui/**"
           allow:
             - $gostd

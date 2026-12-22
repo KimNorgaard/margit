@@ -99,16 +99,20 @@ func pointer(key string) bool {
 	return strings.HasPrefix(key, "names/") || strings.HasSuffix(key, "/manifest")
 }
 
-// perPod reports whether key holds state that a restore leaves out.
-func perPod(key string) bool {
-	return strings.HasPrefix(key, "events/") || strings.HasPrefix(key, "maintenance/") || strings.HasPrefix(key, "probe/")
+// skipBackup reports whether key holds state that a restore leaves out.
+func skipBackup(key string) bool {
+	return strings.HasPrefix(key, "sessions/") || strings.HasPrefix(key, "events/") || strings.HasPrefix(key, "maintenance/") || strings.HasPrefix(key, "probe/")
 }
 
 // restored returns an environment on a new bucket that holds objects.
 func restored(t *testing.T, seed *crashSeed, objects map[string][]byte) *crashEnv {
 	t.Helper()
 	s := *seed
-	s.objects = objects
+	s.objects = maps.Clone(objects)
+	// Older backups may contain sessions even when new backups omit them.
+	maps.DeleteFunc(s.objects, func(key string, _ []byte) bool {
+		return strings.HasPrefix(key, "sessions/")
+	})
 	e := newCrashEnv(t, &s, "")
 	e.start()
 	return e
@@ -201,7 +205,7 @@ func drillBackupOutOfOrder(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	e := newCrashEnv(t, seed, "")
 	objects := map[string][]byte{}
-	e.backup(objects, func(key string) bool { return !pointer(key) && !perPod(key) })
+	e.backup(objects, func(key string) bool { return !pointer(key) && !skipBackup(key) })
 	e.push(e.second, seed.next)
 	e.backup(objects, pointer)
 
@@ -216,16 +220,31 @@ func drillBackupOutOfOrder(t *testing.T, seed *crashSeed) {
 // compaction go on, and restores the copy to a new bucket.
 func drillBackup(t *testing.T, seed *crashSeed) {
 	t.Helper()
-	e := newCrashEnv(t, seed, "")
+	// A logout after this backup would leave the restored record live.
+	const record = "sessions/01ARZ3NDEKTSV4RRFFQ69G5FAV/record"
+	source := *seed
+	source.objects = maps.Clone(seed.objects)
+	source.objects[record] = []byte("session")
+	e := newCrashEnv(t, &source, "")
 	objects := map[string][]byte{}
 	e.backup(objects, pointer)
 	e.push(e.second, seed.next)
 	e.command("crash-compact", shortDir(t), seed.repoID)
 	rest := map[string][]byte{}
-	e.backup(rest, func(key string) bool { return !pointer(key) && !perPod(key) })
+	e.backup(rest, func(key string) bool { return !pointer(key) && !skipBackup(key) })
 	maps.Copy(objects, rest)
+	if _, ok := objects[record]; ok {
+		t.Fatal("backup retained a browser session")
+	}
 
+	objects[record] = source.objects[record]
 	r := restored(t, seed, objects)
+	for o, err := range r.store.List(t.Context(), "sessions/", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("restore retained %s", o.Key)
+	}
 	r.clone(r.addr, seed.base)
 	if p := r.problems(r.addr); len(p) > 0 {
 		t.Fatalf("verify reports %v", p)
