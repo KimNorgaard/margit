@@ -527,7 +527,7 @@ The logout marker is an empty object.
 ### 5.9. Account directory
 
 [ADR 0079](../adr/0079-storage-account-directory.md) defines a signed directory of permanent bindings between human accounts and external subjects.
-This section defines the encoding only.
+This section defines the encoding and how to check consecutive generations.
 Publication, recovery and login are outside this section.
 
 `SignedAccountDirectory` carries the encoded directory and its two signatures.
@@ -585,6 +585,24 @@ Each account ID and each binding event occurs once in the binding list.
 No binding uses the initialization event.
 Exactly one binding uses the latest event for a bind mutation.
 No binding uses the latest event for any other mutation.
+
+#### 5.9.3. Consecutive generations within an epoch
+
+A valid signature on each directory alone cannot establish that the second preserves the first.
+A reader checking a transition MUST verify both signed envelopes against their respective configurations and check the following rules.
+
+- The directory ID, epoch, pinned starting generation, initialization event ID and issuer stay the same.
+- The generation advances by one without wrapping.
+  The preceding digest covers the entire previous signed envelope, including its signatures.
+  The writer token and latest event ID each differ from the previous generation's.
+- A bind inserts exactly one binding with the latest event ID and preserves the client set.
+  A client update can change the client set.
+  Re-signing preserves it.
+  All three operations preserve every existing subject, account ID and binding event ID.
+  Only a bind can add a binding.
+
+Initialization and recovery start epochs, so neither can follow another generation within the same epoch.
+Checking a pair of envelopes cannot establish that either generation was published or archived.
 
 ## 6. Evolution rules
 
