@@ -27,8 +27,8 @@ just model commit read # only these configurations
 
 ## Conformance
 
-`just conformance` runs pushes, compactions, cache reads and pod restarts through the Go code against a real store with injected faults.
-It uses `wal.Writer`, `wal.Guard`, `compact.Compactor` and `cache.Cache`.
+`just conformance` runs pushes, compactions, GC, cache reads and pod restarts through the Go code against a real store with injected faults.
+It uses `wal.Writer`, `wal.Guard`, `compact.Compactor`, `gc.GC` and `cache.Cache`.
 It records every store request and asks TLC whether the model's transitions can produce that history.
 It needs Java and the servers that `just up` starts, and CI runs it in the `e2e` job.
 
@@ -38,18 +38,28 @@ It needs Java and the servers that `just up` starts, and CI runs it in the `e2e`
   A request can take effect only after every request that ended before it started, and overlapping requests can take effect in any order.
 - TLC also compares the refs, packs, entries, checkpoint and `seq` of every manifest, and the content of every checkpoint, with the model's.
   The test checks that the entry at that `seq` signs the manifest's state.
+- A history has its own clock, and one tick is a third of GC's window.
+  The recorder gives GC that clock, and puts the tick of each upload in the listings as `LastModified`.
 - `TestConformanceRejects` alters one step of a recorded history at a time, and the model has to reject each result.
 
 The check has these limits:
 
-- GC and a bucket writer are not covered yet.
+- A bucket writer is not covered.
+- GC's own clock and the store's are the same, and the store's real `LastModified` isn't used.
+- The clock ticks only while no push, compaction or read runs, and GC runs one at a time.
+- GC may leave an object that the model's GC deletes, such as an entry that is alone at its `seq`.
+  The test checks the number of files that each run deletes.
+- It doesn't require GC's second listing, because the model has no operator restores.
+- Name claims, unnamed repositories and probe objects are left out, because the model has one repository, which has a name.
+  So it checks that GC reads its clock before the manifest, and not that it does so before the claims.
+- It has no history with a failed or lost reply to a GC request.
 - A restart is a new guard, writer and cache in the same process, and only pushes die with it.
   A dead compaction or read is not covered.
 - A compaction with nothing to do only reads the manifest.
   It is left out, because the model has no step for it.
 - It has no history with a failed pack or entry upload, because the model has no step for one.
 - It doesn't compare what an entry says about its push, such as its ref updates and pack, or the manifest's default branch.
-- The model counts resends and retries but has no clock.
+- The model counts resends and retries but has none of the Go code's time limits.
   It rejects a correct push that stops early because of the 10-second retry window or the 60-second commit deadline, so the injected faults have to be short.
 - The high-water `seq`, the accepted manifest, the state of the cache and the point where a client read its ref aren't recorded.
   TLC derives them from the model, so a wrong value shows only if it changes a request or a result.

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -24,8 +26,10 @@ import (
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/faultproxy"
+	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -40,6 +44,9 @@ const (
 
 	// resCrashed is a push whose pod died.
 	resCrashed = "crashed"
+
+	// tick is a tick of a history's clock. The model retains objects for 3.
+	tick = gc.Retention / 3
 )
 
 // The operations of a history, as model/conformance/MargitTrace.tla names them.
@@ -55,6 +62,11 @@ const (
 	opPutCheckpoint = "put checkpoint"
 	opCAS           = "cas"
 	opRestart       = "restart"
+	opTick          = "tick"
+	opReadClock     = "read clock"
+	opList          = "list"
+	opListAgain     = "list again"
+	opDelete        = "delete"
 )
 
 type actorKind int
@@ -63,9 +75,10 @@ const (
 	kindPush actorKind = iota
 	kindRead
 	kindCompaction
+	kindGC
 )
 
-// histActor is a push, a cache read or a compaction of a history.
+// histActor is a push, a cache read, a compaction or a GC run of a history.
 type histActor struct {
 	name string
 	kind actorKind
@@ -84,6 +97,9 @@ type histActor struct {
 	// folded and repacked say what a compaction's checkpoint holds.
 	folded   int
 	repacked bool
+
+	// earlier has the GC runs before this one on the same pod.
+	earlier []string
 }
 
 // histRequest is one store request of a history, or the restart of a pod.
@@ -135,6 +151,8 @@ type conformance struct {
 	packDir string
 
 	mu          sync.Mutex
+	ticks       int
+	written     map[string]int // key -> the tick it was written at
 	states      map[string][]byte
 	checkpoints map[string]*histCheckpoint
 	actors      []histActor
@@ -148,7 +166,7 @@ func newConformance(t *testing.T, oneRef bool, packs int, pushes ...string) *con
 	t.Helper()
 	h := &conformance{
 		T: t, bucket: createBucket(t), oneRef: oneRef, owners: map[string]string{oidA: "init"},
-		states: map[string][]byte{}, checkpoints: map[string]*histCheckpoint{}, packDir: t.TempDir(),
+		written: map[string]int{}, states: map[string][]byte{}, checkpoints: map[string]*histCheckpoint{}, packDir: t.TempDir(),
 	}
 	h.git("", "init", "-q", "--bare")
 	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: []byte("initial"), DefaultBranch: mainBranch, Seq: 1}
@@ -193,6 +211,10 @@ func newConformance(t *testing.T, oneRef bool, packs int, pushes ...string) *con
 		t.Fatal(err)
 	}
 	put(manifest.Key(repo), b)
+	if b, err = names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: repo}); err != nil {
+		t.Fatal(err)
+	}
+	put(names.Key("acme", "app"), b)
 	if h.first, err = manifest.Read(t.Context(), s, repo); err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +274,7 @@ type recorder struct {
 	calls     int
 	manifests []*histManifest
 	uploaded  *histCheckpoint
+	clock     []histRequest // GC's reads of the clock
 }
 
 func (h *conformance) recorder(a histActor, rules []faultproxy.Rule) *recorder {
@@ -294,7 +317,67 @@ func (actorStore) Put(ctx context.Context, key string, body io.ReadSeeker, size 
 			return "", err
 		}
 	}
+	r.h.mu.Lock()
+	r.h.written[key] = r.h.ticks
+	r.h.mu.Unlock()
 	return r.Put(ctx, key, body, size, cond)
+}
+
+// List gives each object the time of the history's clock at its upload.
+func (actorStore) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {
+	return func(yield func(objectstore.Entry, error) bool) {
+		r, ok := ctx.Value(recorderKey{}).(*recorder)
+		if !ok {
+			yield(objectstore.Entry{}, errNoActor)
+			return
+		}
+		if err := r.count(ctx); err != nil {
+			yield(objectstore.Entry{}, err)
+			return
+		}
+		for e, err := range r.List(ctx, prefix, delimiter) {
+			r.h.mu.Lock()
+			e.LastModified = at(r.h.written[e.Key])
+			r.h.mu.Unlock()
+			if !yield(e, err) {
+				return
+			}
+		}
+	}
+}
+
+func (actorStore) ListAfter(context.Context, string, string) iter.Seq2[objectstore.Entry, error] {
+	return func(yield func(objectstore.Entry, error) bool) {
+		yield(objectstore.Entry{}, errors.ErrUnsupported)
+	}
+}
+
+func (actorStore) Delete(ctx context.Context, key string) error {
+	r, ok := ctx.Value(recorderKey{}).(*recorder)
+	if !ok {
+		return errNoActor
+	}
+	if err := r.count(ctx); err != nil {
+		return err
+	}
+	return r.Delete(ctx, key)
+}
+
+// at returns the time of a history's clock at tick n.
+func at(n int) time.Time {
+	return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(n) * tick)
+}
+
+// tick moves the history's clock by n ticks. No push, compaction or read may be
+// running, because those use the real clock.
+func (h *conformance) tick(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for range n {
+		h.ticks++
+		at := time.Since(h.start)
+		h.requests = append(h.requests, histRequest{actor: "clock", op: opTick, start: at, end: at})
+	}
 }
 
 // count counts a request, unless its pod is dead.
@@ -405,9 +488,12 @@ func (r *recorder) finish(result string) {
 	if len(log) != r.calls {
 		h.Errorf("%s sent %d requests, and the proxy saw %d", r.actor.name, r.calls, len(log))
 	}
-	reqs := make([]histRequest, 0, len(log))
+	reqs := slices.Clone(r.clock)
 	cases := 0
 	for _, l := range log {
+		if r.actor.kind == kindGC && outsideRepo(l) {
+			continue
+		}
 		q := r.convert(l)
 		if q.op == opCAS {
 			if cases == len(r.manifests) {
@@ -426,6 +512,13 @@ func (r *recorder) finish(result string) {
 	defer h.mu.Unlock()
 	h.requests = append(h.requests, reqs...)
 	h.actors = append(h.actors, r.actor)
+}
+
+// outsideRepo reports whether GC sent l to find repositories or probes, which
+// the model doesn't have.
+func outsideRepo(l faultproxy.Request) bool {
+	return l.Op == faultproxy.OpList && (l.Key == "names/" || l.Key == "repos/" || l.Key == "probe/") ||
+		l.Op == faultproxy.OpGet && l.Key == names.Key("acme", "app")
 }
 
 // convert turns a logged request into one of the history. It fails the test on
@@ -449,6 +542,12 @@ func (r *recorder) convert(l faultproxy.Request) histRequest {
 		out.op = puts[kind]
 	case l.Op == faultproxy.OpPut && l.IfMatch != "" && kind == "manifest":
 		out.op = opCAS
+	case l.Op == faultproxy.OpList && l.Key == "repos/"+repo+"/":
+		out.op = opList
+	case l.Op == faultproxy.OpList && strings.HasPrefix(l.Key, "repos/"+repo+"/"):
+		out.op = opListAgain
+	case l.Op == faultproxy.OpDelete && puts[kind] != "":
+		out.op = opDelete
 	}
 	if out.op == "" {
 		r.h.Errorf("%s: the model has no request %+v", r.actor.name, l)
@@ -594,6 +693,50 @@ func (h *conformance) compact(x string, rules ...faultproxy.Rule) string {
 	return res
 }
 
+// histGC is the garbage collector of one pod.
+type histGC struct {
+	h       *conformance
+	gc      *gc.GC
+	r       *recorder
+	earlier []string
+}
+
+func (h *conformance) newGC() *histGC {
+	g := &histGC{h: h}
+	g.gc = gc.New(actorStore{}, g.now, slog.New(slog.DiscardHandler))
+	return g
+}
+
+func (g *histGC) now() time.Time {
+	g.h.mu.Lock()
+	defer g.h.mu.Unlock()
+	t := time.Since(g.h.start)
+	g.r.clock = append(g.r.clock, histRequest{actor: g.r.actor.name, op: opReadClock, start: t, end: t})
+	return at(g.h.ticks)
+}
+
+// run makes one pass and checks how many files it deletes, because the model
+// lets GC leave objects.
+func (g *histGC) run(x string, deletes int, rules ...faultproxy.Rule) {
+	h := g.h
+	h.Helper()
+	g.r = h.recorder(histActor{name: x, kind: kindGC, earlier: slices.Clone(g.earlier)}, rules)
+	g.earlier = append(g.earlier, x)
+	if err := g.gc.Run(context.WithValue(h.Context(), recorderKey{}, g.r)); err != nil {
+		h.Errorf("gc %s: %v", x, err)
+	}
+	g.r.finish(resOK)
+	got := 0
+	for _, l := range g.r.proxy.Log() {
+		if l.Op == faultproxy.OpDelete {
+			got++
+		}
+	}
+	if got != deletes {
+		h.Errorf("gc %s deleted %d files, want %d", x, got, deletes)
+	}
+}
+
 // module returns the history as the TLA+ module History.
 func (h *conformance) module(actors []histActor, requests []histRequest) string {
 	var b strings.Builder
@@ -615,10 +758,12 @@ func (h *conformance) module(actors []histActor, requests []histRequest) string 
 			s = fmt.Sprintf("[pod |-> %q, after |-> %s, served |-> %q]", a.pod, tlaSet(a.after), a.served)
 		case kindCompaction:
 			s = fmt.Sprintf("[folded |-> %d, repacked |-> %s, result |-> %q]", a.folded, tlaBool(a.repacked), a.result)
+		case kindGC:
+			s = fmt.Sprintf("[earlier |-> %s]", tlaSet(a.earlier))
 		}
 		info[a.kind] = append(info[a.kind], a.name+" |-> "+s)
 	}
-	for kind, name := range map[actorKind]string{kindPush: "PushInfo", kindRead: "ReadInfo", kindCompaction: "CompInfo"} {
+	for kind, name := range map[actorKind]string{kindPush: "PushInfo", kindRead: "ReadInfo", kindCompaction: "CompInfo", kindGC: "GCInfo"} {
 		s := `x \in {} |-> 0`
 		if len(info[kind]) > 0 {
 			s = strings.Join(info[kind], ",\n  ")
