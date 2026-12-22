@@ -82,7 +82,7 @@ aws s3 cp --recursive s3://margit/names/ "s3://margit-backup/$at/names/"
 aws s3 cp --recursive s3://margit/repos/ "s3://margit-backup/$at/repos/" --exclude '*' --include '*/manifest'
 aws s3 sync s3://margit s3://margit-backup/objects \
   --exclude 'names/*' --exclude 'repos/*/manifest' \
-  --exclude 'events/*' --exclude 'maintenance/*' --exclude 'probe/*'
+  --exclude 'events/*' --exclude 'maintenance/*' --exclude 'probe/*' --exclude 'sessions/*'
 ```
 
 - In the other order, a push during the copy leaves a manifest that names a missing pack.
@@ -91,6 +91,9 @@ aws s3 sync s3://margit s3://margit-backup/objects \
   GC deletes replaced objects after 7, and an older manifest may still name them.
 - `objects/` is shared by all backups and only grows.
   Don't use `--delete`, because older backups need objects that GC has deleted from `margit`.
+- Leave out `sessions/` on backup and restore.
+  A backup can contain a session record without a later logout marker.
+  Restoring that record with the same token keys could let a signed-out user back in.
 - `events/`, `maintenance/` and `probe/` hold state of running pods.
   margit creates what it needs of them again.
 
@@ -268,11 +271,13 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
 
    ```sh
    at=20261217T120000Z
-   aws s3 sync s3://margit-backup/objects s3://margit-restored
+   aws s3 sync s3://margit-backup/objects s3://margit-restored --exclude 'sessions/*'
    aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
    aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names/
    ```
 
+1. Check that the new bucket has no objects under `sessions/`, even if you keep the token keys.
+   Browser users sign in again after recovery.
 1. Replace the token keys, which makes every access token invalid.
    `auth/revocations` is as old as the last backup, so a token revoked after it would work again.
    If you know every token revoked since then, you can keep the keys and revoke those tokens with `margit-store token revoke` on the new bucket, before any pod serves it.

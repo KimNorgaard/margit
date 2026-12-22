@@ -99,9 +99,9 @@ func pointer(key string) bool {
 	return strings.HasPrefix(key, "names/") || strings.HasSuffix(key, "/manifest")
 }
 
-// perPod reports whether key holds state that a restore leaves out.
-func perPod(key string) bool {
-	return strings.HasPrefix(key, "events/") || strings.HasPrefix(key, "maintenance/") || strings.HasPrefix(key, "probe/")
+// skipBackup reports whether key holds state that a restore leaves out.
+func skipBackup(key string) bool {
+	return strings.HasPrefix(key, "sessions/") || strings.HasPrefix(key, "events/") || strings.HasPrefix(key, "maintenance/") || strings.HasPrefix(key, "probe/")
 }
 
 // restored returns an environment on a new bucket that holds objects.
@@ -201,7 +201,7 @@ func drillBackupOutOfOrder(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	e := newCrashEnv(t, seed, "")
 	objects := map[string][]byte{}
-	e.backup(objects, func(key string) bool { return !pointer(key) && !perPod(key) })
+	e.backup(objects, func(key string) bool { return !pointer(key) && !skipBackup(key) })
 	e.push(e.second, seed.next)
 	e.backup(objects, pointer)
 
@@ -216,14 +216,22 @@ func drillBackupOutOfOrder(t *testing.T, seed *crashSeed) {
 // compaction go on, and restores the copy to a new bucket.
 func drillBackup(t *testing.T, seed *crashSeed) {
 	t.Helper()
-	e := newCrashEnv(t, seed, "")
+	// A logout after this backup would leave the restored record live.
+	const record = "sessions/01ARZ3NDEKTSV4RRFFQ69G5FAV/record"
+	source := *seed
+	source.objects = maps.Clone(seed.objects)
+	source.objects[record] = []byte("session")
+	e := newCrashEnv(t, &source, "")
 	objects := map[string][]byte{}
 	e.backup(objects, pointer)
 	e.push(e.second, seed.next)
 	e.command("crash-compact", shortDir(t), seed.repoID)
 	rest := map[string][]byte{}
-	e.backup(rest, func(key string) bool { return !pointer(key) && !perPod(key) })
+	e.backup(rest, func(key string) bool { return !pointer(key) && !skipBackup(key) })
 	maps.Copy(objects, rest)
+	if _, ok := objects[record]; ok {
+		t.Fatal("backup retained a browser session")
+	}
 
 	r := restored(t, seed, objects)
 	r.clone(r.addr, seed.base)
