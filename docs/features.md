@@ -73,6 +73,7 @@ Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 | Formal model of the commit protocol | Storage | Storage assurance | TLA+ or P model of commit, compaction, retention, GC and cache reconcile, with and without a bucket writer, checked against histories from the Go code | [#447](https://github.com/KimNorgaard/margit/issues/447) |
 | Crash failpoints | Storage | Storage assurance | Failpoints between the steps of push, compaction and GC, a kill at each one, readers never see a partial state, restart recovers | [#448](https://github.com/KimNorgaard/margit/issues/448) |
 | Image package check | All | Storage assurance | Pins `git` in the `margit-store` image, tests against it, and reports daily when Alpine has newer versions of `git`, the libraries it links or the root certificates | [#449](https://github.com/KimNorgaard/margit/issues/449) |
+| Git check in admin verify | Storage | Storage assurance | Optional mode of `margit admin verify` that finds missing objects and forged pack indexes with git | [#652](https://github.com/KimNorgaard/margit/issues/652) |
 
 ## Later
 
