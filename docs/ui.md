@@ -4,7 +4,18 @@ Start with repository browsing.
 Before implementation, decide in an ADR how browser sessions authenticate and how requests reach the Storage API.
 If browsing uses the [planned Forge API proxy](planned-design.md#overview), build that part of #50 alongside #53.
 Add review screens alongside the pull request workflow.
-These notes collect references and constraints for when UI work starts.
+
+## Design reference
+
+Open the [offline prototype](ui/prototype.html) in a browser and switch between Overview, Source and Review.
+The repository and review are fictional.
+The source view shows a snapshot of the first 300 lines of [cache.go](../internal/cache/cache.go).
+
+Use the compact file rows, code layout and inline discussion as the visual baseline for [#53](https://github.com/KimNorgaard/margit/issues/53).
+The mockup contains no JavaScript and makes no network requests.
+It illustrates the layout only.
+The embedded content security policy is for this offline example only.
+Browser authentication, content security policy and the choice of rendering tools still need an ADR.
 
 ## References
 
