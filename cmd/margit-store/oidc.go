@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -34,6 +35,11 @@ type oidcConfig struct {
 	algorithms   string
 	scopeMapFile string
 	issueKeyID   string
+
+	// The browser sessions of the web UI are off without forgeClientID.
+	forgeClientID         string
+	sessionSecretFile     string
+	prevSessionSecretFile string
 }
 
 // registered are the claims the groups claim can't be: RFC 7519's and the
@@ -51,6 +57,9 @@ func addOIDCFlags(fs *flag.FlagSet, c *oidcConfig) {
 	fs.StringVar(&c.algorithms, "oidc-algorithms", strings.Join(oidc.DefaultAlgorithms, ","), "comma-separated accepted signature `algorithms`")
 	fs.StringVar(&c.scopeMapFile, "oidc-scope-map", "", "JSON `file` mapping group names to scopes")
 	fs.StringVar(&c.issueKeyID, "token-issue-key-id", "", "`ID` of the key in -token-key-dir that signs human tokens and tokens issued through the Storage API")
+	fs.StringVar(&c.forgeClientID, "oidc-forge-client-id", "", "confidential OIDC client `ID` of margit-forge; enables browser sessions")
+	fs.StringVar(&c.sessionSecretFile, "session-secret-file", "", "`file` with the secret margit-forge authenticates with, 32 random bytes in unpadded URL-safe base64")
+	fs.StringVar(&c.prevSessionSecretFile, "previous-session-secret-file", "", "`file` with a second accepted secret, for rotating -session-secret-file")
 }
 
 // checkOIDCFlags returns what is wrong with the OIDC flags without reading a
@@ -59,7 +68,7 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 	if c.issuer == "" {
 		var set string
 		fs.Visit(func(f *flag.Flag) {
-			if strings.HasPrefix(f.Name, "oidc-") && f.Name != "oidc-issuer" {
+			if strings.HasPrefix(f.Name, "oidc-") && f.Name != "oidc-issuer" || strings.HasSuffix(f.Name, "session-secret-file") {
 				set = f.Name
 			}
 		})
@@ -95,6 +104,23 @@ func checkOIDCFlags(fs *flag.FlagSet, c *oidcConfig) string {
 	if err := oidc.CheckAlgorithms(strings.Split(c.algorithms, ",")); err != nil {
 		return fmt.Sprintf("-oidc-algorithms: %v", err)
 	}
+	return checkSessionFlags(c)
+}
+
+// checkSessionFlags returns what is wrong with the browser session flags, or
+// "". The forge needs an audience of its own, so an ID token for the CLI or
+// for storage's browser login never starts a session.
+func checkSessionFlags(c *oidcConfig) string {
+	switch {
+	case c.forgeClientID == "" && c.sessionSecretFile != "":
+		return "-session-secret-file needs -oidc-forge-client-id"
+	case c.forgeClientID != "" && c.sessionSecretFile == "":
+		return "-oidc-forge-client-id needs -session-secret-file"
+	case c.prevSessionSecretFile != "" && c.sessionSecretFile == "":
+		return "-previous-session-secret-file needs -session-secret-file"
+	case c.forgeClientID != "" && (c.forgeClientID == c.clientID || c.forgeClientID == c.cliClientID):
+		return "-oidc-forge-client-id must differ from -oidc-client-id and -oidc-cli-client-id"
+	}
 	return ""
 }
 
@@ -126,10 +152,13 @@ type authSetup struct {
 	scopeMap oidc.ScopeMap
 	key      token.Key
 	keys     token.Keys
+
+	// sessionSecrets are the forge's accepted secrets.
+	sessionSecrets [][]byte
 }
 
-// readOIDCFiles reads the client secret and the scope map and finds the
-// issuing key.
+// readOIDCFiles reads the secrets and the scope map and finds the issuing
+// key.
 func readOIDCFiles(c oidcConfig, keys token.Keys) (authSetup, error) {
 	f := authSetup{oidcConfig: c, keys: keys}
 	k, ok := keys[c.issueKeyID]
@@ -152,24 +181,85 @@ func readOIDCFiles(c oidcConfig, keys token.Keys) (authSetup, error) {
 	if f.scopeMap, err = oidc.ParseScopeMap(b, builtin.CheckScope); err != nil {
 		return f, fmt.Errorf("oidc scope map %s: %w", c.scopeMapFile, err)
 	}
+	for _, file := range []string{c.sessionSecretFile, c.prevSessionSecretFile} {
+		if file == "" {
+			continue
+		}
+		if b, err = os.ReadFile(file); err != nil {
+			return f, fmt.Errorf("session secret: %w", err)
+		}
+		s, err := oidc.ParseSessionSecret(string(bytes.TrimRight(b, " \t\r\n")))
+		if err != nil {
+			return f, fmt.Errorf("session secret %s: %w", file, err)
+		}
+		f.sessionSecrets = append(f.sessionSecrets, s)
+	}
 	return f, nil
 }
 
-// handler discovers the issuer and returns the /-/auth/ endpoints.
-func (f authSetup) handler(ctx context.Context, revs *token.RevocationCache, aw *audit.Writer, client *http.Client, log *slog.Logger) (http.Handler, error) {
-	c, keys := f.oidcConfig, f.keys
-	p, err := oidc.Discover(ctx, oidc.Config{
-		Issuer:        c.issuer,
-		Algorithms:    strings.Split(c.algorithms, ","),
-		GroupsClaim:   c.groupsClaim,
+// handlers discovers the issuer and returns the /-/auth/ and the /-/sessions
+// endpoints, each nil when it is off.
+func (f authSetup) handlers(ctx context.Context, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) (auth, sessions http.Handler, err error) {
+	if f.issuer == "" {
+		return nil, nil, nil
+	}
+	p, err := f.provider(ctx, revs, oidc.NewHTTPClient())
+	if err != nil {
+		return nil, nil, err
+	}
+	auth = f.authHandler(p, aw, log)
+	if f.forgeClientID != "" {
+		sessions = f.sessionsHandler(p, st, revs, aw, log)
+	}
+	return auth, sessions, nil
+}
+
+func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, client *http.Client) (*oidc.Provider, error) {
+	return oidc.Discover(ctx, oidc.Config{
+		Issuer:        f.issuer,
+		Algorithms:    strings.Split(f.algorithms, ","),
+		GroupsClaim:   f.groupsClaim,
 		ScopeMap:      f.scopeMap,
 		RevokedBefore: revs.SubjectBefore,
 		Now:           time.Now,
 		HTTPClient:    client,
 	})
-	if err != nil {
-		return nil, err
+}
+
+// sessionsHandler returns the /-/sessions endpoints.
+func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) http.Handler {
+	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Audit: aw, Now: time.Now}
+	return oidc.NewSessionsHandler(oidc.SessionsConfig{
+		Provider: p,
+		ClientID: f.forgeClientID,
+		Secrets:  f.sessionSecrets,
+		Create: func(ctx context.Context, subject string, scopes []string, digest []byte) (string, time.Time, error) {
+			id, expires, err := s.Create(ctx, subject, scopes, digest)
+			return id, expires, sessionError(err)
+		},
+		Exchange: func(ctx context.Context, id string, digest []byte) (string, error) {
+			tok, err := s.Exchange(ctx, id, digest)
+			return tok, sessionError(err)
+		},
+		End: func(ctx context.Context, id string, digest []byte) error {
+			return sessionError(s.End(ctx, id, digest))
+		},
+		Log: log,
+	})
+}
+
+// sessionError marks a refusal by package token as one by package oidc, which
+// doesn't import it.
+func sessionError(err error) error {
+	if errors.Is(err, token.ErrInvalid) {
+		return fmt.Errorf("%w: %w", oidc.ErrInvalid, err)
 	}
+	return err
+}
+
+// authHandler returns the /-/auth/ endpoints.
+func (f authSetup) authHandler(p *oidc.Provider, aw *audit.Writer, log *slog.Logger) http.Handler {
+	c, keys := f.oidcConfig, f.keys
 	return oidc.NewHandler(oidc.HandlerConfig{
 		Provider:     p,
 		Issuer:       c.issuer,
@@ -185,7 +275,7 @@ func (f authSetup) handler(ctx context.Context, revs *token.RevocationCache, aw 
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(keys, s, time.Now()) },
 		Now:       time.Now,
 		Log:       log,
-	}), nil
+	})
 }
 
 // issueAudited issues a human token for cl and records it in aw before it

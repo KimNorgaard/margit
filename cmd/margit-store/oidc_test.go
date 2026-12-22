@@ -219,10 +219,11 @@ func TestAuthHandler(t *testing.T) {
 		t.Errorf("secret %q", f.secret)
 	}
 	revs := token.NewRevocationCache(fake.New(nil), nil)
-	auth, err := f.handler(t.Context(), revs, audit.NewWriter(fake.New(nil), signingtest.Signer(), time.Now), idp.Client(), slog.New(slog.DiscardHandler))
+	p, err := f.provider(t.Context(), revs, idp.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
+	auth := f.authHandler(p, audit.NewWriter(fake.New(nil), signingtest.Signer(), time.Now), slog.New(slog.DiscardHandler))
 	git := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	h := withAuth(git, auth)
 

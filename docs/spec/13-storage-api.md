@@ -8,6 +8,7 @@
 This document specifies the Storage API, the HTTP interface through which clients manage organizations and repositories on a margit storage pod.
 It defines the paths, the JSON encoding, errors, pagination, and the authorization check that every route passes before it does anything.
 The CLI and the forge use only this interface, so its shape is their contract.
+It also defines the three routes through which the forge starts, uses and ends browser sessions.
 
 ## 1. Introduction
 
@@ -19,10 +20,10 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify and usage.
-Section 16 lists what later revisions add.
+This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+Section 17 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
-The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route and the schema of every body, and the Go types are generated from it.
+The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
 This spec gives the rules a schema can't express, such as the order of the checks and what a response may reveal.
 
 ## 2. Requirements language
@@ -31,7 +32,8 @@ The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this docum
 
 ## 3. Conventions
 
-Every path starts with `/-/api/v1/`.
+Every path starts with `/-/api/v1/`, except the session routes of section 14.
+Sections 3 and 4 don't apply to those, apart from what section 14 takes from them.
 No organization name starts with `-`, so the prefix can never be the Git path of a repository, and the API needs no reserved organization name ([Spec 6, Names and repository creation](06-names.md)).
 The `v1` segment names the API version.
 Until margit `v0.1.0`, any release MAY change the API without changing the segment.
@@ -404,6 +406,8 @@ A corrupt object at a key that isn't a ULID shows only in the list.
 | `signing_key_added` | `key_id` and `algorithm` |
 | `organization_created` | `org_id` and `name` |
 | `signing_key_revoked` | `key_ids` and `before` |
+| `session_grant` | `session_id`, `subject`, `scopes` and `expires` |
+| `session_end_requested` | `session_id` and `subject` |
 
 At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
 
@@ -539,7 +543,59 @@ The server reads the manifest once, and a manifest it can't read is 500.
 The sizes are what the manifest records, not what the store holds.
 Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries and checkpoints, are not counted.
 
-## 14. Status codes
+## 14. Browser sessions
+
+The forge serves the web UI and keeps no state, so storage keeps its browser sessions.
+[Spec 9, Authentication and authorization](09-auth.md), section 7.6, says what a session is and how the forge uses it.
+This section is the contract between the two.
+
+The caller is the forge and never a user, so these routes take a secret of their own in place of an access token.
+The secret grants no access to any repository.
+The routes are off unless the operator configures the forge's OIDC client ID and its secret, and then answer 404 like any unknown path.
+An operator turns the forge's sign-in on only after every storage pod serves them.
+
+| Method and path | Request fields | Success |
+| --- | --- | --- |
+| `POST /-/sessions` | `id_token`, `nonce`, `digest` | 200 with `id` and `expires_at` |
+| `POST /-/sessions/token` | `id`, `digest` | 200 with `token` |
+| `POST /-/sessions/end` | `id`, `digest` | 204 without a body |
+
+Every field is a required string.
+`digest` is the SHA-256 of the 32-byte session secret, as 43 characters of unpadded base64url.
+Storage never sees the secret itself.
+`id` is the session's ULID, and `expires_at` is an RFC 3339 time in UTC with whole seconds.
+
+- `POST /-/sessions` verifies the ID token with the forge's client ID as audience and `nonce` as the expected nonce, and creates a session.
+  A failed creation may have taken effect, so the forge starts a new login and never sends the request again.
+- `POST /-/sessions/token` returns an access token with the session's read scopes that lasts at most 5 minutes.
+- `POST /-/sessions/end` ends the session, and is safe to send again.
+  A session that is absent or already ended is a success.
+
+A server checks a request in this order.
+
+1. The path is exactly one of the three, and anything else is 404.
+   A server MUST NOT redirect a session request, because the client would send its secret again.
+1. The method is `POST`, and any other is 405 with `Allow: POST`.
+1. Exactly one `Authorization` header holds the `Bearer` scheme and the secret, 32 random bytes as 43 characters of unpadded base64url.
+   A server MUST refuse any other request with 403 before it reads the query or the body.
+   The status is not 401, because the forge takes 401 for an ended session and would sign every visitor out over a wrong setting.
+1. There is no query string, the content type is `application/json`, the body is at most 16 KiB and arrives without a 60-second stall, and it is a JSON object with valid fields and no unknown or repeated one.
+   Anything else is 400.
+1. The ID token or the session is valid.
+   A refusal is 401 with `WWW-Authenticate: Bearer realm="margit"`, and says nothing about which check failed.
+
+A server MUST answer 503, and not 401, when it can't decide whether the ID token or the session is valid or can't confirm a write.
+The forge then keeps the browser's cookie, and the visitor tries again.
+
+An operator can configure two secrets, and the server accepts both.
+To rotate, the operator adds the new secret on every storage pod, switches the forge to it, and then removes the old one.
+
+An error has the body of section 3.2, and every response carries `Cache-Control: no-store`.
+A request answered without reading its whole body is closed as in section 3.1.
+
+## 15. Status codes
+
+This table covers the routes under `/-/api/v1/`.
 
 | Cause | Status |
 | --- | --- |
@@ -564,14 +620,17 @@ Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries an
 A client that gets 503 MUST read the organization or repository back before it retries a create.
 A retry after the first create succeeded gets 409, and the read tells the two cases apart.
 
-## 15. Security considerations
+## 16. Security considerations
 
-Every route passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
+Every route under `/-/api/v1/` passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
+That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.
+The forge's secret alone starts and uses no session.
+Its holder also needs an ID token issued to the forge, or the ID and secret of a session.
 
-## 16. Not specified yet
+## 17. Not specified yet
 
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 

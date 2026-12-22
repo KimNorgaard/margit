@@ -27,8 +27,8 @@ const (
 	typeIDToken        = "urn:ietf:params:oauth:token-type:id_token"
 	typeAccessToken    = "urn:ietf:params:oauth:token-type:access_token"
 
-	// maxForm caps the exchange body, which comes from unauthenticated
-	// clients.
+	// maxForm caps a request body. The exchange takes bodies from
+	// unauthenticated clients.
 	maxForm = 16 << 10
 
 	invalidRequest = "invalid_request"
@@ -72,30 +72,30 @@ func NewHandler(cfg HandlerConfig) http.Handler {
 	mux.HandleFunc("POST /-/auth/token", h.exchange)
 	mux.HandleFunc("GET /-/auth/login", h.login)
 	mux.HandleFunc("GET /-/auth/callback", h.callback)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength == 0 {
-			mux.ServeHTTP(w, r)
-			return
-		}
-		body := &eofBody{ReadCloser: r.Body}
-		r.Body = body
-		mux.ServeHTTP(w, r)
-		h.closeUnread(w, r, body)
-	})
+	return closeUnread(cfg.Log, mux)
 }
 
-// closeUnread stops net/http from waiting for a body the handler left unread.
+// closeUnread stops net/http from waiting for a body that next left unread.
 // net/http would read the rest, with no deadline, to reuse the connection,
 // and a client that stopped sending would hold it. With the deadline passed,
 // the read fails and the connection closes, unless the rest of the body had
 // already arrived.
-func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofBody) {
-	if body.eof {
-		return
-	}
-	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
-		h.Log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
-	}
+func closeUnread(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		body := &eofBody{ReadCloser: r.Body}
+		r.Body = body
+		next.ServeHTTP(w, r)
+		if body.eof {
+			return
+		}
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+			log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+		}
+	})
 }
 
 // eofBody records whether the request body was read to its end.
@@ -193,16 +193,9 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/x-www-form-urlencoded" {
 		return nil, errors.New("content type isn't application/x-www-form-urlencoded")
 	}
-	rc := http.NewResponseController(w)
-	b, err := io.ReadAll(http.MaxBytesReader(w, io.NopCloser(&idleReader{r.Body, rc}), maxForm))
+	b, err := readBody(w, r)
 	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
-	}
-
-	// A deadline left set would cancel the request when net/http's background
-	// read hits it while the exchange still runs.
-	if err := rc.SetReadDeadline(time.Time{}); err != nil {
-		return nil, fmt.Errorf("clear read deadline: %w", err)
+		return nil, err
 	}
 	form, err := url.ParseQuery(string(b))
 	if err != nil {
@@ -214,6 +207,23 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 		}
 	}
 	return form, nil
+}
+
+// readBody reads at most maxForm bytes, and fails when the body is longer or
+// stalls for readIdle.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	rc := http.NewResponseController(w)
+	b, err := io.ReadAll(http.MaxBytesReader(w, io.NopCloser(&idleReader{r.Body, rc}), maxForm))
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+
+	// A deadline left set would cancel the request when net/http's background
+	// read hits it while the request still runs.
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("clear read deadline: %w", err)
+	}
+	return b, nil
 }
 
 // refuse answers with an OAuth error and no detail. The reason goes to the

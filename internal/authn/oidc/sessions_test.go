@@ -1,0 +1,420 @@
+package oidc
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/requestid"
+)
+
+const (
+	sessionULID  = "01JF0000000000000000000000"
+	sessionNonce = "n1"
+)
+
+var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end"}
+
+// b64 returns 32 bytes of c as the wire encodes a secret or a digest.
+func b64(c byte) string {
+	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{c}, 32))
+}
+
+// sessionsEnv serves the session endpoints over a store that records what it
+// is asked and answers with err.
+type sessionsEnv struct {
+	is      *issuer
+	handler http.Handler
+	log     bytes.Buffer
+	err     error
+
+	calls   int
+	subject string
+	scopes  []string
+	id      string
+	digest  []byte
+}
+
+func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
+	t.Helper()
+	e := &sessionsEnv{is: newIssuer(t)}
+	cfg := SessionsConfig{
+		Provider: e.is.provider(t, e.is.config(t)),
+		ClientID: "forge",
+		Create: func(_ context.Context, subject string, scopes []string, digest []byte) (string, time.Time, error) {
+			e.calls++
+			e.subject, e.scopes, e.digest = subject, scopes, digest
+			return sessionULID, now.Add(8 * time.Hour), e.err
+		},
+		Exchange: func(_ context.Context, id string, digest []byte) (string, error) {
+			e.calls++
+			e.id, e.digest = id, digest
+			return "mgt_short", e.err
+		},
+		End: func(_ context.Context, id string, digest []byte) error {
+			e.calls++
+			e.id, e.digest = id, digest
+			return e.err
+		},
+		Log: slog.New(slog.NewTextHandler(&e.log, nil)),
+	}
+	for _, s := range secrets {
+		b, err := ParseSessionSecret(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Secrets = append(cfg.Secrets, b)
+	}
+	e.handler = requestid.Middleware(NewSessionsHandler(cfg))
+	return e
+}
+
+// idToken returns an ID token for the forge, with set's claims replaced, or
+// removed where the value is nil.
+func (e *sessionsEnv) idToken(t *testing.T, set map[string]any) string {
+	t.Helper()
+	c := e.is.claimsFor()
+	c["aud"], c["nonce"] = "forge", sessionNonce
+	for k, v := range set {
+		if v == nil {
+			delete(c, k)
+		} else {
+			c[k] = v
+		}
+	}
+	return sign(t, keys[0], "", c)
+}
+
+// body returns a valid request body for route.
+func (e *sessionsEnv) body(t *testing.T, route string) string {
+	t.Helper()
+	if route == sessionsPath {
+		return createBody(e.idToken(t, nil), sessionNonce, b64(9))
+	}
+	return `{"id":"` + sessionULID + `","digest":"` + b64(9) + `"}`
+}
+
+func createBody(idToken, nonce, digest string) string {
+	return fmt.Sprintf(`{"id_token":%q,"nonce":%q,"digest":%q}`, idToken, nonce, digest)
+}
+
+func (e *sessionsEnv) do(t *testing.T, method, target, body string, h http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), method, target, strings.NewReader(body))
+	r.Header = h
+	w := httptest.NewRecorder()
+	e.handler.ServeHTTP(deadlineRecorder{w}, r)
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("%s %s: Cache-Control %q", method, target, w.Header().Get("Cache-Control"))
+	}
+	return w
+}
+
+func (e *sessionsEnv) post(t *testing.T, target, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.do(t, http.MethodPost, target, body, forgeHeader("Bearer "+b64(1)))
+}
+
+func forgeHeader(authorization ...string) http.Header {
+	h := http.Header{"Content-Type": {"application/json"}}
+	if len(authorization) > 0 {
+		h["Authorization"] = authorization
+	}
+	return h
+}
+
+// refused checks a Storage API error body that holds no reason.
+func refused(t *testing.T, name string, w *httptest.ResponseRecorder, status int) {
+	t.Helper()
+	var got map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Errorf("%s: body %q: %v", name, w.Body, err)
+	}
+	if w.Code != status || got["message"] == "" || got["request_id"] == "" || len(got) != 2 {
+		t.Errorf("%s: %d %s, want %d with a message and a request ID", name, w.Code, w.Body, status)
+	}
+	if (w.Header().Get("WWW-Authenticate") != "") != (status == http.StatusUnauthorized) {
+		t.Errorf("%s: %d with WWW-Authenticate %q", name, w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+}
+
+func TestSessionCreate(t *testing.T) {
+	e := newSessions(t, b64(1))
+	raw := e.idToken(t, nil)
+	w := e.post(t, sessionsPath, createBody(raw, sessionNonce, b64(9)))
+	var got map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || len(got) != 2 || got["id"] != sessionULID || got["expires_at"] != now.Add(8*time.Hour).UTC().Format(time.RFC3339) {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+
+	// Create reduces the scopes to read.
+	if e.subject != e.is.alice() || !slices.Equal(e.scopes, []string{"acme/*:write", "acme/app:read"}) || !bytes.Equal(e.digest, bytes.Repeat([]byte{9}, 32)) {
+		t.Errorf("created for %q with scopes %v and digest %x", e.subject, e.scopes, e.digest)
+	}
+	for name, s := range map[string]string{"ID token": raw, "digest": b64(9), "secret": b64(1), "email": "alice@example.com"} {
+		if strings.Contains(e.log.String(), s) {
+			t.Errorf("the log holds the %s: %s", name, e.log.String())
+		}
+	}
+}
+
+func TestSessionTokenAndEnd(t *testing.T) {
+	e := newSessions(t, b64(1))
+	w := e.post(t, "/-/sessions/token", e.body(t, "/-/sessions/token"))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"token":"mgt_short"}` {
+		t.Errorf("token: %d %s", w.Code, w.Body)
+	}
+	if e.id != sessionULID || !bytes.Equal(e.digest, bytes.Repeat([]byte{9}, 32)) {
+		t.Errorf("token for %q, digest %x", e.id, e.digest)
+	}
+	if strings.Contains(e.log.String(), "mgt_") {
+		t.Errorf("the log holds the token: %s", e.log.String())
+	}
+
+	e.id, e.digest = "", nil
+	w = e.post(t, "/-/sessions/end", e.body(t, "/-/sessions/end"))
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Errorf("end: %d %q", w.Code, w.Body)
+	}
+	if e.id != sessionULID || !bytes.Equal(e.digest, bytes.Repeat([]byte{9}, 32)) {
+		t.Errorf("ended %q, digest %x", e.id, e.digest)
+	}
+}
+
+// Every route refuses a caller without the forge's secret before it looks at
+// the body.
+func TestSessionAuthentication(t *testing.T) {
+	e := newSessions(t, b64(1), b64(2))
+	raw := base64.StdEncoding.EncodeToString([]byte("forge:" + b64(1)))
+	for _, route := range sessionRoutes {
+		for name, auth := range map[string][]string{
+			"none":            nil,
+			"empty":           {""},
+			"no secret":       {"Bearer "},
+			"scheme only":     {"Bearer"},
+			"secret only":     {b64(1)},
+			"other secret":    {"Bearer " + b64(3)},
+			"padded":          {"Bearer " + b64(1) + "="},
+			"truncated":       {"Bearer " + b64(1)[:42]},
+			"not canonical":   {"Bearer " + b64(1)[:42] + "F"},
+			"extra space":     {"Bearer  " + b64(1)},
+			"trailing space":  {"Bearer " + b64(1) + " "},
+			"access token":    {"Bearer mgt_" + b64(1)},
+			"Basic":           {"Basic " + raw},
+			"repeated header": {"Bearer " + b64(1), "Bearer " + b64(1)},
+			"oversized":       {"Bearer " + strings.Repeat("A", 1<<20)},
+		} {
+			refused(t, route+" "+name, e.do(t, http.MethodPost, route, e.body(t, route), forgeHeader(auth...)), http.StatusForbidden)
+			refused(t, route+" "+name+", bad body", e.do(t, http.MethodPost, route, "{", forgeHeader(auth...)), http.StatusForbidden)
+		}
+	}
+	if e.calls != 0 {
+		t.Errorf("%d calls from unauthenticated requests", e.calls)
+	}
+	if strings.Contains(e.log.String(), b64(1)) {
+		t.Error("the log holds the secret")
+	}
+
+	// Both secrets work while the forge's secret rotates.
+	for _, auth := range []string{"Bearer " + b64(1), "Bearer " + b64(2), "bearer " + b64(1)} {
+		for _, route := range sessionRoutes {
+			if w := e.do(t, http.MethodPost, route, e.body(t, route), forgeHeader(auth)); w.Code >= 300 {
+				t.Errorf("%s: %d %s", route, w.Code, w.Body)
+			}
+		}
+	}
+
+	// A handler without secrets lets no one in.
+	none := newSessions(t)
+	refused(t, "no secrets", none.post(t, "/-/sessions/end", none.body(t, "/-/sessions/end")), http.StatusForbidden)
+}
+
+func TestSessionMalformed(t *testing.T) {
+	e := newSessions(t, b64(1))
+	good := e.idToken(t, nil)
+	session := func(id, digest string) string { return fmt.Sprintf(`{"id":%q,"digest":%q}`, id, digest) }
+	for name, tc := range map[string]struct{ target, body string }{
+		"create query string":     {sessionsPath + "?x=1", createBody(good, sessionNonce, b64(9))},
+		"create without nonce":    {sessionsPath, createBody(good, "", b64(9))},
+		"create without ID token": {sessionsPath, createBody("", sessionNonce, b64(9))},
+		"create without digest":   {sessionsPath, createBody(good, sessionNonce, "")},
+		"create short digest":     {sessionsPath, createBody(good, sessionNonce, b64(9)[:42])},
+		"create padded digest":    {sessionsPath, createBody(good, sessionNonce, b64(9)+"=")},
+		"create unknown member":   {sessionsPath, `{"scope":"x",` + createBody(good, sessionNonce, b64(9))[1:]},
+		"create repeated member":  {sessionsPath, `{"nonce":"n0",` + createBody(good, sessionNonce, b64(9))[1:]},
+		"create null":             {sessionsPath, "null"},
+		"create oversized":        {sessionsPath, createBody(good+strings.Repeat("a", maxForm), sessionNonce, b64(9))},
+		"token empty body":        {"/-/sessions/token", ""},
+		"token array":             {"/-/sessions/token", "[]"},
+		"token trailing data":     {"/-/sessions/token", session(sessionULID, b64(9)) + "{}"},
+		"token without ID":        {"/-/sessions/token", session("", b64(9))},
+		"token ID as path":        {"/-/sessions/token", session("../../auth/revocations", b64(9))},
+		"token lowercase ID":      {"/-/sessions/token", session(strings.ToLower(sessionULID), b64(9))},
+		"token number as ID":      {"/-/sessions/token", `{"id":1,"digest":"` + b64(9) + `"}`},
+		"token query string":      {"/-/sessions/token?id=x", session(sessionULID, b64(9))},
+		"end bad digest":          {"/-/sessions/end", session(sessionULID, "!"+b64(9)[1:])},
+		"end bad ID":              {"/-/sessions/end", session("x", b64(9))},
+	} {
+		refused(t, name, e.post(t, tc.target, tc.body), http.StatusBadRequest)
+	}
+	for _, ct := range []string{"", "text/plain", urlencoded} {
+		h := forgeHeader("Bearer " + b64(1))
+		h.Set("Content-Type", ct)
+		for _, route := range sessionRoutes {
+			refused(t, route+" content type "+ct, e.do(t, http.MethodPost, route, e.body(t, route), h), http.StatusBadRequest)
+		}
+	}
+	if e.calls != 0 {
+		t.Errorf("%d calls from malformed requests", e.calls)
+	}
+	if strings.Contains(e.log.String(), good) || strings.Contains(e.log.String(), b64(9)) {
+		t.Error("the log holds an ID token or a digest")
+	}
+}
+
+// Only a fresh ID token for the forge with the login's nonce starts a session.
+func TestSessionIDToken(t *testing.T) {
+	e := newSessions(t, b64(1))
+	for name, raw := range map[string]string{
+		"CLI audience":     e.idToken(t, map[string]any{"aud": "cli"}),
+		"browser audience": e.idToken(t, map[string]any{"aud": "web"}),
+		"two audiences":    e.idToken(t, map[string]any{"aud": []string{"forge", "cli"}}),
+		"other azp":        e.idToken(t, map[string]any{"azp": "cli"}),
+		"other nonce":      e.idToken(t, map[string]any{"nonce": "n2"}),
+		"no nonce":         e.idToken(t, map[string]any{"nonce": nil}),
+		"other issuer":     e.idToken(t, map[string]any{"iss": "https://other.example"}),
+		"expired":          e.idToken(t, map[string]any{"exp": now.Unix()}),
+		"old":              e.idToken(t, map[string]any{"iat": now.Add(-maxAge - time.Second).Unix()}),
+		"garbage":          "x.y.z",
+	} {
+		e.log.Reset()
+		refused(t, name, e.post(t, sessionsPath, createBody(raw, sessionNonce, b64(9))), http.StatusUnauthorized)
+		if strings.Contains(e.log.String(), raw) || strings.Contains(e.log.String(), "https://other.example") {
+			t.Errorf("%s: the log holds the ID token", name)
+		}
+	}
+	if e.calls != 0 {
+		t.Errorf("%d sessions created", e.calls)
+	}
+
+	// The IdP's outage is no decision about the token.
+	down := newSessions(t, b64(1))
+	down.is.failing.Store(true)
+	refused(t, "JWKS down", down.post(t, sessionsPath, down.body(t, sessionsPath)), http.StatusServiceUnavailable)
+	if down.calls != 0 {
+		t.Error("session created without a verified ID token")
+	}
+}
+
+// A refusal gives 401 and any other error 503, neither with the reason or a
+// result.
+func TestSessionErrors(t *testing.T) {
+	for _, route := range sessionRoutes {
+		for err, status := range map[error]int{
+			fmt.Errorf("%w: detail", ErrInvalid): http.StatusUnauthorized,
+			errors.New("store: detail"):          http.StatusServiceUnavailable,
+			context.Canceled:                     http.StatusServiceUnavailable,
+		} {
+			e := newSessions(t, b64(1))
+			e.err = err
+			w := e.post(t, route, e.body(t, route))
+			refused(t, route+" "+err.Error(), w, status)
+			for _, s := range []string{"detail", "canceled", "mgt_", sessionULID} {
+				if strings.Contains(w.Body.String(), s) {
+					t.Errorf("%s: %v: body %s", route, err, w.Body)
+				}
+			}
+			if e.calls != 1 {
+				t.Errorf("%s: %v: %d calls, want 1 without a retry", route, err, e.calls)
+			}
+		}
+	}
+}
+
+// Other methods and paths fail, and never redirect.
+func TestSessionRoutes(t *testing.T) {
+	e := newSessions(t, b64(1))
+	h := forgeHeader("Bearer " + b64(1))
+	for _, route := range sessionRoutes {
+		for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions} {
+			w := e.do(t, m, route, "", h)
+			if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
+				t.Errorf("%s %s: %d, Allow %q", m, route, w.Code, w.Header().Get("Allow"))
+			}
+		}
+	}
+	for _, p := range []string{"/-/sessions/", "/-/sessions//token", "/-/sessions/token/", "/-/sessions/../sessions/token", "/-/sessions/" + sessionULID, "/-/sessions/END"} {
+		refused(t, p, e.post(t, p, e.body(t, "/-/sessions/token")), http.StatusNotFound)
+	}
+	if e.calls != 0 {
+		t.Errorf("%d calls", e.calls)
+	}
+}
+
+func TestParseSessionSecret(t *testing.T) {
+	b, err := ParseSessionSecret(b64(0xff))
+	if err != nil || !bytes.Equal(b, bytes.Repeat([]byte{0xff}, 32)) {
+		t.Errorf("%x, %v", b, err)
+	}
+	for name, s := range map[string]string{
+		"empty":           "",
+		"31 bytes":        base64.RawURLEncoding.EncodeToString(make([]byte, 31)),
+		"33 bytes":        base64.RawURLEncoding.EncodeToString(make([]byte, 33)),
+		"padded":          b64(1) + "=",
+		"standard base64": base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0xff}, 32)),
+		"line break":      b64(1)[:20] + "\n" + b64(1)[21:],
+		"not canonical":   b64(1)[:42] + "F",
+		"hex":             strings.Repeat("ab", 32),
+	} {
+		b, err := ParseSessionSecret(s)
+		if err == nil || b != nil {
+			t.Errorf("%s: %x, %v, want an error", name, b, err)
+			continue
+		}
+		if s != "" && strings.Contains(err.Error(), s) {
+			t.Errorf("%s: the error holds the secret", name)
+		}
+	}
+}
+
+// A body that stalls, or that a refused request leaves unread, doesn't hold
+// the connection.
+func TestSessionBodyIdle(t *testing.T) {
+	old := readIdle
+	readIdle = 200 * time.Millisecond
+	defer func() { readIdle = old }()
+	srv := httptest.NewServer(newSessions(t, b64(1)).handler)
+	t.Cleanup(srv.Close)
+	head := "POST /-/sessions/end HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n"
+	for name, tc := range map[string]struct {
+		req    string
+		status int
+	}{
+		"stalled": {head + "Authorization: Bearer " + b64(1) + "\r\n\r\n{", http.StatusBadRequest},
+		"unread":  {head + "\r\n", http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, br := sendRaw(t, srv, tc.req)
+			if status != tc.status {
+				t.Fatalf("answer %d, want %d", status, tc.status)
+			}
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				t.Fatalf("connection not closed: %v", err)
+			}
+		})
+	}
+}

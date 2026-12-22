@@ -25,7 +25,6 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
-	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
@@ -252,11 +251,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	revs := token.NewRevocationCache(st, time.Now)
 	aw := audit.NewWriter(st, signer, time.Now)
-	var auth http.Handler
-	if c.oidc.issuer != "" {
-		if auth, err = setup.handler(ctx, revs, aw, oidc.NewHTTPClient(), log); err != nil {
-			return err
-		}
+	auth, sessions, err := setup.handlers(ctx, st, revs, aw, log)
+	if err != nil {
+		return err
 	}
 	if err := prepareStore(ctx, st, signer, aw); err != nil {
 		return err
@@ -281,7 +278,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
-	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log))()
+	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log, tokenKeys))()
 	repos, claims := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log)), names.NewCache(st)
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
@@ -304,7 +301,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	})
 	ready.Store(true)
 	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads, RunDir: run})
-	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withAuth(h, auth), api)), writeIdle))
+	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withSessions(withAuth(h, auth), sessions), api)), writeIdle))
 }
 
 // newWAL returns the pod's one manifest guard and the WAL writer that reads
@@ -399,13 +396,15 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 
 // newMaintainer returns the Maintainer that compacts repositories with cp and
 // runs GC.
-func newMaintainer(st store, cp *compact.Compactor, c config, reg *metrics.Registry, log *slog.Logger) *maintenance.Maintainer {
+func newMaintainer(st store, cp *compact.Compactor, c config, reg *metrics.Registry, log *slog.Logger, keys token.Keys) *maintenance.Maintainer { //nolint:revive // argument-limit: wire the session verifier without giving GC the keys.
 	return maintenance.New(maintenance.Config{
 		Store:     st,
 		Compactor: cp,
-		GC:        gc.New(st, time.Now, log),
-		Log:       log,
-		Now:       time.Now,
+		GC: gc.New(st, time.Now, log).WithSessionExpiry(func(id string, record []byte) (time.Time, error) {
+			return token.SessionExpiry(keys, id, record)
+		}),
+		Log: log,
+		Now: time.Now,
 		CompactSeconds: reg.Histogram("margit_compaction_duration_seconds",
 			"Duration of each repository compaction that committed.",
 			[]float64{1, 2.5, 5, 10, 25, 60, 120, 300, 600}),
@@ -491,6 +490,21 @@ func withAuth(git, auth http.Handler) http.Handler {
 			return
 		}
 		git.ServeHTTP(w, r)
+	})
+}
+
+// withSessions sends /-/sessions and the paths below it to sessions, when
+// browser sessions are on, and the rest to next.
+func withSessions(next, sessions http.Handler) http.Handler {
+	if sessions == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/-/sessions" || strings.HasPrefix(r.URL.Path, "/-/sessions/") {
+			sessions.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
