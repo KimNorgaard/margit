@@ -97,6 +97,15 @@ func TestMethods(t *testing.T) {
 			}},
 		},
 		{
+			name: "GetBlobPreview", method: "GET",
+			path: "/-/api/v1/repos/acme/app/blob/a%20b/%3Fc%23%2B%25%3A/%FF?ref=refs%2Fheads%2Fx%26y",
+			resp: "hi\n",
+			call: func(c *Client) (any, error) {
+				return c.GetBlobPreview(ctx, "acme", "app", "refs/heads/x&y", "a b/?c#+%:/\xff")
+			},
+			want: &BlobPreview{Data: []byte("hi\n"), Size: 3},
+		},
+		{
 			name: "UpdateRepo", method: "PATCH", path: "/-/api/v1/repos/acme/app", body: `{"visibility":"public"}`,
 			resp: `{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}`,
 			call: func(c *Client) (any, error) {
@@ -257,8 +266,89 @@ func TestTreePath(t *testing.T) {
 	if _, err := c.GetTree(context.Background(), "..", "app", "", ""); !errors.Is(err, ErrName) {
 		t.Errorf("org ..: err %v, want ErrName", err)
 	}
+	for _, path := range []string{"", "/a", "a/", "a//b", "a/../b"} {
+		if _, err := c.GetBlobPreview(context.Background(), "acme", "app", "", path); !errors.Is(err, ErrName) {
+			t.Errorf("blob path %q: err %v, want ErrName", path, err)
+		}
+	}
 	if n.Load() != 0 {
 		t.Errorf("%d requests sent", n.Load())
+	}
+}
+
+// countingBody yields size bytes, and counts what is read.
+type countingBody struct {
+	size, read int64
+	closed     bool
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n := min(int64(len(p)), b.size-b.read)
+	if n == 0 {
+		return 0, io.EOF
+	}
+	b.read += n
+	return int(n), nil
+}
+
+func (b *countingBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBlobPreviewLimit(t *testing.T) {
+	const huge = 1 << 40
+	tests := []struct {
+		name                       string
+		declared, size, read, want int64
+		tooLarge                   bool
+	}{
+		{"declared at limit", PreviewLimit, PreviewLimit, PreviewLimit, PreviewLimit, false},
+		{"declared over limit", PreviewLimit + 1, PreviewLimit + 1, 0, PreviewLimit + 1, true},
+		{"undeclared at limit", -1, PreviewLimit, PreviewLimit, PreviewLimit, false},
+		{"undeclared over limit", -1, PreviewLimit + 1, PreviewLimit + 1, -1, true},
+		{"undeclared huge", -1, huge, PreviewLimit + 1, -1, true},
+		{"declared too short", 3, huge, PreviewLimit + 1, -1, true},
+		{"empty", 0, 0, 0, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := &countingBody{size: tt.size}
+			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: body, ContentLength: tt.declared, Request: r}, nil
+			})})
+			got, err := c.GetBlobPreview(t.Context(), "acme", "app", "", "f")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Size != tt.want || got.TooLarge != tt.tooLarge {
+				t.Errorf("size %d, too large %v, want %d, %v", got.Size, got.TooLarge, tt.want, tt.tooLarge)
+			}
+			if tt.tooLarge != (got.Data == nil) || (!tt.tooLarge && int64(len(got.Data)) != tt.size) {
+				t.Errorf("%d bytes of data", len(got.Data))
+			}
+			if body.read != tt.read || !body.closed {
+				t.Errorf("read %d bytes, closed %v, want %d bytes and closed", body.read, body.closed, tt.read)
+			}
+		})
+	}
+}
+
+func TestBlobPreviewErrors(t *testing.T) {
+	c, _, _ := serve(t, http.StatusNotFound, `{"message":"file not found"}`, nil)
+	_, err := c.GetBlobPreview(t.Context(), "acme", "app", "", "f")
+	var e *Error
+	if !errors.As(err, &e) || e.StatusCode != http.StatusNotFound {
+		t.Errorf("err %v, want a 404 *Error", err)
+	}
+
+	c, _, _ = serve(t, http.StatusOK, "abc", http.Header{"Content-Length": {"10"}})
+	if got, err := c.GetBlobPreview(t.Context(), "acme", "app", "", "f"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("cut off response: %+v, err %v, want ErrUnexpectedEOF", got, err)
 	}
 }
 

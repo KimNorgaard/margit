@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -70,7 +72,8 @@ type view struct {
 	Org      string
 	Repo     string
 
-	// Message says what went wrong, on the home and error pages.
+	// Message says what went wrong, on the home and error pages, and why a
+	// file page has no text.
 	Message string
 
 	// Query is the organization name the home page's form shows.
@@ -83,12 +86,19 @@ type view struct {
 	Entries   []entry
 	Unborn    bool
 	Truncated bool
+
+	// Size, Text and Lines are a file's size, its text and its line numbers,
+	// one per line.
+	Size    string
+	Text    string
+	Lines   string
+	HasBidi bool
 }
 
 // crumb is one step of a path. The last one has no URL.
 type crumb struct{ Name, URL string }
 
-// entry is one row of a directory. Only a directory has a URL.
+// entry is one row of a directory. A submodule has no URL.
 type entry struct{ Name, Kind, URL, Size string }
 
 // New returns the browser's handler. c must be anonymous, because every
@@ -100,6 +110,7 @@ func New(c *client.Client, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /{org}", h.page(h.repos))
 	mux.HandleFunc("GET /{org}/{repo}", h.page(h.tree))
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page(h.tree))
+	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page(h.file))
 	mux.HandleFunc("GET /-/assets/{file}", h.asset)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,94 +182,169 @@ func (h *handler) repos(ctx context.Context, r *http.Request) (*view, error) {
 	return &view{Template: "org", Title: org, Org: org, Repos: repos, Truncated: more}, nil
 }
 
-// tree shows a directory. Without a path and a ref, it is the repository's
-// overview.
-func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
+// open reads the repository of a directory or file page. It returns it with
+// the full ref and a view that lacks only the template and the content.
+func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repository, string, *view, error) {
 	// r.URL.Query drops what it can't parse, which would show the default
 	// branch in place of the ref that was asked for.
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return nil, errNotFound
+		return nil, "", nil, errNotFound
 	}
 	repo, err := h.client.GetRepo(ctx, r.PathValue("org"), r.PathValue("repo"))
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	path, ref := r.PathValue("path"), cmp.Or(q.Get("ref"), repo.DefaultBranch)
 	v := &view{
-		Template: "repo",
-		Title:    repo.Org + "/" + repo.Name,
-		Org:      repo.Org,
-		Repo:     repo.Name,
-		Ref:      display(strings.TrimPrefix(ref, "refs/heads/")),
+		Title:  repo.Org + "/" + repo.Name,
+		Org:    repo.Org,
+		Repo:   repo.Name,
+		Ref:    display(strings.TrimPrefix(ref, "refs/heads/")),
+		Crumbs: crumbs(repo, ref, path),
 	}
 	if path != "" {
 		v.Title = display(path) + " · " + v.Title
 	}
+	return repo, ref, v, nil
+}
 
+// tree shows a directory. Without a path and a ref, it is the repository's
+// overview.
+func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
+	repo, ref, v, err := h.open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	v.Template = "repo"
+	path := r.PathValue("path")
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
 	var e *client.Error
-	if path == "" && q.Get("ref") == "" && errors.As(err, &e) && e.StatusCode == http.StatusNotFound {
-		v.Crumbs = crumbs(repo, ref, path)
+	if path == "" && r.URL.Query().Get("ref") == "" && errors.As(err, &e) && e.StatusCode == http.StatusNotFound {
 		v.Unborn = true
 		return v, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	v.Crumbs = crumbs(repo, ref, path)
 	v.Entries, v.Truncated = rows(repo, ref, path, tree)
 	return v, nil
+}
+
+// file shows a file's text, or only its size when it isn't UTF-8 text of at
+// most client.PreviewLimit bytes.
+func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
+	repo, ref, v, err := h.open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	v.Template = "file"
+	blob, err := h.client.GetBlobPreview(ctx, repo.Org, repo.Name, ref, r.PathValue("path"))
+	if err != nil {
+		return nil, err
+	}
+	v.Size = size(blob.Size)
+	switch {
+	case blob.TooLarge:
+		if blob.Size < 0 {
+			v.Size = "More than " + size(client.PreviewLimit)
+		}
+		v.Message = "This file is too large to show."
+	case bytes.IndexByte(blob.Data, 0) >= 0:
+		v.Message = "This is a binary file, so its content isn't shown."
+	case !utf8.Valid(blob.Data):
+		v.Message = "This file isn't valid UTF-8, so its content isn't shown."
+	default:
+		v.Text = lineBreaks.Replace(string(blob.Data))
+		// Direction controls can make source appear in a different order.
+		v.Text = strings.Map(func(r rune) rune {
+			if r >= utf8.RuneSelf && unicode.Is(unicode.Bidi_Control, r) {
+				v.HasBidi = true
+				return unicode.ReplacementChar
+			}
+			return r
+		}, v.Text)
+		v.Lines = lineNumbers(v.Text)
+	}
+	return v, nil
+}
+
+// lineBreaks leaves LF as the only line break in a text. A browser can also
+// break a line at the others, and the line numbers would then be wrong.
+var lineBreaks = strings.NewReplacer(
+	"\r\n", "\n",
+	"\r", "\u240D",
+	"\v", "\u240B",
+	"\f", "\u240C",
+	"\u0085", "\uFFFD",
+	"\u2028", "\uFFFD",
+	"\u2029", "\uFFFD",
+)
+
+// lineNumbers returns the numbers of text's lines, each followed by a newline.
+// They are one string next to the text, because markup for each line would
+// make a file of short lines many times larger.
+func lineNumbers(text string) string {
+	n := strings.Count(text, "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		n++
+	}
+	var b strings.Builder
+	b.Grow(n * (len(strconv.Itoa(n)) + 1))
+	var num [20]byte
+	for i := 1; i <= n; i++ {
+		b.Write(append(strconv.AppendInt(num[:0], int64(i), 10), '\n'))
+	}
+	return b.String()
 }
 
 // rows returns the rows of a directory, subdirectories first and otherwise in
 // git's order, and whether some are left out.
 func rows(repo *storageapiv1.Repository, ref, path string, tree *storageapiv1.Tree) ([]entry, bool) {
-	var dirs, files []entry
+	var result []entry
 	remaining := 1 << 20 // Combined bytes of names and links, before HTML escaping.
-	for _, e := range tree.Entries {
-		remaining -= len(e.Name)
-		if remaining < 0 {
-			break
-		}
-		if e.Type != storageapiv1.TreeEntryTypeTree {
-			if len(files) >= maxRows {
+	// Spend the budget in display order, so long file links cannot hide directories.
+	for _, directories := range []bool{true, false} {
+		for _, e := range tree.Entries {
+			if (e.Type == storageapiv1.TreeEntryTypeTree) != directories {
 				continue
 			}
-			row := entry{Name: e.Name, Kind: kind(e.Mode)}
-			if e.Type == storageapiv1.TreeEntryTypeBlob {
-				row.Size = size(e.Size)
+			if len(result) == maxRows {
+				return result, true
 			}
-			files = append(files, row)
-			continue
+			sub := string(e.NameRaw)
+			if path != "" {
+				sub = path + "/" + sub
+			}
+			row := entry{Name: e.Name}
+			switch e.Type {
+			case storageapiv1.TreeEntryTypeTree:
+				row.Kind = "Directory"
+				row.URL = pageURL(repo, "tree", ref, sub)
+			case storageapiv1.TreeEntryTypeCommit:
+				row.Kind = "Submodule"
+			case storageapiv1.TreeEntryTypeBlob:
+				row.Kind = kind(e.Mode)
+				row.Size = size(e.Size)
+				row.URL = pageURL(repo, "blob", ref, sub)
+			}
+			remaining -= len(row.Name) + len(row.URL)
+			if remaining < 0 {
+				return result, true
+			}
+			result = append(result, row)
 		}
-		if len(dirs) >= maxRows {
-			break
-		}
-		sub := string(e.NameRaw)
-		if path != "" {
-			sub = path + "/" + sub
-		}
-		link := treeURL(repo, ref, sub)
-		remaining -= len(link)
-		if remaining < 0 {
-			break
-		}
-		dirs = append(dirs, entry{Name: e.Name, Kind: "Directory", URL: link})
 	}
-	all := slices.Concat(dirs, files)
-	return all[:min(len(all), maxRows)], tree.Truncated || remaining < 0 || len(tree.Entries) > maxRows
+	return result, tree.Truncated
 }
 
-// kind names the type of an entry that isn't a directory from its git mode.
+// kind names the type of a blob from its git mode.
 func kind(mode string) string {
 	switch mode {
 	case "100755":
 		return "Executable"
 	case "120000":
 		return "Symbolic link"
-	case "160000":
-		return "Submodule"
 	}
 	return "File"
 }
@@ -283,7 +369,7 @@ func crumbs(repo *storageapiv1.Repository, ref, path string) []crumb {
 	if path == "" {
 		return cs
 	}
-	cs[0].URL = treeURL(repo, ref, "")
+	cs[0].URL = pageURL(repo, "tree", ref, "")
 	names := strings.Split(path, "/")
 	// Keep the root and nearest ancestors. Building every prefix of a
 	// deep tree would take quadratic space.
@@ -295,17 +381,18 @@ func crumbs(repo *storageapiv1.Repository, ref, path string) []crumb {
 		name := names[i]
 		c := crumb{Name: display(name)}
 		if i < len(names)-1 {
-			c.URL = treeURL(repo, ref, strings.Join(names[:i+1], "/"))
+			c.URL = pageURL(repo, "tree", ref, strings.Join(names[:i+1], "/"))
 		}
 		cs = append(cs, c)
 	}
 	return cs
 }
 
-// treeURL returns the page of the directory at path, which is raw bytes.
-func treeURL(repo *storageapiv1.Repository, ref, path string) string {
+// pageURL returns the page of the directory (route "tree") or file (route
+// "blob") at path, which is raw bytes.
+func pageURL(repo *storageapiv1.Repository, route, ref, path string) string {
 	u := url.URL{
-		Path:     "/" + repo.Org + "/" + repo.Name + "/tree/" + path,
+		Path:     "/" + repo.Org + "/" + repo.Name + "/" + route + "/" + path,
 		RawQuery: url.Values{"ref": {ref}}.Encode(),
 	}
 	return u.String()

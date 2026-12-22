@@ -51,6 +51,12 @@ button:hover{background:var(--soft)}
 .files td svg{margin-right:8px;color:var(--muted)}
 .files tbody tr:hover{background:var(--soft)}
 
+.code{display:flex;border:1px solid var(--line);border-radius:6px;font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.code pre{margin:0;padding:8px 12px;font:inherit}
+.code pre:first-child{flex:none;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none;-webkit-user-select:none}
+.code pre:last-child{flex:1;min-width:0;overflow-x:auto;tab-size:4}
+.code code{font:inherit}
+
 @media(max-width:600px){
   header,main{padding-inline:16px}
   .files th:nth-child(2){width:96px}
