@@ -39,6 +39,11 @@ e2e:
     mkdir -p coverage
     go test -race -count=1 -tags e2e -coverprofile=coverage/e2e.out ./...
 
+# Write the golden files of the previous release, against the local servers, which `just up` starts. It takes about 6 minutes. A pod signs its hostname into the audit log, so this runs in a container with a fixed one.
+golden:
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --hostname golden --network host -v "$PWD:$PWD" -w "$PWD" -e MARGIT_TEST_S3_ENDPOINT \
+        "golang:$(awk '/^go / { print $2 }' go.mod)" go test -count=1 -timeout 20m -tags e2e -run '^TestWriteGolden$' -v ./internal/compat -write-golden
+
 # Run tests against the git that the margit-store image ships. It needs a Linux host and a statically linked Go toolchain, like the official one.
 image-test:
     #!/usr/bin/env bash

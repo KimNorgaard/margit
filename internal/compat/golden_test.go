@@ -1,0 +1,259 @@
+// Package compat tests that the current code works with the previous release:
+// it reads the objects that release wrote, and both work on one bucket at the
+// same time. See docs/adr/0003-versioning.md.
+package compat
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha512"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/eventbridge"
+	"github.com/KimNorgaard/margit/internal/lease"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/org"
+	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// previousRelease is the release that must share a bucket with the current
+// code. docs/releasing.md says when to change it. Empty skips the tests.
+const previousRelease = "v0.1.0-rc.1"
+
+// signingKeyDir has the keys that signed the golden files. They are revoked
+// there, and a second key pair endorses what they signed.
+var signingKeyDir = filepath.Join("..", "signing", "testdata", "valid")
+
+// goldenFile is a zip file with every object of a bucket that release wrote.
+func goldenFile(release string) string {
+	return filepath.Join("testdata", release+".zip")
+}
+
+// golden is the bucket and what the test has read of it.
+type golden struct {
+	*testing.T
+	store   *fake.Store
+	objects map[string][]byte
+	read    map[string]bool
+
+	// seen has the name of each message and each body type that was decoded.
+	seen map[protoreflect.FullName]bool
+}
+
+// TestGolden reads every object of the previous release's bucket as a pod
+// does, with its signatures and hashes.
+func TestGolden(t *testing.T) {
+	if previousRelease == "" {
+		t.Skip("no previous release to test against")
+	}
+	g := &golden{T: t, store: fake.New(time.Now), objects: map[string][]byte{}, read: map[string]bool{}, seen: map[protoreflect.FullName]bool{}}
+	g.load(goldenFile(previousRelease))
+
+	ks := decode(g, "auth/signing-keys", signing.Decode)
+	revoked := strings.Split(keyIDs(t, signingKeyDir), ",")
+	var trusted []string
+	for _, k := range ks.GetKeys() {
+		if id := signing.KeyID(k); !slices.Contains(revoked, id) {
+			trusted = append(trusted, id)
+		}
+	}
+	v := signing.NewVerifier(g.store, trusted, revoked)
+
+	decode(g, "auth/revocations", token.DecodeRevocations)
+	for _, key := range []string{"events/lease", "maintenance/lease"} {
+		if len(decode(g, key, lease.Decode).GetHolder()) == 0 {
+			t.Errorf("%s is free, want a held lease", key)
+		}
+	}
+	for key := range g.objects {
+		switch prefix, rest, _ := strings.Cut(key, "/"); prefix {
+		case "orgs":
+			decode(g, key, org.Decode)
+		case "events":
+			if strings.HasPrefix(rest, "cursors/") {
+				decode(g, key, eventbridge.DecodeCursor)
+			}
+		case "audit":
+			se, e, err := audit.Read(t.Context(), g.store, v, key)
+			g.check(key, err, se, e)
+		case "names":
+			g.repository(v, decode(g, key, names.Decode).GetRepoId())
+		}
+		if ids, ok := strings.CutPrefix(key, "auth/endorsements/"); ok {
+			id, scope, _ := strings.Cut(ids, "/")
+			se, e, err := v.ReadEndorsement(t.Context(), id, scope)
+			g.check(key, err, se, e)
+		}
+	}
+	for key := range g.objects {
+		if !g.read[key] {
+			t.Errorf("nothing read %s", key)
+		}
+	}
+	g.checkSeen()
+}
+
+func (g *golden) load(path string) {
+	g.Helper()
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		g.Fatal(err)
+	}
+	defer func() { _ = z.Close() }()
+	for _, f := range z.File {
+		r, err := f.Open()
+		if err != nil {
+			g.Fatal(err)
+		}
+		b, err := io.ReadAll(r)
+		if err != nil {
+			g.Fatal(err)
+		}
+		g.objects[f.Name] = b
+		if _, err := g.store.Put(g.Context(), f.Name, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+			g.Fatal(err)
+		}
+	}
+}
+
+// decode decodes the object at key with f.
+func decode[M proto.Message](g *golden, key string, f func([]byte) (M, error)) M {
+	g.Helper()
+	m, err := f(g.objects[key])
+	g.check(key, err, m)
+	return m
+}
+
+// check fails the test if key couldn't be read or if the current code doesn't
+// know a field of its messages.
+func (g *golden) check(key string, err error, msgs ...proto.Message) {
+	g.Helper()
+	if err != nil {
+		g.Fatalf("%s: %v", key, err)
+	}
+	g.read[key] = true
+	for _, m := range msgs {
+		g.fields(key, m.ProtoReflect())
+	}
+}
+
+func (g *golden) fields(key string, m protoreflect.Message) {
+	g.Helper()
+	g.seen[m.Descriptor().FullName()] = true
+	if len(m.GetUnknown()) > 0 {
+		g.Errorf("%s: %s has fields that the current code doesn't know", key, m.Descriptor().FullName())
+	}
+	m.Range(func(f protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case f.IsMap() || f.Message() == nil:
+		case f.IsList():
+			for i := range v.List().Len() {
+				g.fields(key, v.List().Get(i).Message())
+			}
+		default:
+			g.fields(key, v.Message())
+		}
+		return true
+	})
+}
+
+// repository reads a repository from its manifest down to its first entry.
+func (g *golden) repository(v *signing.Verifier, id string) {
+	g.Helper()
+
+	// The guard also checks the manifest against the hash in its newest entry.
+	snap, err := wal.NewGuard(g.store, v).Read(g.Context(), id)
+	g.check("repos/"+id+"/manifest", err, snap.Manifest)
+	seq := snap.Manifest.GetSeq()
+	packs := snap.Manifest.GetPacks()
+	entries, older := snap.Manifest.GetEntries(), snap.Manifest.GetCheckpoint()
+	var checkpoints, folded, replaced int
+	for {
+		for _, ref := range slices.Backward(entries) {
+			se, e, err := wal.Read(g.Context(), g.store, v, id, ref)
+			g.check(ref.GetKey(), err, se, e)
+			if e.GetSeq() != seq {
+				g.Errorf("%s has seq %d, want %d", ref.GetKey(), e.GetSeq(), seq)
+			}
+			seq--
+			if p := e.GetPush().GetPack(); p != nil {
+				packs = append(packs, p)
+			}
+		}
+		if older == nil {
+			break
+		}
+		c, err := checkpoint.Read(g.Context(), g.store, id, older)
+		g.check(older.GetKey(), err, c)
+		checkpoints, folded, replaced = checkpoints+1, folded+len(c.GetEntries()), replaced+len(c.GetReplaced())
+		packs = append(packs, c.GetReplaced()...)
+		entries, older = c.GetEntries(), c.GetPrevious()
+	}
+	if checkpoints < 2 || folded == 0 || replaced == 0 {
+		g.Errorf("%d checkpoints fold %d entries and replace %d packs, want 2 with some of both", checkpoints, folded, replaced)
+	}
+	if seq != 0 {
+		g.Errorf("the log of %s ends above entry %d", id, seq)
+	}
+	for _, p := range packs {
+		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
+			b := g.objects[ref.GetKey()]
+			if sum := sha512.Sum384(b); uint64(len(b)) != ref.GetSize() || !bytes.Equal(sum[:], ref.GetSha384()) {
+				g.Errorf("%s doesn't match its descriptor", ref.GetKey())
+			}
+			g.read[ref.GetKey()] = true
+		}
+	}
+}
+
+// checkSeen checks that the golden files hold every type that the current code
+// knows for a WAL entry and an audit event. A type that the previous release
+// only reads goes into unwritten.
+func (g *golden) checkSeen() {
+	g.Helper()
+	unwritten := map[protoreflect.FullName]bool{}
+	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
+		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()
+		for i := range bodies.Len() {
+			if name := bodies.Get(i).Message().FullName(); !g.seen[name] && !unwritten[name] {
+				g.Errorf("the golden files hold no %s", name)
+			}
+		}
+	}
+	for _, m := range []proto.Message{
+		&margitv1.Checkpoint{}, &margitv1.Cursor{}, &margitv1.Endorsement{}, &margitv1.Lease{}, &margitv1.NameClaim{}, &margitv1.Organization{},
+	} {
+		if name := m.ProtoReflect().Descriptor().FullName(); !g.seen[name] {
+			g.Errorf("the golden files hold no %s", name)
+		}
+	}
+}
+
+// keyIDs returns the comma-separated IDs of the signing keys in dir.
+func keyIDs(t *testing.T, dir string) string {
+	t.Helper()
+	s, err := signing.LoadSigner(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, 2)
+	for _, k := range s.PublicKeys() {
+		ids = append(ids, signing.KeyID(k))
+	}
+	return strings.Join(ids, ",")
+}
