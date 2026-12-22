@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-22
 
 ## Abstract
 
@@ -80,6 +80,8 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 18 | `signing_key_added` | `SigningKeyAdded` | `oneof body` case for a key added to `auth/signing-keys`. |
 | 19 | `organization_created` | `OrganizationCreated` | `oneof body` case for a new organization. |
 | 20 | `signing_key_revoked` | `SigningKeyRevoked` | `oneof body` case for a revocation of signing keys. |
+| 21 | `session_grant` | `SessionGrant` | `oneof body` case for the grant of a browser session. |
+| 22 | `session_end_requested` | `SessionEndRequested` | `oneof body` case for a verified request to end a browser session. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -89,7 +91,7 @@ Pods do not share a clock, and the order of two events from different pods is no
 
 ### 3.3. Bodies
 
-`TokenIssued` records a new access token.
+`TokenIssued` records a new access token, apart from the short-lived tokens of a browser session, which `SessionGrant` covers.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -127,6 +129,28 @@ It sets `token_id` for a single token, or `subject` and `before` for every token
 | --- | --- | --- | --- |
 | 1 | `key_ids` | `repeated string` | The revoked key IDs. |
 | 2 | `before` | `google.protobuf.Timestamp` | The cut-off. Messages stored before it are endorsed. |
+
+`SessionGrant` records the grant of a browser session ([Spec 9, Authentication and authorization](09-auth.md), section 7.6).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `session_id` | `string` | The session's ULID, which is also the ID of every token issued for it. |
+| 2 | `subject` | `string` | The session's subject. |
+| 3 | `scopes` | `repeated string` | The session's scopes, reduced to `read`. |
+| 4 | `expires` | `google.protobuf.Timestamp` | The session's expiry time. |
+
+A session token shares the grant's ID and has no separate `TokenIssued` event, because the web UI gets one for almost every page.
+
+`SessionEndRequested` records a request to end a session whose secret the pod has verified.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `session_id` | `string` | The session's ULID. |
+| 2 | `subject` | `string` | The session's subject. |
+
+Concurrent logout requests can repeat this event.
+A request that finds the session absent, ended or long expired writes none.
+Neither event proves that its object write completed.
 
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.
@@ -169,8 +193,12 @@ Key publication is the exception, because its event is signed with the key it re
 | Action | Body | Actor | Order |
 | --- | --- | --- | --- |
 | Issuing a service-account token with the operator tool | `TokenIssued` | `operator` | Before the token is printed. |
-| Issuing a human token during an OIDC login | `TokenIssued` | The login's subject, with `request_id` | Before the token is sent. A failed write fails the login with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md)). |
+| Issuing a service-account token through the Storage API | `TokenIssued` | The caller | Before the token is sent. |
+| Issuing a human token in a token exchange or storage's browser login | `TokenIssued` | The login's subject, with `request_id` | Before the token is sent. A failed write fails the login with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md)). |
+| Creating a browser session | `SessionGrant` | The session's subject, with `request_id` | Before `sessions/<id>/record` is written. A failed write fails the login with HTTP 503 ([Spec 13, Storage API](13-storage-api.md)). |
+| Ending a browser session | `SessionEndRequested` | The session's subject, with `request_id` | After a GET finds no logout marker, and before `sessions/<id>/ended` is written. A failed write fails the logout with HTTP 503. |
 | Revoking a token ID or a subject with the operator tool | `TokenRevoked` | `operator` | Before `auth/revocations` changes. |
+| Revoking a token ID or a subject through the Storage API | `TokenRevoked` | The caller | Before `auth/revocations` changes. |
 | Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
 | A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
 | Revoking signing keys with the operator tool | `SigningKeyRevoked` | `operator` | Before the first endorsement is written. A rerun after a failure writes a second event. |
@@ -242,3 +270,4 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0026, Audit log](../adr/0026-audit-log.md).
+- [ADR 0075, Browser sessions for the web UI](../adr/0075-browser-sessions.md).

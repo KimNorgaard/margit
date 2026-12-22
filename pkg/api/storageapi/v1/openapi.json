@@ -2029,6 +2029,12 @@
             "type": "boolean",
             "description": "Set for an object that fails its checks, and then no other field but id is set."
           },
+          "session_grant": {
+            "$ref": "#/components/schemas/AuditSessionGrant"
+          },
+          "session_end_requested": {
+            "$ref": "#/components/schemas/AuditSessionEndRequested"
+          },
           "token_issued": {
             "$ref": "#/components/schemas/AuditTokenIssued"
           },
@@ -2053,6 +2059,54 @@
           "request_id",
           "key_ids",
           "corrupt"
+        ]
+      },
+      "AuditSessionGrant": {
+        "type": "object",
+        "description": "A browser session grant before the session record is created.",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the session expires. RFC 3339 in UTC, or null."
+          }
+        },
+        "required": [
+          "session_id",
+          "subject",
+          "scopes",
+          "expires"
+        ]
+      },
+      "AuditSessionEndRequested": {
+        "type": "object",
+        "description": "An authenticated logout request before the marker is written.",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "subject"
         ]
       },
       "AuditTokenIssued": {
