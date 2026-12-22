@@ -82,6 +82,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 20 | `signing_key_revoked` | `SigningKeyRevoked` | `oneof body` case for a revocation of signing keys. |
 | 21 | `session_grant` | `SessionGrant` | `oneof body` case for the grant of a browser session. |
 | 22 | `session_end_requested` | `SessionEndRequested` | `oneof body` case for a verified request to end a browser session. |
+| 23 | `account_directory_intent` | `AccountDirectoryIntent` | Proposed change to the account directory. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -90,6 +91,27 @@ Without it, anyone with bucket write access could copy a validly signed event to
 Pods do not share a clock, and the order of two events from different pods is not defined.
 
 ### 3.3. Bodies
+
+`AccountDirectoryIntent` records a proposed [account directory generation](04-formats.md#59-account-directory).
+An intent can survive a failed write or a lost race.
+Its presence alone proves neither publication nor ownership of an account.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `directory_id` | `string` | Directory ULID. |
+| 2 | `epoch` | `string` | Archive epoch ULID. |
+| 3 | `generation` | `uint64` | Proposed generation. |
+| 4 | `writer_token` | `bytes` | The proposed directory's 16-byte writer token. |
+| 5 | `mutation` | `AccountMutation` | Initialization, binding, client update, re-signing or recovery. |
+| 6 | `issuer` | `string` | Exact issuer URL for a bind. |
+| 7 | `subject` | `string` | Exact external subject for a bind. |
+| 8 | `account_id` | `string` | Proposed account ULID for a bind. |
+
+Only a bind sets fields 6 through 8.
+The event ID identifies the proposal, even when two writers propose the same generation.
+A reader matching a verified event to a verified directory MUST check the event ID, a nonempty actor and every intent field against the proposed change.
+For a bind, the binding with that event ID supplies the subject and account ID.
+The issuer comes from the directory.
 
 `TokenIssued` records a new access token, apart from the short-lived tokens of a browser session, which `SessionGrant` covers.
 

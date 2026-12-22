@@ -226,11 +226,13 @@ func (g *golden) repository(v *signing.Verifier, id string) {
 // only reads goes into unwritten.
 func (g *golden) checkSeen() {
 	g.Helper()
-	// The rc.1 writer predates browser sessions. Remove these exceptions
-	// when the golden fixture includes a sign-in and sign-out.
+	// The rc.1 writer predates browser sessions and the account directory.
+	// Remove these exceptions when the golden fixture includes a sign-in, a
+	// sign-out and an account directory write.
 	unwritten := map[protoreflect.FullName]bool{
-		"margit.v1.SessionGrant":        previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SessionEndRequested": previousRelease == "v0.1.0-rc.1",
+		"margit.v1.SessionGrant":           previousRelease == "v0.1.0-rc.1",
+		"margit.v1.SessionEndRequested":    previousRelease == "v0.1.0-rc.1",
+		"margit.v1.AccountDirectoryIntent": previousRelease == "v0.1.0-rc.1",
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()
