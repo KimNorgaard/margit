@@ -1,6 +1,7 @@
 // Package gc deletes objects that no current state references once they are
 // older than the retention window. See docs/adr/0029-compaction-and-gc.md
-// and docs/adr/0072-gc-memory.md.
+// and docs/adr/0072-gc-memory.md. Browser sessions follow
+// docs/adr/0075-browser-sessions.md.
 package gc
 
 import (
@@ -60,6 +61,9 @@ type GC struct {
 	// a writer commits later is never older than the window, however long
 	// the run takes.
 	cutoff time.Time
+
+	// sessionExpiry is nil unless GC collects browser sessions.
+	sessionExpiry func(id string, record []byte) (time.Time, error)
 }
 
 // New returns a GC for s. now judges ages against the store's LastModified.
@@ -92,7 +96,7 @@ func (g *GC) Run(ctx context.Context) error {
 			errs = append(errs, g.unnamed(ctx, id))
 		}
 	}
-	errs = append(errs, g.probes(ctx))
+	errs = append(errs, g.probes(ctx), g.sessions(ctx))
 	return errors.Join(errs...)
 }
 

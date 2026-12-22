@@ -19,3 +19,10 @@ bucket-writer NoForgery     Broken="noHeadPasses"
 bucket-writer NoRollback    Broken="lowerHighWater"
 bucket-writer NoRollback    Broken="commitKeepsHighWater"
 read-compact  CacheFresh    Broken="commitKeepsHighWater"
+
+# Browser sessions
+sessions/skew    MarkerCovered  R=6
+sessions/skew    LoggedOut      Broken="noSkew"
+sessions/skew    MarkerCovered  Broken="noMarkerCheck"
+sessions/skew    LoggedOut      Broken="noAge"
+sessions/expiry  LoggedOut      Broken="noExpiry"
