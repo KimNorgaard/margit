@@ -49,7 +49,10 @@ type storage struct {
 	// patches maps "<base ID> <head ID>" to the patch between them.
 	patches map[string]string
 
-	// link, when set, is the Link header of every history.
+	// refs maps "<org>/<repo>" to the full names of its refs, in byte order.
+	refs map[string][]string
+
+	// link, when set, is the Link header of every history and list of refs.
 	link string
 
 	// status, when set, answers every request, blobStatus every request for a
@@ -108,7 +111,38 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.write(w, c)
 	})
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/compare", s.compare)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/refs", s.listRefs)
 	mux.ServeHTTP(w, r)
+}
+
+func (s *storage) listRefs(w http.ResponseWriter, r *http.Request) {
+	repo := s.public(w, r)
+	if repo == nil {
+		return
+	}
+	q := r.URL.Query()
+	prefix, cursor := q.Get("prefix"), q.Get("cursor")
+	limit, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || limit < 1 || limit > 100 {
+		s.error(w, http.StatusUnprocessableEntity)
+		return
+	}
+	list := storageapiv1.RefList{Refs: []storageapiv1.Ref{}}
+	for _, name := range s.refs[repo.Org+"/"+repo.Name] {
+		if !strings.HasPrefix(name, prefix) || name <= cursor {
+			continue
+		}
+		if len(list.Refs) == limit {
+			next := url.Values{"limit": {strconv.Itoa(limit)}, "prefix": {prefix}, "cursor": {string(list.Refs[limit-1].NameRaw)}}
+			w.Header().Set("Link", "<"+r.URL.EscapedPath()+"?"+next.Encode()+`>; rel="next"`)
+			break
+		}
+		list.Refs = append(list.Refs, storageapiv1.Ref{Name: strings.ToValidUTF8(name, "\uFFFD"), NameRaw: []byte(name), Oid: oid(8)})
+	}
+	if s.link != "" {
+		w.Header().Set("Link", s.link)
+	}
+	s.write(w, list)
 }
 
 func (s *storage) compare(w http.ResponseWriter, r *http.Request) {
@@ -275,6 +309,7 @@ func newStorage() *storage {
 		logs:    map[string][]storageapiv1.Commit{"acme/app " + oid(1) + " ": {first}},
 		commits: map[string]storageapiv1.Commit{oid(1): first, oid(5): commit(5, "second", oid(1))},
 		patches: map[string]string{oid(1) + " " + oid(5): "diff --git a/run b/run\nold mode 100644\nnew mode 100755\n"},
+		refs:    map[string][]string{"acme/app": {"refs/heads/feature/x", mainRef, "refs/tags/v1"}},
 
 		repos: []storageapiv1.Repository{repo("app", storageapiv1.Public), repo("empty", storageapiv1.Public), repo("secret", storageapiv1.Private)},
 		trees: map[string]storageapiv1.Tree{
@@ -353,7 +388,28 @@ func TestPages(t *testing.T) {
 			`<bdi>link</bdi></a></td><td>Symbolic link</td><td>6 B</td>`,
 			`</svg><bdi>vendored</bdi></td><td>Submodule</td><td></td>`,
 		}},
-		{"/acme/app/tree/?ref=refs/tags/v1", []string{`<bdi>refs/tags/v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`}},
+		{"/acme/app/tree/?ref=refs/tags/v1", []string{
+			`</svg> Tag <bdi>v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`,
+			`<a href="/acme/app/branches/?ref=refs%2Ftags%2Fv1">Branches</a>`, `<a href="/acme/app/tags/?ref=refs%2Ftags%2Fv1">Tags</a>`,
+		}},
+		{"/acme/app/branches/", []string{
+			"<title>Branches · acme/app · margit</title>", `</svg> Branch <bdi>main</bdi>`,
+			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Ffeature%2Fx"><bdi>feature/x</bdi></a></li>`,
+			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-current="true"><bdi>main</bdi></a> <span class="muted">Default</span> <span class="muted">Selected</span></li>`,
+			`<a href="/acme/app/tags/?ref=refs%2Fheads%2Fmain">Tags</a>`,
+			`<a href="/acme/app">Files on the default branch</a>`,
+		}},
+		{"/acme/app/branches/src?ref=refs/tags/v1", []string{
+			`</svg> Tag <bdi>v1</bdi></span> · <a href="/acme/app/tree/src?ref=refs%2Ftags%2Fv1">Back to it</a>`,
+			`<a href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"><bdi>main</bdi></a> <span class="muted">Default</span> <span><a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-label="Root of main">Root</a></span></li>`,
+			"Each name opens <bdi>src</bdi>",
+		}},
+		{"/acme/app/tags/?ref=" + oid(1), []string{
+			"<title>Tags · acme/app · margit</title>", `</svg> Commit <bdi>` + oid(1) + `</bdi>`,
+			`<a href="/acme/app/tree/?ref=refs%2Ftags%2Fv1"><bdi>v1</bdi></a></li>`,
+		}},
+		{"/acme/empty/branches/", []string{"No branches found.", `<a href="/acme/empty">Files on the default branch</a>`}},
+		{"/acme/empty/tags/", []string{"No tags found."}},
 		{"/acme/app/tree/src?ref=refs/heads/main", []string{
 			"<title>src · acme/app · margit</title>",
 			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain"><bdi>app</bdi></a>`,
@@ -459,6 +515,8 @@ func TestNotFound(t *testing.T) {
 		"/acme/secret/commit/" + oid(1), "/acme/app/commit/" + oid(9), "/acme/app/commit/main", "/acme/app/commit/0000000",
 		"/acme/app/commit/" + strings.Repeat("A", 40), "/acme/app/commit/" + oid(1) + "/x",
 		"/acme/secret/commit/" + oid(5) + "/diff", "/acme/app/commit/" + oid(9) + "/diff", "/acme/app/commit/main/diff",
+		"/acme/secret/branches/", "/acme/secret/tags/src", "/acme/app/branches/src/", "/acme/app/tags/%2e%2e/x", "/acme/app/tags/%2e",
+		"/acme/app/branches/?ref=main", "/acme/app/tags/?ref=a;b",
 		"/favicon.ico", "/-/login", "/-/assets/nope.css",
 	} {
 		w, body := get(t, h, target)
@@ -733,6 +791,223 @@ func TestHistoryBadLinks(t *testing.T) {
 		if len(s.requests) != 2 {
 			t.Errorf("%s: %d storage requests, want 2", target, len(s.requests))
 		}
+	}
+}
+
+var anchor = regexp.MustCompile(`<a href="([^"]*)"[^>]*>(.*?)</a>`)
+
+// hrefs returns the targets of the page's links whose content contains label.
+func hrefs(body, label string) []string {
+	var result []string
+	for _, m := range anchor.FindAllStringSubmatch(body, -1) {
+		if strings.Contains(m[2], label) {
+			result = append(result, html.UnescapeString(m[1]))
+		}
+	}
+	return result
+}
+
+// href returns the target of the page's only link whose content contains label.
+func href(t *testing.T, body, label string) string {
+	t.Helper()
+	found := hrefs(body, label)
+	if len(found) != 1 {
+		t.Fatalf("links %q with %q, want one, in:\n%s", found, label, body)
+	}
+	return found[0]
+}
+
+// TestSwitchRef follows the links from each kind of page to another ref and
+// checks that the path and the kind of page stay.
+func TestSwitchRef(t *testing.T) {
+	const branch, tag, dirPath, filePath = "refs/heads/feature/x", "refs/tags/v1", "src/a b", "src/f&?#\xff"
+	s := newStorage()
+	for ref, n := range map[string]int{mainRef: 1, branch: 2, tag: 3} {
+		s.trees["acme/app "+ref+" "] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{dir(fmt.Sprintf("root-%d", n))}}
+		s.trees["acme/app "+ref+" "+dirPath] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{dir(fmt.Sprintf("dir-%d", n))}}
+		s.blobs["acme/app "+ref+" "+filePath] = fmt.Sprintf("file-%d", n)
+		s.heads["acme/app "+ref] = oid(n)
+		for _, p := range []string{"", dirPath, filePath} {
+			s.logs["acme/app "+oid(n)+" "+p] = []storageapiv1.Commit{commit(n, fmt.Sprintf("log-%d of %q", n, p))}
+		}
+	}
+	h := start(t, s)
+	const escapedDir, escapedFile = "src/a%20b", "src/f&%3F%23%FF"
+	for target, want := range map[string]string{
+		"/acme/app":                                       "<bdi>root-%d</bdi>",
+		"/acme/app/tree/" + escapedDir:                    "<bdi>dir-%d</bdi>",
+		"/acme/app/blob/" + escapedFile:                   "<code>file-%d</code>",
+		"/acme/app/commits/":                              "log-%d of &#34;&#34;",
+		"/acme/app/commits/" + escapedDir:                 "log-%d of &#34;src/a b&#34;",
+		"/acme/app/commits/" + escapedFile + "?view=blob": `log-%d of &#34;src/f&amp;?#\xff&#34;`,
+	} {
+		t.Run(target, func(t *testing.T) {
+			_, from := get(t, h, target)
+			contains(t, from, fmt.Sprintf(want, 1))
+			for _, to := range []struct {
+				page, name string
+				n          int
+			}{{"Branches", "<bdi>feature/x</bdi>", 2}, {"Tags", "<bdi>v1</bdi>", 3}} {
+				_, list := get(t, h, href(t, from, to.page))
+				switched := href(t, list, to.name)
+				w, body := get(t, h, switched)
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s: status %d", switched, w.Code)
+				}
+				contains(t, body, fmt.Sprintf(want, to.n), to.name)
+
+				// The page keeps its link to the file through a switch.
+				if strings.Contains(target, "view=blob") {
+					contains(t, body, `<a href="/acme/app/blob/src/f&amp;%3F%23%FF?ref=`)
+				}
+
+				// Every ref leads to its root, whether or not it has the path.
+				roots := hrefs(list, "Root")
+				if target == "/acme/app" {
+					roots = hrefs(list, to.name)
+				}
+				_, root := get(t, h, roots[0])
+				contains(t, root, fmt.Sprintf("<bdi>root-%d</bdi>", to.n))
+			}
+		})
+	}
+}
+
+// TestHostileRefs covers names that look alike, and checks that each link
+// addresses its own ref by its raw bytes.
+func TestHostileRefs(t *testing.T) {
+	names := []string{
+		`"><script>alert(1)<`, "%2F&x=y#z+", "a\u202eb", "a\uFFFDb", "bad\xfe", "bad\xff", "refs/tags/v1", "\u200b",
+	}
+	s := newStorage()
+	all := make([]string, 0, len(names)*2)
+	for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+		for i, n := range names {
+			all = append(all, prefix+n)
+			s.trees["acme/app "+prefix+n+" "] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{dir(fmt.Sprintf("%s-%d", prefix, i))}}
+		}
+	}
+	s.refs["acme/app"] = all
+	h := start(t, s)
+	for route, prefix := range map[string]string{"branches": "refs/heads/", "tags": "refs/tags/"} {
+		_, body := get(t, h, "/acme/app/"+route+"/")
+		if strings.Contains(body, "<script") || strings.Contains(body, "\u202e") {
+			t.Errorf("%s: hostile name in:\n%s", route, body)
+		}
+		contains(
+			t, body, "bidirectional control characters",
+			`<bdi>a�b</bdi> <code>&#34;a\u202eb&#34;</code></a>`, "<bdi>a�b</bdi></a>",
+			`<bdi>bad�</bdi> <code>&#34;bad\xfe&#34;</code></a>`, `<bdi>bad�</bdi> <code>&#34;bad\xff&#34;</code></a>`,
+			`<code>&#34;\u200b&#34;</code></a>`,
+		)
+		links := hrefs(body, "<bdi>")
+		if len(links) != len(names) {
+			t.Fatalf("%s: links %q, want %d", route, links, len(names))
+		}
+		for i, link := range links {
+			w, page := get(t, h, link)
+			if w.Code != http.StatusOK || strings.Contains(page, "<script") || strings.Contains(page, "\u202e") {
+				t.Errorf("%s: status %d\n%s", link, w.Code, page)
+			}
+			contains(t, page, fmt.Sprintf("<bdi>%s-%d</bdi>", prefix, i))
+			if strings.Contains(names[i], "\u202e") {
+				contains(t, page, "bidirectional control characters")
+			}
+
+			// Only the ref the visitor came from is selected.
+			_, list := get(t, h, href(t, page, map[string]string{"branches": "Branches", "tags": "Tags"}[route]))
+			if n := strings.Count(list, `aria-current="true"`); n != 1 {
+				t.Errorf("%s: %d selected refs, want 1", link, n)
+			}
+		}
+	}
+
+	// A branch can't pass for the tag that its short name spells.
+	_, body := get(t, h, "/acme/app?ref=refs/heads/refs/tags/v1")
+	contains(t, body, "</svg> Branch <bdi>refs/tags/v1</bdi>")
+}
+
+func TestRefDisplay(t *testing.T) {
+	s := newStorage()
+	s.refs["acme/app"] = []string{"refs/heads/main\u3164", "refs/heads/main\ufe0f"}
+	s.trees["acme/app "+mainRef+" a\u202eb"] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{dir("x\u202ey")}}
+	h := start(t, s)
+	_, list := get(t, h, "/acme/app/branches/?ref=refs/tags/bad%FF")
+	contains(t, list, `main\u3164`, `main\ufe0f`, `bad\xff`)
+	_, tree := get(t, h, "/acme/app/tree/a%E2%80%AEb")
+	contains(t, tree, "a�b", "x�y", "bidirectional control characters")
+	if strings.Contains(tree, "\u202e") {
+		t.Error("directory page contains a direction control")
+	}
+}
+
+func TestRefPages(t *testing.T) {
+	s := newStorage()
+	all := make([]string, 0, 206)
+	for i := range 205 {
+		all = append(all, fmt.Sprintf("refs/heads/b%03d&\xff", i))
+	}
+	all = append(all, "refs/tags/v1")
+	s.refs["acme/app"] = all
+	h := start(t, s)
+	seen, pages := 0, 0
+	for target := "/acme/app/branches/src?ref=refs/tags/v1&view=commits"; target != ""; pages++ {
+		w, body := get(t, h, target)
+		if w.Code != http.StatusOK || pages > 3 {
+			t.Fatalf("page %d, %s: status %d", pages, target, w.Code)
+		}
+		links := hrefs(body, "<bdi>")
+		if len(links) > 100 {
+			t.Errorf("page %d has %d refs", pages, len(links))
+		}
+		for _, link := range links {
+			want := "/acme/app/commits/src?" + url.Values{"ref": {all[seen]}}.Encode()
+			if link != want {
+				t.Errorf("link %d is %s, want %s", seen, link, want)
+			}
+			seen++
+		}
+		contains(t, body, "Tag <bdi>v1</bdi>")
+		first := hrefs(body, "First")
+		if (len(first) == 1) != (pages > 0) {
+			t.Errorf("page %d: links to the first page %q", pages, first)
+		}
+		target = ""
+		if next := hrefs(body, "Next"); len(next) == 1 {
+			target = next[0]
+		}
+	}
+	if pages != 3 || seen != 205 {
+		t.Errorf("%d pages with %d branches, want 3 with 205", pages, seen)
+	}
+}
+
+func TestRefBadLinks(t *testing.T) {
+	for _, target := range []string{
+		"https://evil.example/-/api/v1/repos/acme/app/refs?cursor=evil&limit=100&prefix=refs%2Fheads%2F",
+		"/-/api/v1/repos/acme/evil/refs?cursor=x&limit=100&prefix=refs%2Fheads%2F",
+		"/-/api/v1/repos/acme/app/refs?cursor=evil&limit=100&prefix=refs%2Ftags%2F",
+	} {
+		s := newStorage()
+		s.link = "<" + target + `>; rel="next"`
+		w, body := get(t, start(t, s), "/acme/app/branches/")
+		if w.Code != http.StatusBadGateway || strings.Contains(body, "evil") || len(s.requests) != 2 {
+			t.Errorf("%s: status %d after %d storage requests\n%s", target, w.Code, len(s.requests), body)
+		}
+	}
+}
+
+// TestRefCosts bounds the page of the longest path and ref names.
+func TestRefCosts(t *testing.T) {
+	s := newStorage()
+	all := make([]string, 100)
+	for i := range all {
+		all[i] = fmt.Sprintf("refs/heads/%03d%s", i, strings.Repeat(`"`, 980))
+	}
+	s.refs["acme/app"] = all
+	w, body := get(t, start(t, s), "/acme/app/branches/"+strings.Repeat("&", 7900))
+	if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
+		t.Errorf("status %d, %d bytes of HTML", w.Code, len(body))
 	}
 }
 
@@ -1143,15 +1418,15 @@ func TestStorageDown(t *testing.T) {
 func TestNoCredentialsForwarded(t *testing.T) {
 	s := newStorage()
 	h := start(t, s)
-	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1), "/acme/app/commit/" + oid(5) + "/diff"} {
+	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/branches/src", "/acme/app/tags/", "/acme/app/commit/" + oid(1), "/acme/app/commit/" + oid(5) + "/diff"} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Authorization", "Bearer browser-token")
 		r.Header.Set("Cookie", "session=browser-cookie")
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 10 {
-		t.Fatalf("%d storage requests, want 10", len(s.requests))
+	if len(s.requests) != 14 {
+		t.Fatalf("%d storage requests, want 14", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {
@@ -1162,7 +1437,7 @@ func TestNoCredentialsForwarded(t *testing.T) {
 
 func TestReadOnly(t *testing.T) {
 	h := start(t, newStorage())
-	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1), "/acme/app/commit/" + oid(5) + "/diff"} {
+	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/branches/", "/acme/app/tags/", "/acme/app/commit/" + oid(1), "/acme/app/commit/" + oid(5) + "/diff"} {
 		w, _ := do(t, h, httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, nil))
 		if w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s: status %d", target, w.Code)

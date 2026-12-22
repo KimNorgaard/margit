@@ -141,6 +141,21 @@ func TestMethods(t *testing.T) {
 			want: &storageapiv1.Commit{Oid: "a1", Parents: []string{}, Message: "m"},
 		},
 		{
+			name: "ListRefs", method: "GET", path: "/-/api/v1/repos/acme/app/refs?limit=100",
+			resp: `{"refs":[]}`,
+			call: func(c *Client) (any, error) { return c.ListRefs(ctx, "acme", "app", RefQuery{}) },
+			want: &RefPage{Refs: []storageapiv1.Ref{}},
+		},
+		{
+			name: "ListRefs page", method: "GET",
+			path: "/-/api/v1/repos/acme/app/refs?cursor=refs%2Ftags%2Fa%26%FF&limit=100&prefix=refs%2Ftags%2F",
+			resp: `{"refs":[{"name":"refs/tags/b","name_raw":"cmVmcy90YWdzL2I=","oid":"a1"}]}`,
+			call: func(c *Client) (any, error) {
+				return c.ListRefs(ctx, "acme", "app", RefQuery{Prefix: "refs/tags/", Cursor: "refs/tags/a&\xff"})
+			},
+			want: &RefPage{Refs: []storageapiv1.Ref{{Name: "refs/tags/b", NameRaw: []byte("refs/tags/b"), Oid: "a1"}}},
+		},
+		{
 			name: "UpdateRepo", method: "PATCH", path: "/-/api/v1/repos/acme/app", body: `{"visibility":"public"}`,
 			resp: `{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}`,
 			call: func(c *Client) (any, error) {
@@ -491,6 +506,57 @@ func TestCommitsNext(t *testing.T) {
 		}
 		if n.Load() != 1 {
 			t.Errorf("%s: %d requests", target, n.Load())
+		}
+	}
+}
+
+func TestRefsNext(t *testing.T) {
+	const endpoint = "/-/api/v1/repos/acme/app/refs"
+	q := RefQuery{Prefix: "refs/heads/", Cursor: "refs/heads/a"}
+	for link, want := range map[string]string{
+		"": "",
+		"<" + endpoint + `?cursor=refs%2Fheads%2Fb%FF&limit=100&prefix=refs%2Fheads%2F>; rel="next"`: "refs/heads/b\xff",
+	} {
+		c, _, _ := serve(t, http.StatusOK, `{"refs":[]}`, http.Header{"Link": {link}})
+		page, err := c.ListRefs(t.Context(), "acme", "app", q)
+		if err != nil || page.Next != want {
+			t.Errorf("%s: page %+v, err %v, want cursor %q", link, page, err, want)
+		}
+	}
+	for _, target := range []string{
+		"https://other.example" + endpoint + "?cursor=c&limit=100&prefix=refs%2Fheads%2F",
+		"/-/api/v1/repos/acme/other/refs?cursor=c&limit=100&prefix=refs%2Fheads%2F",
+		endpoint + "?limit=100&prefix=refs%2Fheads%2F",
+		endpoint + "?cursor=c&limit=100",
+		endpoint + "?cursor=c&limit=100&prefix=refs%2Ftags%2F",
+		endpoint + "?cursor=c&limit=30&prefix=refs%2Fheads%2F",
+		endpoint + "?cursor=c&limit=100&prefix=refs%2Fheads%2F&x=1",
+	} {
+		c, _, n := serve(t, http.StatusOK, `{"refs":[]}`, http.Header{"Link": {"<" + target + `>; rel="next"`}})
+		if page, err := c.ListRefs(t.Context(), "acme", "app", q); !errors.Is(err, ErrLink) {
+			t.Errorf("%s: page %+v, err %v, want ErrLink", target, page, err)
+		}
+		if n.Load() != 1 {
+			t.Errorf("%s: %d requests", target, n.Load())
+		}
+	}
+}
+
+func TestRefsErrors(t *testing.T) {
+	c, _, n := serve(t, http.StatusNotFound, `{"message":"no"}`, nil)
+	if _, err := c.ListRefs(t.Context(), "acme", "..", RefQuery{}); !errors.Is(err, ErrName) || n.Load() != 0 {
+		t.Errorf("repository ..: err %v after %d requests, want ErrName after none", err, n.Load())
+	}
+	var e *Error
+	if _, err := c.ListRefs(t.Context(), "acme", "app", RefQuery{}); !errors.As(err, &e) || e.StatusCode != http.StatusNotFound {
+		t.Errorf("err %v, want a 404 *Error", err)
+	}
+
+	const list = `{"refs":[]}`
+	for size, want := range map[int]error{refsLimit: nil, refsLimit + 1: ErrTooLarge} {
+		c, _, _ := serve(t, http.StatusOK, list+strings.Repeat(" ", size-len(list)), nil)
+		if _, err := c.ListRefs(t.Context(), "acme", "app", RefQuery{}); !errors.Is(err, want) {
+			t.Errorf("%d bytes: err %v, want %v", size, err, want)
 		}
 	}
 }

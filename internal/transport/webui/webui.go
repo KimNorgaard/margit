@@ -94,7 +94,24 @@ type view struct {
 
 	Repos []storageapiv1.Repository
 
+	// RefKind is "Branch", "Tag", "Commit" or "Ref", and Ref is the name
+	// without the prefix that RefKind stands for.
+	RefKind   string
+	RefQuoted string
 	Ref       string
+
+	// Branches and Tags are the URLs of the pages that switch to another ref.
+	Branches string
+	Tags     string
+
+	// Heading, Refs, Path and Current belong to a branch or tag page. Path is
+	// the path its links keep, and Current the URL the visitor came from. It is
+	// empty where the link to the default branch covers it.
+	Heading string
+	Refs    []refRow
+	Path    string
+	Current string
+
 	Crumbs    []crumb
 	Entries   []entry
 	Unborn    bool
@@ -114,11 +131,12 @@ type view struct {
 	// HasBidi is set when direction controls were replaced on the page.
 	HasBidi bool
 
-	// Commits is one page of a history. Newest and Older are the URLs of its
-	// first and next page, and empty where there is no such link.
 	Commits []commitRow
-	Newest  string
-	Older   string
+
+	// First and Next are the URLs of the first and the next page of a history
+	// or a list of refs, and empty where there is no such link.
+	First string
+	Next  string
 
 	Commit *commitDetails
 
@@ -133,6 +151,14 @@ type view struct {
 // "hunk" for a hunk header, "meta" for what git says about the files, and ""
 // for context.
 type run struct{ Kind, Text string }
+
+// refRow is one branch or tag. Quoted is the exact name as a Go string, and is
+// empty when Name shows it exactly. Root is the URL of the ref's root
+// directory, and is empty when URL is the same page.
+type refRow struct {
+	Name, Quoted, URL, Root string
+	Default, Selected       bool
+}
 
 // commitRow is one commit in a history.
 type commitRow struct {
@@ -169,6 +195,8 @@ func New(c *client.Client, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page(h.tree))
 	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page(h.file))
 	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page(h.history))
+	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page(h.branches))
+	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page(h.tags))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page(h.commit))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.page(h.diff))
 	mux.HandleFunc("GET /-/assets/{file}", h.asset)
@@ -242,9 +270,9 @@ func (h *handler) repos(ctx context.Context, r *http.Request) (*view, error) {
 	return &view{Template: "org", Title: org, Org: org, Repos: repos, Truncated: more}, nil
 }
 
-// open reads the repository of a directory, file or history page. It returns
-// it with the full ref and a view that lacks only the template and the
-// content.
+// open reads the repository of a directory, file, history or ref page. It
+// returns it with the full ref and a view that lacks only the template, the
+// links to other refs and the content.
 func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repository, string, *view, error) {
 	// r.URL.Query drops what it can't parse, which would show the default
 	// branch in place of the ref that was asked for.
@@ -261,14 +289,160 @@ func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repo
 		Title:   repo.Org + "/" + repo.Name,
 		Org:     repo.Org,
 		Repo:    repo.Name,
-		Ref:     display(strings.TrimPrefix(ref, "refs/heads/")),
 		Crumbs:  crumbs(repo, ref, path),
 		History: pageURL(repo, "commits", ref, path),
 	}
+	kind, name := splitRef(ref)
+	v.RefKind, v.Ref = kind, v.plain(display(name))
+	v.RefQuoted = quotedRef(name)
 	if path != "" {
-		v.Title = display(path) + " · " + v.Title
+		v.Title = v.plain(display(path)) + " · " + v.Title
+		for i := range v.Crumbs {
+			v.Crumbs[i].Name = v.plain(v.Crumbs[i].Name)
+		}
 	}
 	return repo, ref, v, nil
+}
+
+// splitRef returns the kind of a full ref name or object ID, as in
+// view.RefKind, and the name without the prefix of that kind.
+func splitRef(ref string) (kind, name string) {
+	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		return "Branch", name
+	}
+	if name, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+		return "Tag", name
+	}
+	if objectID.MatchString(ref) {
+		return "Commit", ref
+	}
+	return "Ref", ref
+}
+
+// quotedRef disambiguates names that display alike after escaping or
+// UTF-8 replacement. Some invisible characters count as printable in Go.
+func quotedRef(name string) string {
+	if strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	}) {
+		return strconv.QuoteToASCII(name)
+	}
+	if quoted := strconv.Quote(name); quoted != `"`+name+`"` {
+		return quoted
+	}
+	return ""
+}
+
+// The values of a ref page's view parameter say which page its links open. A
+// directory has no value.
+const (
+	viewFile        = "file"
+	viewHistory     = "commits"
+	viewFileHistory = "file-commits"
+)
+
+// blobQuery marks the history of a file, so the history can link back to it.
+const blobQuery = "&view=blob"
+
+// refTarget returns the page of path at ref that kind, one of the view values,
+// stands for.
+func refTarget(repo *storageapiv1.Repository, kind, ref, path string) string {
+	switch kind {
+	case viewFile:
+		return pageURL(repo, "blob", ref, path)
+	case viewHistory:
+		return pageURL(repo, "commits", ref, path)
+	case viewFileHistory:
+		return pageURL(repo, "commits", ref, path) + blobQuery
+	}
+	return pageURL(repo, "tree", ref, path)
+}
+
+// linkRefs sets the links to the branch and tag pages, which keep path and
+// kind, one of the view values.
+func (v *view) linkRefs(repo *storageapiv1.Repository, kind, ref, path string) {
+	v.Branches, v.Tags = pageURL(repo, "branches", ref, path), pageURL(repo, "tags", ref, path)
+	if kind != "" {
+		v.Branches += "&view=" + kind
+		v.Tags += "&view=" + kind
+	}
+}
+
+func (h *handler) branches(ctx context.Context, r *http.Request) (*view, error) {
+	return h.refs(ctx, r, "refs/heads/")
+}
+
+func (h *handler) tags(ctx context.Context, r *http.Request) (*view, error) {
+	return h.refs(ctx, r, "refs/tags/")
+}
+
+// refs shows one page of the refs that start with prefix. Each links to the
+// path and the kind of page that the visitor came from. The path may not exist
+// there, so each links to its root directory too.
+func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*view, error) {
+	path := r.PathValue("path")
+	// No storage call checks the path here, and a browser would resolve a ".."
+	// in the links.
+	if path != "" {
+		for name := range strings.SplitSeq(path, "/") {
+			if name == "" || name == "." || name == ".." {
+				return nil, errNotFound
+			}
+		}
+	}
+	repo, ref, v, err := h.open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(ref, "refs/") && !objectID.MatchString(ref) {
+		return nil, errNotFound
+	}
+	q := r.URL.Query()
+	kind, cursor := q.Get("view"), q.Get("cursor")
+	if kind != viewFile && kind != viewHistory && kind != viewFileHistory {
+		kind = ""
+	}
+	page, err := h.client.ListRefs(ctx, repo.Org, repo.Name, client.RefQuery{Prefix: prefix, Cursor: cursor})
+	if err != nil {
+		return nil, err
+	}
+
+	v.linkRefs(repo, kind, ref, path)
+	v.Template, v.Heading = "refs", "Branches"
+	first := v.Branches
+	if k, _ := splitRef(prefix); k == "Tag" {
+		v.Heading, first = "Tags", v.Tags
+	}
+	v.Title = v.Heading + " · " + v.Title
+	v.Path = v.plain(display(path))
+	// An unborn default branch has no page at its full name.
+	if ref != repo.DefaultBranch || path != "" {
+		v.Current = refTarget(repo, kind, ref, path)
+	}
+	if cursor != "" {
+		v.First = first
+	}
+	if page.Next != "" {
+		v.Next = first + "&" + url.Values{"cursor": {page.Next}}.Encode()
+	}
+	v.Refs = make([]refRow, 0, len(page.Refs))
+	for _, item := range page.Refs {
+		full := string(item.NameRaw)
+		_, name := splitRef(full)
+		row := refRow{
+			Name:     v.plain(display(name)),
+			URL:      refTarget(repo, kind, full, path),
+			Root:     pageURL(repo, "tree", full, ""),
+			Default:  full == repo.DefaultBranch,
+			Selected: full == ref,
+		}
+		row.Quoted = quotedRef(name)
+		if row.Root == row.URL {
+			row.Root = ""
+		}
+		v.Refs = append(v.Refs, row)
+	}
+	return v, nil
 }
 
 // tree shows a directory. Without a path and a ref, it is the repository's
@@ -280,6 +454,7 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.Template = "repo"
 	path := r.PathValue("path")
+	v.linkRefs(repo, "", ref, path)
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
 	if unborn(r, err) {
 		v.Unborn, v.History = true, ""
@@ -289,6 +464,9 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 		return nil, err
 	}
 	v.Entries, v.Truncated = rows(repo, ref, path, tree)
+	for i := range v.Entries {
+		v.Entries[i].Name = v.plain(v.Entries[i].Name)
+	}
 	return v, nil
 }
 
@@ -318,14 +496,15 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		return nil, err
 	}
 	v.Template, v.Title = "history", "History · "+v.Title
+	path, cursor := r.PathValue("path"), r.URL.Query().Get("cursor")
 	first := v.History
-	route := "tree"
+	route, kind := "tree", viewHistory
 	if r.URL.Query().Get("view") == "blob" {
-		route = "blob"
-		first += "&view=blob"
+		route, kind = "blob", viewFileHistory
+		first += blobQuery
 	}
 	v.History = ""
-	path, cursor := r.PathValue("path"), r.URL.Query().Get("cursor")
+	v.linkRefs(repo, kind, ref, path)
 	page, err := h.client.ListCommits(ctx, repo.Org, repo.Name, client.CommitQuery{Ref: ref, Path: path, Cursor: cursor})
 	// Spec 13 uses 422 for both invalid queries and oversized commits.
 	// Only the latter should get a size notice.
@@ -347,11 +526,11 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	if cursor != "" {
 		// Storage follows the cursor independently of the ref in the URL.
-		v.Ref = ""
-		v.Newest = first
+		v.Ref, v.HasBidi = "", false
+		v.First = first
 	}
 	if page.Next != "" {
-		v.Older = first + "&" + url.Values{"cursor": {page.Next}}.Encode()
+		v.Next = first + "&" + url.Values{"cursor": {page.Next}}.Encode()
 	}
 	v.Commits = make([]commitRow, 0, len(page.Commits))
 	for _, c := range page.Commits {
@@ -600,8 +779,10 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 		return nil, err
 	}
 	v.Template = "file"
-	v.History += "&view=blob"
-	blob, err := h.client.GetBlobPreview(ctx, repo.Org, repo.Name, ref, r.PathValue("path"))
+	v.History += blobQuery
+	path := r.PathValue("path")
+	v.linkRefs(repo, viewFile, ref, path)
+	blob, err := h.client.GetBlobPreview(ctx, repo.Org, repo.Name, ref, path)
 	if err != nil {
 		return nil, err
 	}
@@ -743,7 +924,8 @@ func crumbs(repo *storageapiv1.Repository, ref, path string) []crumb {
 }
 
 // pageURL returns the page of the directory (route "tree"), file (route
-// "blob") or history (route "commits") at path, which is raw bytes.
+// "blob"), history (route "commits") or refs (route "branches" or "tags") at
+// path. ref and path are raw bytes.
 func pageURL(repo *storageapiv1.Repository, route, ref, path string) string {
 	u := url.URL{
 		Path:     "/" + repo.Org + "/" + repo.Name + "/" + route + "/" + path,
@@ -789,7 +971,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		v.Title, v.Message = "Not found", "This page doesn't exist, or the repository isn't public."
 	case errors.Is(err, client.ErrTooLarge):
 		status = http.StatusUnprocessableEntity
-		v.Title, v.Message = "Too large to show", "The commit messages on this page are too large to show. Use git to read them."
+		v.Title, v.Message = "Too large to show", "The content of this page is too large to show. Use git to read it."
 	case code == http.StatusTooManyRequests, code == http.StatusServiceUnavailable:
 		status = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", "10")
