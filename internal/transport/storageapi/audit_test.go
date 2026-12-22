@@ -316,3 +316,32 @@ func TestSessionAudit(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountDirectoryAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	w := audit.NewWriter(e.s, signingtest.Signer(), time.Now)
+	for _, m := range []margitv1.AccountMutation{margitv1.AccountMutation_ACCOUNT_MUTATION_BIND, margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN} {
+		i := &margitv1.AccountDirectoryIntent{
+			DirectoryId: ulid.New(auditBase), Epoch: ulid.New(auditBase), Generation: 7,
+			WriterToken: []byte(strings.Repeat("\xab", 16)), Mutation: m,
+		}
+		want := &storageapiv1.AuditAccountDirectoryIntent{
+			DirectoryId: i.GetDirectoryId(), Epoch: i.GetEpoch(), Generation: 7,
+			WriterToken: strings.Repeat("ab", 16), Mutation: m.String(),
+		}
+		if m == margitv1.AccountMutation_ACCOUNT_MUTATION_BIND {
+			issuer, sub, id := "https://issuer.example", "Alice", ulid.New(auditBase)
+			i.Issuer, i.Subject, i.AccountId = issuer, sub, id
+			want.Issuer, want.Subject, want.AccountId = &issuer, &sub, &id
+		}
+		ev := &margitv1.AuditEvent{Actor: "operator", Body: &margitv1.AuditEvent_AccountDirectoryIntent{AccountDirectoryIntent: i}}
+		if err := w.Write(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+		var got storageapiv1.AuditEvent
+		e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "").decode(t, http.StatusOK, &got)
+		if !reflect.DeepEqual(got.AccountDirectoryIntent, want) {
+			t.Errorf("%s: got %+v, want %+v", m, got.AccountDirectoryIntent, want)
+		}
+	}
+}

@@ -2032,6 +2032,9 @@
           "session_grant": {
             "$ref": "#/components/schemas/AuditSessionGrant"
           },
+          "account_directory_intent": {
+            "$ref": "#/components/schemas/AuditAccountDirectoryIntent"
+          },
           "session_end_requested": {
             "$ref": "#/components/schemas/AuditSessionEndRequested"
           },
@@ -2091,6 +2094,47 @@
           "subject",
           "scopes",
           "expires"
+        ]
+      },
+      "AuditAccountDirectoryIntent": {
+        "type": "object",
+        "description": "A proposed directory change. Only a bind includes issuer, subject and account_id.",
+        "properties": {
+          "directory_id": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 1
+          },
+          "writer_token": {
+            "type": "string",
+            "description": "The proposed 16-byte writer token in lowercase hexadecimal."
+          },
+          "mutation": {
+            "type": "string",
+            "description": "The AccountMutation enum name."
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "directory_id",
+          "epoch",
+          "generation",
+          "writer_token",
+          "mutation"
         ]
       },
       "AuditSessionEndRequested": {

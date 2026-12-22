@@ -417,6 +417,9 @@ The separate scope `host:admin` covers host actions, such as creating an organiz
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
+- An account directory intent identifies the proposed generation and writer token.
+  A bind intent also names the issuer, subject and proposed account ID.
+  The event alone cannot establish that the binding took effect.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
   Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).

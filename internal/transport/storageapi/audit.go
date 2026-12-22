@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"time"
@@ -110,6 +111,16 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 		out.KeyIds = append(out.KeyIds, s.GetKeyId())
 	}
 	switch b := e.GetBody().(type) {
+	case *margitv1.AuditEvent_AccountDirectoryIntent:
+		i := b.AccountDirectoryIntent
+		intent := &storageapiv1.AuditAccountDirectoryIntent{
+			DirectoryId: i.GetDirectoryId(), Epoch: i.GetEpoch(), Generation: i.GetGeneration(),
+			WriterToken: hex.EncodeToString(i.GetWriterToken()), Mutation: i.GetMutation().String(),
+		}
+		if i != nil && i.GetMutation() == margitv1.AccountMutation_ACCOUNT_MUTATION_BIND {
+			intent.Issuer, intent.Subject, intent.AccountId = &i.Issuer, &i.Subject, &i.AccountId
+		}
+		out.AccountDirectoryIntent = intent
 	case *margitv1.AuditEvent_SessionGrant:
 		g := b.SessionGrant
 		out.SessionGrant = &storageapiv1.AuditSessionGrant{

@@ -73,8 +73,27 @@ func (e TreeEntryType) Valid() bool {
 	}
 }
 
+// AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer, subject and account_id.
+type AuditAccountDirectoryIntent struct {
+	AccountId   *string `json:"account_id,omitempty"`
+	DirectoryId string  `json:"directory_id"`
+	Epoch       string  `json:"epoch"`
+	Generation  uint64  `json:"generation"`
+	Issuer      *string `json:"issuer,omitempty"`
+
+	// Mutation The AccountMutation enum name.
+	Mutation string  `json:"mutation"`
+	Subject  *string `json:"subject,omitempty"`
+
+	// WriterToken The proposed 16-byte writer token in lowercase hexadecimal.
+	WriterToken string `json:"writer_token"`
+}
+
 // AuditEvent One host-level event of the audit log, after its signatures were verified, or an object under audit/ that isn't a valid event. At most one body is present, and none for a corrupt object or a body this server doesn't know.
 type AuditEvent struct {
+	// AccountDirectoryIntent A proposed directory change. Only a bind includes issuer, subject and account_id.
+	AccountDirectoryIntent *AuditAccountDirectoryIntent `json:"account_directory_intent,omitempty"`
+
 	// Actor The subject of the principal that acted, operator for a margit-store command, or pod:<hostname> for an action a pod takes on its own.
 	Actor        string `json:"actor"`
 	ActorTokenId string `json:"actor_token_id"`
