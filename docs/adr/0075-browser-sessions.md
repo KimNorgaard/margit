@@ -1,6 +1,6 @@
 # 0075. Browser sessions for the web UI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 
