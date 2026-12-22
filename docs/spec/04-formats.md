@@ -573,7 +573,7 @@ A reader MUST reject an unknown version or mutation and any header inconsistent 
 A reader MUST check the directory ID, epoch, starting generation, issuer and complete client set against external configuration.
 The generation cannot precede the pinned starting generation.
 Only initialization and recovery occur at that starting generation.
-The issuer is an HTTPS URL of at most 2048 bytes.
+The issuer is an HTTPS URL of at most 2048 bytes with a hostname and no userinfo.
 The browser and CLI client IDs are required.
 The forge client ID is empty when browser sessions are disabled.
 Configured client IDs are distinct and at most 1024 bytes each.
