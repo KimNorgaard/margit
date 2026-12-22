@@ -7,12 +7,10 @@ Each feature has an issue.
 Follow the [ADR criteria](../CONTRIBUTING.md#when-an-adr-is-required) to decide whether it can move directly to Ready.
 
 Start with repository browsing using the built-in authorizer.
-The [UI design](ui.md) needs an ADR for browser authentication and API routing.
+The [UI design](ui.md) requires accepted decisions on [web UI architecture](adr/0074-web-ui-architecture.md) and browser sessions before implementation.
 The first review workflow needs protected refs, approvals and CI checks.
 It can use scoped tokens before OpenFGA adds team membership and team-based ownership rules.
 The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria.
-
-Everything is Go, and the web UI's stack is still open (see [ui.md](ui.md)).
 
 | Feature | Workstream | Milestone | Notes | Issue |
 |---|---|---|---|---|
