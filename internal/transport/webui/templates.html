@@ -88,6 +88,7 @@
 {{define "commit"}}{{template "head" .}}
 <div class="bar">
   <h1>Commit <code>{{.Commit.OID}}</code></h1>
+  <a href="{{.Commit.URL}}/diff">Diff</a>
   <a href="{{.Files}}">Browse files</a>
   <a href="{{.History}}">History</a>
 </div>
@@ -99,6 +100,23 @@
 {{if .Truncated}}<p class="notice">This message is too large to show in full. Only the first 1 MiB is shown.</p>
 {{end}}{{if .Text}}<pre class="message"><code>{{.Text}}</code></pre>
 {{else}}<p>This commit has no message.</p>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "diff"}}{{template "head" .}}
+<div class="bar">
+  <h1>Diff of commit <code>{{.Commit.OID}}</code></h1>
+  <a href="{{.Commit.URL}}">Commit details</a>
+  <a href="{{.Files}}">Browse files</a>
+  <a href="{{.History}}">History</a>
+</div>
+{{range .Commit.Parents}}<p class="notice">{{if $.Commit.MoreParents}}<strong>Merge commit.</strong> Compared with its first parent <a href="{{.URL}}"><code>{{.Name}}</code></a> only. Other parents not compared: {{$.Commit.MoreParents}}.{{else}}Compared with its parent <a href="{{.URL}}"><code>{{.Name}}</code></a>.{{end}}</p>
+{{else}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
+{{end}}{{if .Message}}<p>{{.Message}}</p>
+{{else if .Patch}}{{template "bidi" .}}{{if .UnusualBreaks}}<p class="notice">This diff shows line breaks other than LF as symbols. Different separators can look identical.</p>
+{{end}}{{if .Uncolored}}<p class="notice">This diff has too many separate changes to color. It is shown in full.</p>
+{{end}}<pre class="patch" tabindex="0" role="region" aria-label="Unified diff"><code>
+{{- range .Patch}}{{if eq .Kind "add"}}<ins>{{.Text}}</ins>{{else if eq .Kind "del"}}<del>{{.Text}}</del>{{else if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end -}}
+</code></pre>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "error"}}{{template "head" .}}

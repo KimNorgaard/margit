@@ -403,6 +403,58 @@ func TestBlobPreviewErrors(t *testing.T) {
 	}
 }
 
+func TestComparePatch(t *testing.T) {
+	for name, tt := range map[string]struct {
+		declared, size, read int64
+		ctype                string
+		tooLarge, fails      bool
+	}{
+		"declared at limit":     {declared: PreviewLimit, size: PreviewLimit, read: PreviewLimit, ctype: "text/plain; charset=utf-8"},
+		"declared over limit":   {declared: PreviewLimit + 1, size: PreviewLimit + 1, ctype: "text/plain", tooLarge: true},
+		"undeclared at limit":   {declared: -1, size: PreviewLimit, read: PreviewLimit, ctype: "text/plain"},
+		"undeclared over limit": {declared: -1, size: 1 << 40, read: PreviewLimit + 1, ctype: "text/plain", tooLarge: true},
+		"empty":                 {ctype: "text/plain"},
+		"JSON":                  {declared: 2, size: 2, ctype: "application/json", fails: true},
+		"no content type":       {declared: 2, size: 2, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := &countingBody{size: tt.size}
+			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				if got := r.URL.RequestURI(); got != "/-/api/v1/repos/acme/app/compare?base=a1&head=refs%2Fheads%2Fx%26y" || r.Header.Get("Accept") != "text/plain" {
+					t.Errorf("request %s, Accept %q", got, r.Header.Get("Accept"))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {tt.ctype}}, Body: body, ContentLength: tt.declared, Request: r}, nil
+			})})
+			got, err := c.ComparePatch(t.Context(), "acme", "app", "a1", "refs/heads/x&y")
+			if (err != nil) != (tt.tooLarge || tt.fails) || errors.Is(err, ErrTooLarge) != tt.tooLarge {
+				t.Errorf("err %v, want too large %v, failure %v", err, tt.tooLarge, tt.fails)
+			}
+			if err != nil && got != nil || err == nil && int64(len(got)) != tt.size {
+				t.Errorf("%d bytes of patch with err %v", len(got), err)
+			}
+			if body.read != tt.read || !body.closed {
+				t.Errorf("read %d bytes, closed %v, want %d bytes and closed", body.read, body.closed, tt.read)
+			}
+		})
+	}
+}
+
+func TestComparePatchErrors(t *testing.T) {
+	c, _, n := serve(t, http.StatusUnprocessableEntity, `{"message":"the patch is larger than 10 MiB"}`, nil)
+	if _, err := c.ComparePatch(t.Context(), "acme", "..", "a1", "b2"); !errors.Is(err, ErrName) || n.Load() != 0 {
+		t.Errorf("repository ..: err %v after %d requests, want ErrName after none", err, n.Load())
+	}
+	var e *Error
+	if _, err := c.ComparePatch(t.Context(), "acme", "app", "a1", "b2"); !errors.As(err, &e) || e.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("err %v, want a 422 *Error", err)
+	}
+
+	c, _, _ = serve(t, http.StatusOK, "abc", http.Header{"Content-Length": {"10"}, "Content-Type": {"text/plain"}})
+	if got, err := c.ComparePatch(t.Context(), "acme", "app", "a1", "b2"); got != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("cut off response: %q, err %v, want ErrUnexpectedEOF", got, err)
+	}
+}
+
 func TestCommitsNext(t *testing.T) {
 	const endpoint = "/-/api/v1/repos/acme/app/commits"
 	for link, want := range map[string]string{

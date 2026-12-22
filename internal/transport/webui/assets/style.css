@@ -8,6 +8,8 @@
   --muted:light-dark(#56627a,#a3b0c8);
   --link:light-dark(#1f4f9c,#9cc0ff);
   --error:light-dark(#a32232,#ffa3ad);
+  --add:light-dark(#d9f2e0,#143d26);
+  --del:light-dark(#fce0e3,#4d1f2a);
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/20px system-ui,sans-serif}
@@ -64,6 +66,13 @@ dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;mar
 dt{color:var(--muted)}
 dd{margin:0}
 .message{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+
+.patch{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;overflow-x:auto;tab-size:4}
+.patch :is(ins,del){text-decoration:none}
+.patch ins{background:var(--add)}
+.patch del{background:var(--del)}
+.patch .meta{color:var(--muted)}
+.patch .hunk{color:var(--link)}
 
 .code{display:flex;border:1px solid var(--line);border-radius:6px;font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .code pre{margin:0;padding:8px 12px;font:inherit}

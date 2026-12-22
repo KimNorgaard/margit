@@ -41,6 +41,10 @@ const (
 	maxName    = 100
 	maxParents = 100
 
+	// maxRuns bounds the colored parts of a diff. A patch of very short lines
+	// that alternate would otherwise become many times larger as HTML.
+	maxRuns = 10000
+
 	csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
 		"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
@@ -82,7 +86,7 @@ type view struct {
 	Repo     string
 
 	// Message says what went wrong, on the home and error pages, and why a
-	// file page has no text.
+	// file or diff page has no text.
 	Message string
 
 	// Query is the organization name the home page's form shows.
@@ -117,7 +121,18 @@ type view struct {
 	Older   string
 
 	Commit *commitDetails
+
+	// Patch is the whole patch of a diff page. Uncolored is set when it has
+	// too many parts to color, and is then one part.
+	Patch         []run
+	UnusualBreaks bool
+	Uncolored     bool
 }
+
+// run is a part of a patch whose lines are all of one kind: "add", "del",
+// "hunk" for a hunk header, "meta" for what git says about the files, and ""
+// for context.
+type run struct{ Kind, Text string }
 
 // commitRow is one commit in a history.
 type commitRow struct {
@@ -125,10 +140,10 @@ type commitRow struct {
 	Author                 person
 }
 
-// commitDetails is the commit of a commit page. MoreParents counts the parents
-// left out of Parents.
+// commitDetails is the commit of a commit or diff page. MoreParents counts the
+// parents left out of Parents, which on a diff page has only the first one.
 type commitDetails struct {
-	OID               string
+	OID, URL          string
 	Author, Committer person
 	Parents           []crumb
 	MoreParents       int
@@ -155,6 +170,7 @@ func New(c *client.Client, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page(h.file))
 	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page(h.history))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page(h.commit))
+	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.page(h.diff))
 	mux.HandleFunc("GET /-/assets/{file}", h.asset)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -349,47 +365,168 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 	return v, nil
 }
 
-// commit shows one commit.
-func (h *handler) commit(ctx context.Context, r *http.Request) (*view, error) {
+// openCommit reads the commit of a commit or diff page. It returns it with its
+// repository, and a view that lacks the template and the content. The view's
+// commit has at most maxShown parents.
+func (h *handler) openCommit(ctx context.Context, r *http.Request, maxShown int) (*storageapiv1.Repository, *storageapiv1.Commit, *view, error) {
 	oid := r.PathValue("oid")
 	if !objectID.MatchString(oid) {
-		return nil, errNotFound
+		return nil, nil, nil, errNotFound
 	}
 	repo := &storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}
 	c, err := h.client.GetCommit(ctx, repo.Org, repo.Name, oid)
 	if statusCode(err) == http.StatusUnprocessableEntity {
 		// The ID is valid, so storage refused the commit for its size.
-		return nil, client.ErrTooLarge
+		return nil, nil, nil, client.ErrTooLarge
 	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	shown := c.Parents[:min(len(c.Parents), maxShown)]
+	v := &view{
+		Title:   short(oid) + " · " + repo.Org + "/" + repo.Name,
+		Org:     repo.Org,
+		Repo:    repo.Name,
+		History: pageURL(repo, "commits", oid, ""),
+		Files:   pageURL(repo, "tree", oid, ""),
+		Commit: &commitDetails{
+			OID:         oid,
+			URL:         commitURL(repo, oid),
+			Parents:     make([]crumb, 0, len(shown)),
+			MoreParents: len(c.Parents) - len(shown),
+		},
+	}
+	for _, p := range shown {
+		v.Commit.Parents = append(v.Commit.Parents, crumb{Name: short(p), URL: commitURL(repo, p)})
+	}
+	return repo, c, v, nil
+}
+
+// commit shows one commit.
+func (h *handler) commit(ctx context.Context, r *http.Request) (*view, error) {
+	_, c, v, err := h.openCommit(ctx, r, maxParents)
 	if err != nil {
 		return nil, err
 	}
-	v := &view{
-		Template: "commit",
-		Title:    short(oid) + " · " + repo.Org + "/" + repo.Name,
-		Org:      repo.Org,
-		Repo:     repo.Name,
-		History:  pageURL(repo, "commits", oid, ""),
-		Files:    pageURL(repo, "tree", oid, ""),
-	}
+	v.Template = "commit"
+	v.Commit.Author, v.Commit.Committer = v.person(c.Author), v.person(c.Committer)
 	msg := strings.TrimRight(c.Message, "\n")
 	if len(msg) > client.PreviewLimit {
 		// Drop the character that the limit may have cut in two.
 		msg, v.Truncated = strings.ToValidUTF8(msg[:client.PreviewLimit], ""), true
 	}
 	v.Text = v.plain(msg)
-	shown := c.Parents[:min(len(c.Parents), maxParents)]
-	v.Commit = &commitDetails{
-		OID:         oid,
-		Author:      v.person(c.Author),
-		Committer:   v.person(c.Committer),
-		Parents:     make([]crumb, 0, len(shown)),
-		MoreParents: len(c.Parents) - len(shown),
+	return v, nil
+}
+
+// diff shows the patch from a commit's first parent to the commit, whole or
+// not at all. The parent is an ancestor of the commit, so it is also the merge
+// base that storage compares from.
+func (h *handler) diff(ctx context.Context, r *http.Request) (*view, error) {
+	repo, c, v, err := h.openCommit(ctx, r, 1)
+	if err != nil {
+		return nil, err
 	}
-	for _, p := range shown {
-		v.Commit.Parents = append(v.Commit.Parents, crumb{Name: short(p), URL: commitURL(repo, p)})
+	v.Template, v.Title = "diff", "Diff · "+v.Title
+	if len(c.Parents) == 0 {
+		return v, nil
+	}
+	parent := c.Parents[0]
+	if !objectID.MatchString(parent) {
+		return nil, fmt.Errorf("webui: storage answered with the parent %q", parent)
+	}
+	patch, err := h.client.ComparePatch(ctx, repo.Org, repo.Name, parent, v.Commit.OID)
+	switch {
+	// Both IDs are valid, so a 422 means the patch is over storage's own limit.
+	case errors.Is(err, client.ErrTooLarge), statusCode(err) == http.StatusUnprocessableEntity:
+		v.Message = "This diff is larger than " + size(client.PreviewLimit) + ", so it isn't shown. Use git to read it."
+	case err != nil:
+		return nil, err
+	case len(patch) == 0:
+		v.Message = "This commit changes no files compared with its first parent."
+	case bytes.IndexByte(patch, 0) >= 0:
+		v.Message = "This diff contains binary data, so it isn't shown. Use git to read it."
+	case !utf8.Valid(patch):
+		v.Message = "This diff isn't valid UTF-8, so it isn't shown. Use git to read it."
+	default:
+		// Show the CR of CRLF too, or a change of line endings would have
+		// equal old and new lines.
+		raw := string(patch)
+		v.UnusualBreaks = strings.ContainsAny(raw, "\r\v\f\u0085\u2028\u2029")
+		text := v.plain(strings.ReplaceAll(raw, "\r", "\u240D"))
+		if v.Patch = runs(text); v.Patch == nil {
+			v.Patch, v.Uncolored = []run{{Text: text}}, true
+		}
 	}
 	return v, nil
+}
+
+// runs splits a patch into parts of one kind each, which together are the
+// whole patch. It returns nil when there are more than maxRuns.
+func runs(patch string) []run {
+	var (
+		result []run
+		pos    hunk
+		kind   string
+		start  int
+		next   int
+	)
+	for line := range strings.Lines(patch) {
+		k := pos.kind(line)
+		if k != kind && next > start {
+			if len(result) == maxRuns-1 {
+				return nil
+			}
+			result = append(result, run{kind, patch[start:next]})
+			start = next
+		}
+		kind = k
+		next += len(line)
+	}
+	return append(result, run{kind, patch[start:]})
+}
+
+var hunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@`)
+
+// hunk counts the old and new lines left in the current hunk of a patch. The
+// counts tell a removed line "-- x" from the file header "--- x".
+type hunk struct{ before, after int }
+
+// kind returns the kind of the patch's next line, as in run.
+func (h *hunk) kind(line string) string {
+	if h.before > 0 || h.after > 0 {
+		switch line[0] {
+		case '+':
+			h.after--
+			return "add"
+		case '-':
+			h.before--
+			return "del"
+		case '\\': // "\ No newline at end of file"
+			return "meta"
+		}
+		h.before--
+		h.after--
+		return ""
+	}
+	m := hunkHeader.FindStringSubmatch(line)
+	if m == nil {
+		return "meta"
+	}
+	h.before, h.after = lineCount(m[1]), lineCount(m[2])
+	return "hunk"
+}
+
+// lineCount parses a count of a hunk header, which git leaves out when it is 1.
+func lineCount(s string) int {
+	if s == "" {
+		return 1
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func commitURL(repo *storageapiv1.Repository, oid string) string {

@@ -33,10 +33,10 @@ type storage struct {
 	// blobs maps the same keys to a file's bytes.
 	blobs map[string]string
 
-	// chunked sends files without a declared length.
+	// chunked sends files and patches without a declared length.
 	chunked bool
 
-	// cutOff ends each file response before its declared length.
+	// cutOff ends each file or patch response before its declared length.
 	cutOff bool
 
 	// heads maps "<org>/<repo> <ref>" to a commit's ID, logs maps
@@ -46,12 +46,15 @@ type storage struct {
 	logs    map[string][]storageapiv1.Commit
 	commits map[string]storageapiv1.Commit
 
+	// patches maps "<base ID> <head ID>" to the patch between them.
+	patches map[string]string
+
 	// link, when set, is the Link header of every history.
 	link string
 
-	// status, when set, answers every request, and blobStatus every request
-	// for a file.
-	status, blobStatus int
+	// status, when set, answers every request, blobStatus every request for a
+	// file and patchStatus every request for a patch.
+	status, blobStatus, patchStatus int
 
 	mu       sync.Mutex
 	requests []*http.Request
@@ -104,7 +107,26 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.write(w, c)
 	})
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/compare", s.compare)
 	mux.ServeHTTP(w, r)
+}
+
+func (s *storage) compare(w http.ResponseWriter, r *http.Request) {
+	if s.public(w, r) == nil {
+		return
+	}
+	q := r.URL.Query()
+	patch, ok := s.patches[q.Get("base")+" "+q.Get("head")]
+	switch {
+	case s.patchStatus != 0:
+		s.error(w, s.patchStatus)
+	case !ok:
+		s.error(w, http.StatusNotFound)
+	case r.Header.Get("Accept") != "text/plain":
+		s.write(w, storageapiv1.Comparison{})
+	default:
+		s.text(w, patch)
+	}
 }
 
 func (s *storage) history(w http.ResponseWriter, r *http.Request) {
@@ -170,6 +192,11 @@ func (s *storage) blob(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusNotFound)
 		return
 	}
+	s.text(w, b)
+}
+
+// text sends a file or a patch.
+func (s *storage) text(w http.ResponseWriter, b string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	n := len(b)
 	if s.cutOff {
@@ -246,7 +273,8 @@ func newStorage() *storage {
 	return &storage{
 		heads:   map[string]string{"acme/app " + mainRef: oid(1)},
 		logs:    map[string][]storageapiv1.Commit{"acme/app " + oid(1) + " ": {first}},
-		commits: map[string]storageapiv1.Commit{oid(1): first},
+		commits: map[string]storageapiv1.Commit{oid(1): first, oid(5): commit(5, "second", oid(1))},
+		patches: map[string]string{oid(1) + " " + oid(5): "diff --git a/run b/run\nold mode 100644\nnew mode 100755\n"},
 
 		repos: []storageapiv1.Repository{repo("app", storageapiv1.Public), repo("empty", storageapiv1.Public), repo("secret", storageapiv1.Private)},
 		trees: map[string]storageapiv1.Tree{
@@ -360,6 +388,14 @@ func TestPages(t *testing.T) {
 			"<code>first commit\n\nWith a body.</code>",
 			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Browse files</a>`,
 			`<a href="/acme/app/commits/?ref=` + oid(1) + `">History</a>`,
+			`<a href="/acme/app/commit/` + oid(1) + `/diff">Diff</a>`,
+		}},
+		{"/acme/app/commit/" + oid(5) + "/diff", []string{
+			"<title>Diff · 0000000 · acme/app · margit</title>",
+			`<a href="/acme/app/commit/` + oid(5) + `">Commit details</a>`,
+			`<a href="/acme/app/tree/?ref=` + oid(5) + `">Browse files</a>`,
+			`Compared with its parent <a href="/acme/app/commit/` + oid(1) + `">`,
+			`<code><span class="meta">diff --git a/run b/run` + "\nold mode 100644\nnew mode 100755\n</span></code></pre>",
 		}},
 	}
 	for _, tt := range tests {
@@ -422,6 +458,7 @@ func TestNotFound(t *testing.T) {
 		"/acme/app/commits/?cursor=https:%2F%2Fevil.example%2F", "/acme/empty/commits/?ref=refs/heads/main",
 		"/acme/secret/commit/" + oid(1), "/acme/app/commit/" + oid(9), "/acme/app/commit/main", "/acme/app/commit/0000000",
 		"/acme/app/commit/" + strings.Repeat("A", 40), "/acme/app/commit/" + oid(1) + "/x",
+		"/acme/secret/commit/" + oid(5) + "/diff", "/acme/app/commit/" + oid(9) + "/diff", "/acme/app/commit/main/diff",
 		"/favicon.ico", "/-/login", "/-/assets/nope.css",
 	} {
 		w, body := get(t, h, target)
@@ -779,6 +816,210 @@ func TestCommitCosts(t *testing.T) {
 	}
 }
 
+// getDiff returns the page of a commit whose patch is patch.
+func getDiff(t *testing.T, s *storage, patch string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	s.patches[oid(1)+" "+oid(5)] = patch
+	return get(t, start(t, s), "/acme/app/commit/"+oid(5)+"/diff")
+}
+
+// shownPatch returns the text of a diff page's patch.
+func shownPatch(t *testing.T, body string) string {
+	t.Helper()
+	_, rest, _ := strings.Cut(body, `aria-label="Unified diff"><code>`)
+	code, _, ok := strings.Cut(rest, "</code></pre>")
+	if !ok {
+		t.Fatalf("no patch in %d bytes of HTML", len(body))
+	}
+	return html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(code, ""))
+}
+
+func TestDiff(t *testing.T) {
+	const head = "diff --git a/f b/f\nindex 1111111..2222222 100644\n--- a/f\n+++ b/f\n"
+	for name, tt := range map[string]struct {
+		patch, shown string // An empty shown means the patch itself.
+		want         []string
+	}{
+		"kinds": {
+			patch: head + "@@ -1,4 +1,4 @@ func f() {\n a\n-b\n-c\n+d\n+e\n \n",
+			want:  []string{`<span class="hunk">@@ -1,4 &#43;1,4 @@ func f() {` + "\n</span> a\n<del>-b\n-c\n</del><ins>&#43;d\n&#43;e\n</ins> \n</code>"},
+		},
+		"lines like headers": {
+			patch: head + "@@ -1,2 +1,2 @@\n--- a/x\n-@@ -1 +1 @@\n+++ b/x\n+diff --git a/x b/x\n" + "diff --git a/g b/g\n--- a/g\n+++ b/g\n@@ -1 +0,0 @@\n-g\n",
+			want: []string{
+				"<del>--- a/x\n-@@ -1 &#43;1 @@\n</del><ins>&#43;&#43;&#43; b/x\n&#43;diff --git a/x b/x\n</ins>",
+				`<span class="meta">diff --git a/g b/g` + "\n--- a/g\n&#43;&#43;&#43; b/g\n</span>", "<del>-g\n</del>",
+			},
+		},
+		"no final newline": {
+			patch: head + "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n",
+			want: []string{
+				"<del>-a\n</del>" + `<span class="meta">\ No newline at end of file` + "\n</span><ins>&#43;b\n</ins>" + `<span class="meta">\ No newline at end of file` + "\n</span>",
+			},
+		},
+		"binary file and rename": {
+			patch: "diff --git a/i.png b/i.png\nindex 1111111..2222222 100644\nBinary files a/i.png and b/i.png differ\n" +
+				"diff --git \"a/bl\\303\\245\" b/new\nsimilarity index 100%\nrename from \"bl\\303\\245\"\nrename to new\n",
+			want: []string{"Binary files a/i.png and b/i.png differ", "similarity index 100%"},
+		},
+		"different separators": {
+			patch: head + "@@ -1 +1 @@\n-a\u2028\n+a\u2029\n",
+			shown: head + "@@ -1 +1 @@\n-a�\n+a�\n",
+			want:  []string{"Different separators can look identical."},
+		},
+		"line endings": {
+			patch: head + "@@ -1 +1 @@\n-a\r\n+a\n",
+			shown: head + "@@ -1 +1 @@\n-a\u240D\n+a\n",
+		},
+		"direction controls": {
+			patch: head + "@@ -0,0 +1 @@\n+a\u202eb\u2066\n",
+			shown: head + "@@ -0,0 +1 @@\n+a\uFFFDb\uFFFD\n",
+			want:  []string{"bidirectional control characters"},
+		},
+		"markup": {
+			patch: head + "@@ -0,0 +1 @@\n+</code></pre><script>alert(\"1\")</script>{{.Org}} &amp;\n",
+			want:  []string{"&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, body := getDiff(t, newStorage(), tt.patch)
+			if w.Code != http.StatusOK || strings.Contains(body, "<script") {
+				t.Errorf("status %d:\n%s", w.Code, body)
+			}
+			want := tt.shown
+			if want == "" {
+				want = tt.patch
+			}
+			if got := shownPatch(t, body); got != want {
+				t.Errorf("the page shows %q, want %q", got, want)
+			}
+			contains(t, body, tt.want...)
+		})
+	}
+}
+
+func TestDiffParents(t *testing.T) {
+	s := newStorage()
+	s.commits[oid(6)] = commit(6, "merge", oid(5), oid(1), oid(2))
+	s.patches[oid(5)+" "+oid(6)] = "diff --git a/merged b/merged\n"
+	s.commits[oid(7)] = commit(7, "bad parent", "refs/heads/main")
+	h := start(t, s)
+
+	w, body := get(t, h, "/acme/app/commit/"+oid(6)+"/diff")
+	if w.Code != http.StatusOK {
+		t.Errorf("merge: status %d", w.Code)
+	}
+	contains(
+		t, body, "<strong>Merge commit.</strong>", "a/merged",
+		`its first parent <a href="/acme/app/commit/`+oid(5)+`">`, "Other parents not compared: 2.",
+	)
+
+	for target, want := range map[string]int{
+		"/acme/app/commit/" + oid(1) + "/diff": http.StatusOK,
+		"/acme/app/commit/" + oid(7) + "/diff": http.StatusBadGateway,
+	} {
+		s.requests = nil
+		w, body := get(t, h, target)
+		if w.Code != want || strings.Contains(body, "<pre") {
+			t.Errorf("%s: status %d, want %d without a patch:\n%s", target, w.Code, want, body)
+		}
+		if want == http.StatusOK {
+			contains(t, body, "no parent to compare with", `<a href="/acme/app/tree/?ref=`+oid(1)+`">Browse its files</a>`)
+		}
+		if len(s.requests) != 1 {
+			t.Errorf("%s: %d storage requests, want only the commit's", target, len(s.requests))
+		}
+	}
+}
+
+// TestDiffLimits covers both sides of the limit and the patches that aren't
+// shown, with and without a declared length.
+func TestDiffLimits(t *testing.T) {
+	text := "SENTINEL" + strings.Repeat("a", client.PreviewLimit-len("SENTINEL"))
+	for name, tt := range map[string]struct{ patch, notice string }{
+		"at limit":   {text, ""},
+		"over limit": {text + "a", "larger than 1.0 MiB"},
+		"far over":   {text + text + text, "larger than 1.0 MiB"},
+		"NUL":        {"SENTINEL\x00", "binary data"},
+		"not UTF-8":  {"SENTINEL\xff", "valid UTF-8"},
+		"empty":      {"", "changes no files"},
+	} {
+		for _, chunked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, chunked %v", name, chunked), func(t *testing.T) {
+				s := newStorage()
+				s.chunked = chunked
+				w, body := getDiff(t, s, tt.patch)
+				if w.Code != http.StatusOK || !strings.Contains(body, tt.notice) {
+					t.Errorf("status %d, want notice %q", w.Code, tt.notice)
+				}
+				shown := tt.notice == ""
+				if strings.Contains(body, "SENTINEL") != shown || strings.Contains(body, "<pre") != shown {
+					t.Errorf("want patch shown: %v", shown)
+				}
+			})
+		}
+	}
+}
+
+// TestDiffExpansion bounds the page of the patches that grow the most.
+func TestDiffExpansion(t *testing.T) {
+	for name, tt := range map[string]struct {
+		unit      string
+		uncolored bool
+	}{
+		"added newlines":    {"+\n", false},
+		"alternating lines": {"-\n+\n", true},
+		"quotes":            {`"`, false},
+		"carriage returns":  {"\r", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const header = "@@ -1,1048576 +1,1048576 @@\n"
+			patch := header + strings.Repeat(tt.unit, (client.PreviewLimit-len(header))/len(tt.unit))
+			w, body := getDiff(t, newStorage(), patch)
+			if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
+				t.Errorf("status %d, %d bytes of HTML", w.Code, len(body))
+			}
+			if n := strings.Count(body, "<"); n > 100 {
+				t.Errorf("%d tags", n)
+			}
+			if strings.Contains(body, "too many separate changes") != tt.uncolored {
+				t.Errorf("want uncolored: %v", tt.uncolored)
+			}
+			if got := shownPatch(t, body); got != strings.ReplaceAll(patch, "\r", "\u240D") {
+				t.Errorf("the page shows %d bytes that differ from the patch", len(got))
+			}
+		})
+	}
+}
+
+func TestDiffErrors(t *testing.T) {
+	for status, want := range map[int]int{
+		http.StatusNotFound:            http.StatusNotFound,
+		http.StatusUnauthorized:        http.StatusNotFound,
+		http.StatusUnprocessableEntity: http.StatusOK,
+		http.StatusTooManyRequests:     http.StatusServiceUnavailable,
+		http.StatusInternalServerError: http.StatusBadGateway,
+		http.StatusFound:               http.StatusBadGateway,
+	} {
+		s := newStorage()
+		s.patchStatus = status
+		w, body := getDiff(t, s, "SENTINEL")
+		if w.Code != want || strings.Contains(body, "storage detail") || strings.Contains(body, "<pre") {
+			t.Errorf("storage %d: status %d, want %d:\n%s", status, w.Code, want, body)
+		}
+		if status == http.StatusUnprocessableEntity {
+			contains(t, body, "larger than 1.0 MiB")
+		}
+	}
+
+	s := newStorage()
+	s.cutOff = true
+	w, body := getDiff(t, s, "SENTINEL")
+	if w.Code != http.StatusBadGateway || strings.Contains(body, "SENTINEL") {
+		t.Errorf("cut off patch: status %d:\n%s", w.Code, body)
+	}
+}
+
 func TestCommitsTooLarge(t *testing.T) {
 	s := newStorage()
 	huge := commit(1, strings.Repeat("a", 17<<20))
@@ -902,15 +1143,15 @@ func TestStorageDown(t *testing.T) {
 func TestNoCredentialsForwarded(t *testing.T) {
 	s := newStorage()
 	h := start(t, s)
-	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1)} {
+	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1), "/acme/app/commit/" + oid(5) + "/diff"} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Authorization", "Bearer browser-token")
 		r.Header.Set("Cookie", "session=browser-cookie")
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 8 {
-		t.Fatalf("%d storage requests, want 8", len(s.requests))
+	if len(s.requests) != 10 {
+		t.Fatalf("%d storage requests, want 10", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {
@@ -921,7 +1162,7 @@ func TestNoCredentialsForwarded(t *testing.T) {
 
 func TestReadOnly(t *testing.T) {
 	h := start(t, newStorage())
-	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1)} {
+	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1), "/acme/app/commit/" + oid(5) + "/diff"} {
 		w, _ := do(t, h, httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, nil))
 		if w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s: status %d", target, w.Code)
