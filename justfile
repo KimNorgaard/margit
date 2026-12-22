@@ -34,10 +34,10 @@ race:
     mkdir -p coverage
     go test -race -coverprofile=coverage/unit.out ./...
 
-# Run tests against the local servers, which `just up` starts, and write coverage/e2e.out.
+# Run tests against the local servers, which `just up` starts, and write coverage/e2e.out. Without -count=1, Go would reuse results that depend on the servers and on binaries the tests build.
 e2e:
     mkdir -p coverage
-    go test -race -tags e2e -coverprofile=coverage/e2e.out ./...
+    go test -race -count=1 -tags e2e -coverprofile=coverage/e2e.out ./...
 
 # Run tests against the git that the margit-store image ships. It needs a Linux host and a statically linked Go toolchain, like the official one.
 image-test:
