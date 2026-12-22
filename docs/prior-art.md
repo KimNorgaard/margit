@@ -527,6 +527,78 @@ margit rules:
 - `gh` on Windows ran a `git.exe` from the current directory ([GHSA-fqfh-778m-2v32](https://github.com/advisories/GHSA-fqfh-778m-2v32)).
   Go's `exec.LookPath` refuses such a path since Go 1.19 (`exec.ErrDot`), so margit needs no rule of its own.
 
+## Lessons for the web UI
+
+This review covers selected fixes and advisories from Gitea, templ and htmx for the [repository browser](https://github.com/KimNorgaard/margit/issues/53).
+templ and htmx 4 are candidates, and an ADR still has to choose the stack.
+Verdicts and line references are for commit 15321e6.
+
+### Template contexts
+
+templ escaped a sanitized style value twice and broke it ([#1479](https://github.com/a-h/templ/pull/1479)).
+Its URL sanitization missed some attributes and name cases ([GHSA-94c2-xg24-pwhv](https://github.com/a-h/templ/security/advisories/GHSA-94c2-xg24-pwhv)), and JavaScript template literals needed `${` escaped ([GHSA-jq3r-rjqp-mwgj](https://github.com/a-h/templ/security/advisories/GHSA-jq3r-rjqp-mwgj)).
+Gitea had to fix escaping in several templates ([#29336](https://github.com/go-gitea/gitea/pull/29336)).
+
+margit rules:
+
+- Escape each value once, for its output context, and test hostile names in every template that shows them.
+- Build links from trusted routes and encoded path components.
+  Validate URL schemes separately from HTML escaping.
+- Keep repository data out of inline scripts, event handlers and raw HTML helpers.
+- If templ is chosen, pin its generator and runtime to the same version, regenerate on every upgrade, and fail CI on stale output.
+- If htmx is chosen, pin and checksum the distributed script and any extensions separately.
+  Include them in the [dependency review](dependencies.md#adding-a-dependency) even when vendored.
+
+**Partly covered.**
+The login page uses `html/template` (`internal/authn/oidc/browser.go:27`), but no UI templates exist.
+`go.mod:10` and `go.mod:26` pin the protobuf generator and runtime together, and `justfile:251` checks for stale output, but nothing covers templ.
+
+### HTML fragments
+
+A Gitea popup treated a linked raw file as issue markup ([GHSA-wmr3-xg9x-vc55](https://github.com/go-gitea/gitea/security/advisories/GHSA-wmr3-xg9x-vc55)).
+
+margit rules:
+
+- Insert only fragments that margit's UI templates rendered, and show repository content as escaped text.
+- Build fragment URLs from trusted routes.
+  Authorize every fragment request, even when the parent page already checked access.
+- Never emit untrusted htmx attributes.
+  [`hx-ignore`](https://four.htmx.org/docs/#security) around untrusted content is defense in depth and doesn't replace escaping.
+
+**Partly covered.**
+Raw files are plain text or attachments (`internal/transport/storageapi/tree.go:129`) with `nosniff` and a CSP sandbox (`internal/transport/storageapi/storageapi.go:257-259`).
+Those headers apply to the raw response.
+A script that inserts the response into another page loses that protection.
+`docs/ui.md:48` forbids rendering repository content as HTML, but no code enforces that for fragments yet.
+
+### Session lifecycle
+
+Gitea chose the logout flow from the account's login type, so password sign-ins on OAuth-linked accounts went to the OIDC end-session endpoint ([#38439](https://github.com/go-gitea/gitea/pull/38439)).
+
+margit rules:
+
+- Keep the login transaction separate from the authenticated session.
+  Choose any provider logout from the sign-in method recorded for that session.
+- For cookie-authenticated changes, check [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) on both full-page and fragment requests.
+  Test that a logged-out session can no longer fetch a private fragment.
+
+**Not covered.**
+`docs/ui.md:4` leaves browser sessions to an ADR.
+[ADR 0023](adr/0023-oidc-login.md) and [Spec 9](spec/09-auth.md) cover the login exchange.
+The existing cookie holds only login state for 10 minutes (`internal/authn/oidc/browser.go:23`), and the callback shows an access token without starting a session (`internal/authn/oidc/browser.go:132`).
+
+### Browser history
+
+htmx changed history state on page load and interfered with reloads after a POST ([#4067](https://github.com/bigskysoftware/htmx/pull/4067)).
+
+Leave `history.state` alone on page load.
+Test reload after a POST and back navigation after logout with a private repository open.
+Keep private fragments out of persistent client-side history caches.
+
+**Not applicable yet.**
+margit ships no browser script, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
+The rule applies once the UI uses htmx or its own history code.
+
 ## Adding lessons
 
 Collect lessons for one subsystem just before its ADR is written.
