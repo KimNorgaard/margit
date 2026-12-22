@@ -1,6 +1,6 @@
 // Package client is a client for the margit Storage API (Spec 13).
-// It has the methods the margit CLI uses, on the types generated from the
-// API's OpenAPI document.
+// It has the methods the margit CLI and the web UI use, on the types generated
+// from the API's OpenAPI document.
 package client
 
 import (
@@ -19,8 +19,8 @@ import (
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-// ErrName reports an organization or repository name that would change the
-// request path, such as "", "." or a name with a "/".
+// ErrName reports an organization, repository or file name that would change
+// the request path, such as "", "." or a name with a "/".
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute.
@@ -78,12 +78,14 @@ func version() string {
 }
 
 // segment escapes one name for a path. Spec 13 answers an invalid name with
-// 404, but ".." or a "/" would reach another route first.
+// 404, but ".." or a "/" would reach another route first. Section 8.2 has the
+// client escape every byte that isn't unreserved, and url.PathEscape leaves
+// some of them.
 func segment(name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
 		return "", fmt.Errorf("%w: %q", ErrName, name)
 	}
-	return url.PathEscape(name), nil
+	return strings.ReplaceAll(url.QueryEscape(name), "+", "%20"), nil
 }
 
 func repoPath(org, repo, suffix string) (string, error) {
@@ -193,24 +195,31 @@ func (c *Client) CreateRepo(ctx context.Context, org string, req storageapiv1.Cr
 // ListRepos returns every repository of org that the caller may read,
 // following the Link header across pages.
 func (c *Client) ListRepos(ctx context.Context, org string) ([]storageapiv1.Repository, error) {
+	repos, _, err := c.ListReposLimited(ctx, org, 0)
+	return repos, err
+}
+
+// ListReposLimited reads up to maxPages pages and reports whether another
+// page exists. A nonpositive maxPages reads all pages.
+func (c *Client) ListReposLimited(ctx context.Context, org string, maxPages int) ([]storageapiv1.Repository, bool, error) {
 	o, err := segment(org)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	repos := []storageapiv1.Repository{}
 	path := "/-/api/v1/orgs/" + o + "/repos"
-	for path != "" {
+	for n := 0; path != "" && (maxPages <= 0 || n < maxPages); n++ {
 		var page storageapiv1.RepositoryList
 		h, err := c.do(ctx, http.MethodGet, path, nil, &page)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		repos = append(repos, page.Repositories...)
 		if path, err = nextLink(h); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return repos, nil
+	return repos, path != "", nil
 }
 
 // nextLink returns the rel="next" URI of a Link header (RFC 8288), or ""
@@ -308,6 +317,29 @@ func (c *Client) GetRepo(ctx context.Context, org, repo string) (*storageapiv1.R
 		return nil, err
 	}
 	return call[storageapiv1.Repository](ctx, c, http.MethodGet, p, nil)
+}
+
+// GetTree reads the directory at path, which is "" for the root and otherwise
+// names separated by "/", as raw bytes. ref is a full ref name or an object
+// ID, and "" means the default branch.
+func (c *Client) GetTree(ctx context.Context, org, repo, ref, path string) (*storageapiv1.Tree, error) {
+	p, err := repoPath(org, repo, "/tree")
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
+		names := strings.Split(path, "/")
+		for i, name := range names {
+			if names[i], err = segment(name); err != nil {
+				return nil, err
+			}
+		}
+		p += "/" + strings.Join(names, "/")
+	}
+	if ref != "" {
+		p += "?" + url.Values{"ref": {ref}}.Encode()
+	}
+	return call[storageapiv1.Tree](ctx, c, http.MethodGet, p, nil)
 }
 
 // UpdateRepo changes a repository's visibility or default branch.

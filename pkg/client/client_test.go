@@ -80,6 +80,23 @@ func TestMethods(t *testing.T) {
 			want: &storageapiv1.Repository{Id: "01K", Org: "acme", Name: "app", Visibility: "public", DefaultBranch: "refs/heads/main"},
 		},
 		{
+			name: "GetTree root", method: "GET", path: "/-/api/v1/repos/acme/app/tree",
+			resp: `{"oid":"a1","entries":[],"truncated":false}`,
+			call: func(c *Client) (any, error) { return c.GetTree(ctx, "acme", "app", "", "") },
+			want: &storageapiv1.Tree{Oid: "a1", Entries: []storageapiv1.TreeEntry{}},
+		},
+		{
+			name: "GetTree path", method: "GET",
+			path: "/-/api/v1/repos/acme/app/tree/a%20b/%3Fc%23%2B%25%3A/%FF?ref=refs%2Fheads%2Fx%26y",
+			resp: `{"oid":"a1","entries":[{"name":"f","name_raw":"Zg==","type":"blob","mode":"100644","oid":"b2","size":3}],"truncated":true}`,
+			call: func(c *Client) (any, error) {
+				return c.GetTree(ctx, "acme", "app", "refs/heads/x&y", "a b/?c#+%:/\xff")
+			},
+			want: &storageapiv1.Tree{Oid: "a1", Truncated: true, Entries: []storageapiv1.TreeEntry{
+				{Name: "f", NameRaw: []byte("f"), Type: "blob", Mode: "100644", Oid: "b2", Size: 3},
+			}},
+		},
+		{
 			name: "UpdateRepo", method: "PATCH", path: "/-/api/v1/repos/acme/app", body: `{"visibility":"public"}`,
 			resp: `{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}`,
 			call: func(c *Client) (any, error) {
@@ -230,6 +247,21 @@ func TestNames(t *testing.T) {
 	}
 }
 
+func TestTreePath(t *testing.T) {
+	c, _, n := serve(t, http.StatusOK, `{}`, nil)
+	for _, path := range []string{"/", "/a", "a/", "a//b", ".", "a/../b", ".."} {
+		if _, err := c.GetTree(context.Background(), "acme", "app", "", path); !errors.Is(err, ErrName) {
+			t.Errorf("path %q: err %v, want ErrName", path, err)
+		}
+	}
+	if _, err := c.GetTree(context.Background(), "..", "app", "", ""); !errors.Is(err, ErrName) {
+		t.Errorf("org ..: err %v, want ErrName", err)
+	}
+	if n.Load() != 0 {
+		t.Errorf("%d requests sent", n.Load())
+	}
+}
+
 func TestEscape(t *testing.T) {
 	c, rec, _ := serve(t, http.StatusOK, `{}`, nil)
 	if _, err := c.GetRepo(context.Background(), "a?b", "c#d"); err != nil {
@@ -267,6 +299,10 @@ func TestListRepos(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "a,b,c" || len(paths) != 3 {
 		t.Errorf("names %v, paths %v", names, paths)
+	}
+	first, more, err := c.ListReposLimited(t.Context(), "acme", 2)
+	if err != nil || len(first) != 2 || !more || len(paths) != 5 {
+		t.Fatalf("limited list: %v, more %v, paths %v, err %v", first, more, paths, err)
 	}
 }
 

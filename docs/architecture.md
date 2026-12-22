@@ -6,7 +6,7 @@ Stateless pods serve Git over HTTP and keep every durable byte in one bucket, so
 This document describes how the parts that run today fit together, and why.
 The [specs](spec/01-overview.md) define formats, protocols and limits, and the [ADRs](adr/) record the decisions.
 Where this document and a spec disagree, the spec is right.
-The design of features that are not built yet, such as SSH, OpenFGA, ref policy, attestation and the forge, is in [planned-design.md](planned-design.md).
+The design of features that are not built yet, such as SSH, OpenFGA, ref policy, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
 
@@ -17,7 +17,7 @@ The design of features that are not built yet, such as SSH, OpenFGA, ref policy,
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-Ref rules, ReBAC, commit signatures and the UI are not built yet.
+Ref rules, ReBAC and commit signatures are not built yet, and the UI only browses public repositories.
 
 ## Non-goals
 
@@ -405,7 +405,21 @@ Browse and compare need git objects, so they run git against the local cache as 
 Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
 It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
-The CLI uses only the public APIs, and so will the web UI ([ui.md](ui.md)).
+The CLI and the web UI use only the public APIs.
+
+## Web UI
+
+`margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).
+It runs on its own origin and calls the Storage API through `pkg/client`.
+It keeps no state and links no storage code.
+
+- It shows public repositories only.
+  Every call to storage is anonymous, and nothing from the browser's request headers reaches storage.
+- A private repository and a missing one give the same page.
+- Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
+- Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
+- A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
+- File views, history and sign-in ([ADR 0075](adr/0075-browser-sessions.md)) are not built yet.
 
 ## CLI
 

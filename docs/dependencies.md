@@ -167,6 +167,17 @@ They fill lookup tables, register types and set default values.
 - **Replacement:** none known.
   A fork is practical at this size.
 
+### Rejected: templ
+
+Reviewed on 2026-12-22 for the first web UI pages, as [ADR 0074](adr/0074-web-ui-architecture.md#rendering-and-dependencies) requires.
+
+- **Need:** not met, so the UI uses the `html/template` fallback that the ADR allows.
+  The pages are four short templates and a shared header, with no hand-written wrappers that templ would replace.
+  `html/template` escapes by context, and the tests render every template, which finds a wrong field or template name.
+  templ would add a generator, a runtime module and a drift check in CI.
+- **Other criteria:** not reviewed, because a missing need already rejects.
+- **Review again** when file and diff views share components with several inputs.
+
 ## Inventory
 
 ### Indirect Go modules

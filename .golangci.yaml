@@ -88,6 +88,17 @@ linters:
             - golang.org/x/oauth2
             - google.golang.org/protobuf
             - github.com/KimNorgaard/margit/pkg
+        # The forge reaches storage only through pkg/client
+        # (docs/adr/0001-project-layout.md, docs/adr/0074-web-ui-architecture.md).
+        forge:
+          list-mode: strict
+          files:
+            - "**/cmd/margit-forge/**"
+            - "**/internal/transport/webui/**"
+          allow:
+            - $gostd
+            - github.com/KimNorgaard/margit/internal/transport/webui
+            - github.com/KimNorgaard/margit/pkg
         cmd:
           files:
             - "!**/cmd/**"
