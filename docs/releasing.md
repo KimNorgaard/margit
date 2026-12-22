@@ -84,19 +84,29 @@ The tag message becomes the release notes.
 1. Verify an archive and the image as [Verifying a release](dependencies.md#verifying-a-release) describes.
    Those commands also check the workflow and the tag.
 1. Read the notes on the release page.
-1. If the release becomes the [previous release](#previous-release), set `previousRelease` in `internal/compat/compat_e2e_test.go` to it.
+1. If the release becomes the [previous release](#previous-release), set `previousRelease` in `internal/compat/golden_test.go` to it.
+   Then replace the golden files.
+   `just golden` lets that release write new ones, against the servers that `just up` starts:
+
+   ```sh
+   just up
+   git rm internal/compat/testdata/*.zip
+   just golden
+   git add internal/compat/testdata
+   just race
+   ```
 
 ### Previous release
 
-`just e2e` runs `previousRelease` and the current code on one bucket.
+`just e2e` runs `previousRelease` and the current code on one bucket, and `just race` reads the golden files, which hold a bucket that `previousRelease` wrote.
 
 - Before `v0.1.0`, it is the last release candidate.
-  Release candidates promise no compatibility, so a pull request that breaks it on purpose sets `previousRelease` to `""`, which skips the test, and says so in its description.
+  Release candidates promise no compatibility, so a pull request that breaks it on purpose sets `previousRelease` to `""`, which skips both tests, and says so in its description.
 - From `v0.1.0`, it is the latest patch release of the newest minor version, such as `v0.2.3` while `main` holds the changes for `v0.3.0`.
   A release candidate or a patch release of an older minor version doesn't change it, and it is never empty.
 
 A patch release must also share a bucket with the minor version before its own.
-Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally and run `go test -count=1 -race -tags e2e ./internal/compat`.
+Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally and run `go test -count=1 -race -tags e2e -run TestAdjacentReleases ./internal/compat`.
 
 ## When a run fails
 
@@ -162,5 +172,4 @@ Never delete the image of a published release, except as [ADR 0058](adr/0058-ima
 - `v0.1.0` declares the bucket formats and the Storage API stable.
   It needs an ADR, which also widens the rule in `check-tag-name.sh`.
 - From `v0.1.0`, two adjacent minor releases must work on one bucket at the same time ([Spec 4](spec/04-formats.md#62-release-compatibility-policy)).
-  `TestAdjacentReleases` in `internal/compat` tests it.
-- Golden files from the previous release ([#455](https://github.com/KimNorgaard/margit/issues/455)) must be done before the release after `v0.1.0`.
+  `TestAdjacentReleases` and `TestGolden` in `internal/compat` test it.

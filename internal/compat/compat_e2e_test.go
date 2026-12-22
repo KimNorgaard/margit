@@ -1,7 +1,5 @@
 //go:build e2e
 
-// Package compat tests that the previous release and the current code work on
-// one bucket at the same time. See docs/adr/0003-versioning.md.
 package compat
 
 import (
@@ -29,18 +27,12 @@ import (
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/maintenance"
-	"github.com/KimNorgaard/margit/internal/signing"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-// previousRelease is the release that must share a bucket with the current
-// code. docs/releasing.md says when to change it. Empty skips the test.
-const previousRelease = "v0.1.0-rc.1"
+const storePkg = "github.com/KimNorgaard/margit/cmd/margit-store"
 
-var (
-	signingKeyDir = filepath.Join("..", "signing", "testdata", "valid")
-	tokenKeyDir   = filepath.Join("..", "..", "cmd", "margit-store", "testdata", "token-keys")
-)
+var tokenKeyDir = filepath.Join("..", "..", "cmd", "margit-store", "testdata", "token-keys")
 
 // TestAdjacentReleases runs a pod of the previous release and one of the
 // current code on one bucket, once with each of them doing the maintenance.
@@ -48,25 +40,10 @@ func TestAdjacentReleases(t *testing.T) {
 	if previousRelease == "" {
 		t.Skip("no previous release to test against")
 	}
-	bin := t.TempDir()
-	previous, current := filepath.Join(bin, "previous", "margit-store"), filepath.Join(bin, "current", "margit-store")
-
-	// The module proxy serves the release's source, and the checksum database
-	// verifies it. With -race, both builds share the test's build cache.
-	const pkg = "github.com/KimNorgaard/margit/cmd/margit-store"
-	build(t, "GOBIN="+filepath.Dir(previous), "install", "-race", pkg+"@"+previousRelease)
-	build(t, "", "build", "-race", "-o", current, pkg)
-	if out := output(t, previous, "version"); out != "margit-store "+previousRelease {
-		t.Fatalf("the previous release reports %q", out)
-	}
-
-	missing := filepath.Join(bin, "missing")
-	for k, v := range map[string]string{
-		"AWS_ACCESS_KEY_ID": "margit", "AWS_SECRET_ACCESS_KEY": "margit-secret", "AWS_SESSION_TOKEN": "", "AWS_PROFILE": "", "AWS_REGION": "us-east-1",
-		"AWS_CONFIG_FILE": missing, "AWS_SHARED_CREDENTIALS_FILE": missing, "AWS_EC2_METADATA_DISABLED": "true",
-	} {
-		t.Setenv(k, v)
-	}
+	previous := installPrevious(t)
+	current := filepath.Join(t.TempDir(), "current", "margit-store")
+	build(t, "", "build", "-race", "-o", current, storePkg)
+	setStoreEnv(t)
 	t.Run("previous maintains", func(t *testing.T) {
 		t.Parallel()
 		share(t, previous, current)
@@ -75,6 +52,33 @@ func TestAdjacentReleases(t *testing.T) {
 		t.Parallel()
 		share(t, current, previous)
 	})
+}
+
+// installPrevious builds the previous release and returns its margit-store.
+func installPrevious(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "previous", "margit-store")
+
+	// The module proxy serves the release's source, and the checksum database
+	// verifies it. With -race, the build shares the test's build cache.
+	build(t, "GOBIN="+filepath.Dir(bin), "install", "-race", storePkg+"@"+previousRelease)
+	if out := output(t, bin, "version"); out != "margit-store "+previousRelease {
+		t.Fatalf("the previous release reports %q", out)
+	}
+	return bin
+}
+
+// setStoreEnv gives the test and the pods the test store's credentials, and
+// keeps the AWS SDK away from the machine's own.
+func setStoreEnv(t *testing.T) {
+	t.Helper()
+	missing := filepath.Join(t.TempDir(), "missing")
+	for k, v := range map[string]string{
+		"AWS_ACCESS_KEY_ID": "margit", "AWS_SECRET_ACCESS_KEY": "margit-secret", "AWS_SESSION_TOKEN": "", "AWS_PROFILE": "", "AWS_REGION": "us-east-1",
+		"AWS_CONFIG_FILE": missing, "AWS_SHARED_CREDENTIALS_FILE": missing, "AWS_EC2_METADATA_DISABLED": "true",
+	} {
+		t.Setenv(k, v)
+	}
 }
 
 // share runs a pod of each binary on a new bucket. The first one holds the
@@ -89,7 +93,7 @@ func share(t *testing.T, firstBin, secondBin string) {
 
 	// Each release issues a token, and creates an organization and a
 	// repository, that the other one uses.
-	e.admin = output(t, firstBin, e.storeArgs("token", "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(t), "-name=admin", "-scope=host:admin", "-scope=one/*:admin", "-scope=two/*:admin", "-ttl=1h")...)
+	e.issueAdmin(firstBin)
 	var issued storageapiv1.IssuedToken
 	e.call(second, "POST", "/tokens", map[string]any{"name": "ci", "scopes": []string{"one/*:write", "two/*:write"}, "ttl_seconds": 3600}, &issued)
 	e.token = issued.Token
@@ -177,6 +181,10 @@ type env struct {
 	bucket   string
 	webhooks string
 
+	// signingKeys is the directory of the signing keys, and trusted the IDs of
+	// the keys that the pods trust.
+	signingKeys, trusted string
+
 	// events receives the ID of the newest commit that the webhook got for
 	// each push.
 	events chan string
@@ -190,7 +198,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{T: t, work: t.TempDir(), events: make(chan string, 1000)}
+	e := &env{T: t, work: t.TempDir(), events: make(chan string, 1000), signingKeys: signingKeyDir, trusted: keyIDs(t, signingKeyDir)}
 
 	// The SDK uses path-style addressing for every IP address, so name the host.
 	e.endpoint = strings.Replace(cmp.Or(os.Getenv("MARGIT_TEST_S3_ENDPOINT"), "http://127.0.0.1:7070"), "//127.0.0.1:", "//localhost:", 1)
@@ -229,7 +237,14 @@ func newEnv(t *testing.T) *env {
 
 // storeArgs returns the arguments of a margit-store subcommand on the bucket.
 func (e *env) storeArgs(args ...string) []string {
-	return append(args, "-store=s3", "-bucket="+e.bucket, "-s3-endpoint="+e.endpoint, "-s3-path-style", "-signing-key-dir="+signingKeyDir)
+	return append(args, "-store=s3", "-bucket="+e.bucket, "-s3-endpoint="+e.endpoint, "-s3-path-style", "-signing-key-dir="+e.signingKeys)
+}
+
+// issueAdmin sets the admin token to one that bin issues.
+func (e *env) issueAdmin(bin string) {
+	e.Helper()
+	e.admin = output(e.T, bin, e.storeArgs("token", "issue", "-token-key-dir="+tokenKeyDir, "-key-id="+tokenKeyID(e.T), "-name=admin",
+		"-scope=host:admin", "-scope=one/*:admin", "-scope=two/*:admin", "-ttl=1h")...)
 }
 
 func (e *env) exists(key string) bool {
@@ -372,7 +387,7 @@ func (e *env) serve(bin string) *pod {
 	}
 	defer func() { _ = stderr.Close() }()
 	p.cmd = exec.Command(bin, e.storeArgs("serve", "-listen=127.0.0.1:0", "-admin-listen=127.0.0.1:0", "-cache-dir="+cache, //nolint:noctx // stop ends it.
-		"-token-key-dir="+tokenKeyDir, "-token-issue-key-id="+tokenKeyID(e.T), "-trusted-key-ids="+trustedKeyIDs(e.T),
+		"-token-key-dir="+tokenKeyDir, "-token-issue-key-id="+tokenKeyID(e.T), "-trusted-key-ids="+e.trusted,
 		"-webhooks="+e.webhooks, "-public-url=https://git.example.com")...)
 	p.cmd.Stderr = stderr
 	if err := p.cmd.Start(); err != nil {
@@ -471,19 +486,6 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return out
-}
-
-func trustedKeyIDs(t *testing.T) string {
-	t.Helper()
-	s, err := signing.LoadSigner(signingKeyDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := make([]string, 0, 2)
-	for _, k := range s.PublicKeys() {
-		ids = append(ids, signing.KeyID(k))
-	}
-	return strings.Join(ids, ",")
 }
 
 func tokenKeyID(t *testing.T) string {
