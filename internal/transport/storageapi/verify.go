@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -25,11 +26,34 @@ import (
 // outage is never reported as damage.
 func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
+	withGit := false
+	if q := r.URL.Query(); q.Has("git") {
+		withGit = q.Get("git") == "true"
+		if !withGit && q.Get("git") != "false" {
+			h.error(w, r, http.StatusUnprocessableEntity, "git must be true or false")
+			return
+		}
+	}
+	if withGit {
+		if !h.checking.CompareAndSwap(false, true) {
+			h.busy(w, r, "a git check already runs on this server, try again later")
+			return
+		}
+		defer h.checking.Store(false)
+	}
 	repoID, ok := h.claimed(w, r, c)
 	if !ok {
 		return
 	}
 	v := &check{h: h, repoID: repoID}
+	if withGit {
+		git, err := newGitCheck(h.Git, h.RunDir)
+		defer os.RemoveAll(git.dir) //nolint:errcheck // serve clears RunDir when it starts.
+		if err != nil {
+			git.fail(err)
+		}
+		v.git = git
+	}
 	if err := v.run(ctx); err != nil {
 		h.fail(w, r, err)
 		return
@@ -40,6 +64,15 @@ func (h *handler) verify(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	if v.replay.stoppedAt != 0 {
 		report.ReplayStoppedAt = &v.replay.stoppedAt
+	}
+	if withGit {
+		if checked := v.gitErr == nil; checked {
+			report.GitChecked = &checked
+		} else {
+			h.Log.WarnContext(ctx, "storage api: git check failed", "repo", repoID, "error", v.gitErr)
+			msg := printable(v.gitErr.Error())
+			report.GitError = &msg
+		}
 	}
 	h.write(w, r, http.StatusOK, report)
 }
@@ -60,10 +93,17 @@ func (h *handler) claimed(w http.ResponseWriter, r *http.Request, c *call) (stri
 	return claim.GetRepoId(), true
 }
 
+// errNoPacks is the git check's result when it had no intact packs to check.
+var errNoPacks = errors.New("the manifest or a pack is missing or damaged, so git checked nothing")
+
 type check struct {
 	h      *handler
 	repoID string
 	replay replay
+
+	// git is nil without the git check, and gitErr says why it failed.
+	git    *gitCheck
+	gitErr error
 
 	seq, entries, checkpoints, packsRead, bytes uint64
 	problems                                    []storageapiv1.Problem
@@ -88,6 +128,7 @@ func (v *check) problem(key, format string, a ...any) {
 }
 
 func (v *check) run(ctx context.Context) error {
+	v.gitErr = errNoPacks
 	snap, err := manifest.Read(ctx, v.h.Store, v.repoID)
 	if damage(err) {
 		v.problem(manifest.Key(v.repoID), "%v", err)
@@ -100,7 +141,12 @@ func (v *check) run(ctx context.Context) error {
 	if err := v.chain(ctx, snap.Manifest); err != nil {
 		return err
 	}
-	return v.packs(ctx, snap.Manifest)
+	intact, err := v.packs(ctx, snap.Manifest)
+	if err != nil || v.git == nil || !intact {
+		return err
+	}
+	v.gitErr = v.git.check(ctx, v.repoID, snap.Manifest, v.problem)
+	return ctx.Err()
 }
 
 // chain reads every WAL entry from the manifest's seq down to 1, through the
@@ -162,33 +208,36 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 }
 
 // packs reads each pack's data and index and compares them with the
-// manifest. GC deletes packs the manifest no longer names, so a missing
-// object the current manifest no longer names is skipped.
-func (v *check) packs(ctx context.Context, m *margitv1.Manifest) error {
+// manifest, and reports whether all are intact. GC deletes packs the manifest
+// no longer names, so a missing object the current manifest no longer names is
+// skipped.
+func (v *check) packs(ctx context.Context, m *margitv1.Manifest) (intact bool, err error) {
+	intact = true
 	var missing []*margitv1.ObjectRef
 	for _, p := range m.GetPacks() {
 		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
-			msg, err := v.object(ctx, ref)
+			msg, err := v.object(ctx, ref, v.git != nil && ref == p.GetData())
 			switch {
 			case errors.Is(err, objectstore.ErrNotFound):
 				missing = append(missing, ref)
 			case err != nil:
-				return err
+				return false, err
 			case msg != "":
 				v.problem(ref.GetKey(), "%s", msg)
+				intact = false
 			}
 		}
 		v.packsRead++
 	}
 	if len(missing) == 0 {
-		return nil
+		return intact, nil
 	}
 	snap, err := manifest.Read(ctx, v.h.Store, v.repoID)
 	if damage(err) {
 		// Without a current manifest, every missing object counts.
 		v.problem(manifest.Key(v.repoID), "%v", err)
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	current := map[string]bool{}
 	for _, p := range snap.Manifest.GetPacks() {
@@ -199,11 +248,12 @@ func (v *check) packs(ctx context.Context, m *margitv1.Manifest) error {
 			v.problem(ref.GetKey(), "missing")
 		}
 	}
-	return nil
+	return false, nil
 }
 
-// object reads ref's object and returns what is wrong with it, or "".
-func (v *check) object(ctx context.Context, ref *margitv1.ObjectRef) (string, error) {
+// object reads ref's object and returns what is wrong with it, or "". With
+// spill set, it also writes the object for the git check.
+func (v *check) object(ctx context.Context, ref *margitv1.ObjectRef, spill bool) (string, error) {
 	o, err := v.h.Store.Get(ctx, ref.GetKey(), "")
 	if err != nil {
 		return "", err
@@ -211,7 +261,13 @@ func (v *check) object(ctx context.Context, ref *margitv1.ObjectRef) (string, er
 	defer func() { _ = o.Body.Close() }()
 	sum := sha512.New384()
 	// One byte past the size is enough to tell that the object is too long.
-	n, err := io.Copy(sum, io.LimitReader(o.Body, int64(ref.GetSize())+1)) //nolint:gosec // A size above MaxInt64 can't match anyway.
+	dst := io.Writer(sum)
+	if spill {
+		f := v.git.spill()
+		defer f.Close() //nolint:errcheck // Its Close reports to the git check.
+		dst = io.MultiWriter(sum, f)
+	}
+	n, err := io.Copy(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1)) //nolint:gosec // A size above MaxInt64 can't match anyway.
 	v.bytes += uint64(n)                                                   //nolint:gosec // n is never negative.
 	if err != nil {
 		return "", err

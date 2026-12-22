@@ -265,3 +265,14 @@ func TestOpen(t *testing.T) {
 		t.Errorf("Open missing = %v, want ErrNotExist", err)
 	}
 }
+
+// TestCallerStderr checks that a caller can read git's stderr when git exits 0.
+func TestCallerStderr(t *testing.T) {
+	fakeGit(t, "echo warned >&2\n")
+	var stderr strings.Builder
+	cmd := gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "version")
+	cmd.Stderr = &stderr
+	if err := gitexec.Run(cmd); err != nil || stderr.String() != "warned\n" {
+		t.Fatalf("Run = %v, stderr %q", err, stderr.String())
+	}
+}

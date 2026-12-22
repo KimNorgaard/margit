@@ -108,10 +108,12 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 
 // Run runs cmd and kills its process group once git exits, so a child such as
 // pack-objects can't outlive a parent that died on its own. Its error holds the
-// first 64 KiB of git's stderr.
+// first 64 KiB of git's stderr, unless the caller set cmd.Stderr to read it.
 func Run(cmd *exec.Cmd) error {
 	var stderr capped
-	cmd.Stderr = &stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = &stderr
+	}
 	err := cmd.Start()
 	if err == nil {
 		err = Wait(cmd)

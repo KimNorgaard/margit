@@ -1117,6 +1117,15 @@
           },
           {
             "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "git",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Also check the packs with git, for objects the refs need and no pack holds, and for indexes that don't match their pack. One check runs at a time on each server, and another gets 429."
           }
         ],
         "responses": {
@@ -1141,6 +1150,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -2324,6 +2336,14 @@
             "format": "uint64",
             "description": "The seq of an entry of a type this server doesn't know, where the backward replay of the WAL stopped. Absent when the replay didn't stop at one.",
             "minimum": 1
+          },
+          "git_checked": {
+            "type": "boolean",
+            "description": "True when the git check ran to its end, with or without problems. Absent otherwise, and from a server that doesn't know the git parameter."
+          },
+          "git_error": {
+            "type": "string",
+            "description": "Why the git check didn't run to its end. The repository may or may not be damaged."
           }
         },
         "required": [

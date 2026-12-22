@@ -87,7 +87,8 @@ The git sandbox limits what it can do inside the pod.
 ### Git sandbox
 
 Every `git` process starts through `margit-store git-sandbox`, which sets rlimits, a seccomp filter and a Landlock domain before it runs `git` ([ADR 0049](adr/0049-git-sandbox.md)).
-`git` can then read the directory its command names, and write it only for `receive-pack` and for compaction, which works in its own directory.
+`git` can then read the directory its command names, and write it only for `receive-pack`, compaction and the git check of `margit admin verify --git`.
+The last two work in directories of their own.
 It can read and run files under `/usr`, `/bin`, `/lib`, `/lib64` and the `margit-store` executable, and only `receive-pack` can run the hooks ([ADR 0071](adr/0071-git-read-paths-and-process-groups.md)).
 It can open no network socket or leave its process group.
 
@@ -341,14 +342,15 @@ Set `-cache-max-bytes` in production.
 Without it the cache grows until the volume is full, and the kubelet evicts a pod whose `emptyDir` exceeds its `sizeLimit`.
 
 The budget counts cached repositories only.
-Spooled push bodies and the copies that compactions build also live on the volume ([ADR 0037](adr/0037-cache-eviction.md), [ADR 0039](adr/0039-concurrent-sweeps.md)), so size the volume for all three:
+Spooled push bodies, the copies that compactions build and the copy that `margit admin verify --git` checks also live on the volume ([ADR 0037](adr/0037-cache-eviction.md), [ADR 0039](adr/0039-concurrent-sweeps.md), [ADR 0073](adr/0073-git-check-in-verify.md)), so size the volume for all of them:
 
 ```text
-sizeLimit ≥ -cache-max-bytes + -max-pushes × 4 GiB + -max-compactions × 2 × the largest repository
+sizeLimit ≥ -cache-max-bytes + -max-pushes × 4 GiB + (-max-compactions × 2 + 1) × the largest repository
 ```
 
 A push holds its spooled body of up to 2 GiB while git writes about as much into the repository, and each compaction holds a copy of a repository plus the pack it builds.
-For example, a 20 GiB budget, the default 4 pushes, the default 2 compactions and a largest repository of 1 GiB need a `sizeLimit` of at least 40 GiB.
+Each pod runs one git check at a time, which holds one copy.
+For example, a 20 GiB budget, the default 4 pushes, the default 2 compactions and a largest repository of 1 GiB need a `sizeLimit` of at least 41 GiB.
 margit can't derive a default, because `statfs` on an `emptyDir` reports the node's filesystem.
 
 When the volume is full:
@@ -376,7 +378,7 @@ containers:
 volumes:
   - name: cache
     emptyDir:
-      sizeLimit: 40Gi
+      sizeLimit: 41Gi
 ```
 
 ## Networking
@@ -787,6 +789,9 @@ Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS
 - `admin token issue` prints the token alone to stdout, and its ID and expiry to stderr.
   `--ttl` is at most `8784h`, and the server refuses `host:admin` in `--scope`.
 - `admin verify` exits 1 when the report lists a problem.
+  With `--git`, the server also looks for missing objects and forged pack indexes, and the command exits 1 unless that check ran to its end.
+  `git error` then says why it didn't.
+  A pod runs one such check at a time and refuses another with 429.
   It prints `replay stopped at` when the backward replay stopped at an entry of a type the server doesn't know, so only the entries above it were checked against the manifest.
 
 The audit log has no CLI command yet.

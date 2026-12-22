@@ -439,6 +439,20 @@ func metaFiles(m *margitv1.Manifest) []metaFile {
 	}
 }
 
+// WriteMeta writes the files next to the packs, for m, into the bare repository
+// at gitDir.
+func WriteMeta(gitDir string, m *margitv1.Manifest) error {
+	if err := os.MkdirAll(filepath.Join(gitDir, "refs"), 0o750); err != nil {
+		return fmt.Errorf("cache: %w", err)
+	}
+	for _, f := range metaFiles(m) {
+		if err := writeFile(filepath.Join(gitDir, f.name), bytes.NewReader(f.data), nil, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Fetch writes a bare repository at gitDir that holds only the given packs of
 // repository id and no refs. Each file must match the size and SHA-384 its
 // ObjectRef records.

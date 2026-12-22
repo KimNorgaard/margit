@@ -422,6 +422,12 @@ type VerifyReport struct {
 	// Entries WAL entries read.
 	Entries uint64 `json:"entries"`
 
+	// GitChecked True when the git check ran to its end, with or without problems. Absent otherwise, and from a server that doesn't know the git parameter.
+	GitChecked *bool `json:"git_checked,omitempty"`
+
+	// GitError Why the git check didn't run to its end. The repository may or may not be damaged.
+	GitError *string `json:"git_error,omitempty"`
+
 	// Packs Packs read.
 	Packs    uint64    `json:"packs"`
 	Problems []Problem `json:"problems"`
@@ -639,6 +645,12 @@ type GetRootTreeParams struct {
 type GetTreeParams struct {
 	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
 	Ref *Revision `form:"ref,omitempty" json:"ref,omitempty"`
+}
+
+// VerifyRepositoryParams defines parameters for VerifyRepository.
+type VerifyRepositoryParams struct {
+	// Git Also check the packs with git, for objects the refs need and no pack holds, and for indexes that don't match their pack. One check runs at a time on each server, and another gets 429.
+	Git *bool `form:"git,omitempty" json:"git,omitempty"`
 }
 
 // ListWALParams defines parameters for ListWAL.

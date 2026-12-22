@@ -152,6 +152,9 @@ func TestCLIAdmin(t *testing.T) {
 	if out, _ := margit(admin, 0, "admin", "verify", "acme/app"); !strings.Contains(out, "problems:     0") {
 		t.Errorf("verify:\n%s", out)
 	}
+	if out, _ := margit(admin, 0, "admin", "verify", "--git", "acme/app"); !strings.Contains(out, "git checked:  true") {
+		t.Errorf("verify --git:\n%s", out)
+	}
 	var u storageapiv1.Usage
 	if out, _ := margit(admin, 0, "admin", "usage", "acme/app", "--json"); json.Unmarshal([]byte(out), &u) != nil {
 		t.Errorf("usage: %q", out)

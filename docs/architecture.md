@@ -402,6 +402,8 @@ The separate scope `host:admin` covers host actions, such as creating an organiz
 
 Both run on the same listener and use the same access tokens and the same authorizer.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
+Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
+It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
 The CLI uses only the public APIs, and so will the web UI ([ui.md](ui.md)).
 

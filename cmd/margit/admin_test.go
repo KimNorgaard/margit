@@ -48,6 +48,24 @@ func TestAdmin(t *testing.T) {
 			"margit: verify found problems\n",
 		},
 		{
+			[]string{"admin", "verify", "--git", "acme/app"},
+			0, "POST", "/-/api/v1/repos/acme/app/verify", "",
+			"seq:          2\nentries:      2\ncheckpoints:  0\npacks:        1\nbytes:        100\ngit checked:  true\nproblems:     0\n", "",
+		},
+		{
+			[]string{"admin", "verify", "--git", "acme/failed"},
+			1, "POST", "/-/api/v1/repos/acme/failed/verify", "",
+			"seq:          2\nentries:      2\ncheckpoints:  0\npacks:        1\nbytes:        100\ngit error:    no [2Jspace\nproblems:     0\n",
+			"margit: the git check didn't finish\n",
+		},
+		{
+			// A server that doesn't know the parameter ignores it.
+			[]string{"admin", "verify", "--git", "acme/old"},
+			1, "POST", "/-/api/v1/repos/acme/old/verify", "",
+			"seq:                7\nentries:            7\ncheckpoints:        0\npacks:              1\nbytes:              100\nreplay stopped at:  5\nproblems:           0\n",
+			"margit: the server doesn't support --git, so git checked nothing\n",
+		},
+		{
 			[]string{"admin", "usage", "acme/app"},
 			0, "GET", "/-/api/v1/repos/acme/app/usage", "",
 			"seq:              2\nrefs:             1\npacks:            1\npack bytes:       90\nindex bytes:      10\npending entries:  2\ncheckpointed:     false\n", "",

@@ -15,6 +15,12 @@ import (
 // errProblems makes admin verify exit 1 after it printed the report.
 var errProblems = errors.New("verify found problems")
 
+// With --git, a repository counts as intact only when the check ran to its end.
+var (
+	errNoGitCheck = errors.New("the server doesn't support --git, so git checked nothing")
+	errGitCheck   = errors.New("the git check didn't finish")
+)
+
 func adminCmd(g *globals) *cobra.Command {
 	token := group("token", "Issue and revoke service-account tokens")
 	token.AddCommand(adminIssueCmd(g), adminRevokeCmd(g))
@@ -117,7 +123,8 @@ func adminRevokeCmd(g *globals) *cobra.Command {
 }
 
 func adminVerifyCmd(g *globals) *cobra.Command {
-	return &cobra.Command{
+	var git bool
+	cmd := &cobra.Command{
 		Use:   "verify <org>/<repo>",
 		Short: "Check a repository's stored objects against its manifest",
 		Args:  cobra.ExactArgs(1),
@@ -133,7 +140,11 @@ func adminVerifyCmd(g *globals) *cobra.Command {
 			// Verify reads the whole repository before it answers, so it
 			// waits for headers as long as the server needs.
 			c := client.New(cr.host, staticToken(cr.token), newHTTPClient(0))
-			r, err := c.Verify(cmd.Context(), org, name)
+			verify := c.Verify
+			if git {
+				verify = c.VerifyGit
+			}
+			r, err := verify(cmd.Context(), org, name)
 			if err != nil {
 				return err
 			}
@@ -143,9 +154,17 @@ func adminVerifyCmd(g *globals) *cobra.Command {
 			if len(r.Problems) > 0 {
 				return errProblems
 			}
+			if git && (r.GitChecked == nil || !*r.GitChecked) {
+				if r.GitError == nil {
+					return errNoGitCheck
+				}
+				return errGitCheck
+			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&git, "git", false, "also check the packs with git, which needs disk space on the server for the whole repository")
+	return cmd
 }
 
 func (g *globals) writeReport(r *storageapiv1.VerifyReport) error {
@@ -164,6 +183,12 @@ func (g *globals) writeReport(r *storageapiv1.VerifyReport) error {
 	// needs to see it even when no problem was found.
 	if r.ReplayStoppedAt != nil {
 		fields = append(fields, "replay stopped at", strconv.FormatUint(*r.ReplayStoppedAt, 10))
+	}
+	if r.GitChecked != nil {
+		fields = append(fields, "git checked", strconv.FormatBool(*r.GitChecked))
+	}
+	if r.GitError != nil {
+		fields = append(fields, "git error", *r.GitError)
 	}
 	fields = append(fields, "problems", strconv.Itoa(len(r.Problems)))
 	if err := writeFields(g.stdout, fields...); err != nil || len(r.Problems) == 0 {

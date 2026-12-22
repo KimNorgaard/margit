@@ -1067,3 +1067,24 @@ func TestWaitingInRead(t *testing.T) {
 		t.Fatal("Waiting outside a Read returned a channel")
 	}
 }
+
+// TestWriteMeta checks that git reads a manifest's refs and default branch from
+// the files that WriteMeta puts next to fetched packs.
+func TestWriteMeta(t *testing.T) {
+	e := newEnv(t)
+	c := e.commit()
+	e.push("refs/heads/main", "", c, c)
+	gitDir := filepath.Join(t.TempDir(), "r.git")
+	if err := cache.Fetch(t.Context(), e.s, repoID, gitDir, e.snap.Manifest.GetPacks()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.WriteMeta(gitDir, e.snap.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, gitDir, nil, "--git-dir=.", "rev-parse", "HEAD", "refs/heads/main"); strings.TrimSpace(got) != c+"\n"+c {
+		t.Errorf("HEAD and main = %q, want %s", got, c)
+	}
+	if err := cache.WriteMeta(filepath.Join(gitDir, "config"), e.snap.Manifest); err == nil {
+		t.Error("WriteMeta wrote below a file")
+	}
+}

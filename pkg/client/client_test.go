@@ -31,7 +31,7 @@ func serve(t *testing.T, status int, resp string, hdr http.Header) (*Client, *re
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
 		b, _ := io.ReadAll(r.Body)
-		*rec = recorder{r.Method, r.URL.EscapedPath(), r.Header.Get("Authorization"), r.Header.Get("User-Agent"), r.Header.Get("Content-Type"), string(b)}
+		*rec = recorder{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("User-Agent"), r.Header.Get("Content-Type"), string(b)}
 		for k, vs := range hdr {
 			for _, v := range vs {
 				w.Header().Add(k, v)
@@ -106,6 +106,12 @@ func TestMethods(t *testing.T) {
 			resp: `{"seq":3,"entries":3,"checkpoints":0,"packs":1,"bytes":10,"problems":[{"key":"k","message":"m"}]}`,
 			call: func(c *Client) (any, error) { return c.Verify(ctx, "acme", "app") },
 			want: &storageapiv1.VerifyReport{Seq: 3, Entries: 3, Packs: 1, Bytes: 10, Problems: []storageapiv1.Problem{{Key: "k", Message: "m"}}},
+		},
+		{
+			name: "VerifyGit", method: "POST", path: "/-/api/v1/repos/acme/app/verify?git=true",
+			resp: `{"seq":3,"entries":3,"checkpoints":0,"packs":1,"bytes":10,"problems":[],"git_checked":true}`,
+			call: func(c *Client) (any, error) { return c.VerifyGit(ctx, "acme", "app") },
+			want: &storageapiv1.VerifyReport{Seq: 3, Entries: 3, Packs: 1, Bytes: 10, Problems: []storageapiv1.Problem{}, GitChecked: ptr(true)},
 		},
 		{
 			name: "Usage", method: "GET", path: "/-/api/v1/repos/acme/app/usage",
