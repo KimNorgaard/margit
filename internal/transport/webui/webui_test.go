@@ -27,6 +27,9 @@ const mainRef = "refs/heads/main"
 type storage struct {
 	repos []storageapiv1.Repository
 
+	// signedIn answers as for a caller who may read every repository.
+	signedIn bool
+
 	// trees maps "<org>/<repo> <ref> <path>" to a directory.
 	trees map[string]storageapiv1.Tree
 
@@ -247,7 +250,7 @@ func (s *storage) text(w http.ResponseWriter, b string) {
 func (s *storage) list(w http.ResponseWriter, r *http.Request) {
 	l := storageapiv1.RepositoryList{Repositories: []storageapiv1.Repository{}}
 	for _, repo := range s.repos {
-		if repo.Org == r.PathValue("org") && repo.Visibility == storageapiv1.Public {
+		if repo.Org == r.PathValue("org") && (s.signedIn || repo.Visibility == storageapiv1.Public) {
 			l.Repositories = append(l.Repositories, repo)
 		}
 	}
@@ -255,12 +258,16 @@ func (s *storage) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // public returns the repository in the path. A private or missing one is 401
-// for an anonymous caller.
+// for an anonymous caller, and a missing one is 403 for a signed-in one.
 func (s *storage) public(w http.ResponseWriter, r *http.Request) *storageapiv1.Repository {
 	for _, repo := range s.repos {
-		if repo.Org == r.PathValue("org") && repo.Name == r.PathValue("repo") && repo.Visibility == storageapiv1.Public {
+		if repo.Org == r.PathValue("org") && repo.Name == r.PathValue("repo") && (s.signedIn || repo.Visibility == storageapiv1.Public) {
 			return &repo
 		}
+	}
+	if s.signedIn {
+		s.error(w, http.StatusForbidden)
+		return nil
 	}
 	s.error(w, http.StatusUnauthorized)
 	return nil
@@ -335,7 +342,7 @@ func start(t *testing.T, s *storage) http.Handler {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	return webui.New(client.New(srv.URL, nil, srv.Client()), slog.New(slog.DiscardHandler))
+	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, slog.New(slog.DiscardHandler))
 }
 
 // do sends one request, and checks the headers that every response has.
@@ -1407,7 +1414,7 @@ func TestStorageErrors(t *testing.T) {
 
 func TestStorageDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
-	h := webui.New(client.New(srv.URL, nil, srv.Client()), slog.New(slog.DiscardHandler))
+	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, slog.New(slog.DiscardHandler))
 	srv.Close()
 	w, body := get(t, h, "/acme")
 	if w.Code != http.StatusBadGateway || strings.Contains(body, srv.URL) {

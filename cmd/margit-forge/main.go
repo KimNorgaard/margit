@@ -85,7 +85,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 
 	// The nil token source makes every call anonymous.
-	return serveHTTP(ctx, ln, webui.New(client.New(*storage, nil, nil), log))
+	return serveHTTP(ctx, ln, webui.New(client.New(*storage, nil, nil), nil, log))
 }
 
 // checkStorageURL returns what is wrong with -storage-url, or "".
