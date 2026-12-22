@@ -48,7 +48,7 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Automatic and restricted account provisioning | Identity | Reviewed changes | First sign-in or administrator pre-provisioning, with safe concurrent creation | [#716](https://github.com/KimNorgaard/margit/issues/716) |
 | Suspend accounts and revoke access across sign-in methods | Identity | Reviewed changes | Account-wide suspension and revocation across tokens, sessions and pods | [#717](https://github.com/KimNorgaard/margit/issues/717) |
 | Expose authenticated caller identity through the Storage API | Storage | Reviewed changes | Resolve the authenticated caller for the CLI and forge through the public API | [#718](https://github.com/KimNorgaard/margit/issues/718) |
-| Define and implement PostgreSQL persistence for forge collaboration | Forge | Reviewed changes | Decide what survives a projection rebuild, then cover migrations, backup and recovery | [#719](https://github.com/KimNorgaard/margit/issues/719) |
+| Define and implement PostgreSQL persistence for forge collaboration | Forge | Reviewed changes | Migrate, back up and restore collaboration data independently of derived indexes | [#719](https://github.com/KimNorgaard/margit/issues/719) |
 | Forge profiles and automatic username assignment | Forge | Reviewed changes | One profile per account, operator-configured handles and collision handling | [#720](https://github.com/KimNorgaard/margit/issues/720) |
 | Find users and select reviewers | Forge | Reviewed changes | Search within the caller's visibility and assign reviewers by account ID | [#721](https://github.com/KimNorgaard/margit/issues/721) |
 | Host baseline policy | Policy | Reviewed changes | Applies to every repo, repo policy can only tighten it | [#35](https://github.com/KimNorgaard/margit/issues/35) |
@@ -56,7 +56,7 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Approval attestations | Policy | Reviewed changes | WAL entries bound to a head commit, posted through the Storage API | [#39](https://github.com/KimNorgaard/margit/issues/39) |
 | Required status checks | Policy | Reviewed changes | WAL entries, posted through the Storage API | [#40](https://github.com/KimNorgaard/margit/issues/40) |
 | Commit status compat API | Storage | Reviewed changes | Gitea-compatible subset, so Tekton posts checks unmodified | [#41](https://github.com/KimNorgaard/margit/issues/41) |
-| WAL projector to Postgres | Forge | Reviewed changes | Reads the WAL through the Storage API, idempotent | [#49](https://github.com/KimNorgaard/margit/issues/49) |
+| WAL projector to Postgres | Forge | Reviewed changes | Rebuild derived indexes from the Storage API without changing collaboration records | [#49](https://github.com/KimNorgaard/margit/issues/49) |
 | Forge API | Forge | Reviewed changes | Pull requests, versions, reviews, comments | [#50](https://github.com/KimNorgaard/margit/issues/50) |
 | Pull requests | Forge | Reviewed changes | Diff, comment, approve, fast-forward merge | [#51](https://github.com/KimNorgaard/margit/issues/51) |
 | ReBAC via OpenFGA | Policy | Relationship-based access and policy | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
@@ -82,20 +82,15 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 
 ## Accounts and collaboration
 
-Start the account identity and forge persistence decisions in parallel.
-Resolve the authenticated account before recording a pull request or an [approval](https://github.com/KimNorgaard/margit/issues/39).
+Resolve a human author through [storage accounts](adr/0077-storage-accounts.md) before recording a pull request or approval.
 A second login for the same account must not count as an independent reviewer.
-The first implementation can use one OIDC issuer and the existing scope map.
-An issuer can give the same person a different subject for each client.
-The [account decision](https://github.com/KimNorgaard/margit/issues/715) must explain how to establish a common identity across clients or refuse unsupported configurations before provisioning duplicate accounts.
+Start with one OIDC issuer and a common subject namespace across clients.
 Never infer a binding from an email address or username.
-Keep Git access and the [lightweight browser](adr/0074-web-ui-architecture.md) usable without Postgres.
 
-The [persistence proposal](https://github.com/KimNorgaard/margit/issues/719) asks whether Postgres should own profiles, pull requests, versions and comments.
-The [current design](planned-design.md#forge) treats Postgres as a rebuildable projection.
-Reconcile [the one-source-of-truth rule](principles.md#one-source-of-truth) and [the pull request proposal](https://github.com/KimNorgaard/margit/pull/714) in that decision before implementing collaboration writes.
-Storage must resolve account bindings and enforce suspensions without depending on the forge database.
-Git state, approvals and required checks remain storage responsibilities.
+[Forge persistence](adr/0078-forge-persistence.md) puts profiles, pull requests, versions and comments in PostgreSQL.
+The [projector](https://github.com/KimNorgaard/margit/issues/49) rebuilds only derived indexes and cursors from the storage WAL.
+Storage owns accounts, Git state, enforceable approvals and check results.
+Git access and the [lightweight browser](adr/0074-web-ui-architecture.md) must keep working without PostgreSQL.
 
 ## Later
 
