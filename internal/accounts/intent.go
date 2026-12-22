@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 
 	"google.golang.org/protobuf/proto"
 
@@ -118,8 +117,7 @@ func checkIntentBinding(in *margitv1.AccountDirectoryIntent) error {
 		}
 		return nil
 	}
-	u, err := url.Parse(iss)
-	if err != nil || u.Scheme != "https" || u.Host == "" || len(iss) > MaxIssuerSize {
+	if !validIssuer(iss) {
 		return fmt.Errorf("%w: issuer isn't an https URL of at most %d bytes", ErrIntent, MaxIssuerSize)
 	}
 	if sub == "" || len(sub) > MaxSubjectSize || !ulid.Valid(account) {

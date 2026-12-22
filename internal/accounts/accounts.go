@@ -104,8 +104,7 @@ func (c Config) Validate() error {
 	if !ulid.Valid(c.DirectoryID) || !ulid.Valid(c.Epoch) || c.StartGeneration == 0 {
 		return fmt.Errorf("%w: pin of directory %q, epoch %q, generation %d", ErrConfig, c.DirectoryID, c.Epoch, c.StartGeneration)
 	}
-	u, err := url.Parse(c.Issuer)
-	if err != nil || u.Scheme != "https" || u.Host == "" || len(c.Issuer) > MaxIssuerSize {
+	if !validIssuer(c.Issuer) {
 		return fmt.Errorf("%w: issuer isn't an https URL of at most %d bytes", ErrConfig, MaxIssuerSize)
 	}
 	if c.BrowserClientID == "" || c.CLIClientID == "" {
@@ -118,6 +117,12 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: client ID over %d bytes", ErrConfig, MaxClientIDSize)
 	}
 	return nil
+}
+
+// Directory and audit records retain the exact URL, including any userinfo.
+func validIssuer(issuer string) bool {
+	u, err := url.Parse(issuer)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && len(issuer) <= MaxIssuerSize
 }
 
 // match returns ErrMismatch unless d is a directory c names.
