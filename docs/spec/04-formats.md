@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-19
+- Updated: 2026-12-22
 
 ## Abstract
 
@@ -514,6 +514,16 @@ It has a `schema_version` all the same, inside the signed bytes, because a reade
 A writer MUST sort `digests`.
 A reader MUST refuse an `Endorsement` whose `schema_version` is `0` or unknown, and MUST treat the refusal as a failed verification.
 
+### 5.8. BrowserSession
+
+A session record is a `SignedToken` ([Spec 9, Authentication and authorization](09-auth.md)) of at most 4096 bytes.
+Its `token` field holds the exact encoded `BrowserSession` bytes.
+The MAC covers the ASCII string `margit.v1.BrowserSession`, one zero byte and those bytes, in that order.
+It uses HMAC-SHA-384 with the token key named by the MAC.
+The distinct prefix prevents a record from serving as an access token.
+A reader MUST verify the record MAC, schema version, session ID against the key, SHA-256 digest length, subject, reduced scopes and fixed expiry before accepting a session.
+The logout marker is an empty object.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -876,7 +886,26 @@ message AuditEvent {
     SigningKeyAdded signing_key_added = 18;
     OrganizationCreated organization_created = 19;
     SigningKeyRevoked signing_key_revoked = 20;
+    SessionGrant session_grant = 21;
+    SessionEndRequested session_end_requested = 22;
   }
+}
+
+// SessionGrant records the grant of a browser session, before the session is
+// created. The access tokens of a session carry its ID and get no TokenIssued.
+message SessionGrant {
+  string session_id = 1;
+  string subject = 2;
+  repeated string scopes = 3;
+  // When the session expires.
+  google.protobuf.Timestamp expires = 4;
+}
+
+// SessionEndRequested records a verified request to end a browser session,
+// before the session is marked ended. Concurrent requests can repeat it.
+message SessionEndRequested {
+  string session_id = 1;
+  string subject = 2;
 }
 
 // TokenIssued records a new access token. It never holds the token itself.
@@ -974,5 +1003,34 @@ message Endorsement {
   string scope = 3;
   // SHA-384 of each endorsed signed message, domain prefix included, sorted.
   repeated bytes digests = 4;
+}
+```
+
+### A.11. session.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// BrowserSession is a web UI session. The object at sessions/<id>/record holds
+// it in a SignedToken, is written once and never changes. See
+// docs/adr/0075-browser-sessions.md.
+message BrowserSession {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The ULID in the object key. Its time is the issue time.
+  string id = 2;
+  // SHA-256 of the session secret, which only the browser holds.
+  bytes digest = 3;
+  string subject = 4;
+  // Read scopes on repositories only.
+  repeated string scopes = 5;
+  // The issue time plus 8 hours.
+  google.protobuf.Timestamp expires_at = 6;
 }
 ```

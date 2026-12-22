@@ -92,6 +92,12 @@ type AuditEvent struct {
 	OrganizationCreated *AuditOrganizationCreated `json:"organization_created,omitempty"`
 	RequestId           string                    `json:"request_id"`
 
+	// SessionEndRequested An authenticated logout request before the marker is written.
+	SessionEndRequested *AuditSessionEndRequested `json:"session_end_requested,omitempty"`
+
+	// SessionGrant A browser session grant before the session record is created.
+	SessionGrant *AuditSessionGrant `json:"session_grant,omitempty"`
+
 	// SigningKeyAdded A new signing key.
 	SigningKeyAdded *AuditSigningKeyAdded `json:"signing_key_added,omitempty"`
 
@@ -117,6 +123,21 @@ type AuditEventList struct {
 type AuditOrganizationCreated struct {
 	Name  string `json:"name"`
 	OrgId string `json:"org_id"`
+}
+
+// AuditSessionEndRequested An authenticated logout request before the marker is written.
+type AuditSessionEndRequested struct {
+	SessionId string `json:"session_id"`
+	Subject   string `json:"subject"`
+}
+
+// AuditSessionGrant A browser session grant before the session record is created.
+type AuditSessionGrant struct {
+	// Expires When the session expires. RFC 3339 in UTC, or null.
+	Expires   *time.Time `json:"expires"`
+	Scopes    []string   `json:"scopes"`
+	SessionId string     `json:"session_id"`
+	Subject   string     `json:"subject"`
 }
 
 // AuditSigningKeyAdded A new signing key.

@@ -34,7 +34,26 @@ message AuditEvent {
     SigningKeyAdded signing_key_added = 18;
     OrganizationCreated organization_created = 19;
     SigningKeyRevoked signing_key_revoked = 20;
+    SessionGrant session_grant = 21;
+    SessionEndRequested session_end_requested = 22;
   }
+}
+
+// SessionGrant records the grant of a browser session, before the session is
+// created. The access tokens of a session carry its ID and get no TokenIssued.
+message SessionGrant {
+  string session_id = 1;
+  string subject = 2;
+  repeated string scopes = 3;
+  // When the session expires.
+  google.protobuf.Timestamp expires = 4;
+}
+
+// SessionEndRequested records a verified request to end a browser session,
+// before the session is marked ended. Concurrent requests can repeat it.
+message SessionEndRequested {
+  string session_id = 1;
+  string subject = 2;
 }
 
 // TokenIssued records a new access token. It never holds the token itself.
