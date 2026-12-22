@@ -431,6 +431,15 @@ It keeps no state and links no storage code.
   They cut long names and subjects, list at most 100 parents and show at most 1 MiB of a message.
   The forge accepts up to 16 MiB of JSON per commit response and reads one extra byte to detect overflow.
   JSON escaping can push a valid storage page over that limit, in which case the visitor must use Git to continue.
+- A diff page shows git's unified patch from a commit's first parent to the commit, and says so when the commit is a merge.
+  A commit without a parent has no diff, and the page links to its files.
+- The forge shows the whole patch returned by storage or none of it.
+  Storage can report a large text file as binary and omit its changed lines.
+  The page has only a notice when the patch is over 1 MiB, holds a NUL byte or isn't valid UTF-8.
+  The forge reads at most the limit plus one byte of it.
+- A diff page replaces the same characters as a file page, but shows the CR of CRLF too, so a change of line endings is visible.
+- Adjacent lines of one kind share one element, and a patch with more than 10,000 such groups is shown without colors.
+  This keeps a patch of very short lines from growing many times larger as HTML.
 - Sign-in ([ADR 0075](adr/0075-browser-sessions.md)) is not built yet.
 
 ## CLI

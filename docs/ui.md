@@ -3,7 +3,7 @@
 Start with repository browsing.
 [ADR 0074](adr/0074-web-ui-architecture.md) describes how the forge renders pages and calls the Storage API through `pkg/client`.
 Browsing does not depend on the Forge API (#50).
-Today it shows public repositories, their directories, text files and commit history ([how to run it](deployment.md#web-ui)).
+Today it shows public repositories, their directories, text files, commit history and commit diffs ([how to run it](deployment.md#web-ui)).
 [Sign-in](adr/0075-browser-sessions.md) comes next.
 Add review screens alongside the pull request workflow.
 
@@ -66,4 +66,5 @@ The core content is in the initial HTML response, so it is server-rendered.
 
 ## Open questions
 
-- Diff layout: unified, split, or both.
+- Diff layout of the review screens: unified, split, or both.
+  Commit diffs are unified.

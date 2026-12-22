@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -28,7 +29,8 @@ var ErrName = errors.New("client: invalid name")
 // the next page of the commit list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
-// ErrTooLarge reports a response with commits that is over commitsLimit.
+// ErrTooLarge reports a response with commits that is over commitsLimit, or a
+// patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2.
@@ -400,17 +402,58 @@ func (c *Client) GetBlobPreview(ctx context.Context, org, repo, ref, path string
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return readPreview(resp, p)
+}
+
+// readPreview reads the body of resp, the response to a GET of path, within
+// the limits of GetBlobPreview.
+func readPreview(resp *http.Response, path string) (*BlobPreview, error) {
 	if resp.ContentLength > PreviewLimit {
 		return &BlobPreview{Size: resp.ContentLength, TooLarge: true}, nil
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, PreviewLimit+1))
 	if err != nil {
-		return nil, fmt.Errorf("client: read GET %s: %w", p, err)
+		return nil, fmt.Errorf("client: read GET %s: %w", path, err)
 	}
 	if len(b) > PreviewLimit {
 		return &BlobPreview{Size: -1, TooLarge: true}, nil
 	}
 	return &BlobPreview{Data: b, Size: int64(len(b))}, nil
+}
+
+// ComparePatch reads the patch from the merge base of base and head to head,
+// in git's format. base and head are full ref names or object IDs. The patch
+// can hold bytes that aren't UTF-8. One over PreviewLimit is ErrTooLarge, and
+// is read no further than GetBlobPreview reads a file. The server refuses a
+// patch over its own, higher limit with a 422 *Error.
+func (c *Client) ComparePatch(ctx context.Context, org, repo, base, head string) ([]byte, error) {
+	p, err := repoPath(org, repo, "/compare")
+	if err != nil {
+		return nil, err
+	}
+	p += "?" + url.Values{"base": {base}, "head": {head}}.Encode()
+	resp, err := c.send(ctx, http.MethodGet, p, "text/plain", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// Compare answers with JSON unless it honors the Accept header.
+	if ct := resp.Header.Get("Content-Type"); !isPlainText(ct) {
+		return nil, fmt.Errorf("client: GET %s: content type %q, want text/plain", p, ct)
+	}
+	patch, err := readPreview(resp, p)
+	if err != nil {
+		return nil, err
+	}
+	if patch.TooLarge {
+		return nil, ErrTooLarge
+	}
+	return patch.Data, nil
+}
+
+func isPlainText(contentType string) bool {
+	mt, _, err := mime.ParseMediaType(contentType)
+	return err == nil && mt == "text/plain"
 }
 
 const (
