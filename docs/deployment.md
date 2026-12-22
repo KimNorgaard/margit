@@ -913,6 +913,8 @@ It needs [human login](#human-login) on storage, and storage applies the same gr
 Register a third client at the IdP, separate from those in `-oidc-client-id` and `-oidc-cli-client-id`:
 
 - It is confidential and uses the authorization code flow with PKCE (S256).
+- Use `client_secret_basic` or, if the issuer advertises only that option for client secrets, `client_secret_post`.
+  The forge defaults to HTTP Basic when discovery omits the authentication methods.
 - Its redirect URI is `<forge public URL>/-/callback`, with the host in lowercase and without `:443`.
 - Its ID tokens carry the claim in storage's `-oidc-groups-claim`.
   If the IdP adds that claim only for a certain scope, add the scope to the forge's `-oidc-scopes`.
@@ -968,7 +970,10 @@ done
 
 #### Rollout
 
-Turn sign-in on in storage first:
+Before enabling sign-in, exclude `sessions/*` from both [backup](recovery.md#backup) and [restore](recovery.md#restore-a-bucket).
+Restoring a session without its logout marker can restore access.
+
+Enable sign-in on storage first.
 
 1. Upgrade every storage pod to a build with `/-/sessions`, and wait until no older pod runs.
    An older pod exits on the new flags and doesn't serve the endpoints.

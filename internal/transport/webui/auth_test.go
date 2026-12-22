@@ -647,6 +647,9 @@ func TestLogoutUncertain(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable || b[sessionCookie] == "" {
 			t.Errorf("storage %d: status %d, cookies %v", status, w.Code, b)
 		}
+		if status == http.StatusUnauthorized {
+			contains(t, body, "Storage rejected this session", "Sign in again")
+		}
 		contains(t, body, "Sign-out not confirmed", `value="`+form.Get("csrf")+`"`)
 	}
 	e.store.status = 0

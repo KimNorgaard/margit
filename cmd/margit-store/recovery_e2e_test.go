@@ -108,7 +108,11 @@ func skipBackup(key string) bool {
 func restored(t *testing.T, seed *crashSeed, objects map[string][]byte) *crashEnv {
 	t.Helper()
 	s := *seed
-	s.objects = objects
+	s.objects = maps.Clone(objects)
+	// Older backups may contain sessions even when new backups omit them.
+	maps.DeleteFunc(s.objects, func(key string, _ []byte) bool {
+		return strings.HasPrefix(key, "sessions/")
+	})
 	e := newCrashEnv(t, &s, "")
 	e.start()
 	return e
@@ -233,7 +237,14 @@ func drillBackup(t *testing.T, seed *crashSeed) {
 		t.Fatal("backup retained a browser session")
 	}
 
+	objects[record] = source.objects[record]
 	r := restored(t, seed, objects)
+	for o, err := range r.store.List(t.Context(), "sessions/", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("restore retained %s", o.Key)
+	}
 	r.clone(r.addr, seed.base)
 	if p := r.problems(r.addr); len(p) > 0 {
 		t.Fatalf("verify reports %v", p)
