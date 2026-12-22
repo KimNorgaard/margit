@@ -1,6 +1,6 @@
 # 0079. Storage account directory
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: [Canonical accounts and external identity bindings #715](https://github.com/KimNorgaard/margit/issues/715)
 
@@ -17,6 +17,9 @@ Reissuing an ID after that loss could let one person count as two reviewers.
 
 - `internal/accounts` reads the contended key `auth/accounts` by GET.
   Cap the entire object at 8 MiB before decoding.
+  Limit encoded bindings, including their framing, to 7 MiB.
+  Reserve 1 MiB for all other fields, framing and signatures.
+  Bound the issuer and client configuration so the largest supported generation, recovery metadata and signatures always fit that reserve.
   The new protobuf `margit.v1.SignedAccountDirectory` wraps the encoded `AccountDirectory` and both [Spec 7](../spec/07-signatures.md) signatures.
   Sign the encoded payload, prefixed with `margit.v1.AccountDirectory` and a zero byte.
   Verify both signatures against configured trust before decoding the payload.
@@ -42,7 +45,7 @@ Reissuing an ID after that loss could let one person count as two reviewers.
 - Only [provisioning policy #716](https://github.com/KimNorgaard/margit/issues/716) can authorize a new binding.
   Insert one binding in order to the verified set, advance the generation and replace the object by CAS against the version read.
   Preserve every existing binding and its event ID.
-  Refuse growth beyond the cap without blocking existing bindings.
+  Refuse new bindings beyond the binding limit without blocking existing bindings or operator maintenance.
 - Follow the [conditional write rules](../spec/03-bucket-layout.md) with SDK retries disabled.
   After conflict or uncertain outcome, reread and verify the directory.
   Use the winning binding even if another pod won, subject to the recovery check below.
@@ -65,6 +68,8 @@ Reissuing an ID after that loss could let one person count as two reviewers.
   The live payload retains the previous digest and mutation kind so any pod can reproduce the record after a crash.
   Require a byte match on conflict or lost reply.
   Cache confirmation only for the exact bytes on that pod.
+  Before each routine CAS, bypass that cache and read back the current archive record.
+  Abort the write if the record is unavailable or differs.
   Missing evidence, a mismatch or an uncertain copy blocks use.
   A candidate that lost the live CAS is never exported.
 - Generations therefore form a contiguous history of usable states.
@@ -110,9 +115,11 @@ Reissuing an ID after that loss could let one person count as two reviewers.
   Existing deployments stay unchanged until opt-in.
   Each lookup reads the full directory and each insertion rewrites it.
   The archive grows by one delta per normal change.
-  A cold pod depends on the backup bucket to confirm a generation.
+  During a backup outage, only pods that already confirmed the current generation can resolve accounts.
+  An outage between the preflight read and export can leave every pod unable to resolve accounts or complete human sign-in until export succeeds.
   Recovery replays the epoch in order.
 - Race first sign-ins across clients and pods, inject lost replies and crash between audit and CAS.
-  Test the size boundary, stale restores, key rotation and rollout with old pods.
+  At the binding limit, test client changes, key rotation and recovery with maximum metadata sizes.
+  Test stale restores, old pods and backup failure before and after CAS on cold and warm pods.
   Reconstruct exact bytes across releases and recover past a disputed archive key.
   Fuzz the envelope and payload decoders.
