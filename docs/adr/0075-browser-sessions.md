@@ -1,6 +1,6 @@
 # 0075. Browser sessions for the web UI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 
@@ -36,10 +36,10 @@ Each call supplies the SHA-256 digest of the session secret.
 | Route | Action |
 |---|---|
 | `/-/sessions` | Verify the ID token under [Spec 9](../spec/09-auth.md#72-id-token-verification) with the UI audience and expected nonce. Return the new ID and expiry only after audit and creation succeed. |
-| `/-/sessions/token` | Read the record by ID on each signed-in page request. Verify the record, digest, expiry and revocations before returning a bearer token. |
-| `/-/sessions/end` | Check the ID and digest and delete the immutable record. An absent record counts as success. |
+| `/-/sessions/token` | Verify the record, digest and expiry, then check revocations and the logout marker before issuing a bearer token. |
+| `/-/sessions/end` | Verify the record and digest before marking the session ended. An absent, expired or already ended session counts as success. |
 
-- Storage writes a new `margit.v1.BrowserSession` at `sessions/<id>` once with a create-only write.
+- Storage writes a new `margit.v1.BrowserSession` at `sessions/<id>/record` once with a create-only write.
   Authenticate the version, ID, digest, subject, read scopes and expiry under a distinct MAC domain using the token keys.
   Match the record ID to its key.
   Never reuse a key or retry an uncertain create.
@@ -52,7 +52,7 @@ Each call supplies the SHA-256 digest of the session secret.
   Storage still authorizes each API call.
 - Audit the session grant once with a new `SessionGrant` event (ID, subject, scopes and session expiry).
   Its short-lived tokens share that grant and do not emit separate `TokenIssued` events.
-  Record `SessionEndRequested` with the ID and subject before deleting a live session.
+  Record `SessionEndRequested` with the verified ID and subject before writing a logout marker.
   Both writes must succeed before the corresponding action.
   Neither event proves completion.
 
@@ -64,13 +64,20 @@ Each call supplies the SHA-256 digest of the session secret.
   Otherwise require the exact configured Origin.
   Reject any conflicting non-null Origin.
   This permits [same-origin forms](https://fetch.spec.whatwg.org/#append-a-request-origin-header) with a null Origin under `no-referrer` only with same-origin Fetch Metadata.
-  Clear the cookie after confirmed deletion.
+  Clear the cookie only after storage confirms logout.
   On uncertainty report failure and allow retry.
   Leave the IdP session alone.
-- After deletion, new lookups fail across pods.
-  In-flight tokens remain usable until expiry or revocation.
-  Token and subject revocations follow [Spec 9](../spec/09-auth.md#62-pod-cache-and-revalidation).
-  Restoring an unexpired record can restore access.
+- Storage writes a fixed, empty marker at `sessions/<id>/ended` with a create-only PUT.
+  The marker reuses the session ULID so every pod can find it by GET.
+  This is a new exception to the [fresh ULID per upload](../architecture.md#storage-invariants) rule, never to the ban on overwriting or reusing an object key.
+  The marker is immutable and its presence always denies access.
+  On conflict or unknown outcome, confirm by direct GET before reporting success.
+  Concurrent requests may repeat the audit event but only one marker can be created.
+- Each exchange checks [ordinary revocations](../spec/09-auth.md#62-pod-cache-and-revalidation), then makes an uncached GET for the marker.
+  Only a definitive missing marker permits issuance.
+  A lookup started after confirmed logout fails on every pod.
+  Overlapping exchanges may finish and issued tokens remain usable until expiry or ordinary revocation.
+  Deleting or rolling back a marker can restore access until session expiry.
 - Reject invalid sessions without anonymous fallback.
   On backend failure keep the cookie and return 503.
   Send `Cache-Control: no-store` and redact cookies, credentials and callback queries from logs.
@@ -80,12 +87,17 @@ Each call supplies the SHA-256 digest of the session secret.
 - Pod memory needs sticky routing and loses sessions on restart.
 - Encrypted token cookies risk exceeding cookie limits and need shared revocation on logout.
 - A separate session database adds another service to operate.
+- Appending every logout to `auth/revocations` would retain IDs for 367 days and burden Git authentication.
+  Logout never writes or recreates that object.
 
 ## Consequences
 
-- Each signed-in page adds an API call and bucket read.
-  GC removes expired records after the seven-day retention window.
+- Each signed-in page adds an API call and two bucket reads for the session and marker.
+  Logout leaves the session record intact.
+  [Only GC deletes](0004-object-store.md) either object, after session expiry and once each object's own `LastModified` is older than the [seven-day retention window](../spec/03-bucket-layout.md#7-garbage-collection).
 - New routes, keys and token lifetime rules require updates to the architecture, threat model and Specs 3, 4, 9, 11 and 13.
   Existing clients keep their contracts.
   Enable only after all storage pods support the routes.
 - Test cross-pod login and logout without JavaScript, sibling-origin requests, token mismatch, replay, audience separation, scope reduction, revocation lag, lost replies, audit failures, GC and back navigation after logout.
+  Prime another pod's cache, race two logouts and immediately retry the old cookie there.
+  Verify that exchange fails, marker read errors deny access, the record remains and logout neither calls `Delete` nor recreates missing revocations.
