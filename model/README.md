@@ -27,28 +27,34 @@ just model commit read # only these configurations
 
 ## Conformance
 
-`just conformance` runs pushes through the Go write path, `wal.Writer` and `wal.Guard`, against a real store with injected faults.
+`just conformance` runs pushes, compactions, cache reads and pod restarts through the Go code against a real store with injected faults.
+It uses `wal.Writer`, `wal.Guard`, `compact.Compactor` and `cache.Cache`.
 It records every store request and asks TLC whether the model's transitions can produce that history.
 It needs Java and the servers that `just up` starts, and CI runs it in the `e2e` job.
 
-- `internal/wal/conformance_e2e_test.go` records the histories.
-  It fails on a request the model doesn't have.
+- `internal/wal/conformance_histories_e2e_test.go` has the histories, and `conformance_e2e_test.go` records them.
+  The recorder fails on a request the model doesn't have.
 - `conformance/MargitTrace.tla` maps each request to a step of the model.
   A request can take effect only after every request that ended before it started, and overlapping requests can take effect in any order.
-- TLC also compares the refs, packs, entries and `seq` of every manifest a push writes with the model's.
+- TLC also compares the refs, packs, entries, checkpoint and `seq` of every manifest, and the content of every checkpoint, with the model's.
   The test checks that the entry at that `seq` signs the manifest's state.
 - `TestConformanceRejects` alters one step of a recorded history at a time, and the model has to reject each result.
 
 The check has these limits:
 
-- It covers pushes only, one at a time on each pod.
-  Compaction, GC, cache reads, pod restarts and a bucket writer are not covered yet.
+- GC and a bucket writer are not covered yet.
+- A restart is a new guard, writer and cache in the same process, and only pushes die with it.
+  A dead compaction or read is not covered.
+- A compaction with nothing to do only reads the manifest.
+  It is left out, because the model has no step for it.
 - It has no history with a failed pack or entry upload, because the model has no step for one.
 - It doesn't compare what an entry says about its push, such as its ref updates and pack, or the manifest's default branch.
 - The model counts resends and retries but has no clock.
   It rejects a correct push that stops early because of the 10-second retry window or the 60-second commit deadline, so the injected faults have to be short.
-- The high-water `seq`, the accepted manifest and the point where a client read its ref aren't recorded.
+- The high-water `seq`, the accepted manifest, the state of the cache and the point where a client read its ref aren't recorded.
   TLC derives them from the model, so a wrong value shows only if it changes a request or a result.
+- It doesn't require the checkpoint reads that lead a guard to the head entry.
+- It accepts a request that skips the guard's check if another request on the pod checked the same version.
 - A passing history shows that this run matches the model, not that every run does.
 
 `just conformance` keeps every history in `histories/`, and CI uploads that directory when the check fails.

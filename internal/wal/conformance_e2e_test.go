@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -20,7 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/faultproxy"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
@@ -29,41 +33,72 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// resStale is a push whose old OID didn't match, which the linearizability test
-// never sends.
-const resStale = "stale"
+const (
+	// resStale is a push whose old OID didn't match, which the linearizability
+	// test never sends.
+	resStale = "stale"
+
+	// resCrashed is a push whose pod died.
+	resCrashed = "crashed"
+)
 
 // The operations of a history, as model/conformance/MargitTrace.tla names them.
 const (
-	opGetManifest = "get manifest"
-	opGetEntry    = "get entry"
-	opPutPack     = "put pack"
-	opPutIndex    = "put index"
-	opPutEntry    = "put entry"
-	opCAS         = "cas"
+	opGetManifest   = "get manifest"
+	opGetEntry      = "get entry"
+	opGetPack       = "get pack"
+	opGetIndex      = "get index"
+	opGetCheckpoint = "get checkpoint"
+	opPutPack       = "put pack"
+	opPutIndex      = "put index"
+	opPutEntry      = "put entry"
+	opPutCheckpoint = "put checkpoint"
+	opCAS           = "cas"
+	opRestart       = "restart"
 )
 
-// histPush is one push of a history.
-type histPush struct {
-	name, pod string
+type actorKind int
 
-	// prev is the pod's push before this one, or empty.
-	prev string
+const (
+	kindPush actorKind = iota
+	kindRead
+	kindCompaction
+)
+
+// histActor is a push, a cache read or a compaction of a history.
+type histActor struct {
+	name string
+	kind actorKind
+	pod  string
+
+	// after has the pod's pushes and reads that returned before this one began.
+	after []string
 
 	// old is the push that set the ref to the old OID the client sent, or init.
 	old    string
 	result string
+
+	// served is the manifest version that a read's result is from.
+	served string
+
+	// folded and repacked say what a compaction's checkpoint holds.
+	folded   int
+	repacked bool
 }
 
-// histRequest is one store request of a history.
+// histRequest is one store request of a history, or the restart of a pod.
 type histRequest struct {
-	push, op, key    string
+	actor, op, key   string
 	version, ifMatch string
 	store, client    int
 	start, end       time.Duration
 
-	// manifest is what a CAS carries.
-	manifest *histManifest
+	// manifest is what a CAS carries, and checkpoint what an upload does.
+	manifest   *histManifest
+	checkpoint *histCheckpoint
+
+	// after has the pushes and reads that a restarted pod had before.
+	after []string
 }
 
 // histManifest is a manifest with each OID replaced by the push that wrote it.
@@ -71,12 +106,18 @@ type histManifest struct {
 	seq            uint64
 	refs           map[string]string
 	packs, entries []string
+	checkpoint     string
 
 	// signed says that the entry at seq signs the manifest's state.
 	signed bool
 }
 
-// conformance records what pushes on several pods do.
+type histCheckpoint struct {
+	entries, replaced []string
+	previous          string
+}
+
+// conformance records what actors do to one repository.
 type conformance struct {
 	*testing.T
 	bucket string
@@ -86,25 +127,35 @@ type conformance struct {
 	// owners has the push that writes each OID.
 	owners map[string]string
 
-	first                 manifest.Snapshot
-	firstPack, firstEntry string
+	first      manifest.Snapshot
+	firstPacks []string
+	firstEntry string
 
-	mu       sync.Mutex
-	states   map[string][]byte
-	pushes   []histPush
-	requests []histRequest
+	// packDir is a repository to build packs in.
+	packDir string
+
+	mu          sync.Mutex
+	states      map[string][]byte
+	checkpoints map[string]*histCheckpoint
+	actors      []histActor
+	requests    []histRequest
 }
 
 // newConformance stores a manifest at seq 1, which is where the model starts,
-// with a ref for each push, or only main with oneRef.
-func newConformance(t *testing.T, oneRef bool, pushes ...string) *conformance {
+// with the given number of packs and a ref for each push, or only main with
+// oneRef.
+func newConformance(t *testing.T, oneRef bool, packs int, pushes ...string) *conformance {
 	t.Helper()
-	h := &conformance{T: t, bucket: createBucket(t), oneRef: oneRef, owners: map[string]string{oidA: "init"}, states: map[string][]byte{}}
+	h := &conformance{
+		T: t, bucket: createBucket(t), oneRef: oneRef, owners: map[string]string{oidA: "init"},
+		states: map[string][]byte{}, checkpoints: map[string]*histCheckpoint{}, packDir: t.TempDir(),
+	}
+	h.git("", "init", "-q", "--bare")
 	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: []byte("initial"), DefaultBranch: mainBranch, Seq: 1}
 	refs := map[string]bool{}
 	for i, x := range pushes {
 		h.owners[h.oid(x)] = x
-		if h.owners[h.oid(x)] != x || len(h.owners) != i+2 {
+		if len(h.owners) != i+2 {
 			t.Fatalf("push %q has no OID of its own", x)
 		}
 		refs[h.ref(x)] = true
@@ -114,20 +165,23 @@ func newConformance(t *testing.T, oneRef bool, pushes ...string) *conformance {
 	}
 
 	_, s := newProxy(t, h.bucket)
-	id := "repos/" + repo + "/packs/01JF0000000000000000000000"
-	p, err := fakePack("init").Upload(t.Context(), s, id)
-	if err != nil {
-		t.Fatal(err)
+	for i := range packs {
+		id := fmt.Sprintf("repos/%s/packs/01JF00000000000000000000%02d", repo, i)
+		p, err := h.pack(fmt.Sprintf("init%d", i)).Upload(t.Context(), s, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Packs, h.firstPacks = append(m.Packs, p), append(h.firstPacks, id)
 	}
-	m.Packs, h.firstPack = []*margitv1.Pack{p}, id
+	h.firstEntry = fmt.Sprintf("repos/%s/wal/%020d-01JF0000000000000000000000", repo, 1)
+	h.states[h.firstEntry] = wal.StateHash(m)
 	b, err := wal.Encode(&margitv1.Entry{
-		Seq: 1, RepoId: repo, StateSha384: wal.StateHash(m),
+		Seq: 1, RepoId: repo, StateSha384: h.states[h.firstEntry],
 		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{DefaultBranch: mainBranch}},
 	}, signingtest.Signer())
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.firstEntry = fmt.Sprintf("repos/%s/wal/%020d-01JF0000000000000000000000", repo, 1)
 	put := func(key string, b []byte) {
 		if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
 			t.Fatal(err)
@@ -159,48 +213,328 @@ func (h *conformance) ref(x string) string {
 	return "refs/heads/" + x
 }
 
-// histPod is a pod that runs one push at a time.
-type histPod struct {
-	h     *conformance
-	name  string
-	proxy *faultproxy.Proxy
-	store *recordingStore
-	guard *wal.Guard
-	w     *wal.Writer
-	prev  string
-
-	// seen and cases count the requests and CASes of earlier pushes.
-	seen, cases int
+func (h *conformance) git(stdin string, args ...string) string {
+	cmd := exec.CommandContext(h.Context(), "git", args...)
+	cmd.Dir, cmd.Stdin = h.packDir, strings.NewReader(stdin)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	if err != nil {
+		h.Errorf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
-func (h *conformance) pod(name string, rules ...faultproxy.Rule) *histPod {
-	h.Helper()
+// pack returns a pack that holds one object of its own. Compaction reads packs
+// with git, and merges them all because they have about the same size.
+func (h *conformance) pack(name string) *wal.Pack {
+	oid := h.git(fmt.Sprintf("%-32s", name), "hash-object", "-w", "--stdin")
+	base := filepath.Join(h.packDir, name)
+	base += "-" + h.git(oid+"\n", "pack-objects", "-q", base)
+	data, err := os.ReadFile(base + ".pack")
+	if err != nil {
+		h.Error(err)
+	}
+	index, err := os.ReadFile(base + ".idx")
+	if err != nil {
+		h.Error(err)
+	}
+	return &wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}
+}
+
+// recorder is one actor's connection to the store, through a proxy of its own.
+type recorder struct {
+	*s3.Store
+	h     *conformance
+	actor histActor
+	proxy *faultproxy.Proxy
+
+	mu        sync.Mutex
+	calls     int
+	manifests []*histManifest
+	uploaded  *histCheckpoint
+}
+
+func (h *conformance) recorder(a histActor, rules []faultproxy.Rule) *recorder {
 	proxy, s := newProxy(h.T, h.bucket)
 	for _, r := range rules {
 		proxy.Add(r)
 	}
-	p := &histPod{h: h, name: name, proxy: proxy, store: &recordingStore{Store: s, h: h}}
-	p.guard = guard(h.T, p.store)
-	p.w = wal.NewWriter(p.store, p.guard, signingtest.Signer(), time.Now)
+	return &recorder{Store: s, h: h, actor: a, proxy: proxy}
+}
+
+// actorStore sends each request through the recorder in its context, because a
+// pod's requests share one guard and one cache.
+type actorStore struct{}
+
+type recorderKey struct{}
+
+var errNoActor = errors.New("a request without an actor")
+
+func (actorStore) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	r, ok := ctx.Value(recorderKey{}).(*recorder)
+	if !ok {
+		return nil, errNoActor
+	}
+	if err := r.count(ctx); err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, key, v)
+}
+
+func (actorStore) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	r, ok := ctx.Value(recorderKey{}).(*recorder)
+	if !ok {
+		return "", errNoActor
+	}
+	if err := r.count(ctx); err != nil {
+		return "", err
+	}
+	if ext := path.Ext(key); ext != ".pack" && ext != ".idx" {
+		if err := r.keep(key, body); err != nil {
+			return "", err
+		}
+	}
+	return r.Put(ctx, key, body, size, cond)
+}
+
+// count counts a request, unless its pod is dead.
+func (r *recorder) count(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	return nil
+}
+
+// keep records what an actor uploads, which the proxy doesn't log.
+func (r *recorder) keep(key string, body io.ReadSeeker) error {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	switch h := r.h; path.Base(path.Dir(key)) {
+	case "wal":
+		_, e, err := wal.Decode(b)
+		if err != nil {
+			return err
+		}
+		h.mu.Lock()
+		h.states[key] = e.GetStateSha384()
+		h.mu.Unlock()
+	case "checkpoints":
+		c, err := checkpoint.Decode(b)
+		if err != nil {
+			return err
+		}
+		r.uploaded = &histCheckpoint{entries: refKeys(c.GetEntries()), replaced: h.packKeys(c.GetReplaced()), previous: c.GetPrevious().GetKey()}
+		h.mu.Lock()
+		h.checkpoints[key] = r.uploaded
+		h.mu.Unlock()
+	default:
+		m, err := manifest.Decode(b)
+		if err != nil {
+			return err
+		}
+		r.manifests = append(r.manifests, h.convertManifest(m))
+	}
+	return nil
+}
+
+func refKeys(refs []*margitv1.ObjectRef) []string {
+	keys := make([]string, 0, len(refs))
+	for _, r := range refs {
+		keys = append(keys, r.GetKey())
+	}
+	return keys
+}
+
+// packKeys returns the keys of packs without their extensions.
+func (h *conformance) packKeys(packs []*margitv1.Pack) []string {
+	keys := make([]string, 0, len(packs))
+	for _, p := range packs {
+		stem := strings.TrimSuffix(p.GetData().GetKey(), ".pack")
+		if p.GetIndex().GetKey() != stem+".idx" {
+			h.Errorf("pack %s has index %s", p.GetData().GetKey(), p.GetIndex().GetKey())
+		}
+		keys = append(keys, stem)
+	}
+	return keys
+}
+
+func (h *conformance) convertManifest(m *margitv1.Manifest) *histManifest {
+	out := &histManifest{
+		seq: m.GetSeq(), refs: map[string]string{},
+		packs: h.packKeys(m.GetPacks()), entries: refKeys(m.GetEntries()), checkpoint: m.GetCheckpoint().GetKey(),
+	}
+	for _, r := range m.GetRefs() {
+		owner, ok := h.owners[r.GetOid()]
+		if !ok {
+			h.Errorf("ref %s is at %s, which no push wrote", r.GetName(), r.GetOid())
+		}
+		out.refs[path.Base(string(r.GetName()))] = owner
+	}
+
+	// The last entry can be in a checkpoint.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	entries, next := out.entries, out.checkpoint
+	for len(entries) == 0 && h.checkpoints[next] != nil {
+		entries, next = h.checkpoints[next].entries, h.checkpoints[next].previous
+	}
+	if n := len(entries); n > 0 {
+		out.signed = bytes.Equal(h.states[entries[n-1]], wal.StateHash(m))
+	}
+	return out
+}
+
+// finish adds the actor and its requests to the history.
+func (r *recorder) finish(result string) {
+	h := r.h
+	r.actor.result = result
+
+	// The proxy logs a request that the actor gave up on after the actor is gone.
+	log := r.proxy.Log()
+	for deadline := time.Now().Add(5 * time.Second); len(log) < r.calls && time.Now().Before(deadline); log = r.proxy.Log() {
+		time.Sleep(time.Millisecond)
+	}
+	if len(log) != r.calls {
+		h.Errorf("%s sent %d requests, and the proxy saw %d", r.actor.name, r.calls, len(log))
+	}
+	reqs := make([]histRequest, 0, len(log))
+	cases := 0
+	for _, l := range log {
+		q := r.convert(l)
+		if q.op == opCAS {
+			if cases == len(r.manifests) {
+				h.Errorf("%s sent a CAS that wasn't recorded", r.actor.name)
+				return
+			}
+			q.manifest = r.manifests[cases]
+			cases++
+		}
+		reqs = append(reqs, q)
+	}
+	if c := r.uploaded; c != nil {
+		r.actor.folded, r.actor.repacked = len(c.entries), len(c.replaced) > 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.requests = append(h.requests, reqs...)
+	h.actors = append(h.actors, r.actor)
+}
+
+// convert turns a logged request into one of the history. It fails the test on
+// a request the model doesn't have, so nothing is left out silently.
+func (r *recorder) convert(l faultproxy.Request) histRequest {
+	out := histRequest{
+		actor: r.actor.name, key: l.Key, version: strings.Trim(l.ETag, `"`), ifMatch: strings.Trim(l.IfMatch, `"`),
+		store: l.StoreStatus, client: l.ClientStatus, start: l.Start.Sub(r.h.start), end: l.End.Sub(r.h.start),
+	}
+	ext := path.Ext(l.Key)
+	kind := path.Base(path.Dir(l.Key)) + ext
+	if l.Key == manifest.Key(repo) {
+		kind = "manifest"
+	}
+	gets := map[string]string{"manifest": opGetManifest, "wal": opGetEntry, "packs.pack": opGetPack, "packs.idx": opGetIndex, "checkpoints": opGetCheckpoint}
+	puts := map[string]string{"wal": opPutEntry, "packs.pack": opPutPack, "packs.idx": opPutIndex, "checkpoints": opPutCheckpoint}
+	switch {
+	case l.Op == faultproxy.OpGet:
+		out.op = gets[kind]
+	case l.Op == faultproxy.OpPut && l.IfNoneMatch == "*":
+		out.op = puts[kind]
+	case l.Op == faultproxy.OpPut && l.IfMatch != "" && kind == "manifest":
+		out.op = opCAS
+	}
+	if out.op == "" {
+		r.h.Errorf("%s: the model has no request %+v", r.actor.name, l)
+	}
+	if out.op == opPutCheckpoint {
+		out.checkpoint = r.uploaded
+	}
+	out.key = strings.TrimSuffix(out.key, ext)
+	return out
+}
+
+// histPod is a pod, with a guard, a writer and a cache that its requests share.
+type histPod struct {
+	h    *conformance
+	name string
+
+	guard *wal.Guard
+	w     *wal.Writer
+	cache *cache.Cache
+	ctx   context.Context //nolint:containedctx // It lives as long as the pod.
+	kill  func()
+
+	mu                sync.Mutex
+	started, returned []string
+}
+
+func (h *conformance) pod(name string) *histPod {
+	p := &histPod{h: h, name: name}
+	p.boot()
 	return p
+}
+
+func (p *histPod) boot() {
+	p.guard = guard(p.h.T, actorStore{})
+	p.w = wal.NewWriter(actorStore{}, p.guard, signingtest.Signer(), time.Now)
+	p.cache = cache.New(p.h.TempDir(), actorStore{}, p.guard, cache.Options{})
+	p.ctx, p.kill = context.WithCancel(p.h.Context())
+}
+
+// restart starts the pod again with nothing it had in memory or on disk. A test
+// kills it first, and waits for its pushes to return.
+func (p *histPod) restart() {
+	p.kill()
+	at := time.Since(p.h.start)
+	p.h.mu.Lock()
+	p.h.requests = append(p.h.requests, histRequest{actor: p.name, op: opRestart, start: at, end: at, after: slices.Clone(p.started)})
+	p.h.mu.Unlock()
+	p.boot()
+}
+
+// run runs one actor on the pod and records it. fn returns its result.
+func (p *histPod) run(a histActor, rules []faultproxy.Rule, fn func(ctx context.Context, r *recorder) string) string {
+	p.mu.Lock()
+	a.pod, a.after = p.name, slices.Clone(p.returned)
+	p.started = append(p.started, a.name)
+	p.mu.Unlock()
+	r := p.h.recorder(a, rules)
+	ctx := context.WithValue(p.ctx, recorderKey{}, r)
+	res := fn(ctx, r)
+	if ctx.Err() != nil {
+		res = resCrashed
+	}
+	p.mu.Lock()
+	p.returned = append(p.returned, a.name)
+	p.mu.Unlock()
+	r.finish(res)
+	return res
 }
 
 // push reads the manifest and pushes x on it, as a pod does for a client that
 // saw the ref where the push old left it. It returns the result.
-func (p *histPod) push(x, old string) string {
+func (p *histPod) push(x, old string, rules ...faultproxy.Rule) string {
 	h := p.h
 	oldOID := oidA
 	if old != "init" {
 		oldOID = h.oid(old)
 	}
-	res := func() string {
-		snap, err := p.guard.Read(h.Context(), repo)
+	pack := h.pack(x)
+	return p.run(histActor{name: x, kind: kindPush, old: old}, rules, func(ctx context.Context, _ *recorder) string {
+		snap, err := p.guard.Read(ctx, repo)
 		if err != nil {
 			h.Errorf("push %s: read: %v", x, err)
 			return resFailed
 		}
 		updates := []*margitv1.RefUpdate{{Ref: []byte(h.ref(x)), OldOid: oldOID, NewOid: h.oid(x)}}
-		_, err = p.w.Push(h.Context(), wal.Actor{}, repo, snap, updates, fakePack(x), func(_, _ *margitv1.Manifest) error { return nil })
+		_, err = p.w.Push(ctx, wal.Actor{}, repo, snap, updates, pack, noRecheck)
 		switch {
 		case err == nil:
 			return resOK
@@ -213,151 +547,125 @@ func (p *histPod) push(x, old string) string {
 		}
 		h.Errorf("push %s: %v", x, err)
 		return resFailed
-	}()
+	})
+}
 
-	log := p.proxy.Log()
-	reqs := make([]histRequest, 0, len(log)-p.seen)
-	for _, r := range log[p.seen:] {
-		reqs = append(reqs, p.convert(x, r))
+// read reads the repository through the pod's cache, as a fetch does.
+func (p *histPod) read(x string, rules ...faultproxy.Rule) {
+	p.run(histActor{name: x, kind: kindRead}, rules, func(ctx context.Context, r *recorder) string {
+		target, err := p.guard.Read(ctx, repo)
+		if err == nil {
+			err = p.cache.Read(ctx, repo, target, func(_ context.Context, _ string, snap manifest.Snapshot) error {
+				r.actor.served = strings.Trim(string(snap.Version), `"`)
+				return nil
+			})
+		}
+		if err != nil {
+			p.h.Errorf("read %s: %v", x, err)
+			return resFailed
+		}
+		return resOK
+	})
+}
+
+// compact folds every entry and merges the packs if there are enough. It
+// returns the result.
+func (h *conformance) compact(x string, rules ...faultproxy.Rule) string {
+	r := h.recorder(histActor{name: x, kind: kindCompaction}, rules)
+	ctx := context.WithValue(h.Context(), recorderKey{}, r)
+	_, err := compact.New(actorStore{}, gitexectest.Runner(), h.TempDir(), time.Now).Compact(ctx, repo, math.MaxUint64, true)
+	res := resOK
+	switch {
+	case errors.Is(err, compact.ErrConflict):
+		res = resConflict
+	case errors.Is(err, compact.ErrUnknownOutcome):
+		res = resUnknown
+	case err != nil:
+		h.Errorf("compaction %s: %v", x, err)
+		res = resFailed
 	}
-	p.seen = len(log)
-	if p.cases != len(p.store.manifests) {
-		h.Errorf("push %s: the proxy saw %d CASes and the store %d", x, p.cases, len(p.store.manifests))
+
+	// With nothing to do, a compaction only reads the manifest. The model has no
+	// such actor.
+	if err == nil && r.uploaded == nil && r.calls == 1 {
+		return resOK
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.requests = append(h.requests, reqs...)
-	h.pushes = append(h.pushes, histPush{name: x, pod: p.name, prev: p.prev, old: old, result: res})
-	p.prev = x
+	r.finish(res)
 	return res
 }
 
-// convert turns a logged request into one of the history. It fails the test on
-// a request the model doesn't have, so nothing is left out silently.
-func (p *histPod) convert(x string, r faultproxy.Request) histRequest {
-	out := histRequest{
-		push: x, key: r.Key, version: strings.Trim(r.ETag, `"`), ifMatch: strings.Trim(r.IfMatch, `"`),
-		store: r.StoreStatus, client: r.ClientStatus, start: r.Start.Sub(p.h.start), end: r.End.Sub(p.h.start),
-	}
-	dir, create := path.Base(path.Dir(r.Key)), r.IfNoneMatch == "*"
-	switch {
-	case r.Op == faultproxy.OpGet && r.Key == manifest.Key(repo):
-		out.op = opGetManifest
-	case r.Op == faultproxy.OpGet && dir == "wal":
-		out.op = opGetEntry
-	case r.Op == faultproxy.OpPut && dir == "wal" && create:
-		out.op = opPutEntry
-	case r.Op == faultproxy.OpPut && dir == "packs" && create && path.Ext(r.Key) == ".pack":
-		out.op, out.key = opPutPack, strings.TrimSuffix(r.Key, ".pack")
-	case r.Op == faultproxy.OpPut && dir == "packs" && create && path.Ext(r.Key) == ".idx":
-		out.op, out.key = opPutIndex, strings.TrimSuffix(r.Key, ".idx")
-	case r.Op == faultproxy.OpPut && r.Key == manifest.Key(repo) && r.IfMatch != "" && p.cases < len(p.store.manifests):
-		out.op, out.manifest = opCAS, p.store.manifests[p.cases]
-		p.cases++
-	default:
-		p.h.Errorf("push %s: the model has no request %+v", x, r)
-	}
-	return out
-}
-
-// recordingStore keeps the manifests a pod writes, which the proxy doesn't log.
-type recordingStore struct {
-	*s3.Store
-	h         *conformance
-	manifests []*histManifest
-}
-
-func (s *recordingStore) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
-	isEntry := path.Base(path.Dir(key)) == "wal"
-	if key == manifest.Key(repo) || isEntry {
-		b, err := io.ReadAll(body)
-		if err != nil {
-			return "", err
-		}
-		if _, err := body.Seek(0, io.SeekStart); err != nil {
-			return "", err
-		}
-		if isEntry {
-			_, e, err := wal.Decode(b)
-			if err != nil {
-				return "", err
-			}
-			s.h.mu.Lock()
-			s.h.states[key] = e.GetStateSha384()
-			s.h.mu.Unlock()
-		} else {
-			m, err := manifest.Decode(b)
-			if err != nil {
-				return "", err
-			}
-			s.manifests = append(s.manifests, s.h.convertManifest(m))
-		}
-	}
-	return s.Store.Put(ctx, key, body, size, cond)
-}
-
-func (h *conformance) convertManifest(m *margitv1.Manifest) *histManifest {
-	out := &histManifest{seq: m.GetSeq(), refs: map[string]string{}}
-	for _, r := range m.GetRefs() {
-		owner, ok := h.owners[r.GetOid()]
-		if !ok {
-			h.Errorf("ref %s is at %s, which no push wrote", r.GetName(), r.GetOid())
-		}
-		out.refs[path.Base(string(r.GetName()))] = owner
-	}
-	for _, p := range m.GetPacks() {
-		stem := strings.TrimSuffix(p.GetData().GetKey(), ".pack")
-		if p.GetIndex().GetKey() != stem+".idx" {
-			h.Errorf("pack %s has index %s", p.GetData().GetKey(), p.GetIndex().GetKey())
-		}
-		out.packs = append(out.packs, stem)
-	}
-	for _, e := range m.GetEntries() {
-		out.entries = append(out.entries, e.GetKey())
-	}
-	if n := len(out.entries); n > 0 {
-		h.mu.Lock()
-		out.signed = bytes.Equal(h.states[out.entries[n-1]], wal.StateHash(m))
-		h.mu.Unlock()
-	}
-	return out
-}
-
 // module returns the history as the TLA+ module History.
-func (h *conformance) module(pushes []histPush, requests []histRequest) string {
+func (h *conformance) module(actors []histActor, requests []histRequest) string {
 	var b strings.Builder
-	b.WriteString("---- MODULE History ----\nEXTENDS Integers, Sequences\n")
-	fmt.Fprintf(&b, "OneRef == %s\nFirstVersion == %q\nFirstPack == %q\nFirstEntry == %q\n",
-		strings.ToUpper(fmt.Sprint(h.oneRef)), strings.Trim(string(h.first.Version), `"`), h.firstPack, h.firstEntry)
-	info := make([]string, 0, len(pushes))
-	for _, p := range pushes {
-		info = append(info, fmt.Sprintf("%s |-> [pod |-> %q, prev |-> %q, old |-> %q, result |-> %q]", p.name, p.pod, p.prev, p.old, p.result))
+	b.WriteString("---- MODULE History ----\nEXTENDS Integers, Sequences, TLC\n")
+	fmt.Fprintf(&b, "OneRef == %s\nFirstVersion == %q\n", tlaBool(h.oneRef), strings.Trim(string(h.first.Version), `"`))
+	fmt.Fprintf(&b, "FirstObjects == %q :> <<\"entry\">>", h.firstEntry)
+	for i, k := range h.firstPacks {
+		fmt.Fprintf(&b, "\n  @@ %q :> <<\"pack\", \"init%d\">>", k, i)
 	}
-	fmt.Fprintf(&b, "Info == [\n  %s]\n", strings.Join(info, ",\n  "))
+	b.WriteString("\n")
+
+	info := map[actorKind][]string{}
+	for _, a := range actors {
+		var s string
+		switch a.kind {
+		case kindPush:
+			s = fmt.Sprintf("[pod |-> %q, after |-> %s, old |-> %q, result |-> %q]", a.pod, tlaSet(a.after), a.old, a.result)
+		case kindRead:
+			s = fmt.Sprintf("[pod |-> %q, after |-> %s, served |-> %q]", a.pod, tlaSet(a.after), a.served)
+		case kindCompaction:
+			s = fmt.Sprintf("[folded |-> %d, repacked |-> %s, result |-> %q]", a.folded, tlaBool(a.repacked), a.result)
+		}
+		info[a.kind] = append(info[a.kind], a.name+" |-> "+s)
+	}
+	for kind, name := range map[actorKind]string{kindPush: "PushInfo", kindRead: "ReadInfo", kindCompaction: "CompInfo"} {
+		s := `x \in {} |-> 0`
+		if len(info[kind]) > 0 {
+			s = strings.Join(info[kind], ",\n  ")
+		}
+		fmt.Fprintf(&b, "%s == [\n  %s]\n", name, s)
+	}
+
 	log := make([]string, 0, len(requests))
 	for _, r := range requests {
-		s := fmt.Sprintf("push |-> %q, op |-> %q, key |-> %q, version |-> %q, ifMatch |-> %q, store |-> %d, client |-> %d, start |-> %d, end |-> %d",
-			r.push, r.op, r.key, r.version, r.ifMatch, r.store, r.client, r.start.Microseconds(), r.end.Microseconds())
-		if m := r.manifest; m != nil {
-			refs := make([]string, 0, len(m.refs))
-			for _, name := range slices.Sorted(maps.Keys(m.refs)) {
-				refs = append(refs, fmt.Sprintf("%s |-> %q", name, m.refs[name]))
-			}
-			s += fmt.Sprintf(",\n    manifest |-> [seq |-> %d, refs |-> [%s], packs |-> %s, entries |-> %s, signed |-> %s]",
-				m.seq, strings.Join(refs, ", "), tlaStrings(m.packs), tlaStrings(m.entries), strings.ToUpper(fmt.Sprint(m.signed)))
-		}
-		log = append(log, "["+s+"]")
+		log = append(log, r.tla())
 	}
 	fmt.Fprintf(&b, "Log == <<\n  %s>>\n====\n", strings.Join(log, ",\n  "))
 	return b.String()
 }
 
-func tlaStrings(ss []string) string {
+func (r histRequest) tla() string {
+	s := fmt.Sprintf("actor |-> %q, op |-> %q, start |-> %d, end |-> %d", r.actor, r.op, r.start.Microseconds(), r.end.Microseconds())
+	if r.op == opRestart {
+		return "[" + s + ", after |-> " + tlaSet(r.after) + "]"
+	}
+	s += fmt.Sprintf(", key |-> %q, version |-> %q, ifMatch |-> %q, store |-> %d, client |-> %d", r.key, r.version, r.ifMatch, r.store, r.client)
+	if c := r.checkpoint; c != nil {
+		s += fmt.Sprintf(",\n    checkpoint |-> [entries |-> %s, replaced |-> %s, previous |-> %q]", tlaSeq(c.entries), tlaSeq(c.replaced), c.previous)
+	}
+	if m := r.manifest; m != nil {
+		refs := make([]string, 0, len(m.refs))
+		for _, name := range slices.Sorted(maps.Keys(m.refs)) {
+			refs = append(refs, fmt.Sprintf("%s |-> %q", name, m.refs[name]))
+		}
+		s += fmt.Sprintf(",\n    manifest |-> [seq |-> %d, refs |-> [%s], packs |-> %s, entries |-> %s, checkpoint |-> %q, signed |-> %s]",
+			m.seq, strings.Join(refs, ", "), tlaSeq(m.packs), tlaSeq(m.entries), m.checkpoint, tlaBool(m.signed))
+	}
+	return "[" + s + "]"
+}
+
+func tlaBool(b bool) string { return strings.ToUpper(fmt.Sprint(b)) }
+
+func tlaSeq(ss []string) string { return "<<" + tlaList(ss) + ">>" }
+
+func tlaSet(ss []string) string { return "{" + tlaList(ss) + "}" }
+
+func tlaList(ss []string) string {
 	q := make([]string, 0, len(ss))
 	for _, s := range ss {
 		q = append(q, fmt.Sprintf("%q", s))
 	}
-	return "<<" + strings.Join(q, ", ") + ">>"
+	return strings.Join(q, ", ")
 }
 
 // checkTrace runs TLC on a history and reports whether the model accepts it.
@@ -392,240 +700,4 @@ func checkTrace(t *testing.T, jar, module string) bool {
 	}
 	t.Fatalf("TLC: %v\n%s", err, out)
 	return false
-}
-
-// casRule applies f to n of a pod's CASes, after the first skip.
-func casRule(f faultproxy.Fault, skip, n int) faultproxy.Rule {
-	return faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/manifest", Cond: faultproxy.CondIfMatch, Skip: skip, Times: n, Fault: f}
-}
-
-// during calls fn while the pod's first CAS waits, so another push wins.
-func during(fn func()) faultproxy.Rule {
-	r := casRule(faultproxy.Delay(0), 0, 1)
-	r.Held = fn
-	return r
-}
-
-var slowDown = faultproxy.Fail(http.StatusServiceUnavailable, "SlowDown")
-
-// histories record pushes that together reach every result the model has for a
-// push that isn't cut off before its CAS.
-var histories = map[string]func(t *testing.T) *conformance{
-	// The first CAS never arrives, and the reply to the second is lost.
-	"resend": func(t *testing.T) *conformance {
-		t.Helper()
-		h := newConformance(t, false, "a1")
-		h.want(h.pod("a", casRule(slowDown, 0, 1), casRule(faultproxy.DropResponse(), 0, 1)).push("a1", "init"), resOK)
-		return h
-	},
-	"resends run out": func(t *testing.T) *conformance {
-		t.Helper()
-		h := newConformance(t, false, "a1")
-		h.want(h.pod("a", casRule(slowDown, 0, 4)).push("a1", "init"), resUnknown)
-		return h
-	},
-	"retry on a newer manifest": func(t *testing.T) *conformance {
-		t.Helper()
-		h := newConformance(t, false, "a1", "a2", "b1")
-		b := h.pod("b")
-		a := h.pod("a", during(func() { h.want(b.push("b1", "init"), resOK) }))
-		h.want(a.push("a1", "init"), resOK)
-		h.want(a.push("a2", "init"), resOK)
-		return h
-	},
-	"one ref": func(t *testing.T) *conformance {
-		t.Helper()
-		h := newConformance(t, true, "a1", "a2", "a3", "b1")
-		b := h.pod("b")
-		a := h.pod("a", during(func() { h.want(b.push("b1", "init"), resOK) }))
-		h.want(a.push("a1", "init"), resConflict)
-		h.want(a.push("a2", "b1"), resOK)
-		h.want(a.push("a3", "b1"), resStale)
-		return h
-	},
-	"concurrent": func(t *testing.T) *conformance {
-		t.Helper()
-		const pods, pushes = 4, 3
-		name := func(p, i int) string { return fmt.Sprintf("%c%d", 'a'+p, i+1) }
-		names := make([]string, 0, pods*pushes)
-		for p := range pods {
-			for i := range pushes {
-				names = append(names, name(p, i))
-			}
-		}
-		h := newConformance(t, false, names...)
-		var wg sync.WaitGroup
-		for p := range pods {
-			pod := h.pod(string(rune('a'+p)),
-				casRule(faultproxy.DropResponse(), p%2, 1),
-				casRule(slowDown, 0, 1),
-				casRule(faultproxy.FailAfter(http.StatusPreconditionFailed, "PreconditionFailed"), 0, 1))
-			wg.Go(func() {
-				for i := range pushes {
-					pod.push(name(p, i), "init")
-				}
-			})
-		}
-		wg.Wait()
-		return h
-	},
-}
-
-func (h *conformance) want(got, want string) {
-	h.Helper()
-	if got != want {
-		h.Errorf("a push ended %s, want %s", got, want)
-	}
-}
-
-// TestConformance checks histories of the write path against the TLA+ model.
-// MARGIT_TLC_JAR is the path of TLC, which `just conformance` sets.
-func TestConformance(t *testing.T) {
-	jar := tlcJar(t)
-	for name, record := range histories {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			h := record(t)
-			if t.Failed() {
-				return
-			}
-			if !checkTrace(t, jar, h.module(h.pushes, h.requests)) {
-				t.Fatalf("the model rejects the history in %s, see model/README.md", t.ArtifactDir())
-			}
-		})
-	}
-}
-
-func tlcJar(t *testing.T) string {
-	t.Helper()
-	jar := os.Getenv("MARGIT_TLC_JAR")
-	if jar == "" {
-		t.Skip("MARGIT_TLC_JAR isn't set, run just conformance")
-	}
-	return jar
-}
-
-// nth returns the index of the nth request with op, from 0. It returns -1 when
-// there are fewer, and indexing with that fails the test.
-func nth(rs []histRequest, op string, n int) int {
-	for i, r := range rs {
-		if r.op == op {
-			if n == 0 {
-				return i
-			}
-			n--
-		}
-	}
-	return -1
-}
-
-// TestConformanceRejects alters one step of an accepted history and checks
-// that the model rejects each result, which shows that the check can fail.
-func TestConformanceRejects(t *testing.T) {
-	jar := tlcJar(t)
-
-	// Its requests are in order: a CAS that never arrived, a read-back, a CAS
-	// whose reply was lost and a read-back that finds the push.
-	resend := histories["resend"](t)
-
-	// a1 loses its first CAS to b1.
-	retry := histories["retry on a newer manifest"](t)
-	if t.Failed() {
-		return
-	}
-	first := strings.Trim(string(resend.first.Version), `"`)
-	lost := func(rs []histRequest) int {
-		return slices.IndexFunc(rs, func(r histRequest) bool { return r.op == opCAS && r.store == http.StatusPreconditionFailed })
-	}
-	tests := map[string]struct {
-		h     *conformance
-		alter func(ps []histPush, rs []histRequest) []histRequest
-	}{
-		"a read-back that misses the commit": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			rs[nth(rs, opGetManifest, 2)].version = first
-			return rs
-		}},
-		"a resend without a read-back": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			i := nth(rs, opGetManifest, 1)
-			return slices.Delete(rs, i, i+1)
-		}},
-		"a manifest accepted without its head entry": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			i := nth(rs, opGetEntry, 1)
-			return slices.Delete(rs, i, i+1)
-		}},
-		"a commit without its entry": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			i := nth(rs, opPutEntry, 0)
-			return slices.Delete(rs, i, i+1)
-		}},
-		"a CAS before the entry": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			e, c := &rs[nth(rs, opPutEntry, 0)], &rs[nth(rs, opCAS, 0)]
-			e.start, e.end, c.start, c.end = c.start, c.end, e.start, e.end
-			return rs
-		}},
-		"an index before its pack": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			p, i := &rs[nth(rs, opPutPack, 0)], &rs[nth(rs, opPutIndex, 0)]
-			p.start, p.end, i.start, i.end = i.start, i.end, p.start, p.end
-			return rs
-		}},
-		"a push reported as a conflict": {resend, func(ps []histPush, rs []histRequest) []histRequest {
-			ps[0].result = resConflict
-			return rs
-		}},
-		"a manifest without the new pack": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			editManifests(rs, func(m *histManifest) { m.packs = m.packs[:len(m.packs)-1] })
-			return rs
-		}},
-		"a manifest without an old entry": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			editManifests(rs, func(m *histManifest) { m.entries = m.entries[1:] })
-			return rs
-		}},
-		"a manifest without the ref's move": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			editManifests(rs, func(m *histManifest) { m.refs["a1"] = "init" })
-			return rs
-		}},
-		"a state the entry doesn't sign": {resend, func(_ []histPush, rs []histRequest) []histRequest {
-			editManifests(rs, func(m *histManifest) { m.signed = false })
-			return rs
-		}},
-		"two winners of one CAS": {retry, func(_ []histPush, rs []histRequest) []histRequest {
-			r := &rs[lost(rs)]
-			r.store, r.version = http.StatusOK, "second winner"
-			return rs
-		}},
-		"a retry on the old manifest": {retry, func(_ []histPush, rs []histRequest) []histRequest {
-			i := lost(rs)
-			for j := range rs[i+1:] {
-				if r := &rs[i+1+j]; r.op == opCAS {
-					r.ifMatch = rs[i].ifMatch
-					break
-				}
-			}
-			return rs
-		}},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ps, rs := slices.Clone(tt.h.pushes), slices.Clone(tt.h.requests)
-			module := tt.h.module(ps, tt.alter(ps, rs))
-			if module == tt.h.module(tt.h.pushes, tt.h.requests) {
-				t.Fatal("the history is unchanged")
-			}
-			if checkTrace(t, jar, module) {
-				t.Fatal("the model accepts the altered history")
-			}
-		})
-	}
-}
-
-// editManifests edits a copy of every manifest in rs.
-func editManifests(rs []histRequest, edit func(m *histManifest)) {
-	for i := range rs {
-		if m := rs[i].manifest; m != nil {
-			c := *m
-			c.refs, c.packs, c.entries = maps.Clone(m.refs), slices.Clone(m.packs), slices.Clone(m.entries)
-			edit(&c)
-			rs[i].manifest = &c
-		}
-	}
 }
