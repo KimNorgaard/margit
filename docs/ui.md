@@ -1,8 +1,9 @@
 # UI
 
 Start with repository browsing.
-Before implementation, decide in an ADR how browser sessions authenticate and how requests reach the Storage API.
-If browsing uses the [planned Forge API proxy](planned-design.md#overview), build that part of #50 alongside #53.
+[ADR 0074](adr/0074-web-ui-architecture.md) describes how the forge renders pages and calls the Storage API through `pkg/client`.
+Browsing does not depend on the Forge API (#50).
+Implementation waits for acceptance of both the architecture and browser session decisions.
 Add review screens alongside the pull request workflow.
 
 ## Design reference
@@ -15,7 +16,7 @@ Use the compact file rows, code layout and inline discussion as the visual basel
 The mockup contains no JavaScript and makes no network requests.
 It illustrates the layout only.
 The embedded content security policy is for this offline example only.
-Browser authentication, content security policy and the choice of rendering tools still need an ADR.
+See [ADR 0074](adr/0074-web-ui-architecture.md#content-safety) for the production policy.
 
 ## References
 
@@ -64,7 +65,4 @@ The core content is in the initial HTML response, so it is server-rendered.
 
 ## Open questions
 
-- React, or server-rendered Go templates with progressive enhancement.
-  Both references serve their core content as HTML.
-  Server rendering would drop the separate frontend build and keep the UI in Go.
 - Diff layout: unified, split, or both.
