@@ -863,8 +863,8 @@ The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/s
 ## Web UI
 
 `margit-forge serve` is an optional process that shows public repositories in a browser ([ADR 0074](adr/0074-web-ui-architecture.md)).
-A visitor enters an organization name, picks a repository and browses its directories and text files.
-It has no sign-in or history yet.
+A visitor enters an organization name, picks a repository and browses its directories, text files and commit history.
+It has no sign-in yet.
 Releases don't include it, so build it with `just build`.
 
 | Flag | Default | Meaning |
@@ -876,7 +876,7 @@ Releases don't include it, so build it with `just build`.
 - It keeps no state and needs no bucket access, keys or database.
 - It calls the Storage API without credentials and never forwards the browser's.
 - Set request rate and connection limits per address at its ingress.
-  A repository, directory or file page makes two Storage API calls, and an organization's page makes one for every 30 repositories.
+  A repository, directory, file or history page makes two Storage API calls, a commit page makes one, and an organization's page makes one for every 30 repositories.
   Storage sees them all coming from the forge.
 - `GET /` answers without calling storage, so it works as a probe.
 

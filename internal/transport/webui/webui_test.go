@@ -6,8 +6,10 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -36,6 +38,16 @@ type storage struct {
 
 	// cutOff ends each file response before its declared length.
 	cutOff bool
+
+	// heads maps "<org>/<repo> <ref>" to a commit's ID, logs maps
+	// "<org>/<repo> <ID> <path>" to the history from there, and commits maps
+	// an ID to its commit.
+	heads   map[string]string
+	logs    map[string][]storageapiv1.Commit
+	commits map[string]storageapiv1.Commit
+
+	// link, when set, is the Link header of every history.
+	link string
 
 	// status, when set, answers every request, and blobStatus every request
 	// for a file.
@@ -66,7 +78,7 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ref := r.URL.Query().Get("ref")
-		if !strings.HasPrefix(ref, "refs/") {
+		if !strings.HasPrefix(ref, "refs/") && len(ref) != 40 {
 			s.error(w, http.StatusUnprocessableEntity)
 			return
 		}
@@ -80,7 +92,68 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tree", tree)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", tree)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", s.blob)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/commits", s.history)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", func(w http.ResponseWriter, r *http.Request) {
+		if s.public(w, r) == nil {
+			return
+		}
+		c, ok := s.commits[r.PathValue("oid")]
+		if !ok {
+			s.error(w, http.StatusNotFound)
+			return
+		}
+		s.write(w, c)
+	})
 	mux.ServeHTTP(w, r)
+}
+
+func (s *storage) history(w http.ResponseWriter, r *http.Request) {
+	repo := s.public(w, r)
+	if repo == nil {
+		return
+	}
+	name, q, skip := repo.Org+"/"+repo.Name+" ", r.URL.Query(), 0
+	start := q.Get("ref")
+	if head, ok := s.heads[name+start]; ok {
+		start = head
+	}
+	if cursor := q.Get("cursor"); cursor != "" {
+		oid, n, _ := strings.Cut(cursor, ".")
+		var err error
+		if skip, err = strconv.Atoi(n); err != nil || skip < 1 {
+			s.error(w, http.StatusUnprocessableEntity)
+			return
+		}
+		start = oid
+	}
+	if strings.HasPrefix(start, "refs/") {
+		s.error(w, http.StatusNotFound)
+		return
+	}
+	limit, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || len(start) != 40 {
+		s.error(w, http.StatusUnprocessableEntity)
+		return
+	}
+	if start == oid(99) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		s.write(w, storageapiv1.Error{Message: "the commit is larger than 8 MiB"})
+		return
+	}
+	list := s.logs[name+start+" "+q.Get("path")]
+	list = list[min(skip, len(list)):]
+	if len(list) > limit {
+		list = list[:limit]
+		next := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {start + "." + strconv.Itoa(skip+limit)}}
+		if q.Has("path") {
+			next.Set("path", q.Get("path"))
+		}
+		w.Header().Set("Link", "<"+r.URL.EscapedPath()+"?"+next.Encode()+`>; rel="next"`)
+	}
+	if s.link != "" {
+		w.Header().Set("Link", s.link)
+	}
+	s.write(w, storageapiv1.CommitList{Commits: list})
 }
 
 func (s *storage) blob(w http.ResponseWriter, r *http.Request) {
@@ -156,8 +229,25 @@ func dir(name string) storageapiv1.TreeEntry {
 	}
 }
 
+func oid(n int) string { return fmt.Sprintf("%040x", n) }
+
+func commit(n int, message string, parents ...string) storageapiv1.Commit {
+	return storageapiv1.Commit{
+		Oid:       oid(n),
+		Parents:   parents,
+		Message:   message,
+		Author:    storageapiv1.Signature{Name: "Ann Author", Email: "ann@example.com", Time: 1700000000, TzOffset: "+0200"},
+		Committer: storageapiv1.Signature{Name: "Carl Committer", Email: "carl@example.com", Time: 1700000060, TzOffset: "-0330"},
+	}
+}
+
 func newStorage() *storage {
+	first := commit(1, "first commit\n\nWith a body.\n")
 	return &storage{
+		heads:   map[string]string{"acme/app " + mainRef: oid(1)},
+		logs:    map[string][]storageapiv1.Commit{"acme/app " + oid(1) + " ": {first}},
+		commits: map[string]storageapiv1.Commit{oid(1): first},
+
 		repos: []storageapiv1.Repository{repo("app", storageapiv1.Public), repo("empty", storageapiv1.Public), repo("secret", storageapiv1.Private)},
 		trees: map[string]storageapiv1.Tree{
 			"acme/app " + mainRef + " ": {Entries: []storageapiv1.TreeEntry{
@@ -246,6 +336,31 @@ func TestPages(t *testing.T) {
 			"This directory is empty.",
 		}},
 		{"/acme/empty", []string{"The default branch has no commits yet."}},
+		{"/acme/app/tree/src", []string{`<a href="/acme/app/commits/src?ref=refs%2Fheads%2Fmain">History</a>`}},
+		{"/acme/app/blob/README.md", []string{`<a href="/acme/app/commits/README.md?ref=refs%2Fheads%2Fmain&amp;view=blob">History</a>`}},
+		{"/acme/app/commits/", []string{
+			"<title>History · acme/app · margit</title>",
+			`<bdi>main</bdi>`,
+			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain">Files</a>`,
+			`<a href="/acme/app/commit/` + oid(1) + `"><bdi>first commit</bdi></a>`,
+			`<bdi>Ann Author</bdi> · 2023-11-15 00:13 &#43;0200 · <code>0000000</code>`,
+		}},
+		{"/acme/app/commits/README.md?view=blob", []string{`href="/acme/app/blob/README.md?ref=refs%2Fheads%2Fmain"`}},
+		{"/acme/app/commits/src?ref=refs/heads/main", []string{
+			`href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"`,
+			"<title>History · src · acme/app · margit</title>", "No commits found.",
+		}},
+		{"/acme/empty/commits/", []string{"The default branch has no commits yet."}},
+		{"/acme/app/commit/" + oid(1), []string{
+			"<title>0000000 · acme/app · margit</title>",
+			"<code>" + oid(1) + "</code>",
+			`<bdi>Ann Author</bdi> · 2023-11-15 00:13 &#43;0200`,
+			`<bdi>Carl Committer</bdi> · 2023-11-14 18:44 -0330`,
+			"<dd>None</dd>",
+			"<code>first commit\n\nWith a body.</code>",
+			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Browse files</a>`,
+			`<a href="/acme/app/commits/?ref=` + oid(1) + `">History</a>`,
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.target, func(t *testing.T) {
@@ -302,6 +417,11 @@ func TestNotFound(t *testing.T) {
 		"/acme/app?ref=refs/heads/nope", "/acme/app?ref=main", "/acme/app?ref=a;b",
 		"/acme/secret/blob/README.md", "/acme/app/blob/", "/acme/app/blob/nope", "/acme/app/blob/src", "/acme/app/blob/README.md/",
 		"/acme/app/blob/%2e%2e/x", "/acme/app/blob/README.md?ref=refs/heads/nope", "/acme/app/blob/README.md?ref=a;b",
+		"/acme/secret/commits/", "/acme/app/commits/src/", "/acme/app/commits/%2e%2e/x", "/acme/app/commits/?ref=refs/heads/nope",
+		"/acme/app/commits/?ref=main", "/acme/app/commits/?ref=a;b", "/acme/app/commits/?cursor=x",
+		"/acme/app/commits/?cursor=https:%2F%2Fevil.example%2F", "/acme/empty/commits/?ref=refs/heads/main",
+		"/acme/secret/commit/" + oid(1), "/acme/app/commit/" + oid(9), "/acme/app/commit/main", "/acme/app/commit/0000000",
+		"/acme/app/commit/" + strings.Repeat("A", 40), "/acme/app/commit/" + oid(1) + "/x",
 		"/favicon.ico", "/-/login", "/-/assets/nope.css",
 	} {
 		w, body := get(t, h, target)
@@ -510,6 +630,192 @@ func TestFileLinks(t *testing.T) {
 	}
 }
 
+var olderLink = regexp.MustCompile(`<a href="([^"]*)" rel="next">Older</a>`)
+
+// TestHistoryPages walks a history of a literal path while its branch moves.
+func TestHistoryPages(t *testing.T) {
+	const ref, path = "refs/heads/x&y+z %2F#é", "a b/*?&#%41\xff"
+	s := newStorage()
+	log := make([]storageapiv1.Commit, 65)
+	for i := range log {
+		log[i] = commit(1000+i, fmt.Sprintf("subject %02d", i))
+	}
+	s.heads["acme/app "+ref] = oid(1000)
+	s.logs["acme/app "+oid(1000)+" "+path] = log
+	s.logs["acme/app "+oid(2000)+" "+path] = []storageapiv1.Commit{commit(2000, "pushed later")}
+	h := start(t, s)
+
+	first := "/acme/app/commits/a%20b/%2A%3F%26%23%2541%FF?" + url.Values{"ref": {ref}}.Encode()
+	var got []string
+	pages := 0
+	for target := first; target != ""; pages++ {
+		w, body := get(t, h, target)
+		if w.Code != http.StatusOK || pages > 3 {
+			t.Fatalf("page %d, %s: status %d\n%s", pages, target, w.Code, body)
+		}
+		for _, m := range regexp.MustCompile(`<bdi>(subject \d\d|pushed later)</bdi>`).FindAllStringSubmatch(body, -1) {
+			got = append(got, m[1])
+		}
+		if newest := strings.Contains(body, ">Newest</a>"); newest != (pages > 0) {
+			t.Errorf("page %d: link to the newest page: %v", pages, newest)
+		}
+		if strings.Contains(body, "<bdi>x&amp;y&#43;z %2F#é</bdi>") != (pages == 0) {
+			t.Errorf("unexpected ref label on page %d", pages)
+		}
+		target = ""
+		if m := olderLink.FindStringSubmatch(body); m != nil {
+			target = html.UnescapeString(m[1])
+		}
+		s.heads["acme/app "+ref] = oid(2000)
+	}
+	if pages != 3 || len(got) != len(log) {
+		t.Fatalf("%d pages with %d commits, want 3 with %d", pages, len(got), len(log))
+	}
+	for i, subject := range got {
+		if want := fmt.Sprintf("subject %02d", i); subject != want {
+			t.Errorf("commit %d is %q, want %q", i, subject, want)
+		}
+	}
+}
+
+// TestHistoryBadLinks checks that a next link to anywhere but the same history
+// is neither followed nor shown.
+func TestHistoryBadLinks(t *testing.T) {
+	for _, target := range []string{
+		"https://evil.example/-/api/v1/repos/acme/app/commits?cursor=evil&limit=30",
+		"//evil.example/-/api/v1/repos/acme/app/commits?cursor=evil&limit=30",
+		"/-/api/v1/repos/acme/evil/commits?cursor=x&limit=30",
+		"/-/api/v1/repos/acme/app/commits?cursor=x&limit=30&path=evil",
+	} {
+		s := newStorage()
+		s.link = "<" + target + `>; rel="next"`
+		w, body := get(t, start(t, s), "/acme/app/commits/")
+		if w.Code != http.StatusBadGateway || strings.Contains(body, "evil") {
+			t.Errorf("%s: status %d\n%s", target, w.Code, body)
+		}
+		if len(s.requests) != 2 {
+			t.Errorf("%s: %d storage requests, want 2", target, len(s.requests))
+		}
+	}
+}
+
+func TestHostileCommits(t *testing.T) {
+	const evil = `"><script>alert(1)</script>{{.Org}}`
+	s := newStorage()
+	c := commit(1, evil+"\u202e\r\n\r\nbody "+evil+"\u2066\n", oid(2), oid(3))
+	c.Author.Name, c.Committer.Name = "A\u202e"+evil, "C\u2067"+evil
+	blank := commit(4, "\u200b \n")
+	s.logs["acme/app "+oid(1)+" "] = []storageapiv1.Commit{c, blank}
+	s.commits[oid(1)] = c
+	h := start(t, s)
+	const escaped = "&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;{{.Org}}"
+	for target, want := range map[string][]string{
+		"/acme/app/commits/": {"<bdi>" + escaped + "\uFFFD</bdi>", "<bdi>A\uFFFD" + escaped + "</bdi>", "<bdi>(no subject)</bdi>"},
+		"/acme/app/commit/" + oid(1): {
+			"<code>" + escaped + "\uFFFD\n\nbody " + escaped + "\uFFFD</code>",
+			"<bdi>A\uFFFD" + escaped + "</bdi>", "<bdi>C\uFFFD" + escaped + "</bdi>",
+			`<a href="/acme/app/commit/` + oid(2) + `">`, `<a href="/acme/app/commit/` + oid(3) + `">`,
+		},
+	} {
+		w, body := get(t, h, target)
+		if w.Code != http.StatusOK || strings.Contains(body, "<script") || strings.ContainsAny(body, "\u202e\u2066\u2067") {
+			t.Errorf("%s: status %d\n%s", target, w.Code, body)
+		}
+		contains(t, body, want...)
+		contains(t, body, "bidirectional control characters")
+	}
+}
+
+func TestCommitDates(t *testing.T) {
+	for want, sig := range map[string]storageapiv1.Signature{
+		"1970-01-01 00:00 +0000":                  {Time: 0, TzOffset: "+0000"},
+		"1969-12-31 23:59 +0000":                  {Time: -1, TzOffset: "nonsense"},
+		"9999-12-31 23:59 +0000":                  {Time: 253402300799, TzOffset: "+9999"},
+		"253402300800 seconds since 1970":         {Time: 253402300800, TzOffset: "+0000"},
+		"9223372036854775807 seconds since 1970":  {Time: math.MaxInt64, TzOffset: "+0000"},
+		"-9223372036854775808 seconds since 1970": {Time: math.MinInt64, TzOffset: "+0000"},
+		"2023-11-15 03:58 +0545":                  {Time: 1700000000, TzOffset: "+0545"},
+	} {
+		s := newStorage()
+		c := commit(1, "m")
+		c.Author = sig
+		s.commits[oid(1)] = c
+		_, body := get(t, start(t, s), "/acme/app/commit/"+oid(1))
+		contains(t, html.UnescapeString(body), " · "+want+"</dd>")
+	}
+}
+
+// TestCommitCosts bounds the pages of commits with very long fields.
+func TestCommitCosts(t *testing.T) {
+	s := newStorage()
+	long := strings.Repeat(`"`, 100<<10)
+	log := make([]storageapiv1.Commit, 30)
+	for i := range log {
+		log[i] = commit(i, long)
+		log[i].Author.Name = long
+	}
+	s.logs["acme/app "+oid(1)+" "] = log
+	parents := make([]string, 5000)
+	for i := range parents {
+		parents[i] = oid(i)
+	}
+	big := commit(1, strings.Repeat(`"`, client.PreviewLimit-1)+"é end", parents...)
+	big.Author.Name, big.Committer.Name = long, long
+	s.commits[oid(1)] = big
+	h := start(t, s)
+
+	w, body := get(t, h, "/acme/app/commits/")
+	if w.Code != http.StatusOK || len(body) > 64<<10 {
+		t.Errorf("history: status %d, %d bytes of HTML", w.Code, len(body))
+	}
+	w, body = get(t, h, "/acme/app/commit/"+oid(1))
+	if w.Code != http.StatusOK || len(body) > 6*client.PreviewLimit || strings.Count(body, "<") > 600 {
+		t.Errorf("commit: status %d, %d bytes of HTML, %d tags", w.Code, len(body), strings.Count(body, "<"))
+	}
+	for _, want := range []string{"and 4900 more", "too large to show in full", "&#34;</code></pre>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("commit: no %q", want)
+		}
+	}
+}
+
+func TestCommitsTooLarge(t *testing.T) {
+	s := newStorage()
+	huge := commit(1, strings.Repeat("a", 17<<20))
+	s.logs["acme/app "+oid(1)+" "] = []storageapiv1.Commit{huge}
+	s.commits[oid(1)] = huge
+	h := start(t, s)
+	refused := newStorage()
+	refused.status = http.StatusUnprocessableEntity
+	for name, tt := range map[string]struct {
+		h      http.Handler
+		target string
+	}{
+		"history":                    {h, "/acme/app/commits/"},
+		"history refused by storage": {h, "/acme/app/commits/?ref=" + oid(99)},
+		"commit":                     {h, "/acme/app/commit/" + oid(1)},
+		"refused by storage":         {start(t, refused), "/acme/app/commit/" + oid(1)},
+	} {
+		w, body := get(t, tt.h, tt.target)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(body, "Too large to show") {
+			t.Errorf("%s: status %d, %d bytes", name, w.Code, len(body))
+		}
+	}
+}
+
+func TestBrowseAtCommit(t *testing.T) {
+	s := newStorage()
+	s.trees["acme/app "+oid(1)+" "] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{file("then.txt", "100644", 1)}}
+	h := start(t, s)
+	_, body := get(t, h, "/acme/app/commit/"+oid(1))
+	m := regexp.MustCompile(`<a href="([^"]*)">Browse files</a>`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no link to the files in:\n%s", body)
+	}
+	_, body = get(t, h, html.UnescapeString(m[1]))
+	contains(t, body, `href="/acme/app/blob/then.txt?ref=`+oid(1)+`"`)
+}
+
 func TestFileErrors(t *testing.T) {
 	for status, want := range map[int]int{
 		http.StatusNotFound:            http.StatusNotFound,
@@ -596,15 +902,15 @@ func TestStorageDown(t *testing.T) {
 func TestNoCredentialsForwarded(t *testing.T) {
 	s := newStorage()
 	h := start(t, s)
-	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md"} {
+	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1)} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Authorization", "Bearer browser-token")
 		r.Header.Set("Cookie", "session=browser-cookie")
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 5 {
-		t.Fatalf("%d storage requests, want 5", len(s.requests))
+	if len(s.requests) != 8 {
+		t.Fatalf("%d storage requests, want 8", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {
@@ -615,7 +921,7 @@ func TestNoCredentialsForwarded(t *testing.T) {
 
 func TestReadOnly(t *testing.T) {
 	h := start(t, newStorage())
-	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md"} {
+	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md", "/acme/app/commits/", "/acme/app/commit/" + oid(1)} {
 		w, _ := do(t, h, httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, nil))
 		if w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s: status %d", target, w.Code)

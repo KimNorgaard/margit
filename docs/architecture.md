@@ -424,7 +424,14 @@ It keeps no state and links no storage code.
   The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.
 - The line numbers are one block of text beside the file, not markup for each line, so the largest page is about 8 MiB of HTML.
   Characters other than LF that can break a line in a browser are shown as symbols, so the numbers match git's.
-- History and sign-in ([ADR 0075](adr/0075-browser-sessions.md)) are not built yet.
+- A history page shows 30 commits of a ref, or of those that change one literal path.
+  The link to older commits carries only storage's opaque cursor, which holds the commit the history starts at, so a push doesn't move commits between pages.
+  `pkg/client` refuses a next link from storage that isn't the next page of the same history.
+- History and commit pages replace bidirectional control characters as a file page does.
+  They cut long names and subjects, list at most 100 parents and show at most 1 MiB of a message.
+  The forge accepts up to 16 MiB of JSON per commit response and reads one extra byte to detect overflow.
+  JSON escaping can push a valid storage page over that limit, in which case the visitor must use Git to continue.
+- Sign-in ([ADR 0075](adr/0075-browser-sessions.md)) is not built yet.
 
 ## CLI
 

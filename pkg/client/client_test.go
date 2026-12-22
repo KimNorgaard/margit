@@ -106,6 +106,41 @@ func TestMethods(t *testing.T) {
 			want: &BlobPreview{Data: []byte("hi\n"), Size: 3},
 		},
 		{
+			name: "ListCommits", method: "GET", path: "/-/api/v1/repos/acme/app/commits?limit=30",
+			resp: `{"commits":[]}`,
+			call: func(c *Client) (any, error) { return c.ListCommits(ctx, "acme", "app", CommitQuery{}) },
+			want: &CommitPage{Commits: []storageapiv1.Commit{}},
+		},
+		{
+			name: "ListCommits path", method: "GET",
+			path: "/-/api/v1/repos/acme/app/commits?limit=30&path=a+b%2F%2A%26%FF&ref=refs%2Fheads%2Fx%26y",
+			resp: `{"commits":[{"oid":"a1","parents":["b2"],"author":{"name":"A","email":"a@x","time":-1,"tz_offset":"+0200"},"committer":{"name":"C","email":"c@x","time":2,"tz_offset":"-0100"},"message":"m\n"}]}`,
+			call: func(c *Client) (any, error) {
+				return c.ListCommits(ctx, "acme", "app", CommitQuery{Ref: "refs/heads/x&y", Path: "a b/*&\xff"})
+			},
+			want: &CommitPage{Commits: []storageapiv1.Commit{{
+				Oid:       "a1",
+				Parents:   []string{"b2"},
+				Message:   "m\n",
+				Author:    storageapiv1.Signature{Name: "A", Email: "a@x", Time: -1, TzOffset: "+0200"},
+				Committer: storageapiv1.Signature{Name: "C", Email: "c@x", Time: 2, TzOffset: "-0100"},
+			}}},
+		},
+		{
+			name: "ListCommits cursor", method: "GET", path: "/-/api/v1/repos/acme/app/commits?cursor=a%26b.30&limit=30&path=f",
+			resp: `{"commits":[]}`,
+			call: func(c *Client) (any, error) {
+				return c.ListCommits(ctx, "acme", "app", CommitQuery{Ref: "refs/heads/main", Path: "f", Cursor: "a&b.30"})
+			},
+			want: &CommitPage{Commits: []storageapiv1.Commit{}},
+		},
+		{
+			name: "GetCommit", method: "GET", path: "/-/api/v1/repos/acme/app/commits/a1",
+			resp: `{"oid":"a1","parents":[],"author":{},"committer":{},"message":"m"}`,
+			call: func(c *Client) (any, error) { return c.GetCommit(ctx, "acme", "app", "a1") },
+			want: &storageapiv1.Commit{Oid: "a1", Parents: []string{}, Message: "m"},
+		},
+		{
 			name: "UpdateRepo", method: "PATCH", path: "/-/api/v1/repos/acme/app", body: `{"visibility":"public"}`,
 			resp: `{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}`,
 			call: func(c *Client) (any, error) {
@@ -271,6 +306,22 @@ func TestTreePath(t *testing.T) {
 			t.Errorf("blob path %q: err %v, want ErrName", path, err)
 		}
 	}
+	for _, path := range []string{"/a", "a/", "a//b", "a/../b"} {
+		if _, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{Path: path}); !errors.Is(err, ErrName) {
+			t.Errorf("history path %q: err %v, want ErrName", path, err)
+		}
+	}
+	if _, err := c.ListCommits(t.Context(), "acme", "..", CommitQuery{}); !errors.Is(err, ErrName) {
+		t.Errorf("history of repository ..: err %v, want ErrName", err)
+	}
+	for _, name := range []string{"", "..", "a/b"} {
+		if _, err := c.GetCommit(t.Context(), "acme", "app", name); !errors.Is(err, ErrName) {
+			t.Errorf("commit %q: err %v, want ErrName", name, err)
+		}
+	}
+	if _, err := c.GetCommit(t.Context(), "acme", "..", "a1"); !errors.Is(err, ErrName) {
+		t.Errorf("commit in repository ..: err %v, want ErrName", err)
+	}
 	if n.Load() != 0 {
 		t.Errorf("%d requests sent", n.Load())
 	}
@@ -349,6 +400,90 @@ func TestBlobPreviewErrors(t *testing.T) {
 	c, _, _ = serve(t, http.StatusOK, "abc", http.Header{"Content-Length": {"10"}})
 	if got, err := c.GetBlobPreview(t.Context(), "acme", "app", "", "f"); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("cut off response: %+v, err %v, want ErrUnexpectedEOF", got, err)
+	}
+}
+
+func TestCommitsNext(t *testing.T) {
+	const endpoint = "/-/api/v1/repos/acme/app/commits"
+	for link, want := range map[string]string{
+		"": "",
+		"<" + endpoint + `?cursor=c1.30&limit=30&path=a+b>; rel="next"`:   "c1.30",
+		"<" + endpoint + `?path=a%20b&limit=30&cursor=x%26y>; rel="next"`: "x&y",
+	} {
+		c, _, _ := serve(t, http.StatusOK, `{"commits":[]}`, http.Header{"Link": {link}})
+		page, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{Path: "a b"})
+		if err != nil || page.Next != want {
+			t.Errorf("%s: page %+v, err %v, want cursor %q", link, page, err, want)
+		}
+	}
+	for _, target := range []string{
+		"https://other.example" + endpoint + "?cursor=c&limit=30&path=a+b",
+		"//other.example" + endpoint + "?cursor=c&limit=30&path=a+b",
+		"/-/api/v1/repos/acme/other/commits?cursor=c&limit=30&path=a+b",
+		"/-/api/v1/repos/acme/app/commits/../refs?cursor=c&limit=30&path=a+b",
+		"/-/api/v1/repos/acme/app/refs?cursor=c&limit=30&path=a+b",
+		endpoint + "/?cursor=c&limit=30&path=a+b",
+		endpoint,
+		endpoint + "?limit=30&path=a+b",
+		endpoint + "?cursor=&limit=30&path=a+b",
+		endpoint + "?cursor=c&limit=30",
+		endpoint + "?cursor=c&limit=30&path=other",
+		endpoint + "?cursor=c&limit=100&path=a+b",
+		endpoint + "?cursor=c&cursor=d&limit=30&path=a+b",
+		endpoint + "?cursor=c&limit=30&path=a+b&extra=1",
+		endpoint + "?cursor=c&limit=30&path=a+b&x=%zz",
+	} {
+		c, _, n := serve(t, http.StatusOK, `{"commits":[]}`, http.Header{"Link": {"<" + target + `>; rel="next"`}})
+		if page, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{Path: "a b"}); !errors.Is(err, ErrLink) {
+			t.Errorf("%s: page %+v, err %v, want ErrLink", target, page, err)
+		}
+		if n.Load() != 1 {
+			t.Errorf("%s: %d requests", target, n.Load())
+		}
+	}
+}
+
+func TestCommitsLimit(t *testing.T) {
+	const start, end = `{"commits":[],"message":"`, `"}`
+	fit := start + strings.Repeat("a", commitsLimit-len(start)-len(end)) + end
+	for name, tt := range map[string]struct {
+		body     string
+		declared bool
+		want     error
+	}{
+		"declared at limit":     {fit, true, nil},
+		"undeclared at limit":   {fit, false, nil},
+		"declared over limit":   {fit + " ", true, ErrTooLarge},
+		"undeclared over limit": {fit + " ", false, ErrTooLarge},
+		"cut off":               {start, false, io.ErrUnexpectedEOF},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				n := int64(-1)
+				if tt.declared {
+					n = int64(len(tt.body))
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tt.body)), ContentLength: n, Request: r}, nil
+			})})
+			if _, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{}); !errors.Is(err, tt.want) {
+				t.Errorf("ListCommits: err %v, want %v", err, tt.want)
+			}
+			if _, err := c.GetCommit(t.Context(), "acme", "app", "a1"); !errors.Is(err, tt.want) {
+				t.Errorf("GetCommit: err %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCommitErrors(t *testing.T) {
+	c, _, _ := serve(t, http.StatusNotFound, `{"message":"commit not found"}`, nil)
+	var e *Error
+	if _, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{}); !errors.As(err, &e) || e.StatusCode != http.StatusNotFound {
+		t.Errorf("ListCommits: err %v, want a 404 *Error", err)
+	}
+	e = nil
+	if _, err := c.GetCommit(t.Context(), "acme", "app", "a1"); !errors.As(err, &e) || e.StatusCode != http.StatusNotFound {
+		t.Errorf("GetCommit: err %v, want a 404 *Error", err)
 	}
 }
 

@@ -42,8 +42,17 @@
 
 {{define "path"}}<div class="bar">
   <h1>{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
-  <span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> <bdi>{{.Ref}}</bdi></span>
+  {{if .Ref}}<span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> <bdi>{{.Ref}}</bdi></span>{{end}}
+{{- if .Files}}
+  <a href="{{.Files}}">Files</a>
+{{- end}}
+{{- if .History}}
+  <a href="{{.History}}">History</a>
+{{- end}}
 </div>{{end}}
+
+{{define "bidi"}}{{if .HasBidi}}<p class="notice">This page replaces bidirectional control characters with �.</p>
+{{end}}{{end}}
 
 {{define "repo"}}{{template "head" .}}
 {{template "path" .}}
@@ -62,8 +71,34 @@
 {{template "path" .}}
 <p class="notice muted">{{.Size}}</p>
 {{if .Message}}<p>{{.Message}}</p>
-{{else if .Text}}{{if .HasBidi}}<p class="notice">This preview replaces bidirectional control characters with �.</p>{{end}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{.Text}}</code></pre></div>
+{{else if .Text}}{{template "bidi" .}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{.Text}}</code></pre></div>
 {{else}}<p>This file is empty.</p>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "history"}}{{template "head" .}}
+{{template "path" .}}
+{{if .Unborn}}<p>The default branch has no commits yet.</p>
+{{else if .Commits}}{{template "bidi" .}}<ol class="commits" aria-label="Commits, newest first">
+{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <code>{{.ShortOID}}</code></span></li>
+{{end}}</ol>
+{{else}}<p>No commits found.</p>
+{{end}}{{if or .Newest .Older}}<nav class="bar" aria-label="History pages">{{if .Newest}}<a href="{{.Newest}}">Newest</a>{{end}}{{if .Older}} <a href="{{.Older}}" rel="next">Older</a>{{end}}</nav>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "commit"}}{{template "head" .}}
+<div class="bar">
+  <h1>Commit <code>{{.Commit.OID}}</code></h1>
+  <a href="{{.Files}}">Browse files</a>
+  <a href="{{.History}}">History</a>
+</div>
+{{template "bidi" .}}<dl>
+  <dt>Author</dt><dd><bdi>{{.Commit.Author.Name}}</bdi> · {{.Commit.Author.Date}}</dd>
+  <dt>Committer</dt><dd><bdi>{{.Commit.Committer.Name}}</bdi> · {{.Commit.Committer.Date}}</dd>
+  <dt>Parents</dt><dd>{{range .Commit.Parents}}<a href="{{.URL}}"><code>{{.Name}}</code></a> {{else}}None{{end}}{{if .Commit.MoreParents}}and {{.Commit.MoreParents}} more{{end}}</dd>
+</dl>
+{{if .Truncated}}<p class="notice">This message is too large to show in full. Only the first 1 MiB is shown.</p>
+{{end}}{{if .Text}}<pre class="message"><code>{{.Text}}</code></pre>
+{{else}}<p>This commit has no message.</p>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "error"}}{{template "head" .}}

@@ -51,6 +51,20 @@ button:hover{background:var(--soft)}
 .files td svg{margin-right:8px;color:var(--muted)}
 .files tbody tr:hover{background:var(--soft)}
 
+code{font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+h1 code{font-size:14px}
+
+.commits{margin:0;padding:0;list-style:none;border-top:1px solid var(--line)}
+.commits li{display:flex;flex-wrap:wrap;gap:0 16px;padding:6px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.commits li:hover{background:var(--soft)}
+.commits a{flex:1 1 320px;min-width:0}
+.commits span{min-width:0;font-variant-numeric:tabular-nums}
+
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0 0 12px;overflow-wrap:anywhere}
+dt{color:var(--muted)}
+dd{margin:0}
+.message{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+
 .code{display:flex;border:1px solid var(--line);border-radius:6px;font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .code pre{margin:0;padding:8px 12px;font:inherit}
 .code pre:first-child{flex:none;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none;-webkit-user-select:none}
