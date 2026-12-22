@@ -83,14 +83,18 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 ## Accounts and collaboration
 
 Start the account identity and forge persistence decisions in parallel.
-Resolve the authenticated author before storing the first pull request.
+Resolve the authenticated account before recording a pull request or an [approval](https://github.com/KimNorgaard/margit/issues/39).
 A second login for the same account must not count as an independent reviewer.
 The first implementation can use one OIDC issuer and the existing scope map.
+An issuer can give the same person a different subject for each client.
+The [account decision](https://github.com/KimNorgaard/margit/issues/715) must explain how to establish a common identity across clients or refuse unsupported configurations before provisioning duplicate accounts.
+Never infer a binding from an email address or username.
 Keep Git access and the [lightweight browser](adr/0074-web-ui-architecture.md) usable without Postgres.
 
 The [persistence proposal](https://github.com/KimNorgaard/margit/issues/719) asks whether Postgres should own profiles, pull requests, versions and comments.
 The [current design](planned-design.md#forge) treats Postgres as a rebuildable projection.
-Settle that difference in an ADR before implementing collaboration writes.
+Reconcile [the one-source-of-truth rule](principles.md#one-source-of-truth) and [the pull request proposal](https://github.com/KimNorgaard/margit/pull/714) in that decision before implementing collaboration writes.
+Storage must resolve account bindings and enforce suspensions without depending on the forge database.
 Git state, approvals and required checks remain storage responsibilities.
 
 ## Later
