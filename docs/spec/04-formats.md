@@ -524,6 +524,68 @@ The distinct prefix prevents a record from serving as an access token.
 A reader MUST verify the record MAC, schema version, session ID against the key, SHA-256 digest length, subject, reduced scopes and fixed expiry before accepting a session.
 The logout marker is an empty object.
 
+### 5.9. Account directory
+
+[ADR 0079](../adr/0079-storage-account-directory.md) defines a signed directory of permanent bindings between human accounts and external subjects.
+This section defines the encoding only.
+Publication, recovery and login are outside this section.
+
+`SignedAccountDirectory` carries the encoded directory and its two signatures.
+A reader MUST reject an envelope larger than 8 MiB before decoding it.
+The encoded bindings, including each field tag and length, occupy at most 7 MiB.
+The remaining fields, including the envelope framing and signatures, occupy at most 1 MiB.
+The separate limits leave room for rotation and recovery even when the binding set is full.
+
+#### 5.9.1. Canonical encoding
+
+A recovery record can omit unchanged bindings.
+Reconstruction must reproduce the signed bytes exactly.
+
+- Emit fields in ascending field number order, with the wire types in Appendix A.
+  Use the shortest varint for every tag, length and integer.
+- Omit default scalar values.
+  Emit each singular field at most once.
+  Keep repeated elements in their specified order.
+- Use the exact UTF-8 bytes of each string without case folding or Unicode normalization.
+  Reject unknown fields at every level.
+  Adding a field to this closed format requires a new schema version.
+
+A reader MUST reject any noncanonical encoding, including unknown fields in nested messages.
+The envelope contains the payload followed by one ML-DSA-87 signature and one ECDSA-P384-SHA384 signature in that order.
+Each encoded Signature is at most 5 KiB, excluding the envelope tag and length.
+[Spec 7](07-signatures.md#31-account-directory) defines the signed message.
+
+#### 5.9.2. Version 1
+
+Directory, epoch, account and audit event IDs are uppercase ULIDs.
+The writer token is 16 fresh random bytes.
+The directory retains the initialization event ID and records the latest mutation's event ID.
+Only initialization uses the same ID for both.
+
+A reader MUST reject an unknown version or mutation and any header inconsistent with the mutation.
+
+- Initialization starts generation 1 with no bindings, preceding digest or parent.
+- Binding, changing clients and re-signing use a generation above 1 and carry the 48-byte SHA-384 digest of the previous signed envelope.
+  They omit the parent.
+- Recovery starts a different epoch at the parent generation plus one.
+  It omits the preceding digest and records the parent epoch, positive generation and SHA-384 digest of the parent signed envelope.
+
+A reader MUST check the directory ID, epoch, starting generation, issuer and complete client set against external configuration.
+The generation cannot precede the pinned starting generation.
+Only initialization and recovery occur at that starting generation.
+The issuer is an HTTPS URL of at most 2048 bytes.
+The browser and CLI client IDs are required.
+The forge client ID is empty when browser sessions are disabled.
+Configured client IDs are distinct and at most 1024 bytes each.
+Compare each value byte for byte in its role.
+
+A reader MUST check the binding size limit, subject order, account IDs and binding events.
+Subjects are 1 to 255 bytes and strictly increasing in byte order.
+Each account ID and each binding event occurs once in the binding list.
+No binding uses the initialization event.
+Exactly one binding uses the latest event for a bind mutation.
+No binding uses the latest event for any other mutation.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -586,8 +648,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 
 ## Appendix A. Protobuf definitions
 
-Package `margit.v1` consists of thirteen `.proto` files.
-The nine `.proto` files below define the normative wire schema for the messages detailed in this document.
+The `.proto` files below define the normative wire schema for the messages detailed in this document.
 The other four files (`token.proto`, `login.proto`, `revocations.proto`, and `admission.proto`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ### A.1. manifest.proto
@@ -1032,5 +1093,96 @@ message BrowserSession {
   repeated string scopes = 5;
   // The issue time plus 8 hours.
   google.protobuf.Timestamp expires_at = 6;
+}
+```
+
+### A.12. accounts.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedAccountDirectory is the object at auth/accounts, rewritten by CAS and
+// never deleted. See docs/adr/0079-storage-account-directory.md.
+message SignedAccountDirectory {
+  // An encoded AccountDirectory. Signatures cover these exact bytes.
+  bytes directory = 1;
+  // One ML-DSA-87 signature, then one ECDSA-P384-SHA384 signature.
+  repeated Signature signatures = 2;
+}
+
+// AccountDirectory binds external subjects to storage accounts. Its encoding
+// is canonical, and a reader refuses unknown fields.
+message AccountDirectory {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // ULID set at initialization and never changed.
+  string directory_id = 3;
+  // ULID of the archive epoch. Initialization and each recovery start one.
+  string epoch = 4;
+  // 1 at initialization, and one higher on every write.
+  uint64 generation = 5;
+  // The audit intent of the initialization.
+  string init_event_id = 6;
+  // The audit intent of the write that produced this generation.
+  string event_id = 7;
+  // The exact configured issuer.
+  string issuer = 8;
+  AccountClients clients = 9;
+  // What the write that produced this generation did.
+  AccountMutation mutation = 10;
+  // SHA-384 of the whole previous SignedAccountDirectory object. Empty in the
+  // first generation of an epoch.
+  bytes previous_sha384 = 11;
+  // Set only in a generation that a recovery wrote.
+  AccountEpochParent parent = 12;
+  // Sorted by subject bytes, no duplicates.
+  repeated AccountBinding bindings = 13;
+}
+
+enum AccountMutation {
+  ACCOUNT_MUTATION_UNSPECIFIED = 0;
+  ACCOUNT_MUTATION_INITIALIZE = 1;
+  // Adds the one binding whose event_id is the directory's.
+  ACCOUNT_MUTATION_BIND = 2;
+  ACCOUNT_MUTATION_SET_CLIENTS = 3;
+  ACCOUNT_MUTATION_RESIGN = 4;
+  // Starts a new epoch from the last proven generation of the parent epoch.
+  ACCOUNT_MUTATION_RECOVER = 5;
+}
+
+// AccountClients is the complete set of OIDC clients that an operator
+// confirmed to share one subject namespace.
+message AccountClients {
+  string browser = 1;
+  string cli = 2;
+  // Empty when browser sessions are off.
+  string forge = 3;
+}
+
+// AccountEpochParent is the last proven generation of the epoch a recovery
+// continued from.
+message AccountEpochParent {
+  string epoch = 1;
+  uint64 generation = 2;
+  // SHA-384 of the whole SignedAccountDirectory object of that generation.
+  bytes sha384 = 3;
+}
+
+// AccountBinding binds one subject of the directory's issuer to one account.
+message AccountBinding {
+  // The verified sub claim, verbatim.
+  string subject = 1;
+  // ULID, never changed or reused.
+  string account_id = 2;
+  // The audit intent of the write that added the binding.
+  string event_id = 3;
 }
 ```
