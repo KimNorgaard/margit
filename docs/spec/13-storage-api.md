@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-16
+- Updated: 2026-12-22
 
 ## Abstract
 
@@ -448,7 +448,9 @@ Verify reads everything a repository's manifest names, now, and reports what fai
 
 | Method and path | Action | Success |
 | --- | --- | --- |
-| `POST /-/api/v1/repos/{org}/{repo}/verify` | `HostAdmin` on the host | 200 and a `VerifyReport` |
+| `POST /-/api/v1/repos/{org}/{repo}/verify?git=` | `HostAdmin` on the host | 200 and a `VerifyReport` |
+
+`git` is `true` or `false`, the default, and `true` adds the git check of section 12.1.
 
 The check comes before the lookup, as for every host route, so a repository without a name claim is 404 only for a host admin.
 Verify uses POST because one call can read gigabytes.
@@ -479,10 +481,40 @@ The server sets no time bound on it, and the client sets its own timeout.
 An object that is missing, fails a size, hash or signature check, or doesn't decode is a `Problem` with its `key` and a `message`, and verify goes on with the next object.
 Any other failure, such as a store error, fails the request with 500.
 A server MUST NOT report a store failure as a problem, because an operator would then look for damage that isn't there.
-Verify writes nothing.
+Verify writes nothing to the bucket.
 
 `VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and indexes, and `problems`, which is empty for a repository without damage.
 It has `replay_stopped_at` only when the replay stopped at an entry of an unknown type.
+It has `git_checked` or `git_error` only with `git=true`.
+
+### 12.1. Git check
+
+The hashes in the manifest show that a pack is the one that was pushed.
+They can't show that the pack holds every object the refs need, or that its index matches it, because a compromised `git` can commit a push where neither is true ([ADR 0068](../adr/0068-compromised-git-during-a-push.md)).
+The git check finds both ([ADR 0073](../adr/0073-git-check-in-verify.md)).
+
+1. While verify reads the packs, it also writes each one, without its index, to a new directory on the pod's cache volume.
+   If a pack or an index is missing or damaged, the git check fails there.
+1. It builds a new index from each pack with `git index-pack`.
+   If the SHA-384 of the new index differs from the one in the manifest, the stored index is a problem.
+   Git MUST NOT read the stored index, because a forged one can make it loop until it runs out of memory.
+1. It writes the refs and the default branch of the same manifest next to the packs, and lists the objects the refs need and git can't find, with `git rev-list --objects --all --missing=print`.
+   Each one that no new index holds is a problem keyed by the manifest.
+   The report names the first 100, and has one more problem with the total when there are more.
+   More than 1,048,576 missing objects are a failed check, because the server holds their IDs in memory.
+   If a new index holds one, git couldn't read the pack, and the check failed.
+1. If no object is missing, it runs `git fsck --full`.
+   What `fsck` finds is a failed check with git's message, because git exits with the same code for damage and for running out of memory.
+
+- A server MUST NOT report a git command that exits with an error, is killed or can't start, or a file it can't write, as a problem.
+- A server MUST replace the control characters in git's output before it returns it, because the pusher may have chosen that text.
+
+`git_checked` is `true` when the check ran to its end, with or without problems, and is absent otherwise.
+`git_error` then says why the check failed, with at most the first 4 KiB of git's output.
+A server that doesn't know the parameter ignores it and returns neither, so a client MUST NOT take a report without `git_checked` as a passed git check.
+
+One git check runs at a time on each pod.
+A second one gets 429 with `Retry-After: 10` before it reads anything.
 
 ## 13. Usage
 
@@ -519,6 +551,8 @@ Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries an
 | A compare patch is over 10 MiB | 422 |
 | A commit is over 8 MiB (section 8.5) | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
+| The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |
+| A git check already runs on the pod (section 12.1) | 429 |
 | A browse request runs past the server's bound | 503 |
 | A browse request gets no read slot in time (section 8.7) | 429 |
 | A response over 64 KiB passes the bound on waiting responses (section 8.7) | 429 |

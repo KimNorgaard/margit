@@ -340,6 +340,18 @@ func (c *Client) Verify(ctx context.Context, org, repo string) (*storageapiv1.Ve
 	return call[storageapiv1.VerifyReport](ctx, c, http.MethodPost, p, nil)
 }
 
+// VerifyGit is Verify with a check of the packs by git, which needs free disk
+// space on the server for the whole repository. The report's GitChecked is
+// true only when the check ran to its end. GitError says why it didn't, and is
+// nil too when the server doesn't know the check.
+func (c *Client) VerifyGit(ctx context.Context, org, repo string) (*storageapiv1.VerifyReport, error) {
+	p, err := repoPath(org, repo, "/verify")
+	if err != nil {
+		return nil, err
+	}
+	return call[storageapiv1.VerifyReport](ctx, c, http.MethodPost, p+"?git=true", nil)
+}
+
 // Usage reads what a repository's manifest records about its size.
 func (c *Client) Usage(ctx context.Context, org, repo string) (*storageapiv1.Usage, error) {
 	p, err := repoPath(org, repo, "/usage")

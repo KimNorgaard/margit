@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-19
+- Updated: 2026-12-22
 
 ## Abstract
 
@@ -184,7 +184,7 @@ Every Git child process MUST run in its own process group and with an environmen
 - `GIT_PROTOCOL`, when the client's value is validated.
 - For `git receive-pack`, `MARGIT_HOOK_SOCKET` with the hook socket path and `MARGIT_PUSH_ID` with the push ID.
 - For the pre-commit object checks of a push with a quarantine, `GIT_OBJECT_DIRECTORY` naming the quarantine and `GIT_ALTERNATE_OBJECT_DIRECTORIES` naming the repository's `objects/` directory.
-- For Storage API reads and compaction, `GIT_DIR` naming the repository.
+- For Storage API reads, compaction and the git check of verify ([Spec 13, Storage API](13-storage-api.md), section 12.1), `GIT_DIR` naming the repository.
   Storage API reads also set `GIT_LITERAL_PATHSPECS=1`, so a path is never a pattern.
 
 Building the environment from scratch keeps object-store credentials away from Git and hooks, and disabling system and global configuration prevents host settings from changing Git's behavior.

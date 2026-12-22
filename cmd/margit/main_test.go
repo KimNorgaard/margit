@@ -38,6 +38,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"token_id":"","subject":"serviceaccount:ci","before":"2026-12-14T12:01:00Z"}`)
 	case r.URL.Path == "/-/api/v1/revocations":
 		_, _ = io.WriteString(w, `{"token_id":"01T","subject":"","before":null}`)
+	case r.URL.Path == "/-/api/v1/repos/acme/app/verify" && r.URL.Query().Get("git") == "true":
+		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[],"git_checked":true}`)
+	case r.URL.Path == "/-/api/v1/repos/acme/failed/verify":
+		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[],"git_error":"no \u001b[2Jspace"}`)
 	case r.URL.Path == "/-/api/v1/repos/acme/app/verify":
 		_, _ = io.WriteString(w, `{"seq":2,"entries":2,"checkpoints":0,"packs":1,"bytes":100,"problems":[]}`)
 	case r.URL.Path == "/-/api/v1/repos/acme/old/verify":

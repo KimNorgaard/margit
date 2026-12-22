@@ -99,6 +99,8 @@ aws s3 sync s3://margit s3://margit-backup/objects \
 margit doesn't scan the bucket for damage on its own.
 Schedule `margit admin verify` for every repository, so you find damage while an intact copy still exists.
 It reads every object of the repository.
+Add `--git` to also find git objects that are missing from intact packs, and pack indexes that don't match their pack.
+That check needs free space on the pod's cache volume for the whole repository ([Sizing](deployment.md#sizing)).
 
 The token needs `host:admin` to verify, and read access to see the repositories, because `host:admin` alone lists none.
 Issue it with `-scope=host:admin -scope='acme/*:read'`, as [Commands in a pod](deployment.md#commands-in-a-pod) shows.
@@ -207,7 +209,7 @@ After that, GC may have deleted packs that only it names.
    A running pod refuses the older manifest, because it has seen a newer one ([ADR 0052](adr/0052-signed-state-hash.md)).
    Until its restart the repository is unavailable on that pod, and other repositories are not affected.
 
-1. Run `margit admin verify acme/widgets`.
+1. Run `margit admin verify --git acme/widgets`.
    If it reports missing objects, the version is too old.
    Pick a newer one, or restore the missing objects from a backup.
 

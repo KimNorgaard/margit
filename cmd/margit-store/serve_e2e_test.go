@@ -648,6 +648,10 @@ func TestServeCompacts(t *testing.T) {
 	if out, err := git(t, filepath.Join(work, "clone"), "fsck", "--full"); err != nil {
 		t.Fatalf("git fsck: %v\n%s", err, out)
 	}
+	code, out, errs := runCLI(t, buildCLI(t), "http://"+addr, storeToken(t, bucket, "admin", "host:admin"), "admin", "verify", "--git", "acme/widgets")
+	if code != 0 || !strings.Contains(out, "git checked:  true") {
+		t.Errorf("verify --git of the compacted repository: exit %d\n%s%s", code, out, errs)
+	}
 }
 
 // A host admin creates an organization over the Storage API, an organization

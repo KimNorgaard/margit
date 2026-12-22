@@ -150,6 +150,9 @@ type Config struct {
 	// shares it with Smart HTTP. See
 	// docs/adr/0050-read-and-request-limits.md.
 	ReadSlots chan struct{}
+
+	// RunDir is where verify's git check writes a repository's packs.
+	RunDir string
 }
 
 // kind says which resource a route checks its action on.
@@ -233,6 +236,10 @@ type handler struct {
 
 	// waiting is the sum that maxWaiting bounds.
 	waiting atomic.Int64
+
+	// checking is set while verify's git check runs, because each check takes
+	// the disk space of a whole repository.
+	checking atomic.Bool
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
