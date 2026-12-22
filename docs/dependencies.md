@@ -80,6 +80,7 @@ They fill lookup tables, register types and set default values.
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |
 | `google.golang.org/protobuf` | WAL, manifest and API formats | Both | BSD-3-Clause | None published | Keep |
 | `spf13/cobra` | Commands and flags of the CLI | `margit` | Apache-2.0 | 5.4 | Watch |
+| `jackc/pgx/v5` | PostgreSQL migration tests | Tests only | MIT | 5.3 | Watch |
 | `anishathalye/porcupine` | Linearizability checker | Tests only | MIT | 2.9 | Watch |
 
 ### AWS SDK for Go v2
@@ -158,6 +159,20 @@ They fill lookup tables, register types and set default values.
 - **Security:** no published advisories.
 - **Replacement:** the standard `flag` package with a small dispatcher, at the cost of completion and help output.
 
+### pgx
+
+Vetted 2026-12-23.
+
+- **Need:** `database/sql` needs a driver to exercise migrations, locks and rollback against PostgreSQL.
+- **Footprint:** six modules including pgx.
+  The selected packages have no cgo, `unsafe`, `os/exec` or startup network access.
+  Initializers register the SQL driver and prepare buffer pools and text tables.
+  The four jackc modules use MIT and the two Go modules use BSD-3-Clause.
+- **Maintenance:** active releases in 2026, but a second active maintainer is unconfirmed.
+- **Security:** the pinned release includes the fixes listed by [GitHub](https://github.com/jackc/pgx/security/advisories) and the [Go vulnerability database](https://pkg.go.dev/vuln/list?q=github.com%2Fjackc%2Fpgx%2Fv5).
+  The October and November 2026 fixes shipped on the advisory dates.
+- **Replacement:** `github.com/lib/pq` through `database/sql`, subject to separate vetting.
+
 ### porcupine
 
 - **Need:** checks recorded histories against a sequential model.
@@ -188,6 +203,7 @@ Reviewed on 2026-12-22 for the first web UI pages, as [ADR 0074](adr/0074-web-ui
 | `aws-sdk-go-v2/config` | `imds`, `signin`, `sso`, `ssooidc`, `sts` | `margit-store` |
 | `golang.org/x/oauth2/google` | `cloud.google.com/go/compute/metadata` | `margit-store` |
 | `cobra` | `pflag`, and `mousetrap` on Windows | `margit` (`pflag`) |
+| `pgx` | `pgpassfile`, `pgservicefile`, `puddle/v2`, `x/sync`, `x/text` | No |
 | `oapi-codegen` | `kin-openapi`, `jsonpointer`, `oasdiff/yaml`, `oasdiff/yaml3`, `jsonschema/v6`, `jsonpath`, `yaml/v4`, `x/mod`, `x/text`, `x/tools` | No |
 | `govulncheck` | `x/vuln`, `x/telemetry`, `x/sync`, and also `x/mod` and `x/tools` | No |
 
@@ -213,6 +229,7 @@ Dependabot sends no vulnerability alerts for images, so a security fix for one o
 Dependabot can't update these, so a person checks them at least once a month:
 
 - `just`, which publishes no image
+- The PostgreSQL service digest in `.github/workflows/ci.yml`
 - TLC, which publishes no image
 - the checksum of `syft`, so its update pull request fails until someone adds the new one
 
@@ -252,6 +269,7 @@ The image build also runs Alpine's `abuild` in a stage that doesn't ship, to col
 
 | Image | Purpose |
 |---|---|
+| `postgres` | Disposable database server for the forge migration tests in CI |
 | `versity/versitygw` | S3 store for `just e2e` |
 | `fsouza/fake-gcs-server` | GCS store for `just e2e` |
 | `chrislusf/seaweedfs`, `rustfs/rustfs` | S3 stores in the [backend matrix](adr/0006-backend-matrix.md) |
