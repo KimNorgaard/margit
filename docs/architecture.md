@@ -455,7 +455,7 @@ The check never creates a replacement database.
 The ledger covers migration history, not manual changes to tables.
 
 The browser and Git paths do not call the migrator.
-The forge command does not yet open a database.
+Only the [forge database commands](deployment.md#forge-database) open PostgreSQL connections.
 
 ## Web UI
 

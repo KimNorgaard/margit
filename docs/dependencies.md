@@ -80,7 +80,7 @@ They fill lookup tables, register types and set default values.
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |
 | `google.golang.org/protobuf` | WAL, manifest and API formats | Both | BSD-3-Clause | None published | Keep |
 | `spf13/cobra` | Commands and flags of the CLI | `margit` | Apache-2.0 | 5.4 | Watch |
-| `jackc/pgx/v5` | PostgreSQL migration tests | Tests only | MIT | 5.3 | Watch |
+| `jackc/pgx/v5` | PostgreSQL migration commands and tests | `margit-forge` | MIT | 5.3 | Watch |
 | `anishathalye/porcupine` | Linearizability checker | Tests only | MIT | 2.9 | Watch |
 
 ### AWS SDK for Go v2
@@ -203,7 +203,7 @@ Reviewed on 2026-12-22 for the first web UI pages, as [ADR 0074](adr/0074-web-ui
 | `aws-sdk-go-v2/config` | `imds`, `signin`, `sso`, `ssooidc`, `sts` | `margit-store` |
 | `golang.org/x/oauth2/google` | `cloud.google.com/go/compute/metadata` | `margit-store` |
 | `cobra` | `pflag`, and `mousetrap` on Windows | `margit` (`pflag`) |
-| `pgx` | `pgpassfile`, `pgservicefile`, `puddle/v2`, `x/sync`, `x/text` | No |
+| `pgx` | `pgpassfile`, `pgservicefile`, `puddle/v2`, `x/sync`, `x/text` | Yes |
 | `oapi-codegen` | `kin-openapi`, `jsonpointer`, `oasdiff/yaml`, `oasdiff/yaml3`, `jsonschema/v6`, `jsonpath`, `yaml/v4`, `x/mod`, `x/text`, `x/tools` | No |
 | `govulncheck` | `x/vuln`, `x/telemetry`, `x/sync`, and also `x/mod` and `x/tools` | No |
 
