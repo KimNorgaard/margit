@@ -166,25 +166,38 @@ mutate-report:
 tla_version := "1.7.4"
 tla_sha256 := "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
-# Check the TLA+ model in model/ with TLC, which needs Java. Without arguments, run every configuration and every variant in model/broken.txt, about 7 minutes.
-[positional-arguments]
-model *configs:
+tlc_jar := "model/.tools/tla2tools-" + tla_version + ".jar"
+
+# Download TLC unless it is there, and check its checksum.
+_tlc:
     #!/usr/bin/env bash
     set -euo pipefail
     sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
-
-    jar="model/.tools/tla2tools-{{ tla_version }}.jar"
-    if [[ ! -f "$jar" ]]; then
+    if [[ ! -f "{{ tlc_jar }}" ]]; then
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
         mkdir -p model/.tools
         curl -fsSLo "$tmp/tla2tools.jar" "https://github.com/tlaplus/tlaplus/releases/download/v{{ tla_version }}/tla2tools.jar"
         echo "{{ tla_sha256 }}  $tmp/tla2tools.jar" | sha -c - >/dev/null
-        mv "$tmp/tla2tools.jar" "$jar"
+        mv "$tmp/tla2tools.jar" "{{ tlc_jar }}"
     fi
-    echo "{{ tla_sha256 }}  $jar" | sha -c - >/dev/null
+    echo "{{ tla_sha256 }}  {{ tlc_jar }}" | sha -c - >/dev/null
 
-    tlc() { java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto -metadir "$tmp/states" -config "$1" model/Margit.tla > "$tmp/out" 2>&1; }
+# Check histories of the Go write path against the TLA+ model. It needs Java and the local servers, which `just up` starts, and keeps the histories in histories/.
+conformance: _tlc
+    rm -rf histories
+    mkdir histories
+    MARGIT_TLC_JAR="$PWD/{{ tlc_jar }}" go test -race -count=1 -tags e2e -run '^TestConformance' -v -artifacts -outputdir "$PWD/histories" ./internal/wal/
+
+# Check the TLA+ model in model/ with TLC, which needs Java. Without arguments, run every configuration and every variant in model/broken.txt, about 7 minutes.
+[positional-arguments]
+model *configs: _tlc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    tlc() { java -XX:+UseParallelGC -cp "{{ tlc_jar }}" tlc2.TLC -workers auto -metadir "$tmp/states" -config "$1" model/Margit.tla > "$tmp/out" 2>&1; }
 
     failed=()
     if (( $# == 0 )); then

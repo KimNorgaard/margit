@@ -192,6 +192,15 @@ jobs:
       - run: just e2e
         env:
           MARGIT_TEST_SMALL_DISK: /mnt/small
+
+      # Here rather than in model.yml, so a change to the Go code runs it. The runner image brings Java.
+      - id: conformance
+        run: just conformance
+      - if: failure() && steps.conformance.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: histories
+          path: histories
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-e2e

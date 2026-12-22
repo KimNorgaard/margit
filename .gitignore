@@ -7,4 +7,5 @@ coverage/
 mutation/
 THIRD_PARTY_LICENSES.txt
 model/.tools/
+/histories/
 image-sources/
