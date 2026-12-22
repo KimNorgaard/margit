@@ -17,7 +17,7 @@ The design of features that are not built yet, such as SSH, OpenFGA, ref policy,
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-Ref rules, ReBAC and commit signatures are not built yet, and the UI only browses public repositories.
+Ref rules, ReBAC and commit signatures are not built yet, and the UI only browses repositories.
 
 ## Non-goals
 
@@ -31,13 +31,15 @@ Ref rules, ReBAC and commit signatures are not built yet, and the UI only browse
 
 ## Components
 
-Every pod runs the same `margit-store` process with all the parts below.
+Every storage pod runs the same `margit-store` process with all the parts below except the web UI and the CLI.
 Pods share nothing but the bucket, so any pod can serve any repository.
 
 ```mermaid
 flowchart TB
     client["git client, Flux, Tekton"]
     cli["margit CLI"]
+    browser["Browser"]
+    forge["Web UI (margit-forge)"]
     idp["Identity provider"]
     recv["Webhook receivers"]
 
@@ -56,9 +58,12 @@ flowchart TB
     client --> http
     cli --> http
     cli -->|"device flow"| idp
+    browser --> forge
+    forge -->|"sessions, read tokens"| http
+    forge -->|"OIDC"| idp
     http --> auth
     auth -->|"OIDC"| idp
-    auth -->|"token revocations"| bucket
+    auth -->|"token revocations, browser sessions"| bucket
     http --> git
     git --> cache
     cache -->|"reads manifest, packs"| bucket
@@ -83,6 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
+| Web UI | Sign-in and read-only repository pages, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -116,6 +122,7 @@ Each pod bounds how many pushes and how many fetches run at once, and cuts off c
 |---|---|
 | `orgs/`, `names/` | Organizations, and the claims that map `<org>/<repo>` to a repository ID |
 | `repos/<id>/` | The manifest, WAL entries, packs and checkpoints of one repository |
+| `sessions/<id>/` | Immutable browser session record and optional logout marker |
 | `auth/` | Public signing keys, endorsements and token revocations |
 | `audit/` | Host-level audit events |
 | `events/`, `maintenance/` | Webhook cursors and the two leases |
@@ -188,6 +195,13 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   GC runs on its own goroutine once an hour, so a slow run delays no compaction.
   Between runs it keeps the IDs of all checkpoints and what the checkpoints of the last 7 days hold, so its memory grows little with history ([ADR 0072](adr/0072-gc-memory.md)).
   It skips what it can't read whole, because damaged metadata can make live objects look unreferenced ([ADR 0060](adr/0060-corrupt-metadata.md)).
+- **Session GC** runs in the same pass and lists `sessions/`, the only LIST of that prefix.
+  Sign-in, token exchange and logout find session objects by GET, so a stale listing can't restore access.
+  GC deletes a record or a logout marker only when the session has expired and the object itself is older than the retention window.
+  It deletes the marker first, and the record only after a GET shows that the marker is gone.
+  It keeps a record it can't check and logs an error, unless the record names its own ID and the fixed 8-hour lifetime.
+  That exception covers records whose token key was rotated out ([ADR 0075](adr/0075-browser-sessions.md)).
+  Each run lists every session of about the last 7 days, and nothing limits how many there are.
 - WAL entries that were committed are never deleted.
 
 The leases only save duplicate work.
@@ -213,7 +227,7 @@ These invariants come from bugs in the walgit and objgit implementations, and fr
 See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 
 - Every uploaded object gets a fresh ULID in its key, and keys are never overwritten or reused.
-  Endorsements are the exception, with a fixed key so readers find them by GET, written once and never overwritten.
+  Endorsements and browser logout markers have fixed keys so readers find them by GET, written once and never overwritten.
   The manifest records each object's hash and size, and readers verify both.
 - Readers verify both signatures of a WAL entry, an audit event or an endorsement before they decode it.
   A signature by a revoked key counts only for a message an endorsement lists ([ADR 0031](adr/0031-signing-key-revocation.md)).
@@ -320,13 +334,24 @@ A principal carries a subject, groups and token scopes.
 
 | Client | Credential |
 |---|---|
-| Human, browser | OIDC authorization code flow, which ends in a margit access token |
+| Human, web UI | OIDC authorization code flow through the forge, which ends in a session cookie. The forge exchanges it for a short-lived read token for each page |
+| Human, storage login page | OIDC authorization code flow, which ends in a margit access token |
 | Human, CLI | OIDC device flow through `margit auth login`, exchanged for a margit access token |
 | git over HTTP | margit access token, as the Basic password or a Bearer header |
 | Flux, Tekton, automation | margit access token for a service account |
 
 - Access tokens are self-contained and MACed, so pods verify them without a session store.
-- Human tokens live 8 hours.
+- The browser session record and its logout marker share a ULID, with a distinct key for each.
+  An exchange checks the record MAC and secret digest, normal revocations and an uncached marker GET before issuing a read token ([ADR 0075](adr/0075-browser-sessions.md)).
+  An audit event precedes each grant and each attempt to create a marker.
+  Exchanges leave no audit event.
+- A session carries the user's repository scopes reduced to `read`, without groups or `host:admin`.
+  They are fixed at sign-in, so a group change at the identity provider takes effect at the next one.
+- An exchange that starts after a confirmed logout fails on every pod.
+  A read token issued before the logout works until it expires, at most 5 minutes later.
+  Its ID is the session's, so revoking the ID or the subject ends the session and its tokens.
+- Human tokens from the CLI and storage login live 8 hours.
+  A browser session lasts 8 hours and its read tokens last at most 5 minutes.
   Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh them.
 - Revocations live in one object, `auth/revocations`, which pods revalidate once their copy is 10 seconds old.
   A pod that can't read it refuses every token, so a revoked token never outlives a store outage.
@@ -399,23 +424,37 @@ The separate scope `host:admin` covers host actions, such as creating an organiz
 |---|---|
 | Smart HTTP | Clone, fetch, push |
 | Storage API | Organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
+| Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, for the forge only and off by default |
 
-Both run on the same listener and use the same access tokens and the same authorizer.
+All run on the same listener.
+Smart HTTP and the Storage API use the same access tokens and the same authorizer.
+The session routes accept only the forge's client secret, which gives no access to repositories.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
 Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
 It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
-The CLI and the web UI use only the public APIs.
+The CLI and the web UI use only the public APIs, and the web UI also uses the session routes.
 
 ## Web UI
 
 `margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).
 It runs on its own origin and calls the Storage API through `pkg/client`.
-It keeps no state and links no storage code.
+It keeps no state and links no code that reads the bucket or holds storage's keys.
 
-- It shows public repositories only.
-  Every call to storage is anonymous, and nothing from the browser's request headers reaches storage.
-- A private repository and a missing one give the same page.
+- A visitor without a session sees public repositories, through anonymous calls to storage.
+  A signed-in visitor also sees the private repositories that storage lets them read.
+- Sign-in is off unless it is configured ([ADR 0075](adr/0075-browser-sessions.md)).
+  The forge is an OIDC client of its own and uses state, a nonce and PKCE, which it keeps in an encrypted cookie for 10 minutes.
+  All forge pods share the keys, so any of them can finish a login or serve a session.
+- The session cookie holds the session ID and a random secret.
+  Storage gets only the secret's SHA-256 digest, and no other request header of the browser reaches storage.
+- Each repository page exchanges the session once and uses the read token for that page only.
+  Storage authorizes each call.
+- A malformed, expired or refused session gives an error page and never falls back to anonymous access.
+  When storage can't answer, the page is a 503 and the cookie stays.
+- Logout is a POST that needs a form token and a same-origin request.
+  The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
+- A private repository the visitor can't read and a missing one give the same page.
 - Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
 - Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
@@ -447,7 +486,6 @@ It keeps no state and links no storage code.
 - A diff page replaces the same characters as a file page, but shows the CR of CRLF too, so a change of line endings is visible.
 - Adjacent lines of one kind share one element, and a patch with more than 10,000 such groups is shown without colors.
   This keeps a patch of very short lines from growing many times larger as HTML.
-- Sign-in ([ADR 0075](adr/0075-browser-sessions.md)) is not built yet.
 
 ## CLI
 

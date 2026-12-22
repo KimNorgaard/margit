@@ -133,9 +133,6 @@ type Claims struct {
 
 // Issue returns a token for c, valid for ttl from now, and its ID.
 func Issue(k Key, c Claims, now time.Time, ttl time.Duration) (tok, id string, err error) {
-	if !k.valid() {
-		return "", "", fmt.Errorf("%w: key not made by NewKey", ErrInvalid)
-	}
 	if c.Subject == "" {
 		return "", "", fmt.Errorf("%w: no subject", ErrInvalid)
 	}
@@ -145,7 +142,7 @@ func Issue(k Key, c Claims, now time.Time, ttl time.Duration) (tok, id string, e
 
 	// The ULID keeps milliseconds, so the expiry counts from the same time.
 	id = ulid.New(now)
-	body, err := proto.Marshal(&margitv1.AccessToken{
+	tok, err = signToken(k, &margitv1.AccessToken{
 		SchemaVersion: SchemaVersion,
 		Id:            id,
 		Subject:       c.Subject,
@@ -154,20 +151,32 @@ func Issue(k Key, c Claims, now time.Time, ttl time.Duration) (tok, id string, e
 		ExpiresAt:     timestamppb.New(ulid.Time(id).Add(ttl)),
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("token: %w", err)
+		return "", "", err
+	}
+	return tok, id, nil
+}
+
+// signToken returns t and its MAC by k as a token string.
+func signToken(k Key, t *margitv1.AccessToken) (string, error) {
+	if !k.valid() {
+		return "", fmt.Errorf("%w: key not made by NewKey", ErrInvalid)
+	}
+	body, err := proto.Marshal(t)
+	if err != nil {
+		return "", fmt.Errorf("token: %w", err)
 	}
 	signed, err := proto.Marshal(&margitv1.SignedToken{
 		Token: body,
 		Mac:   &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: k.mac(body)},
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("token: %w", err)
+		return "", fmt.Errorf("token: %w", err)
 	}
-	tok = Prefix + encoding.EncodeToString(signed)
+	tok := Prefix + encoding.EncodeToString(signed)
 	if len(tok) > MaxLen {
-		return "", "", fmt.Errorf("%w: %d bytes, over %d", ErrInvalid, len(tok), MaxLen)
+		return "", fmt.Errorf("%w: %d bytes, over %d", ErrInvalid, len(tok), MaxLen)
 	}
-	return tok, id, nil
+	return tok, nil
 }
 
 // valid reports whether k came from NewKey, so a zero Key never signs or

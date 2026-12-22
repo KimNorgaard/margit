@@ -1,0 +1,794 @@
+package token
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/createonly"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const (
+	recordKeys = "sessions/*/record"
+	endedKeys  = "sessions/*/ended"
+	auditKeys  = "audit/*"
+
+	sessionSubject = "oidc-0123456789abcdef0123456789abcdef:alice"
+)
+
+var errStore = errors.New("store unreachable")
+
+func digestOf(secret string) []byte {
+	sum := sha256.Sum256([]byte(secret))
+	return sum[:]
+}
+
+// newPod returns the Sessions of one pod, with a revocation cache of its own.
+func newPod(st getPutter, k Key, clk func() time.Time) *Sessions {
+	return &Sessions{
+		Store: st, Keys: Keys{k.ID: k}, IssueKey: k,
+		Revocations: NewRevocationCache(st, clk),
+		Audit:       audit.NewWriter(st, signingtest.Signer(), clk),
+		Now:         clk,
+	}
+}
+
+func sessionStore(t *testing.T) *fake.Store {
+	t.Helper()
+	st := fake.New(clock)
+	if err := EnsureRevocations(t.Context(), st, now); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func createSession(t *testing.T, s *Sessions) string {
+	t.Helper()
+	id, _, err := s.Create(t.Context(), sessionSubject, []string{"acme/app:write"}, digestOf("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// object returns the content of key.
+func object(t *testing.T, st objectstore.Getter, key string) []byte {
+	t.Helper()
+	o, err := st.Get(t.Context(), key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// matching returns the keys in st that match pattern.
+func matching(t *testing.T, st *fake.Store, pattern string) []string {
+	t.Helper()
+	var out []string
+	for e, err := range st.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := path.Match(pattern, e.Key); ok {
+			out = append(out, e.Key)
+		}
+	}
+	return out
+}
+
+func sessionEvents(t *testing.T, st *fake.Store) []*margitv1.AuditEvent {
+	t.Helper()
+	v := signingtest.Verifier(t, fake.New(nil))
+	keys := matching(t, st, auditKeys)
+	out := make([]*margitv1.AuditEvent, 0, len(keys))
+	for _, key := range keys {
+		_, e, err := audit.Read(t.Context(), st, v, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func TestSession(t *testing.T) {
+	st, k, at := sessionStore(t), key(t, 1), now
+	s := newPod(st, k, func() time.Time { return at })
+	digest := digestOf("secret")
+	id, expires, err := s.Create(t.Context(), sessionSubject,
+		[]string{"host:admin", "beta/*:admin", "acme/app:write", "acme/app:read", "acme/app:admin"}, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := now.Truncate(time.Millisecond).Add(8 * time.Hour)
+	if !ulid.Valid(id) || !expires.Equal(want) {
+		t.Fatalf("created %q until %v, want a ULID until %v", id, expires, want)
+	}
+	if got := matching(t, st, "sessions/*/*"); !slices.Equal(got, []string{"sessions/" + id + "/record"}) {
+		t.Errorf("session objects %q, want only the record", got)
+	}
+
+	scopes := []string{"acme/app:read", "beta/*:read"}
+	toks := make([]string, 0, 3)
+	for _, tc := range []struct{ at, expires time.Time }{
+		{now, now.Add(5 * time.Minute).Truncate(time.Second)},
+		{want.Add(-time.Minute), want},
+		{want.Add(-time.Millisecond), want},
+	} {
+		at = tc.at
+		tok, err := s.Exchange(t.Context(), id, digest)
+		if err != nil {
+			t.Fatalf("exchange at %v: %v", at, err)
+		}
+		got, err := Verify(s.Keys, tok, at)
+		if err != nil {
+			t.Fatalf("token at %v: %v", at, err)
+		}
+		if got.GetId() != id || got.GetSubject() != sessionSubject || !slices.Equal(got.GetScopes(), scopes) || len(got.GetGroups()) != 0 {
+			t.Errorf("claims %v, want session %s of %s with %q and no groups", got, id, sessionSubject, scopes)
+		}
+		if !got.GetExpiresAt().AsTime().Equal(tc.expires) {
+			t.Errorf("token at %v expires %v, want %v", at, got.GetExpiresAt().AsTime(), tc.expires)
+		}
+		toks = append(toks, tok)
+	}
+	at = want
+	if tok, err := s.Exchange(t.Context(), id, digest); !errors.Is(err, ErrInvalid) || tok != "" {
+		t.Errorf("exchange at the expiry: %q, %v, want ErrInvalid", tok, err)
+	}
+
+	es := sessionEvents(t, st)
+	if len(es) != 1 {
+		t.Fatalf("%d events, want the grant only", len(es))
+	}
+	g := es[0].GetSessionGrant()
+	if es[0].GetActor() != sessionSubject || g.GetSessionId() != id || g.GetSubject() != sessionSubject ||
+		!slices.Equal(g.GetScopes(), scopes) || !g.GetExpires().AsTime().Equal(want) {
+		t.Errorf("event %v, want the grant of %s", es[0], id)
+	}
+	b := object(t, st, matching(t, st, auditKeys)[0])
+	if bytes.Contains(b, digest) {
+		t.Error("the audit event holds the digest")
+	}
+	for _, tok := range toks {
+		if bytes.Contains(b, []byte(tok)) {
+			t.Error("the audit event holds a token")
+		}
+	}
+}
+
+func TestSessionCreateRefused(t *testing.T) {
+	st := fake.New(clock)
+	good := digestOf("secret")
+	for name, tc := range map[string]struct {
+		subject string
+		scopes  []string
+		digest  []byte
+		zeroKey bool
+	}{
+		"no subject":     {"", nil, good, false},
+		"no digest":      {sessionSubject, nil, nil, false},
+		"short digest":   {sessionSubject, nil, good[1:], false},
+		"no action":      {sessionSubject, []string{"acme/app"}, good, false},
+		"unknown action": {sessionSubject, []string{"acme/app:reader"}, good, false},
+		"any org":        {sessionSubject, []string{"*/*:read"}, good, false},
+		"bad repo":       {sessionSubject, []string{"acme/../x:read"}, good, false},
+		"host scope":     {sessionSubject, []string{"host:read"}, good, false},
+		"token too long": {strings.Repeat("s", MaxLen), nil, good, false},
+		"zero key":       {sessionSubject, nil, good, true},
+	} {
+		s := newPod(st, key(t, 1), clock)
+		if tc.zeroKey {
+			s.IssueKey = Key{ID: s.IssueKey.ID}
+		}
+		if id, _, err := s.Create(t.Context(), tc.subject, tc.scopes, tc.digest); !errors.Is(err, ErrInvalid) || id != "" {
+			t.Errorf("%s: %q, %v, want ErrInvalid", name, id, err)
+		}
+	}
+	if got := append(matching(t, st, auditKeys), matching(t, st, recordKeys)...); len(got) != 0 {
+		t.Errorf("refused sessions wrote %q", got)
+	}
+}
+
+// Every session that Create accepts can be exchanged until it expires, up to
+// the longest subject.
+func TestSessionLongest(t *testing.T) {
+	st, at := sessionStore(t), now
+	s := newPod(st, key(t, 1), func() time.Time { return at })
+	digest := digestOf("secret")
+	for n := 2800; n < MaxLen; n++ {
+		at = now
+		id, _, err := s.Create(t.Context(), strings.Repeat("s", n), nil, digest)
+		if errors.Is(err, ErrInvalid) && n > 2800 {
+			return
+		}
+		if err != nil {
+			t.Fatalf("subject of %d bytes: %v", n, err)
+		}
+		for _, at = range []time.Time{now, now.Add(8*time.Hour - time.Minute)} {
+			if _, err := s.Exchange(t.Context(), id, digest); err != nil {
+				t.Fatalf("subject of %d bytes at %v: %v", n, at, err)
+			}
+		}
+	}
+	t.Fatal("no subject was too long")
+}
+
+// A create that isn't confirmed fails and is never sent again.
+func TestSessionCreateFaults(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rule            fake.Rule
+		want            error
+		events, records int
+	}{
+		"audit fails":    {fake.Rule{Op: fake.OpPut, Key: auditKeys, Fault: fake.Fail(errStore)}, errStore, 0, 0},
+		"write refused":  {fake.Rule{Op: fake.OpPut, Key: recordKeys, Times: 1, Fault: fake.Fail(errStore)}, errStore, 1, 0},
+		"write is lost":  {fake.Rule{Op: fake.OpPut, Key: recordKeys, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)}, objectstore.ErrUnknownOutcome, 1, 0},
+		"reply is lost":  {fake.Rule{Op: fake.OpPut, Key: recordKeys, Times: 1, Fault: fake.DropResponse()}, objectstore.ErrUnknownOutcome, 1, 1},
+		"key is taken":   {fake.Rule{Op: fake.OpPut, Key: recordKeys, Times: 1, Fault: fake.Fail(objectstore.ErrPreconditionFailed)}, objectstore.ErrPreconditionFailed, 1, 0},
+		"audit reply ok": {fake.Rule{Op: fake.OpPut, Key: auditKeys, Times: 1, Fault: fake.DropResponse()}, nil, 1, 1},
+	} {
+		st := sessionStore(t)
+		st.Add(tc.rule)
+		id, expires, err := newPod(st, key(t, 1), clock).Create(t.Context(), sessionSubject, nil, digestOf("secret"))
+		if !errors.Is(err, tc.want) || errors.Is(err, ErrInvalid) || (err == nil) != (id != "") || (err == nil) == expires.IsZero() {
+			t.Errorf("%s: %q, %v, %v, want %v", name, id, expires, err, tc.want)
+		}
+		if e, r := len(matching(t, st, auditKeys)), len(matching(t, st, recordKeys)); e != tc.events || r != tc.records {
+			t.Errorf("%s: %d events and %d records, want %d and %d", name, e, r, tc.events, tc.records)
+		}
+	}
+}
+
+func TestSessionExchangeRefused(t *testing.T) {
+	st, k := sessionStore(t), key(t, 1)
+	s := newPod(st, k, clock)
+	id, digest := createSession(t, s), digestOf("secret")
+
+	// The record of one session under the key of another.
+	copied := ulid.New(now)
+	b := object(t, st, sessionRecordKey(id))
+	if _, err := st.Put(t.Context(), sessionRecordKey(copied), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	ahead := createSession(t, newPod(st, k, func() time.Time { return now.Add(MaxSkew + time.Second) }))
+	within := createSession(t, newPod(st, k, func() time.Time { return now.Add(MaxSkew - time.Second) }))
+
+	for name, tc := range map[string]struct {
+		id     string
+		digest []byte
+	}{
+		"wrong digest":   {id, digestOf("other")},
+		"no digest":      {id, nil},
+		"short digest":   {id, digest[:31]},
+		"absent":         {ulid.New(now), digest},
+		"no ID":          {"", digest},
+		"lowercase ID":   {strings.ToLower(id), digest},
+		"path in the ID": {"../" + id[3:], digest},
+		"copied record":  {copied, digest},
+		"issued ahead":   {ahead, digest},
+	} {
+		if tok, err := s.Exchange(t.Context(), tc.id, tc.digest); !errors.Is(err, ErrInvalid) || tok != "" {
+			t.Errorf("%s: %q, %v, want ErrInvalid", name, tok, err)
+		}
+	}
+	for name, id := range map[string]string{"good": id, "issued within the skew": within} {
+		if _, err := s.Exchange(t.Context(), id, digest); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A store that can't answer is an error of its own, never a token and never
+// an invalid session.
+func TestSessionExchangeStoreFails(t *testing.T) {
+	for _, pattern := range []string{recordKeys, RevocationsKey, endedKeys} {
+		for name, fault := range map[string]fake.Fault{"fails": fake.Fail(errStore), "reply is lost": fake.DropResponse()} {
+			st := sessionStore(t)
+			s := newPod(st, key(t, 1), clock)
+			id := createSession(t, s)
+			if pattern == endedKeys {
+				// A lost reply needs an object to reply with.
+				if err := s.End(t.Context(), id, digestOf("secret")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st.Add(fake.Rule{Op: fake.OpGet, Key: pattern, Fault: fault})
+			if tok, err := s.Exchange(t.Context(), id, digestOf("secret")); err == nil || errors.Is(err, ErrInvalid) || tok != "" {
+				t.Errorf("%s %s: %q, %v, want an error that isn't ErrInvalid", pattern, name, tok, err)
+			}
+		}
+	}
+
+	// A missing revocations object must not read as a missing session.
+	s := newPod(fake.New(clock), key(t, 1), clock)
+	id := createSession(t, s)
+	if tok, err := s.Exchange(t.Context(), id, digestOf("secret")); !errors.Is(err, objectstore.ErrNotFound) || errors.Is(err, ErrInvalid) || tok != "" {
+		t.Errorf("no revocations: %q, %v, want ErrNotFound", tok, err)
+	}
+}
+
+func TestSessionKeyRotation(t *testing.T) {
+	st, old, next := sessionStore(t), key(t, 1), key(t, 2)
+	id := createSession(t, newPod(st, old, clock))
+	s := newPod(st, next, clock)
+	s.Keys = Keys{old.ID: old, next.ID: next}
+	tok, err := s.Exchange(t.Context(), id, digestOf("secret"))
+	if err != nil {
+		t.Fatalf("with both keys: %v", err)
+	}
+	if _, err := Verify(Keys{next.ID: next}, tok, now); err != nil {
+		t.Errorf("the token isn't signed with the issuing key: %v", err)
+	}
+	s.Keys = Keys{next.ID: next}
+	if _, err := s.Exchange(t.Context(), id, digestOf("secret")); !errors.Is(err, ErrInvalid) {
+		t.Errorf("without the old key: %v, want ErrInvalid", err)
+	}
+}
+
+// An ordinary revocation reaches the sessions of a pod with a primed cache
+// once its copy is MaxStale old.
+func TestSessionRevoked(t *testing.T) {
+	for name, revoke := range map[string]func(*fake.Store, string) error{
+		"by ID": func(st *fake.Store, id string) error { return RevokeID(t.Context(), st, id, now) },
+		"by subject": func(st *fake.Store, _ string) error {
+			return RevokeSubject(t.Context(), st, sessionSubject, now.Add(MaxSkew), now)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, at := sessionStore(t), now
+			s := newPod(st, key(t, 1), func() time.Time { return at })
+			id, digest := createSession(t, s), digestOf("secret")
+			tok, err := s.Exchange(t.Context(), id, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := revoke(st, id); err != nil {
+				t.Fatal(err)
+			}
+			at = now.Add(MaxStale - time.Millisecond)
+			if _, err := s.Exchange(t.Context(), id, digest); err != nil {
+				t.Errorf("within MaxStale: %v", err)
+			}
+			at = now.Add(MaxStale)
+			if _, err := s.Exchange(t.Context(), id, digest); !errors.Is(err, ErrInvalid) {
+				t.Errorf("after MaxStale: %v, want ErrInvalid", err)
+			}
+
+			// The token keeps the session's ID and issue time, so the revocation
+			// covers tokens issued before it too.
+			got, err := Verify(s.Keys, tok, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if revoked, err := s.Revocations.Revoked(t.Context(), got); !revoked || err != nil {
+				t.Errorf("earlier token: %v, %v, want revoked", revoked, err)
+			}
+		})
+	}
+}
+
+// Logout on one pod ends the session on another at once, although that pod
+// has just used it.
+func TestSessionEnd(t *testing.T) {
+	st, k := sessionStore(t), key(t, 1)
+	a, b := newPod(st, k, clock), newPod(st, k, clock)
+	id, other, digest := createSession(t, a), createSession(t, a), digestOf("secret")
+	record := object(t, st, sessionRecordKey(id))
+	tok, err := b.Exchange(t.Context(), id, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Logout never touches the revocations, not even to create them.
+	if err := st.Delete(t.Context(), RevocationsKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.End(t.Context(), id, digestOf("other")); !errors.Is(err, ErrInvalid) {
+		t.Errorf("wrong digest: %v, want ErrInvalid", err)
+	}
+	if got := matching(t, st, endedKeys); len(got) != 0 {
+		t.Fatalf("a wrong digest wrote %q", got)
+	}
+	for _, s := range []*Sessions{a, b, a} {
+		if err := s.End(t.Context(), id, digest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tok, err := b.Exchange(t.Context(), id, digest); !errors.Is(err, ErrInvalid) || tok != "" {
+		t.Errorf("exchange after logout: %q, %v, want ErrInvalid", tok, err)
+	}
+	if _, err := b.Exchange(t.Context(), other, digest); err != nil {
+		t.Errorf("the subject's other session: %v", err)
+	}
+	if _, err := Verify(b.Keys, tok, now); err != nil {
+		t.Errorf("a token issued before logout: %v", err)
+	}
+
+	if got := matching(t, st, endedKeys); !slices.Equal(got, []string{sessionEndedKey(id)}) || len(object(t, st, got[0])) != 0 {
+		t.Errorf("markers %q, want one empty marker", got)
+	}
+	if !bytes.Equal(object(t, st, sessionRecordKey(id)), record) {
+		t.Error("logout changed the record")
+	}
+	if got := matching(t, st, RevocationsKey); len(got) != 0 {
+		t.Error("logout created the revocations")
+	}
+	var ends int
+	for _, e := range sessionEvents(t, st) {
+		r := e.GetSessionEndRequested()
+		if r == nil {
+			continue
+		}
+		ends++
+		if e.GetActor() != sessionSubject || r.GetSessionId() != id || r.GetSubject() != sessionSubject {
+			t.Errorf("event %v, want the end of %s", e, id)
+		}
+	}
+	if ends != 1 {
+		t.Errorf("%d end events, want 1, because later calls found the marker", ends)
+	}
+}
+
+func TestSessionEndSkew(t *testing.T) {
+	st, k := sessionStore(t), key(t, 1)
+	at := now
+	fast := newPod(st, k, func() time.Time { return at })
+	id := createSession(t, fast)
+	at = now.Add(SessionLifetime)
+	slow := newPod(st, k, func() time.Time { return at.Add(-MaxSkew) })
+	if _, err := slow.Exchange(t.Context(), id, digestOf("secret")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fast.End(t.Context(), id, digestOf("secret")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := slow.Exchange(t.Context(), id, digestOf("secret")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("exchange after logout: %v", err)
+	}
+}
+
+// Ending a session that is absent or expired succeeds and writes nothing. An
+// expired one succeeds even after its token key was retired.
+func TestSessionEndNothing(t *testing.T) {
+	st, at := sessionStore(t), now
+	clk := func() time.Time { return at }
+	id := createSession(t, newPod(st, key(t, 1), clk))
+	before := matching(t, st, "*/*")
+	s := newPod(st, key(t, 2), clk)
+	if err := s.End(t.Context(), ulid.New(now), digestOf("secret")); err != nil {
+		t.Errorf("absent: %v", err)
+	}
+	if err := s.End(t.Context(), id, digestOf("secret")); !errors.Is(err, ErrInvalid) {
+		t.Errorf("live with an unknown key: %v, want ErrInvalid", err)
+	}
+	for _, bad := range []string{"", strings.ToLower(id), id + "0"} {
+		if err := s.End(t.Context(), bad, digestOf("secret")); !errors.Is(err, ErrInvalid) {
+			t.Errorf("ID %q: %v, want ErrInvalid", bad, err)
+		}
+	}
+	if err := s.End(t.Context(), id, nil); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no digest: %v, want ErrInvalid", err)
+	}
+	at = now.Add(SessionLifetime + 2*MaxSkew)
+	if err := s.End(t.Context(), id, digestOf("secret")); err != nil {
+		t.Errorf("expired: %v", err)
+	}
+	if got := matching(t, st, "*/*"); !slices.Equal(got, before) || len(matching(t, st, endedKeys)) != 0 {
+		t.Errorf("objects %q, want %q and no marker", got, before)
+	}
+}
+
+// End succeeds only when the marker is confirmed, and a failure leaves the
+// session usable or ended, never reported as ended when it isn't.
+func TestSessionEndFaults(t *testing.T) {
+	signingtest.Signer()
+	for name, tc := range map[string]struct {
+		rules  []fake.Rule
+		want   error
+		events int
+		marker bool
+	}{
+		"reply is lost": {[]fake.Rule{{Op: fake.OpPut, Key: endedKeys, Times: 1, Fault: fake.DropResponse()}}, nil, 1, true},
+		"write is lost": {[]fake.Rule{{Op: fake.OpPut, Key: endedKeys, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)}}, nil, 1, true},
+		"stray 412":     {[]fake.Rule{{Op: fake.OpPut, Key: endedKeys, Times: 1, Fault: fake.Fail(objectstore.ErrPreconditionFailed)}}, nil, 1, true},
+		"read-back fails once": {[]fake.Rule{
+			{Op: fake.OpPut, Key: endedKeys, Times: 1, Fault: fake.DropResponse()},
+			{Op: fake.OpGet, Key: endedKeys, Skip: 1, Times: 1, Fault: fake.Fail(errStore)},
+		}, nil, 1, true},
+		"read-back always fails": {[]fake.Rule{
+			{Op: fake.OpPut, Key: endedKeys, Times: 1, Fault: fake.DropResponse()},
+			{Op: fake.OpGet, Key: endedKeys, Skip: 1, Fault: fake.Fail(errStore)},
+		}, createonly.ErrUnknownOutcome, 1, true},
+		"write never lands": {[]fake.Rule{{Op: fake.OpPut, Key: endedKeys, Fault: fake.Fail(objectstore.ErrUnknownOutcome)}}, createonly.ErrUnknownOutcome, 1, false},
+		"write refused":     {[]fake.Rule{{Op: fake.OpPut, Key: endedKeys, Fault: fake.Fail(errStore)}}, errStore, 1, false},
+		"audit fails":       {[]fake.Rule{{Op: fake.OpPut, Key: auditKeys, Skip: 1, Fault: fake.Fail(errStore)}}, errStore, 0, false},
+		"record unreadable": {[]fake.Rule{{Op: fake.OpGet, Key: recordKeys, Times: 1, Fault: fake.Fail(errStore)}}, errStore, 0, false},
+		"marker unreadable": {[]fake.Rule{{Op: fake.OpGet, Key: endedKeys, Times: 1, Fault: fake.Fail(errStore)}}, errStore, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The bubble's clock skips the waits between tries.
+			synctest.Test(t, func(t *testing.T) {
+				st := sessionStore(t)
+				for _, r := range tc.rules {
+					st.Add(r)
+				}
+				s := newPod(st, key(t, 1), clock)
+				id := createSession(t, s)
+				if err := s.End(t.Context(), id, digestOf("secret")); !errors.Is(err, tc.want) || errors.Is(err, ErrInvalid) {
+					t.Errorf("End: %v, want %v", err, tc.want)
+				}
+				if got := len(matching(t, st, auditKeys)) - 1; got != tc.events {
+					t.Errorf("%d end events, want %d", got, tc.events)
+				}
+				if got := len(matching(t, st, endedKeys)) == 1; got != tc.marker {
+					t.Errorf("marker %v, want %v", got, tc.marker)
+				}
+				if len(matching(t, st, recordKeys)) != 1 {
+					t.Error("the record is gone")
+				}
+				_, err := s.Exchange(t.Context(), id, digestOf("secret"))
+				if tc.marker && err == nil || !tc.marker && err != nil {
+					t.Errorf("exchange: %v with marker %v", err, tc.marker)
+				}
+			})
+		})
+	}
+}
+
+// Logouts race on two pods, while both exchange the session. Every logout
+// succeeds with one marker, and no exchange that starts after one succeeds.
+func TestSessionEndRace(t *testing.T) {
+	st, k := sessionStore(t), key(t, 1)
+	pods := []*Sessions{newPod(st, k, clock), newPod(st, k, clock)}
+	id, digest := createSession(t, pods[0]), digestOf("secret")
+	st.Add(fake.Rule{Op: fake.OpPut, Key: endedKeys, Times: 2, Fault: fake.DropResponse()})
+
+	const logouts = 8
+	var ended atomic.Bool
+	var wg sync.WaitGroup
+	for i := range logouts {
+		wg.Go(func() {
+			if err := pods[i%2].End(t.Context(), id, digest); err != nil {
+				t.Errorf("End: %v", err)
+			}
+			ended.Store(true)
+		})
+		wg.Go(func() {
+			for range 50 {
+				after := ended.Load()
+				_, err := pods[i%2].Exchange(t.Context(), id, digest)
+				if err != nil && !errors.Is(err, ErrInvalid) || after && err == nil {
+					t.Errorf("exchange, after a logout %v: %v", after, err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, s := range pods {
+		if _, err := s.Exchange(t.Context(), id, digest); !errors.Is(err, ErrInvalid) {
+			t.Errorf("pod %d after the logouts: %v, want ErrInvalid", i, err)
+		}
+	}
+	if got := matching(t, st, endedKeys); len(got) != 1 {
+		t.Errorf("markers %q, want one", got)
+	}
+	if n := len(matching(t, st, auditKeys)) - 1; n < 1 || n > logouts {
+		t.Errorf("%d end events, want 1 to %d", n, logouts)
+	}
+}
+
+// Concurrent creates get sessions of their own.
+func TestSessionCreateRace(t *testing.T) {
+	st := sessionStore(t)
+	s := newPod(st, key(t, 1), clock)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			digest := digestOf(fmt.Sprint(i))
+			id, _, err := s.Create(t.Context(), sessionSubject, nil, digest)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if _, err := s.Exchange(t.Context(), id, digest); err != nil {
+				t.Error(err)
+			}
+			if _, err := s.Exchange(t.Context(), id, digestOf(fmt.Sprint(i+1))); !errors.Is(err, ErrInvalid) {
+				t.Errorf("another session's secret: %v, want ErrInvalid", err)
+			}
+		})
+	}
+	wg.Wait()
+	if r, e := len(matching(t, st, recordKeys)), len(matching(t, st, auditKeys)); r != 8 || e != 8 {
+		t.Errorf("%d records and %d events, want 8 of each", r, e)
+	}
+}
+
+// hangsUp cancels the request when the audit event is written, as a client
+// that gives up before the marker does.
+type hangsUp struct {
+	*fake.Store
+	cancel context.CancelFunc
+}
+
+func (h hangsUp) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if strings.HasPrefix(key, audit.Prefix) {
+		h.cancel()
+	}
+	return h.Store.Put(ctx, key, body, size, cond)
+}
+
+func TestSessionEndClientGone(t *testing.T) {
+	st, k := sessionStore(t), key(t, 1)
+	id := createSession(t, newPod(st, k, clock))
+	ctx, cancel := context.WithCancel(t.Context())
+	s := newPod(hangsUp{st, cancel}, k, clock)
+	if err := s.End(ctx, id, digestOf("secret")); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the client didn't hang up")
+	}
+	if got := matching(t, st, endedKeys); len(got) != 1 {
+		t.Errorf("markers %q, want one", got)
+	}
+}
+
+func browserSession(id string) *margitv1.BrowserSession {
+	return &margitv1.BrowserSession{
+		SchemaVersion: SessionSchemaVersion, Id: id, Digest: digestOf("secret"), Subject: sessionSubject,
+		Scopes: []string{"acme/app:read", "beta/*:read"}, ExpiresAt: timestamppb.New(expiresForSession(id)),
+	}
+}
+
+func seal(t *testing.T, k Key, sess *margitv1.BrowserSession) []byte {
+	t.Helper()
+	b, err := sealSession(k, sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestSessionExpiry(t *testing.T) {
+	k, other, id := key(t, 1), key(t, 2), ulid.New(now)
+	keys := Keys{k.ID: k}
+	good := seal(t, k, browserSession(id))
+	want := now.Truncate(time.Millisecond).Add(8 * time.Hour)
+	if got, err := SessionExpiry(keys, id, good); err != nil || !got.Equal(want) {
+		t.Fatalf("got %v, %v, want %v", got, err, want)
+	}
+
+	with := func(f func(*margitv1.BrowserSession)) []byte {
+		sess := browserSession(id)
+		f(sess)
+		return seal(t, k, sess)
+	}
+	enveloped := func(f func(*margitv1.SignedToken)) []byte {
+		var signed margitv1.SignedToken
+		if err := proto.Unmarshal(good, &signed); err != nil {
+			t.Fatal(err)
+		}
+		f(&signed)
+		b, err := proto.Marshal(&signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for name, record := range map[string][]byte{
+		"empty":          nil,
+		"not a protobuf": {0xff},
+		"cut short":      good[:len(good)-1],
+		"unknown key":    seal(t, other, browserSession(id)),
+		"flipped MAC":    enveloped(func(s *margitv1.SignedToken) { s.GetMac().GetValue()[0] ^= 1 }),
+		"algorithm":      enveloped(func(s *margitv1.SignedToken) { s.GetMac().Algorithm = "HMAC-SHA-256" }),
+		"access token MAC": enveloped(func(s *margitv1.SignedToken) {
+			s.GetMac().Value = k.mac(s.GetToken())
+		}),
+		"login state MAC": enveloped(func(s *margitv1.SignedToken) {
+			s.GetMac().Value = k.macWith(loginPrefix, s.GetToken())
+		}),
+		"body not a protobuf": enveloped(func(s *margitv1.SignedToken) {
+			s.Token = []byte{0xff}
+			s.GetMac().Value = k.macWith(sessionPrefix, s.GetToken())
+		}),
+		"schema version": with(func(s *margitv1.BrowserSession) { s.SchemaVersion = 2 }),
+		"another ID":     seal(t, k, browserSession(ulid.New(now))),
+		"no subject":     with(func(s *margitv1.BrowserSession) { s.Subject = "" }),
+		"short digest":   with(func(s *margitv1.BrowserSession) { s.Digest = s.GetDigest()[1:] }),
+		"no expiry":      with(func(s *margitv1.BrowserSession) { s.ExpiresAt = nil }),
+		"long lifetime":  with(func(s *margitv1.BrowserSession) { s.ExpiresAt = timestamppb.New(want.Add(time.Millisecond)) }),
+		"short lifetime": with(func(s *margitv1.BrowserSession) { s.ExpiresAt = timestamppb.New(want.Add(-time.Millisecond)) }),
+		"write scope":    with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme/app:write"} }),
+		"host:admin":     with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"host:admin"} }),
+		"bad scope":      with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme"} }),
+		"repeated scope": with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme/app:read", "acme/app:read"} }),
+		"too large":      with(func(s *margitv1.BrowserSession) { s.Subject = strings.Repeat("s", maxSession) }),
+	} {
+		if got, err := SessionExpiry(keys, id, record); !errors.Is(err, ErrInvalid) || !got.IsZero() {
+			t.Errorf("%s: %v, %v, want ErrInvalid", name, got, err)
+		}
+	}
+
+	zero := Key{ID: k.ID}
+	if _, err := SessionExpiry(Keys{k.ID: zero}, id, seal(t, zero, browserSession(id))); !errors.Is(err, ErrInvalid) {
+		t.Errorf("zero key: %v, want ErrInvalid", err)
+	}
+	lower := strings.ToLower(id)
+	sess := browserSession(id)
+	sess.Id = lower
+	if _, err := SessionExpiry(keys, lower, seal(t, k, sess)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("lowercase ID: %v, want ErrInvalid", err)
+	}
+
+	// The MAC domains differ, so a record is no access token either.
+	if _, err := Verify(keys, Prefix+encoding.EncodeToString(good), now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a record as an access token: %v, want ErrInvalid", err)
+	}
+}
+
+// FuzzSessionExpiry opens each input as a record, and as the body of a record
+// with a valid MAC, which no input could reach otherwise.
+func FuzzSessionExpiry(f *testing.F) {
+	k, err := NewKey(bytes.Repeat([]byte{1}, 48))
+	if err != nil {
+		f.Fatal(err)
+	}
+	const id = "01JF0000000000000000000001"
+	sess := browserSession(id)
+	record, err := sealSession(k, sess)
+	if err != nil {
+		f.Fatal(err)
+	}
+	body, err := proto.Marshal(sess)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(record)
+	f.Add(body)
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		wrapped, err := proto.Marshal(&margitv1.SignedToken{
+			Token: b, Mac: &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: k.macWith(sessionPrefix, b)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range [][]byte{b, wrapped} {
+			expires, err := SessionExpiry(Keys{k.ID: k}, id, record)
+			if err == nil && !expires.Equal(expiresForSession(id)) {
+				t.Fatalf("expires %v, want %v", expires, expiresForSession(id))
+			}
+			if err != nil && !errors.Is(err, ErrInvalid) {
+				t.Fatalf("%v, want ErrInvalid", err)
+			}
+		}
+	})
+}

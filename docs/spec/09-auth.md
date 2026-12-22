@@ -1,11 +1,11 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-15
+- Updated: 2026-12-22
 
 ## Abstract
 
-This document specifies how margit identifies callers, issues and verifies access tokens, revokes credentials, integrates with an OpenID Connect identity provider, authorizes Git over HTTP requests, and runs push admission.
+This document specifies how margit identifies callers, issues and verifies access tokens, revokes credentials, integrates with an OpenID Connect identity provider, keeps browser sessions for the web UI, authorizes Git over HTTP requests, and runs push admission.
 Every caller resolves to an anonymous or named principal whose scopes control read and write access to repositories.
 Access tokens are self-contained, HMAC-authenticated protobuf messages checked against one shared revocation object in the bucket, so stateless pods verify requests without a database.
 Every failure path fails closed, and HTTP responses never reveal whether an unauthorized repository exists.
@@ -16,19 +16,21 @@ A margit deployment serves Git repositories over HTTP ([Spec 8, Git over HTTP](0
 Authentication answers who is making a request, and authorization decides whether that caller may read or write a repository.
 Because server pods hold no durable state and share nothing except the bucket, every pod verifies credentials locally from a shared symmetric key set and a cached revocation object in the bucket.
 
-Four trust boundaries separate the participants in this protocol.
+Five trust boundaries separate the participants in this protocol.
 
 - The client is untrusted.
   It sends Git HTTP requests and calls authentication endpoints, and its tokens, headers, and cookies can be forged, stale, or stolen.
-- A pod is a stateless server process that holds the token-key directory, the browser OIDC client secret when OIDC is enabled, and the group-to-scope map.
-  Any pod can verify any access token and complete any browser login callback without session affinity.
-- The bucket holds durable repository manifests (including repository visibility) and the `auth/revocations` object.
+- A pod is a stateless server process that holds the token-key directory, the browser OIDC client secret when OIDC is enabled, the forge's session secrets when browser sessions are enabled, and the group-to-scope map.
+  Any pod can verify any access token, complete any browser login callback and serve any browser session without session affinity.
+- The forge is a separate, stateless process that serves the web UI.
+  It holds an OIDC client secret, a session secret for storage and two cookie keys of its own, and has no access to the bucket or the token keys.
+- The bucket holds durable repository manifests (including repository visibility), the `auth/revocations` object, and browser session records and logout markers.
   Write access to the bucket is equivalent to administrative control over revocations and visibility, as detailed in Section 11.
 - The identity provider (IdP) is an external OpenID Connect provider trusted to authenticate human users and sign ID tokens for configured client IDs and algorithms.
   Pods contact the IdP over HTTPS with a 10-second timeout and follow no redirects.
 
-This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, visibility and scope-based authorization, push admission, and HTTP status behavior.
-Capabilities not yet built, including organization membership, ref policy rules, an OpenFGA authorizer, and a client transport for changing visibility, are listed in Section 12.
+This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, browser sessions, visibility and scope-based authorization, push admission, and HTTP status behavior.
+Capabilities not yet built, including organization membership, ref policy rules, and an OpenFGA authorizer, are listed in Section 12.
 
 ## 2. Requirements language
 
@@ -107,18 +109,18 @@ message SignedToken {
 | Field | Rule |
 | --- | --- |
 | `AccessToken.schema_version` | MUST be `1`. |
-| `AccessToken.id` | Canonical 26-character ULID using uppercase Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), first character at most `7`, holding a 48-bit Unix millisecond timestamp followed by 80 random bits. Its millisecond timestamp is the token's issue time. |
+| `AccessToken.id` | Canonical 26-character ULID using uppercase Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`), first character at most `7`, holding a 48-bit Unix millisecond timestamp followed by 80 random bits. Its millisecond timestamp is the token's issue time. A session token has its session's ID, so its issue time is the start of the session. |
 | `AccessToken.subject` | Non-empty principal subject. Issuers MUST refuse an empty subject. |
 | `AccessToken.groups` | Group names carried on the principal. |
 | `AccessToken.scopes` | Permission scopes granted to the principal. |
-| `AccessToken.expires_at` | Expiration time, set at issuance to the ULID millisecond issue time plus the token lifetime. |
+| `AccessToken.expires_at` | Expiration time, set at issuance to the ULID millisecond issue time plus the token lifetime. For a session token it counts from the exchange, as described below. |
 | `SignedToken.token` | Serialized `AccessToken` bytes. |
 | `SignedToken.mac.algorithm` | MUST be `"HMAC-SHA-384"`. |
 | `SignedToken.mac.key_id` | 96-character lowercase hexadecimal key ID of the issuing token key (Section 5). |
 | `SignedToken.mac.value` | 48-byte HMAC-SHA-384 tag. |
 
 The MAC is computed with the raw bytes of the issuing key over `"margit.v1.AccessToken" || 0x00 || SignedToken.token`.
-Prefixing the MAC input with a domain label and a zero byte prevents a signed payload from another protocol using the same key set, such as a browser login cookie (Section 7.4), from verifying as an access token.
+Prefixing the MAC input with a domain label and a zero byte prevents a signed payload from another protocol using the same key set, such as a browser login cookie (Section 7.4) or a session record (Section 7.6), from verifying as an access token.
 The verifier accepts only `HMAC-SHA-384`, and there is no unauthenticated header selecting an algorithm before the MAC is checked.
 
 The wire representation of a token is the literal prefix `mgt_` followed by the unpadded base64url encoding (RFC 4648 Section 5) of the serialized `SignedToken`.
@@ -131,7 +133,16 @@ Service-account tokens are issued by an operator tool from a token-key directory
 The tool validates the service-account name, every scope string (Section 8.2), and the lifetime.
 It then writes a `TokenIssued` audit event to the bucket, signed with the pods' signing keys, and prints the token and its token ID only after that write succeeds ([Spec 11, Audit log](11-audit-log.md)).
 The tool therefore needs the bucket and the signing private keys, and an operator runs it in a storage pod, which holds both.
-Human access tokens are issued by a pod during OIDC authentication with a fixed lifetime of 8 hours (28800 seconds).
+Human access tokens from the two flows in sections 7.3 and 7.4 live for 8 hours (28800 seconds).
+
+A browser session (Section 7.6) lasts 8 hours from the time in its ULID, without refresh.
+Each session token carries the same ID and subject and expires at the earlier of session expiry and five minutes from issuance, the latter rounded down to a whole second.
+When it creates the session, the issuer maps each repository scope to `:read` on the same target, including wildcards, sorts and deduplicates the result and omits groups and `host:admin`.
+Before issuing a session token a pod MUST verify the record and secret digest, check token and subject revocations and read the logout marker by an uncached GET.
+The digest is SHA-256 of the 32 random bytes held in the session cookie.
+Only a definitive missing marker permits issuance for a live session.
+The marker stops exchanges begun after logout, including on pods with warm revocation caches.
+An overlapping exchange can finish, and a token already issued still works until expiry or revocation.
 
 ### 4.2. HTTP credentials
 
@@ -181,7 +192,7 @@ Scope syntax is validated when tokens are issued and when the OIDC scope map is 
 ## 5. Token keys
 
 Token keys are raw symmetric secrets shared across all pods in a deployment.
-Each pod loads its keys from a required token-key directory at startup, and that directory is the complete trust list for both access tokens and browser login cookies.
+Each pod loads its keys from a required token-key directory at startup, and that directory is the complete trust list for access tokens, browser session records and storage's browser login cookies.
 
 Every entry in the token-key directory whose name does not start with `.` is read as one key.
 Symlinks are followed, and every resolved target MUST be a regular file.
@@ -192,19 +203,20 @@ Each key's identifier is derived from its raw bytes as the lowercase hexadecimal
 Deriving the key ID from the key material prevents two distinct keys from colliding under one identifier.
 
 A pod MUST refuse to start if the token-key directory is unreadable, holds no keys, or contains any invalid key.
-Every key in the directory verifies tokens and login cookies.
+Every key in the directory verifies tokens, session records and login cookies.
 Issuance uses one explicitly named key ID.
-The offline token-issuing tool takes the target key ID from its configuration, and a pod with OIDC enabled MUST be configured with an issuing key ID that exists in its token-key directory to sign human access tokens and browser login cookies.
+The offline token-issuing tool takes the target key ID from its configuration, and a pod with OIDC enabled MUST be configured with an issuing key ID that exists in its token-key directory to sign human access tokens, browser session records and browser login cookies.
 A pod without OIDC MAY be configured with an issuing key ID too, so a host admin can issue service-account tokens through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 11).
 A pod MUST refuse to start if its issuing key ID isn't in its token-key directory.
 
 Keys rotate without downtime by keeping verification keys separate from the active issuing key.
-Operators first add the new key file to the directory and roll out the pods so every pod verifies it, then switch issuance to the new key ID, and finally remove the old key file once all tokens issued under it have expired (at most 366 days for service-account tokens, or 8 hours for human tokens).
+Operators first add the new key file to the directory and roll out the pods so every pod verifies it, then switch issuance to the new key ID, and finally remove the old key file once all tokens issued under it have expired (at most 366 days for service-account tokens, or 8 hours for human tokens and browser sessions).
 This rotation order is operational procedure and is not enforced by pods.
 
 ## 6. Revocations
 
-Self-contained tokens cannot be invalidated by deleting a server session because no session exists.
+A pod verifies a self-contained token without reading any record of it, so there is nothing to delete that would invalidate one.
+That includes the tokens of a browser session, which outlive its logout by up to five minutes.
 Instead, margit stores revocations in a single contended bucket object at `auth/revocations` ([Spec 3, Bucket layout](03-bucket-layout.md)).
 
 ### 6.1. Format and writes
@@ -257,6 +269,10 @@ Like the issuing tool, it needs the signing private keys.
   When that entry's stored `before` is greater than or equal to the new `before`, no write occurs, and otherwise it is updated to the new timestamp.
   When the subject has no entry, a new `SubjectRevocation` is appended.
 
+Both modes cover browser sessions.
+A session and its tokens share an ID and an issue time, so a revocation of that ID, or of the subject, ends the session and refuses the tokens it has already issued.
+Logout writes a marker instead (Section 7.6) and never touches `auth/revocations`, where each ID would stay for 367 days.
+
 The revocation tool accepts a subject only in one of three shapes, and refuses anything else as a usage error.
 
 - `serviceaccount:<name>`, where `<name>` matches the organization-name rule (Section 3).
@@ -278,17 +294,17 @@ The 367-day window equals the 366-day maximum token lifetime plus 1 day of margi
 ### 6.2. Pod cache and revalidation
 
 Reading `auth/revocations` from the bucket on every request would add object-store latency to every Git fetch and push.
-Each pod instead keeps one in-memory cache shared by Smart HTTP authentication and OIDC ID token verification.
+Each pod instead keeps one in-memory cache shared by access token authentication, OIDC ID token verification and session exchanges.
 
 Anonymous requests never touch the revocation cache.
-The cache is consulted only after an access token passes its MAC and claim checks, or during OIDC ID token verification.
+The cache is consulted only after an access token or a session record passes its MAC and claim checks, or during OIDC ID token verification.
 On first use, the pod issues an unconditional GET of `auth/revocations`.
 Once the cached copy's age reaches 10 seconds or more, the next request that needs it revalidates with a conditional GET carrying `If-None-Match` set to the cached object version.
 A not-modified response retains the cached copy and resets its age.
 
 Concurrent requests are serialized during revalidation, so a pod issues at most one GET per 10 seconds while reads succeed.
 After a failed read, each subsequent request retries the GET.
-If the GET fails, if `auth/revocations` is missing, or if its `schema_version` is not `1`, the pod fails the request with HTTP 500 and does not reset the cache age, so the next request retries.
+If the GET fails, if `auth/revocations` is missing, or if its `schema_version` is not `1`, the pod fails the request with HTTP 500 (503 on the session routes) and does not reset the cache age, so the next request retries.
 A revocation written to the bucket therefore reaches every pod within 10 seconds plus one GET.
 
 A token matches the cached revocation list if its `id` is present in `token_ids`, or if its `subject` has an entry in `subjects` and its ULID issue time is strictly less than `before`.
@@ -297,12 +313,14 @@ If `subjects` contains multiple entries for the same `subject`, the latest `befo
 ## 7. OIDC
 
 OpenID Connect Core 1.0 authentication lets human users obtain short-lived (8-hour) access tokens without sharing long-lived credentials.
-Two flows share one ID token verifier and one group-to-scope map, a token exchange endpoint for CLI clients and a browser authorization-code flow.
+Two flows issue them, a token exchange endpoint for CLI clients and a browser authorization-code flow that shows the token once.
+A third flow signs a person in to the web UI and starts a browser session instead.
+All three share one ID token verifier and one group-to-scope map.
 
 ### 7.1. Configuration and discovery
 
 OIDC is disabled unless an issuer URL is configured.
-When an issuer URL is absent, supplying any other OIDC setting, a public URL, or a token issuing key ID is a configuration error.
+When an issuer URL is absent, supplying any other OIDC setting or a session secret is a configuration error, and so is a public URL on a pod that sends no webhooks.
 
 When an issuer URL is configured, a pod requires all of the following settings.
 
@@ -312,6 +330,12 @@ When an issuer URL is configured, a pod requires all of the following settings.
 - CLI client ID, which MUST differ from the browser client ID so browser and CLI ID tokens cannot be swapped between endpoints.
 - Issuing key ID that matches a key loaded from the token-key directory.
 - Group-to-scope map file.
+
+Browser sessions are off unless both of these settings are present.
+
+- Forge client ID, which MUST differ from the browser and CLI client IDs so only an ID token issued to the forge starts a session.
+- Session secret, 32 random bytes in unpadded base64url, with which the forge authenticates to storage.
+  A second secret MAY be set while it rotates ([Spec 13, Storage API](13-storage-api.md), section 14).
 
 Three settings have defaults.
 
@@ -336,8 +360,9 @@ OIDC routes under `/-/auth/` are active only when OIDC is configured and ignore 
 
 ### 7.2. ID token verification
 
-Both OIDC flows verify ID tokens using the same sequence of checks.
-Each endpoint supplies its own expected client ID (`aud`), and only browser login supplies an expected `nonce`.
+Every OIDC flow verifies ID tokens using the same sequence of checks.
+Each endpoint supplies its own expected client ID (`aud`), and only browser login and session creation supply an expected `nonce`.
+Where a step returns HTTP 500, session creation returns 503.
 
 1. Verify the JWS signature against the issuer's JWKS using one of the configured signature algorithms, verify that `iss` equals the configured issuer verbatim (except that, when the configured issuer is `https://accounts.google.com`, `iss` may also be `accounts.google.com`), verify that `aud` contains the expected client ID, and verify that `exp` has not passed.
    A pod MUST verify the signature only with a key whose `kid` equals the token's `kid` or the token has none, whose `use` is absent or `sig`, whose `key_ops` is absent or contains `verify`, and whose `alg` is absent or equals the token's.
@@ -374,6 +399,7 @@ A request aborted by the client or server before verification completes returns 
 Every other failure in steps 1 through 5 classifies the ID token as invalid.
 
 Once verified, the pod maps the ID token to an 8-hour access token.
+Session creation takes the subject and the scopes from the same mapping, reduces the scopes to read and drops the groups (Section 4.1).
 
 - `subject` is `oidc-`, the issuer key, `:` and `sub` verbatim (Section 3).
 - `groups` is the sorted, deduplicated list of ID token groups that appear as keys in the configured scope map.
@@ -429,6 +455,8 @@ On success, the pod returns HTTP 200 with keys in sorted order and a trailing ne
 
 Browser login runs OAuth 2.0 Authorization Code (RFC 6749) with PKCE (RFC 7636) and an OpenID Connect `nonce` across `GET /-/auth/login` and `GET /-/auth/callback`.
 Because pods are stateless, login state travels in a signed browser cookie so any pod sharing the token-key directory can handle the callback.
+This is storage's own login, which ends in a token for the person to copy and starts no session.
+Section 7.6 specifies the login of the web UI.
 
 ```mermaid
 sequenceDiagram
@@ -572,6 +600,121 @@ A refresh token that the IdP has rotated but the CLI has lost ends the session, 
 
 When the IdP answers `invalid_grant`, the CLI drops the stored refresh token and asks the user to log in again.
 The second read in step 1 makes sure the refused token is the one stored.
+
+### 7.6. Web UI login and browser sessions
+
+The forge serves the web UI, and any forge pod and any storage pod must be able to serve a visitor's next request.
+So the browser holds the ID and the secret of a session, the bucket holds its record, and no pod holds anything between requests.
+For each page of an organization or a repository, the forge trades the ID and the secret's digest for an access token that only reads, and drops the token when the page is done.
+The browser never gets a margit token ([ADR 0075](../adr/0075-browser-sessions.md)).
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant Forge
+    participant IdP
+    participant Storage
+    participant Bucket
+
+    Browser->>Forge: GET /-/login
+    Forge->>Browser: 303 to IdP + login cookie
+    Browser->>Forge: GET /-/callback?code=...&state=...
+    Forge->>IdP: POST token_endpoint (code, code_verifier)
+    IdP->>Forge: id_token
+    Forge->>Storage: POST /-/sessions (id_token, nonce, digest)
+    Storage->>Bucket: SessionGrant event, then session record
+    Forge->>Browser: 303 to / + session cookie
+    Browser->>Forge: GET a private page
+    Forge->>Storage: POST /-/sessions/token (id, digest)
+    Storage->>Bucket: GET record, revocations, logout marker
+    Storage->>Forge: Token for at most 5 minutes
+```
+
+#### 7.6.1. Cookies
+
+The forge sets two cookies, both with `Path=/`, `Secure`, `HttpOnly`, `SameSite=Lax` and no `Domain`.
+Cookies ignore ports, so the names differ from storage's `__Host-margit-login` in case both run on one host.
+
+| Name | Value | `Max-Age` |
+| --- | --- | --- |
+| `__Host-margit-forge-login` | `state`, `nonce`, `code_verifier` and expiry, sealed with AES-256-GCM | 600 |
+| `__Host-margit-forge-session` | `<session ID>.<secret>`, the secret being 32 random bytes in unpadded base64url | What is left of the session, in seconds |
+
+The login cookie is sealed under a random nonce, with the cookie's name as additional data.
+The forge pods share its key and the key of the form token below.
+Both are 32 bytes, and the forge refuses to start when either equals the other or the session secret.
+
+#### 7.6.2. Login
+
+The forge is a confidential OIDC client of its own, uses the same issuer as storage, and derives its callback, `https://<forge host>/-/callback`, from configuration and never from a request.
+`GET /-/login` generates `state`, `nonce` and `code_verifier` from 32 random bytes each, sets the login cookie, and redirects with 303 to the `authorization_endpoint` with PKCE S256, as in Section 7.4.
+
+`GET /-/callback` runs these steps.
+
+1. The forge MUST open the login cookie, check its 10-minute expiry and compare `state` in constant time before it uses `code`.
+   A failure is a 400 page and leaves the cookie, so a stray request can't cancel a login.
+1. It clears the login cookie, whatever happens next.
+1. It exchanges `code` at the `token_endpoint` and verifies the ID token and its nonce (Section 7.2).
+   It checks no revocations, because storage does.
+1. It generates a new session secret and sends the ID token, the nonce and the secret's SHA-256 to `POST /-/sessions`.
+   The forge MUST NOT send a failed session creation again, because it may have taken effect.
+1. It sets the session cookie and redirects with 303 to `/`, a fixed page, so a callback can't send the browser elsewhere.
+
+An error from the IdP, a refused code and an ID token that the forge or storage refuses are a 400 page.
+An IdP or storage that can't be reached or answers unexpectedly is a 503 page.
+
+Storage verifies the ID token again, with the forge's client ID as audience and the nonce, writes the `SessionGrant` audit event, and then writes the record ([Spec 4, Data formats](04-formats.md), section 5.8) with one create-only write.
+It refuses a session whose tokens would exceed 4096 bytes, because every exchange would fail.
+
+#### 7.6.3. Pages
+
+The forge exchanges the session once for each page that reads storage, and storage authorizes every call made with the token.
+A visitor without a session cookie browses anonymously.
+
+- A request whose session cookie is malformed, repeated or refused MUST NOT be served as anonymous.
+  It gets a 401 page that offers a new login, even for a public repository, so an ended session never looks like a missing repository.
+- When storage can't decide, the page is 503 with `Retry-After: 10`, and the cookie stays.
+- A repository the visitor may not read and one that doesn't exist give the same 404 page.
+- The forge MUST NOT pass the browser's cookies or `Authorization` header on to storage.
+
+Every response from the forge carries `Cache-Control: no-store`, so going back after a logout doesn't show a private page from the HTTP cache.
+
+#### 7.6.4. Logout
+
+Another site can make a browser send a form, so a logout has to prove that it came from a page of the forge.
+Every page with a session cookie has a form that sends `POST /-/logout` with the field `csrf`.
+Its value is the unpadded base64url of HMAC-SHA-384, under the form key, over the value of the session cookie.
+
+1. The forge MUST refuse a logout with an `Origin` other than `null` or its own.
+   With `Sec-Fetch-Site`, the value has to be `same-origin`, and without it, `Origin` has to be the forge's own.
+   The pages send `Referrer-Policy: no-referrer`, which makes browsers send `Origin: null` with the forge's own forms, so `null` counts only together with `Sec-Fetch-Site`.
+1. Without a session cookie there is nothing to end, and the answer is the redirect of the last step.
+1. The forge MUST refuse a logout whose body doesn't hold exactly one `csrf` field with the session's form token, compared in constant time.
+1. It sends `POST /-/sessions/end`.
+1. The forge MUST NOT clear the session cookie until storage confirms the logout.
+   It then redirects with 303 to `/`.
+
+A refused logout is a 403 page, and an unconfirmed one is a 503 page with the form, so the visitor can try again.
+Logout leaves the session at the IdP alone.
+
+Storage ends a session in this order.
+
+1. A session is over once 8 hours and 2 minutes have passed since the time in its ID, and ending it succeeds without a read.
+   The 2 minutes cover pods whose clocks run up to 1 minute apart from the store's in either direction, because a slower pod may still exchange the session after its expiry.
+1. It reads the record and checks the MAC and the digest.
+   A missing record is a success, and a failed check is a refusal.
+1. It reads the logout marker, and a marker that exists is a success.
+1. It writes the `SessionEndRequested` audit event.
+1. It writes the empty `sessions/<id>/ended` with a create-only write.
+   A pod MUST NOT report a logout as done until a write or a read has shown the marker in the bucket.
+
+A forge that disconnects doesn't stop a logout that storage has begun.
+Garbage collection deletes the record and the marker later ([Spec 3, Bucket layout](03-bucket-layout.md), section 7).
+
+#### 7.6.5. Logs
+
+The forge and the pods MUST NOT log a cookie, a session secret or its digest, an ID token, an access token, a client secret or the query of a callback.
+A log line names a session by its ID.
 
 ## 8. Authorization
 
@@ -761,7 +904,8 @@ The table below lists Smart HTTP outcomes in evaluation order.
 | Allowed, invalid request headers or body | 415, 413, or 400 | [Spec 8, Git over HTTP](08-git-http.md) |
 | Allowed, repository ready | 200 | `Cache-Control: no-cache`, Smart HTTP response ([Spec 8, Git over HTTP](08-git-http.md)) |
 
-OIDC endpoints ignore `Authorization` and return JSON or HTML depending on the endpoint.
+OIDC endpoints under `/-/auth/` ignore `Authorization` and return JSON or HTML depending on the endpoint.
+The session routes under `/-/sessions` take the forge's secret there and have their own statuses ([Spec 13, Storage API](13-storage-api.md), section 14).
 
 | Situation | Status | Headers and body |
 | --- | --- | --- |
@@ -780,9 +924,9 @@ OIDC endpoints ignore `Authorization` and return JSON or HTML depending on the e
 ## 11. Security considerations
 
 Every access token is a bearer credential.
-Anyone who obtains a valid `mgt_` string exercises every scope in that token until `expires_at` (8 hours for human tokens, up to 366 days for service-account tokens) or until the token ID or subject is revoked.
+Anyone who obtains a valid `mgt_` string exercises every scope in that token until `expires_at` (8 hours for human tokens, up to 5 minutes for session tokens, up to 366 days for service-account tokens) or until the token ID or subject is revoked.
 Because each pod caches `auth/revocations` for up to 10 seconds before revalidating, a stolen token can remain accepted for up to 10 seconds plus one bucket GET after a revocation commits.
-Every issued token's ID is in a `TokenIssued` audit event, so an operator can find the ID of a token to revoke without having recorded it.
+A token's ID is in a `TokenIssued` or `SessionGrant` audit event, so an operator can find the ID of a token to revoke without having recorded it.
 Anyone who holds the token keys can still mint a token without the issuing tool, and no audit event records that.
 
 Write access to the bucket bypasses revocation and visibility controls.
@@ -794,8 +938,8 @@ The rewrite still exposes a private repository to anonymous reads when the manif
 That covers a rollback to an earlier public state, a losing writer's entry whose state is public, and an entry written before margit recorded the hash.
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
-Read access to any file in the token-key directory lets an attacker forge valid `AccessToken` and `LoginState` payloads for any subject and any scope.
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.LoginState"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -807,9 +951,16 @@ Binding the cookie with `__Host-`, `Secure`, `HttpOnly`, `Path=/`, `SameSite=Lax
 Because pods store no per-login state, clearing the cookie on a matching `state` is best-effort at the browser rather than a server-side replay table.
 Leaving the cookie intact when `state` does not match prevents an attacker from aborting a user's active login via a forged callback, and the callback's `no-store`, `no-referrer`, `DENY`, `nosniff`, and `default-src 'none'` headers together with omitting IdP text limit leakage of the displayed token.
 
+The session cookie is a bearer credential too.
+Whoever steals it reads what its owner can read, through the forge, until the session expires, is ended or is revoked, and can neither push nor administer anything.
+Bucket read access gives no way into a session, because the record holds only the digest of the secret and the session routes also need the forge's secret.
+Bucket write access can't forge a record, because a record needs a token key.
+It can delete or roll back a logout marker, which restores an ended session until its 8 hours are over.
+A compromised forge can read whatever its visitors can read while they use it.
+
 ## 12. Not specified yet
 
-This document specifies token authentication, revocations, OIDC login and token exchange, visibility and scope authorization, and write-access push admission as they are built today.
+This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
 - Organization members and teams are not specified yet.
@@ -841,4 +992,6 @@ This document relies on the specifications and companion documents below.
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
+- [Spec 11, Audit log](11-audit-log.md).
 - [Spec 13, Storage API](13-storage-api.md).
+- [ADR 0075](../adr/0075-browser-sessions.md).
