@@ -332,6 +332,10 @@ Users have no personal namespaces, and only a host admin creates organizations.
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
 A principal carries a subject, groups and token scopes.
 
+The [account directory format](spec/04-formats.md#59-account-directory) binds subjects from one issuer to stable account IDs.
+`internal/accounts` verifies both signatures and checks the directory against the operator's pin and confirmed OIDC clients.
+Sign-in does not yet read or write this directory.
+
 | Client | Credential |
 |---|---|
 | Human, web UI | OIDC authorization code flow through the forge, which ends in a session cookie. The forge exchanges it for a short-lived read token for each page |

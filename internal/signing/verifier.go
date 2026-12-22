@@ -60,6 +60,24 @@ func (v *Verifier) Verify(ctx context.Context, scope string, msg []byte, sigs []
 	return v.check(ctx, scope, msg, sigs, len(v.revoked))
 }
 
+// VerifyTrusted returns nil if sigs are exactly one valid signature of msg per
+// algorithm, both by trusted keys. Unlike Verify, it skips no signature and
+// accepts none by a revoked key, endorsed or not. A bad signature is
+// ErrSignature.
+func (v *Verifier) VerifyTrusted(ctx context.Context, msg []byte, sigs []*margitv1.Signature) error {
+	if len(sigs) != 2 {
+		return fmt.Errorf("%w: %d signatures, want 2", ErrSignature, len(sigs))
+	}
+	for _, sig := range sigs {
+		if id := sig.GetKeyId(); !v.trusted[id] || v.revoked[id] {
+			return fmt.Errorf("%w: key %q isn't trusted", ErrSignature, id)
+		}
+	}
+
+	// check requires both algorithms, so neither of the two can be of another.
+	return v.check(ctx, "", msg, sigs, 0)
+}
+
 // check is Verify with a bound on the endorsements it may follow.
 func (v *Verifier) check(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature, depth int) error {
 	covered := map[string]bool{}

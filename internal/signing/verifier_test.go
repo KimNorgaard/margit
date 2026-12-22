@@ -104,6 +104,65 @@ func TestVerifySkips(t *testing.T) {
 	}
 }
 
+func TestVerifyTrusted(t *testing.T) {
+	s, other := newSigner(t), newSigner(t)
+	st, v := published(t, s)
+	good := sign(t, s)
+	ml, ec := good[0], good[1]
+	if err := v.VerifyTrusted(t.Context(), msg, good); err != nil {
+		t.Fatal(err)
+	}
+
+	flipped := proto.CloneOf(ec)
+	flipped.GetValue()[len(flipped.GetValue())/2] ^= 1
+	unknown := &margitv1.Signature{Algorithm: "SLH-DSA", KeyId: ec.GetKeyId(), Value: []byte("x")}
+	for name, sigs := range map[string][]*margitv1.Signature{
+		"none":                 nil,
+		"one":                  {ml},
+		"three":                {ml, ec, ec},
+		"ML-DSA twice":         {ml, ml},
+		"unknown algorithm":    {ml, unknown},
+		"skippable third":      {ml, ec, unknown},
+		"untrusted signer":     sign(t, other),
+		"one untrusted signer": {ml, sign(t, other)[1]},
+		"flipped":              {ml, flipped},
+	} {
+		if err := v.VerifyTrusted(t.Context(), msg, sigs); !errors.Is(err, signing.ErrSignature) {
+			t.Errorf("%s: got %v, want ErrSignature", name, err)
+		}
+	}
+
+	// Revocation wins if a key ID is in both lists.
+	v = signing.NewVerifier(st, ids(s), ids(s))
+	if err := v.VerifyTrusted(t.Context(), msg, good); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("trusted and revoked: got %v, want ErrSignature", err)
+	}
+}
+
+// An endorsement satisfies Verify but never VerifyTrusted.
+func TestVerifyTrustedIgnoresEndorsements(t *testing.T) {
+	r := newRevocation(t)
+	r.endorse(t, r.cur, r.old, "", signing.Digest(msg))
+	r.endorse(t, r.cur, r.old, "repo", signing.Digest(msg))
+	sigs := sign(t, r.old)
+	if err := r.v.Verify(t.Context(), "repo", msg, sigs); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.v.VerifyTrusted(t.Context(), msg, sigs); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want ErrSignature", err)
+	}
+}
+
+func TestVerifyTrustedStoreError(t *testing.T) {
+	s := newSigner(t)
+	st, v := published(t, s)
+	st.Add(fake.Rule{Op: fake.OpGet, Fault: fake.Fail(errors.New("503"))})
+	err := v.VerifyTrusted(t.Context(), msg, sign(t, s))
+	if err == nil || errors.Is(err, signing.ErrSignature) {
+		t.Errorf("got %v, want the store error", err)
+	}
+}
+
 // gets counts reads, to show which verifications reach the store.
 type gets struct {
 	objectstore.Getter

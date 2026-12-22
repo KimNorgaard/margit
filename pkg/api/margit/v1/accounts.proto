@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedAccountDirectory is the object at auth/accounts, rewritten by CAS and
+// never deleted. See docs/adr/0079-storage-account-directory.md.
+message SignedAccountDirectory {
+  // An encoded AccountDirectory. Signatures cover these exact bytes.
+  bytes directory = 1;
+  // One ML-DSA-87 signature, then one ECDSA-P384-SHA384 signature.
+  repeated Signature signatures = 2;
+}
+
+// AccountDirectory binds external subjects to storage accounts. Its encoding
+// is canonical, and a reader refuses unknown fields.
+message AccountDirectory {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // ULID set at initialization and never changed.
+  string directory_id = 3;
+  // ULID of the archive epoch. Initialization and each recovery start one.
+  string epoch = 4;
+  // 1 at initialization, and one higher on every write.
+  uint64 generation = 5;
+  // The audit intent of the initialization.
+  string init_event_id = 6;
+  // The audit intent of the write that produced this generation.
+  string event_id = 7;
+  // The exact configured issuer.
+  string issuer = 8;
+  AccountClients clients = 9;
+  // What the write that produced this generation did.
+  AccountMutation mutation = 10;
+  // SHA-384 of the whole previous SignedAccountDirectory object. Empty in the
+  // first generation of an epoch.
+  bytes previous_sha384 = 11;
+  // Set only in a generation that a recovery wrote.
+  AccountEpochParent parent = 12;
+  // Sorted by subject bytes, no duplicates.
+  repeated AccountBinding bindings = 13;
+}
+
+enum AccountMutation {
+  ACCOUNT_MUTATION_UNSPECIFIED = 0;
+  ACCOUNT_MUTATION_INITIALIZE = 1;
+  // Adds the one binding whose event_id is the directory's.
+  ACCOUNT_MUTATION_BIND = 2;
+  ACCOUNT_MUTATION_SET_CLIENTS = 3;
+  ACCOUNT_MUTATION_RESIGN = 4;
+  // Starts a new epoch from the last proven generation of the parent epoch.
+  ACCOUNT_MUTATION_RECOVER = 5;
+}
+
+// AccountClients is the complete set of OIDC clients that an operator
+// confirmed to share one subject namespace.
+message AccountClients {
+  string browser = 1;
+  string cli = 2;
+  // Empty when browser sessions are off.
+  string forge = 3;
+}
+
+// AccountEpochParent is the last proven generation of the epoch a recovery
+// continued from.
+message AccountEpochParent {
+  string epoch = 1;
+  uint64 generation = 2;
+  // SHA-384 of the whole SignedAccountDirectory object of that generation.
+  bytes sha384 = 3;
+}
+
+// AccountBinding binds one subject of the directory's issuer to one account.
+message AccountBinding {
+  // The verified sub claim, verbatim.
+  string subject = 1;
+  // ULID, never changed or reused.
+  string account_id = 2;
+  // The audit intent of the write that added the binding.
+  string event_id = 3;
+}

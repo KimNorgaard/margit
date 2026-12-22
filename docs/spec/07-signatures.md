@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-14
+- Updated: 2026-12-22
 
 ## Abstract
 
@@ -90,6 +90,14 @@ Every `Entry` therefore carries `repo_id` and `seq` inside the signed bytes.
 - After the signatures verify and `SignedEntry.entry` is decoded, the reader MUST check that `Entry.repo_id` matches the repository ID being read.
 - The reader MUST check that the entry's object key starts with `repos/<repo_id>/wal/<seq>-`, where `<seq>` is `Entry.seq` formatted as a 20-digit zero-padded decimal integer ([Spec 3, Bucket layout](03-bucket-layout.md)).
 - If either check fails, the reader MUST reject the entry as corrupt.
+
+### 3.1. Account directory
+
+The signed message is the ASCII string `margit.v1.AccountDirectory`, one zero byte and the exact encoded payload in [Spec 4, Data formats](04-formats.md#59-account-directory).
+A live directory verifier MUST verify both signatures over those bytes before decoding the payload.
+A live directory verifier MUST reject a revoked key even if an endorsement exists.
+The endorsement scopes in section 9 do not cover the account directory.
+Checking the canonical form after verification detects encodings that a recovery tool could not reproduce.
 
 ## 4. Keys and key IDs
 
