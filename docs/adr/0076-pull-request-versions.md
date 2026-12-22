@@ -1,6 +1,6 @@
 # 0076. Pull request versions and fast-forward merges
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
