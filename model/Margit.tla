@@ -80,7 +80,7 @@ M0 == [seq |-> 1, st |-> InitState, packs |-> InitPacks, entries |-> <<InitEntry
 SomePod == CHOOSE p \in Pods : TRUE
 P0 == [pc |-> "idle", pod |-> SomePod, old |-> "init", snap |-> M0, start |-> 0,
        next |-> M0, entry |-> None, note |-> 0, floor |-> 0, m |-> M0, resends |-> 0,
-       rebases |-> 0, res |-> "none"]
+       rebases |-> 0, landed |-> FALSE, res |-> "none"]
 C0 == [pc |-> "idle", snap |-> M0, start |-> 0, ckTime |-> 0, folded |-> <<>>,
        replaced |-> {}, previous |-> None, ck |-> None, next |-> M0, tries |-> 0]
 G0 == [pc |-> "idle", cutoff |-> 0, live |-> {}, chain |-> {}, del |-> {}]
@@ -201,8 +201,18 @@ PushSend(x) ==
                            !.res = IF push[x].resends > 0 THEN "unknown" ELSE "failed"])
           /\ UNCHANGED net
      ELSE /\ net' = net \cup {[from |-> x, exp |-> push[x].snap, next |-> push[x].next, at |-> now]}
-          /\ SetPush(x, [push[x] EXCEPT !.pc = "wait"])
+          /\ SetPush(x, [push[x] EXCEPT !.pc = "wait", !.landed = FALSE])
   /\ UNCHANGED <<now, obj, man, comp, gc, reader, hw, top, acc, cache, restarts, forges, viol, hist, named>>
+
+\* The reply to an applied CAS can arrive long after the store applied it.
+PushReply(x) ==
+  /\ push[x].pc = "wait" /\ push[x].landed
+  /\ LET p == push[x].pod
+         seq == push[x].next.seq
+     IN /\ hw' = IF Broken = "commitKeepsHighWater" THEN hw ELSE [hw EXCEPT ![p] = Max(@, seq)]
+        /\ top' = [top EXCEPT ![p] = Max(@, seq)]
+  /\ SetPush(x, [push[x] EXCEPT !.pc = "done", !.landed = FALSE, !.res = "ok"])
+  /\ UNCHANGED <<now, obj, man, net, comp, gc, reader, acc, cache, restarts, forges, viol, hist, named>>
 
 \* A 412 and a lost reply look the same to the writer, which reads back.
 PushUnsure(x) ==
@@ -210,8 +220,8 @@ PushUnsure(x) ==
   /\ IF Broken = "deleteOn412"
      THEN /\ \E r \in net : r.from = x /\ r.next = push[x].next /\ man # r.exp
           /\ obj' = [k \in DOMAIN obj \ {push[x].entry, PackKey(x)} |-> obj[k]]
-          /\ SetPush(x, [push[x] EXCEPT !.pc = "done", !.res = "conflict"])
-     ELSE /\ SetPush(x, [push[x] EXCEPT !.pc = "back"])
+          /\ SetPush(x, [push[x] EXCEPT !.pc = "done", !.landed = FALSE, !.res = "conflict"])
+     ELSE /\ SetPush(x, [push[x] EXCEPT !.pc = "back", !.landed = FALSE])
           /\ UNCHANGED obj
   /\ UNCHANGED <<now, man, net, comp, gc, reader, hw, top, acc, cache, restarts, forges, viol, hist, named>>
 
@@ -303,25 +313,20 @@ CompReadBack(x) ==
 
 -----------------------------------------------------------------------------
 \* The store applies a CAS up to F after it was sent, whether or not the writer
-\* still waits. The reply reaches a waiting writer or is lost.
+\* still waits. The reply reaches a waiting writer, in PushReply for a push, or
+\* is lost.
 
 Apply(r) ==
   /\ man = r.exp
   /\ now - r.at <= F
   /\ SetManifest(r.next)
-  /\ \/ UNCHANGED <<push, comp, hw, top>>
-     \/ /\ r.from \in Pushes
-        /\ push[r.from].pc = "wait" /\ push[r.from].next = r.next
-        /\ SetPush(r.from, [push[r.from] EXCEPT !.pc = "done", !.res = "ok"])
-        /\ hw' = IF Broken = "commitKeepsHighWater" THEN hw
-                  ELSE [hw EXCEPT ![push[r.from].pod] = Max(@, r.next.seq)]
-        /\ top' = [top EXCEPT ![push[r.from].pod] = Max(@, r.next.seq)]
-        /\ UNCHANGED comp
+  /\ push' = IF r.from \in Pushes /\ push[r.from].pc = "wait" /\ push[r.from].next = r.next
+             THEN [push EXCEPT ![r.from].landed = TRUE] ELSE push
+  /\ \/ UNCHANGED comp
      \/ /\ r.from \in Compactions
         /\ comp[r.from].pc = "wait" /\ comp[r.from].next = r.next
         /\ SetComp(r.from, [comp[r.from] EXCEPT !.pc = "done"])
-        /\ UNCHANGED <<push, hw, top>>
-  /\ UNCHANGED <<now, obj, net, gc, reader, acc, cache, restarts, forges, viol>>
+  /\ UNCHANGED <<now, obj, net, gc, reader, hw, top, acc, cache, restarts, forges, viol>>
 
 -----------------------------------------------------------------------------
 \* Garbage collection, Spec 3 section 7.
@@ -398,8 +403,9 @@ ReadHighWater(x) ==
                                 !.floor = top[reader[x].pod]])
   /\ UNCHANGED <<now, obj, man, net, push, comp, gc, hw, top, acc, cache, restarts, forges, viol, hist, named>>
 
-\* Serves the cached snapshot if it is current. If not, takes the lock, which no
-\* other reader on the pod may hold, and reads the manifest for a reconcile.
+\* Serves the cached snapshot if it is current, or takes the lock, which no other
+\* reader on the pod may hold, and reads the manifest for a reconcile. A reader
+\* that waited for the lock reads the manifest even if the cache is current by then.
 ReadServe(x) ==
   /\ reader[x].pc = "serve"
   /\ LET p == reader[x].pod
@@ -407,12 +413,12 @@ ReadServe(x) ==
          current == /\ s # NoMan
                     /\ s.seq >= reader[x].note \/ Broken = "staleCache"
                     /\ s = reader[x].m \/ s.seq > reader[x].m.seq
-     IN IF current
-        THEN /\ SetReader(x, Idle(x))
-             /\ viol' = IF s.seq < reader[x].floor THEN viol \cup {"stale"} ELSE viol
-        ELSE /\ \A y \in Readers : reader[y].pod = p => reader[y].pc # "lock"
-             /\ SetReader(x, [reader[x] EXCEPT !.pc = "lock", !.note = hw[p], !.floor = top[p], !.m = man, !.at = now])
-             /\ UNCHANGED viol
+     IN \/ /\ current
+           /\ SetReader(x, Idle(x))
+           /\ viol' = IF s.seq < reader[x].floor THEN viol \cup {"stale"} ELSE viol
+        \/ /\ \A y \in Readers : reader[y].pod = p => reader[y].pc # "lock"
+           /\ SetReader(x, [reader[x] EXCEPT !.pc = "lock", !.note = hw[p], !.floor = top[p], !.m = man, !.at = now])
+           /\ UNCHANGED viol
   /\ UNCHANGED <<now, obj, man, net, push, comp, gc, hw, top, acc, cache, restarts, forges, hist, named>>
 
 ReadReconcile(x) ==
@@ -449,7 +455,7 @@ Restart(p) ==
   /\ cache' = [cache EXCEPT ![p] = NoMan]
   /\ push' = [x \in Pushes |->
                 IF push[x].pod = p /\ push[x].pc \notin {"idle", "fetched", "done"}
-                THEN [push[x] EXCEPT !.pc = "done", !.res = "crashed"] ELSE push[x]]
+                THEN [push[x] EXCEPT !.pc = "done", !.landed = FALSE, !.res = "crashed"] ELSE push[x]]
   /\ reader' = [x \in Readers |-> IF reader[x].pod = p THEN Idle(x) ELSE reader[x]]
   /\ UNCHANGED <<now, obj, man, net, comp, gc, forges, viol, hist, named>>
 
@@ -471,7 +477,8 @@ Forge ==
 
 Next ==
   \/ \E x \in Pushes : \/ PushFetch(x) \/ PushGet(x) \/ PushSnapshot(x) \/ PushPack(x)
-                       \/ PushEntry(x) \/ PushSend(x) \/ PushUnsure(x) \/ PushReadBack(x)
+                       \/ PushEntry(x) \/ PushSend(x) \/ PushReply(x) \/ PushUnsure(x)
+                       \/ PushReadBack(x)
   \/ \E x \in Compactions : \/ CompSnapshot(x) \/ CompPack(x) \/ CompCheckpoint(x)
                             \/ CompSend(x) \/ CompReadBack(x)
   \/ \E r \in net : Apply(r)
