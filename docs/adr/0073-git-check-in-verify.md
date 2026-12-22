@@ -1,6 +1,6 @@
 # 0073. Git check in admin verify
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: Git check in admin verify, [#652](https://github.com/KimNorgaard/margit/issues/652)
 - Supersedes: the rejection of `git fsck` under "Alternatives" in [0036](0036-storage-api-admin.md)
