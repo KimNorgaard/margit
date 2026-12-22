@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
 	"maps"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/checkpoint"
@@ -206,9 +209,11 @@ func TestRun(t *testing.T) {
 	orphanPack := e.pack(named)
 	liveEntry := e.entry(named, 3)
 	folded := e.entry(named, 1)
+	committed := e.entry(named, 2)
 	orphanEntry := e.entry(named, 2)
+	aboveSeq := e.entry(named, 4)
 	offChain := e.checkpoint(named, nil, nil, nil)
-	first := e.checkpoint(named, []*margitv1.ObjectRef{folded}, []*margitv1.Pack{replacedOld}, nil)
+	first := e.checkpoint(named, []*margitv1.ObjectRef{folded, committed}, []*margitv1.Pack{replacedOld}, nil)
 	e.put("repos/"+named+"/unknown", []byte("x"))
 	e.put("repos/"+named+"/packs/not-a-ulid.pack", []byte("x"))
 	e.put("repos/"+named+"/wal/1-"+e.id(), []byte("x"))
@@ -255,7 +260,7 @@ func TestRun(t *testing.T) {
 	e.check(
 		replacedOld.GetData().GetKey(), replacedOld.GetIndex().GetKey(),
 		orphanPack.GetData().GetKey(), orphanPack.GetIndex().GetKey(),
-		orphanEntry.GetKey(),
+		orphanEntry.GetKey(), aboveSeq.GetKey(),
 		offChain.GetKey(),
 		manifest.Key(unnamed), unnamedPack.GetData().GetKey(), unnamedPack.GetIndex().GetKey(),
 		oldProbe,
@@ -644,7 +649,7 @@ func TestCachedCheckpoints(t *testing.T) {
 // TestMemoryPerPush checks that GC keeps little memory for each push in a
 // repository's history, which never shrinks.
 func TestMemoryPerPush(t *testing.T) {
-	const pushes, limit = 5000, 200
+	const pushes, limit, oldLimit = 5000, 200, 4
 	e := newEnv(t)
 	named := e.id()
 	var last *margitv1.ObjectRef
@@ -674,11 +679,25 @@ func TestMemoryPerPush(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept := (heap() - before) / pushes
-	runtime.KeepAlive(g)
-	runtime.KeepAlive(e)
-	t.Logf("GC keeps %d bytes for each push", kept)
+	t.Logf("GC keeps %d bytes for each push inside the window", kept)
 	if kept > limit {
-		t.Errorf("GC keeps %d bytes for each push, want at most %d", kept, limit)
+		t.Errorf("GC keeps %d bytes for each push inside the window, want at most %d", kept, limit)
+	}
+
+	// Once the pushes are older than the window, only checkpoint IDs stay. The
+	// first run deletes the replaced packs, so measure around the second.
+	e.clock.add(gc.Retention + time.Second)
+	if err := g.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	with := heap()
+	runtime.KeepAlive(g)
+	g = nil
+	kept = (with - heap()) / pushes
+	runtime.KeepAlive(e)
+	t.Logf("GC keeps %d bytes for each older push", kept)
+	if kept > oldLimit {
+		t.Errorf("GC keeps %d bytes for each older push, want at most %d", kept, oldLimit)
 	}
 }
 
@@ -728,8 +747,8 @@ func TestCutoffAtStart(t *testing.T) {
 	}
 }
 
-// TestReadBeforeList checks that GC reads a named repository's manifest and
-// whole checkpoint chain before it lists the repository. A commit that lands
+// TestReadBeforeList checks that GC reads a named repository's manifest before
+// it lists the repository, and the checkpoint chain after. A commit that lands
 // just before the listing drops an old pack, with no checkpoint whose age
 // would protect it, and the pack stays because the manifest GC read still
 // holds it.
@@ -745,8 +764,8 @@ func TestReadBeforeList(t *testing.T) {
 
 	listed := false
 	e.s.onGet = func(key string) {
-		if listed && strings.HasPrefix(key, "repos/"+named+"/") {
-			t.Errorf("GC read %s after it listed the repository", key)
+		if strings.HasPrefix(key, "repos/"+named+"/") && listed != strings.Contains(key, "/checkpoints/") {
+			t.Errorf("GC read %s with listed = %v", key, listed)
 		}
 	}
 	e.s.onList = func(prefix string) {
@@ -825,4 +844,374 @@ func TestRestoredPack(t *testing.T) {
 	e.check()
 	e.clock.add(gc.Retention + time.Second)
 	e.check(replaced.GetData().GetKey(), replaced.GetIndex().GetKey())
+}
+
+// old is a repository whose whole chain GC has walked once and which is older
+// than the window, so GC holds only the IDs of its checkpoints.
+type old struct {
+	*env
+	g         *gc.GC
+	named     string
+	committed []*margitv1.ObjectRef // seq 1 to 3, seq 3 in the manifest
+	first     *margitv1.ObjectRef   // holds seq 1
+	last      *margitv1.ObjectRef   // holds seq 2, or nothing
+	reads     map[string]int
+}
+
+func newOld(t *testing.T) *old {
+	t.Helper()
+	o := &old{env: newEnv(t), reads: map[string]int{}}
+	o.named = o.id()
+	for seq := 1; seq <= 3; seq++ {
+		o.committed = append(o.committed, o.entry(o.named, seq))
+	}
+	o.first = o.checkpoint(o.named, o.committed[:1], nil, nil)
+	second := o.checkpoint(o.named, o.committed[1:2], nil, o.first)
+	o.last = o.checkpoint(o.named, nil, nil, second)
+	o.manifest(o.named, &margitv1.Manifest{Seq: 3, Entries: o.committed[2:], Checkpoint: o.last})
+	o.claim("named", o.named)
+	o.g = gc.New(o.s, o.clock.now, slog.New(slog.DiscardHandler))
+	o.clock.add(gc.Retention + time.Second)
+	o.sweep()
+	o.s.onGet = func(key string) { o.reads[key]++ }
+	return o
+}
+
+// sweep runs the same GC again and compares the deleted keys with want.
+func (o *old) sweep(want ...string) {
+	o.t.Helper()
+	before := o.keys()
+	if err := o.g.Run(o.t.Context()); err != nil {
+		o.t.Fatal(err)
+	}
+	after := o.keys()
+	maps.DeleteFunc(before, func(k string, _ bool) bool { return after[k] })
+	got := slices.Sorted(maps.Keys(before))
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		o.t.Fatalf("deleted %q\nwant %q", got, want)
+	}
+}
+
+// overwrite replaces the object at key, as an operator's restore does.
+func (e *env) overwrite(key string, b []byte) {
+	e.t.Helper()
+	if err := e.s.Store.Delete(e.t.Context(), key); err != nil {
+		e.t.Fatal(err)
+	}
+	e.put(key, b)
+}
+
+func (e *env) content(key string) []byte {
+	e.t.Helper()
+	obj, err := e.s.Store.Get(e.t.Context(), key, "")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer obj.Body.Close() //nolint:errcheck // Read only.
+	b, err := io.ReadAll(obj.Body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
+}
+
+// TestRivalEntries checks that GC deletes only the orphans among the entries
+// at one seq, also when the checkpoint that names the committed one is no
+// longer in memory, and that a failed delete is tried again.
+func TestRivalEntries(t *testing.T) {
+	for seq := 1; seq <= 3; seq++ {
+		t.Run(fmt.Sprintf("seq %d", seq), func(t *testing.T) {
+			o := newOld(t)
+			orphan := o.entry(o.named, seq).GetKey()
+			o.sweep()
+			o.clock.add(gc.Retention + time.Second)
+
+			o.s.Add(fake.Rule{Op: fake.OpDelete, Key: orphan, Times: 1, Fault: fake.Fail(errors.New("boom"))})
+			if err := o.g.Run(t.Context()); err == nil {
+				t.Fatal("Run succeeded with a failed delete")
+			}
+			o.sweep(orphan)
+		})
+	}
+}
+
+// TestRivalsUnderYoungCheckpoint checks that the committed one of two old
+// entries stays when a checkpoint younger than the window names it.
+func TestRivalsUnderYoungCheckpoint(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	committed, orphan := e.entry(named, 1), e.entry(named, 1)
+	e.clock.add(gc.Retention + time.Second)
+	ck := e.checkpoint(named, []*margitv1.ObjectRef{committed}, nil, nil)
+	e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	e.claim("named", named)
+	e.check(orphan.GetKey())
+}
+
+// TestYoungRival checks that a young entry marks an old one at its seq as a
+// candidate without being deleted itself.
+func TestYoungRival(t *testing.T) {
+	o := newOld(t)
+	o.entry(o.named, 1)
+	o.sweep()
+}
+
+// TestLoneEntry checks that an entry alone at its seq stays up to the
+// manifest's seq, and that rivals stay when no committed entry is found.
+func TestLoneEntry(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	e.entry(named, 1)
+	e.entry(named, 2)
+	e.entry(named, 2)
+	above := e.entry(named, 4)
+	e.manifest(named, &margitv1.Manifest{Seq: 3})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+	e.check(above.GetKey())
+}
+
+// TestWalkStops checks that a run over an unchanged old chain reads none of it,
+// and that a restored checkpoint is read once and protects the packs it
+// replaced.
+func TestWalkStops(t *testing.T) {
+	o := newOld(t)
+	o.sweep()
+	for k, n := range o.reads {
+		if strings.Contains(k, "/checkpoints/") {
+			t.Errorf("GC read %s %d times", k, n)
+		}
+	}
+	o.overwrite(o.first.GetKey(), o.content(o.first.GetKey()))
+	o.sweep()
+	o.sweep()
+	read := 0
+	for k, n := range o.reads {
+		if strings.Contains(k, "/checkpoints/") {
+			read++
+			if n != 1 {
+				t.Errorf("GC read %s %d times after the restore, want once", k, n)
+			}
+		}
+	}
+	if read == 0 {
+		t.Error("GC didn't read the restored checkpoint")
+	}
+}
+
+// TestRestoredCheckpoint checks that a pack stays while the checkpoint that
+// replaced it is young again, though GC no longer holds that checkpoint.
+func TestRestoredCheckpoint(t *testing.T) {
+	for _, newest := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newest %v", newest), func(t *testing.T) {
+			e := newEnv(t)
+			named := e.id()
+			replaced := e.pack(named)
+			packs := []*margitv1.Pack{replaced}
+			var ck, last *margitv1.ObjectRef
+			if newest {
+				first := e.checkpoint(named, nil, nil, nil)
+				e.clock.add(time.Millisecond) // Orders the ULIDs.
+				last = e.checkpoint(named, nil, packs, first)
+				ck = last
+			} else {
+				ck = e.checkpoint(named, nil, packs, nil)
+				e.clock.add(time.Millisecond)
+				last = e.checkpoint(named, nil, nil, ck)
+			}
+			e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: last})
+			e.claim("named", named)
+			e.clock.add(gc.Retention + time.Second)
+			data := replaced.GetData().GetKey()
+			content := e.content(data)
+			o := &old{env: e, g: gc.New(e.s, e.clock.now, slog.New(slog.DiscardHandler))}
+			o.sweep(data, replaced.GetIndex().GetKey())
+
+			e.put(data, content)
+			e.clock.add(gc.Retention)
+			e.overwrite(ck.GetKey(), e.content(ck.GetKey()))
+			e.clock.add(time.Second)
+			o.sweep()
+			e.clock.add(gc.Retention)
+
+			// A checkpoint that the listing leaves out counts as young.
+			e.s.hide[ck.GetKey()] = true
+			o.sweep()
+			delete(e.s.hide, ck.GetKey())
+			o.sweep(data)
+		})
+	}
+}
+
+// TestOverwrittenDuringWalk checks that an object an operator copies back while
+// GC walks the chain stays.
+func TestOverwrittenDuringWalk(t *testing.T) {
+	e := newEnv(t)
+	named := e.id()
+	pack, committed, orphan := e.pack(named), e.entry(named, 1), e.entry(named, 1)
+	offChain := e.checkpoint(named, nil, nil, nil)
+	ck := e.checkpoint(named, []*margitv1.ObjectRef{committed}, nil, nil)
+	e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+	restored := false
+	e.s.onGet = func(key string) {
+		if key != ck.GetKey() || restored {
+			return
+		}
+		restored = true
+		for _, k := range []string{pack.GetData().GetKey(), orphan.GetKey(), offChain.GetKey()} {
+			e.overwrite(k, []byte("restored"))
+		}
+	}
+	e.check(pack.GetIndex().GetKey())
+	if !restored {
+		t.Fatal("GC never read the checkpoint")
+	}
+}
+
+// TestRestoredManifest checks that GC walks the whole chain of an older
+// manifest, keeps what it names, and later deletes what only the newer one
+// named.
+func TestRestoredManifest(t *testing.T) {
+	o := newOld(t)
+	b, err := manifest.Encode(&margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, DefaultBranch: []byte("refs/heads/main"), Seq: 1, Checkpoint: o.first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.overwrite(manifest.Key(o.named), b)
+	o.sweep(o.committed[1].GetKey(), o.committed[2].GetKey())
+	if o.reads[o.first.GetKey()] != 1 {
+		t.Fatal("GC didn't walk the restored chain")
+	}
+
+	// The abandoned checkpoints were known to be on the chain, so they go one
+	// run later.
+	var want []string
+	for k := range o.keys() {
+		if strings.Contains(k, "/checkpoints/") && k != o.first.GetKey() {
+			want = append(want, k)
+		}
+	}
+	if len(want) != 2 {
+		t.Fatalf("%d abandoned checkpoints, want 2", len(want))
+	}
+	o.sweep(want...)
+}
+
+// TestCheckpointReadRetried checks that GC reads a checkpoint again after a
+// store error, and deletes nothing in the repository when it keeps failing.
+func TestCheckpointReadRetried(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fails int
+		slow  time.Duration
+		gone  bool
+	}{{"twice", 2, 0, true}, {"always", 1 << 20, 0, false}, {"slowly", 1 << 20, 200 * time.Second, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newEnv(t)
+				named := e.id()
+				orphan := e.pack(named)
+				ck := e.checkpoint(named, nil, nil, nil)
+				e.manifest(named, &margitv1.Manifest{Seq: 1, Checkpoint: ck})
+				e.claim("named", named)
+				e.clock.add(gc.Retention + time.Second)
+				s := &failing{hidden: e.s, key: ck.GetKey(), left: tc.fails, slow: tc.slow}
+				start := time.Now()
+				if err := gc.New(s, e.clock.now, slog.New(slog.DiscardHandler)).Run(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(start); took == 0 || took > 5*time.Minute {
+					t.Errorf("GC tried for %v, want up to 5 minutes", took)
+				}
+				if gone := !e.keys()[orphan.GetData().GetKey()]; gone != tc.gone {
+					t.Errorf("orphan deleted = %v, want %v", gone, tc.gone)
+				}
+			})
+		})
+	}
+}
+
+// failing is a store whose next reads of key break off in the body.
+type failing struct {
+	*hidden
+	key  string
+	left int
+	slow time.Duration // before each failure
+}
+
+func (f *failing) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	o, err := f.hidden.Get(ctx, key, ifNoneMatch)
+	if err == nil && key == f.key && f.left > 0 {
+		f.left--
+		select {
+		case <-ctx.Done():
+		case <-time.After(f.slow):
+		}
+		_ = o.Body.Close()
+		o.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+	}
+	return o, err
+}
+
+// TestChainKeptAfterFailedClaims checks that GC forgets a repository's chain
+// only in a run that read every claim.
+func TestChainKeptAfterFailedClaims(t *testing.T) {
+	o := newOld(t)
+	o.s.Add(fake.Rule{Op: fake.OpGet, Key: names.Key("acme", "named"), Times: 1, Fault: fake.Fail(errors.New("boom"))})
+	o.sweep()
+	o.sweep()
+	if n := o.reads[o.last.GetKey()]; n != 0 {
+		t.Fatalf("GC read the newest checkpoint %d times after a failed claim read, want 0", n)
+	}
+}
+
+// TestRunMemory checks that a run holds nothing for each old entry while it
+// walks the chain.
+func TestRunMemory(t *testing.T) {
+	const entries, limit = 20000, 10
+	e := newEnv(t)
+	named := e.id()
+	var first, last *margitv1.ObjectRef
+	for seq := 0; seq < entries; {
+		refs := make([]*margitv1.ObjectRef, 0, 100)
+		for range 100 {
+			seq++
+			refs = append(refs, e.put(fmt.Sprintf("repos/%s/wal/%020d-%s", named, seq, e.id()), []byte("entry")))
+		}
+		last = e.checkpoint(named, refs, nil, last)
+		if first == nil {
+			first = last
+		}
+	}
+	e.manifest(named, &margitv1.Manifest{Seq: entries, Checkpoint: last})
+	e.claim("named", named)
+	e.clock.add(gc.Retention + time.Second)
+
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before, during := heap(), int64(0)
+	e.s.onGet = func(key string) {
+		if key == first.GetKey() {
+			during = heap()
+		}
+	}
+	if err := e.run(); err != nil {
+		t.Fatal(err)
+	}
+	if during == 0 {
+		t.Fatal("GC never read the oldest checkpoint")
+	}
+	held := (during - before) / entries
+	t.Logf("a run holds %d bytes for each old entry", held)
+	if held > limit {
+		t.Errorf("a run holds %d bytes for each old entry, want at most %d", held, limit)
+	}
 }

@@ -404,7 +404,7 @@ JGit deleted a pack's index, failed to delete the pack, and never tried again ([
 margit rules:
 
 - GC parses every listed key against the exact [bucket layout](spec/03-bucket-layout.md), with `ulid.Valid` for IDs and upload names and 32 lowercase hex characters for probe IDs, and leaves every other key alone.
-- GC judges each key on its own on every run, so a `.pack` without its `.idx` is still found, and a failed delete is retried on the next run.
+- GC judges a `.pack` and its `.idx` each on its own on every run, so one without the other is still found, and a failed delete is retried on the next run.
 
 ### A repository is unnamed only when nothing names it
 

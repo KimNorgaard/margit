@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-18
+- Updated: 2026-12-22
 
 ## Abstract
 
@@ -262,7 +262,8 @@ Correctness does not depend on the lease, because two runs at once delete only w
 | --- | --- |
 | `repos/<id>/packs/<ulid>.pack` or `.idx`, not in `Manifest.packs`, named in the `replaced` packs of a checkpoint on the chain | That checkpoint and the object are both older than the window |
 | The same keys, not in `Manifest.packs` and named by no checkpoint on the chain | The object is older than the window |
-| `repos/<id>/wal/<seq>-<ulid>` or `repos/<id>/checkpoints/<ulid>`, not in the manifest and not on the chain | The object is older than the window |
+| `repos/<id>/wal/<seq>-<ulid>`, not in the manifest and not on the chain | The object is older than the window, and either `<seq>` is above `Manifest.seq`, or the listing holds another entry at `<seq>` and the manifest or the chain names one there |
+| `repos/<id>/checkpoints/<ulid>`, not on the chain | The object is older than the window |
 | `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
 | `probe/<hex>` | The object is older than the window |
 
@@ -284,14 +285,20 @@ Garbage collection MUST follow these rules:
    A claim has no checksum, so a flipped bit can leave it naming another valid ID, and the repository it named before then looks unnamed.
    If the listing fails partway, a claimed ID is missing from it, or two claims name one ID, it MUST NOT delete any unnamed repository in that run.
    Creation writes the manifest before the claim, so an intact claim always names a listed repository.
-1. For a named repository, it MUST read the manifest and walk the whole checkpoint chain before it lists `repos/<id>/`.
+1. For a named repository, it MUST read the manifest before it lists `repos/<id>/`, and it MUST have read every checkpoint on that manifest's chain, in this run or an earlier one by the same pod, before it deletes anything there.
+   Checkpoints are immutable, so it makes no difference whether the walk comes before the listing or after it.
    An object that a newer manifest references was then either live in the manifest it read or created after it, and so is younger than the window.
    If the manifest or any checkpoint fails to read or has an unknown `schema_version`, it MUST skip the repository.
    It MUST also skip a repository whose manifest has `schema_version` `1`, which has no checksum ([Spec 4, Data formats](04-formats.md), section 3.4), because a flipped bit may have removed a pack from it.
    The next write to the repository adds the checksum.
+1. It MUST keep an entry at or below the manifest's `seq` unless the manifest or the chain names another entry at the same `seq`.
+   Every `seq` up to the manifest's has exactly one committed entry, so an entry that is alone at its `seq` needs no lookup in the chain, and garbage collection doesn't have to hold the whole history in memory ([ADR 0072](../adr/0072-gc-memory.md)).
+   When the committed entry is lost, an orphan at its `seq` stays.
+1. It MUST list an object of a named repository again after the walk, and keep it if it is no longer older than the window.
+   The walk can take hours on a long history, and an operator may have copied the object back in the meantime.
 1. A checkpoint on the chain that is missing from the listing counts as younger than the window, so the packs it replaced stay.
-1. It MUST NOT delete a key that does not match a form in this specification, and it judges each key on its own.
-   A `.pack` whose `.idx` is gone is still found, and a failed delete is retried on the next run.
+1. It MUST NOT delete a key that does not match a form in this specification.
+   It judges a `.pack` and its `.idx` each on its own, so one whose other half is gone is still found, and a failed delete is retried on the next run.
 1. It MUST NOT delete under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`.
 1. It MUST NOT read the manifest of an unnamed repository, which a crashed creation may never have written.
 
