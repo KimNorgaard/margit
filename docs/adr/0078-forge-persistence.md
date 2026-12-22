@@ -1,6 +1,6 @@
 # 0078. PostgreSQL owns forge collaboration data
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: [PostgreSQL persistence for forge collaboration #719](https://github.com/KimNorgaard/margit/issues/719)
 
