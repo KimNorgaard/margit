@@ -12,6 +12,11 @@
   {{- if .Org}}
   <span><a href="/{{.Org}}">{{.Org}}</a>{{if .Repo}} <span class="muted">/</span> <a href="/{{.Org}}/{{.Repo}}"><strong>{{.Repo}}</strong></a>{{end}}</span>
   {{- end}}
+  {{- if .CSRF}}
+  <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
+  {{- else if .SignIn}}
+  <a class="account" href="/-/login">Sign in</a>
+  {{- end}}
 </header>
 <main>
 {{end}}
@@ -32,12 +37,12 @@
 {{template "foot" .}}{{end}}
 
 {{define "org"}}{{template "head" .}}
-<div class="bar"><h1>{{.Org}}</h1><span class="muted">Public repositories</span></div>
+<div class="bar"><h1>{{.Org}}</h1><span class="muted">{{if .CSRF}}Repositories you can read{{else}}Public repositories{{end}}</span></div>
 {{if .Repos}}<ul class="repos">
-{{range .Repos}}  <li><a href="/{{.Org}}/{{.Name}}">{{.Name}}</a></li>
+{{range .Repos}}  <li><a href="/{{.Org}}/{{.Name}}">{{.Name}}{{if ne .Visibility "public"}} <span class="muted">Private</span>{{end}}</a></li>
 {{end}}</ul>
-{{if .Truncated}}<p class="notice">Only the first {{len .Repos}} public repositories are listed. Open other repositories directly at /{{.Org}}/repository-name.</p>{{end}}
-{{else}}<p>No public repositories. Check the name, because an organization that doesn't exist looks the same.</p>
+{{if .Truncated}}<p class="notice">Only the first {{len .Repos}} {{if not .CSRF}}public {{end}}repositories are listed. Open other repositories directly at /{{.Org}}/repository-name.</p>{{end}}
+{{else}}<p>{{if .CSRF}}No repositories that you can read.{{else}}No public repositories.{{end}} Check the name, because an organization that doesn't exist looks the same.</p>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "path"}}<div class="bar">
@@ -145,5 +150,6 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-<p><a href="/">Browse repositories</a></p>
+{{if .OfferSignIn}}<p><a href="/-/login">Sign in again</a></p>
+{{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

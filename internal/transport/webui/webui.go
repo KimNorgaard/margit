@@ -1,6 +1,6 @@
 // Package webui serves the forge's read-only repository browser. It reads
 // everything through the Storage API, and escapes all repository text.
-// See docs/adr/0074-web-ui-architecture.md.
+// See docs/adr/0074-web-ui-architecture.md and docs/adr/0075-browser-sessions.md.
 package webui
 
 import (
@@ -73,9 +73,14 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var errNotFound = errors.New("webui: not found")
 
 type handler struct {
+	// client is anonymous, except in the copy that authenticate makes for one
+	// signed-in request.
 	client *client.Client
-	log    *slog.Logger
-	pages  chan struct{}
+
+	// auth is nil when sign-in is off.
+	auth  *Auth
+	log   *slog.Logger
+	pages chan struct{}
 }
 
 // view is the data of one page. Template names the template that shows it.
@@ -84,6 +89,13 @@ type view struct {
 	Title    string
 	Org      string
 	Repo     string
+
+	// SignIn shows the sign-in link in the header. CSRF is the token of the
+	// sign-out form, and is empty unless the request has a session cookie.
+	// OfferSignIn adds a sign-in link to an error page.
+	SignIn      bool
+	CSRF        string
+	OfferSignIn bool
 
 	// Message says what went wrong, on the home and error pages, and why a
 	// file or diff page has no text.
@@ -185,21 +197,27 @@ type crumb struct{ Name, URL string }
 type entry struct{ Name, Kind, URL, Size string }
 
 // New returns the browser's handler. c must be anonymous, because every
-// visitor sees what it can read.
-func New(c *client.Client, log *slog.Logger) http.Handler {
-	h := &handler{client: c, log: log, pages: make(chan struct{}, 16)}
+// visitor without a session sees what it can read. A nil auth turns sign-in
+// off.
+func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
+	h := &handler{client: c, auth: auth, log: log, pages: make(chan struct{}, 16)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.home)
-	mux.HandleFunc("GET /{org}", h.page(h.repos))
-	mux.HandleFunc("GET /{org}/{repo}", h.page(h.tree))
-	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page(h.tree))
-	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page(h.file))
-	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page(h.history))
-	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page(h.branches))
-	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page(h.tags))
-	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page(h.commit))
-	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.page(h.diff))
+	mux.HandleFunc("GET /{org}", h.page((*handler).repos))
+	mux.HandleFunc("GET /{org}/{repo}", h.page((*handler).tree))
+	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
+	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page((*handler).file))
+	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page((*handler).history))
+	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page((*handler).branches))
+	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page((*handler).tags))
+	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page((*handler).commit))
+	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.page((*handler).diff))
 	mux.HandleFunc("GET /-/assets/{file}", h.asset)
+	if auth != nil {
+		mux.HandleFunc("GET /-/login", h.login)
+		mux.HandleFunc("GET /-/callback", h.callback)
+		mux.HandleFunc("POST /-/logout", h.logout)
+	}
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Set before routing, so the mux's own redirects and errors have them.
@@ -216,8 +234,9 @@ func New(c *client.Client, log *slog.Logger) http.Handler {
 	})
 }
 
-// page adapts fn, which builds the page of an organization or a repository.
-func (h *handler) page(fn func(context.Context, *http.Request) (*view, error)) http.HandlerFunc {
+// page adapts fn, which builds the page of an organization or a repository. It
+// calls fn on a handler whose client has the visitor's access.
+func (h *handler) page(fn func(*handler, context.Context, *http.Request) (*view, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !orgName.MatchString(r.PathValue("org")) || r.PathValue("org") == "api" {
 			h.fail(w, r, errNotFound)
@@ -235,7 +254,17 @@ func (h *handler) page(fn func(context.Context, *http.Request) (*view, error)) h
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), apiTimeout)
 		defer cancel()
-		v, err := fn(ctx, r)
+		visitor, err := h.authenticate(ctx, r)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		v, err := fn(visitor, ctx, r)
+		if visitor != h && statusCode(err) == http.StatusUnauthorized {
+			// Storage denies a signed-in visitor with 403, so 401 means that it
+			// refused the token.
+			err = errSession
+		}
 		if err != nil {
 			h.fail(w, r, err)
 			return
@@ -954,11 +983,22 @@ func (h *handler) asset(w http.ResponseWriter, r *http.Request) {
 }
 
 // fail answers with the error page for err. The page shows nothing from
-// storage. A repository that is private and one that is missing look the same
-// there to an anonymous client, and here too.
+// storage. A repository that the visitor may not read and one that is missing
+// look the same. The log has the path without the query, which holds the code
+// of a login callback.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // The browser is gone.
+	}
+	if status, v, ok := failAuth(err); ok {
+		if status == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", "10")
+			h.log.ErrorContext(r.Context(), "sign-in or session failed", "path", r.URL.Path, "status", status, "error", err)
+		} else {
+			h.log.InfoContext(r.Context(), "sign-in or session refused", "path", r.URL.Path, "status", status, "reason", err)
+		}
+		h.render(w, r, status, v)
+		return
 	}
 	code := statusCode(err)
 	status := http.StatusBadGateway
@@ -969,6 +1009,9 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		code == http.StatusNotFound, code == http.StatusUnprocessableEntity:
 		status = http.StatusNotFound
 		v.Title, v.Message = "Not found", "This page doesn't exist, or the repository isn't public."
+		if s, _ := h.session(r); s != nil {
+			v.Message = "This page doesn't exist, or you don't have access to it."
+		}
 	case errors.Is(err, client.ErrTooLarge):
 		status = http.StatusUnprocessableEntity
 		v.Title, v.Message = "Too large to show", "The content of this page is too large to show. Use git to read it."
@@ -987,8 +1030,16 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // render executes the template into memory first, so a failure can still
-// change the status.
+// change the status. It sets the sign-in and sign-out controls from the
+// request's cookie. A session that storage refuses keeps its sign-out form.
 func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *view) {
+	if h.auth != nil {
+		if s, _ := h.session(r); s != nil {
+			v.CSRF = h.auth.csrfToken(s)
+		} else {
+			v.SignIn = true
+		}
+	}
 	var b bytes.Buffer
 	if err := templates.ExecuteTemplate(&b, v.Template, v); err != nil {
 		h.log.ErrorContext(r.Context(), "render page", "template", v.Template, "error", err)

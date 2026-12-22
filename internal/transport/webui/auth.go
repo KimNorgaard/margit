@@ -1,0 +1,379 @@
+package webui
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// The store has a __Host-margit-login cookie of its own. Cookies ignore ports,
+// so these names differ in case both run on one host.
+const (
+	loginCookie   = "__Host-margit-forge-login"
+	sessionCookie = "__Host-margit-forge-session"
+)
+
+const (
+	loginLifetime = 10 * time.Minute
+
+	// maxLoginCookie and maxLogoutBody bound input that anyone can send.
+	maxLoginCookie = 1024
+	maxLogoutBody  = 4 << 10
+)
+
+// ErrSignInRefused reports a sign-in that the identity provider or a check of
+// the ID token refused. Auth.Redeem wraps it, and any other error from there
+// counts as an outage.
+var ErrSignInRefused = errors.New("webui: sign-in refused")
+
+var (
+	errSession     = errors.New("webui: invalid session")
+	errUnavailable = errors.New("webui: sign-in service unavailable")
+	errLogout      = errors.New("webui: sign-out not confirmed")
+	errForbidden   = errors.New("webui: sign-out request refused")
+)
+
+// base64url refuses encodings whose unused bits are set, so each value has one
+// encoding.
+var base64url = base64.RawURLEncoding.Strict()
+
+// sessionID is the form of a ULID, which storage uses for session IDs.
+var sessionID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+// Auth configures sign-in. Every forge pod needs the same keys, because any
+// pod may serve the next request of a browser. See
+// docs/adr/0075-browser-sessions.md.
+type Auth struct {
+	// Origin is the forge's external origin, as a browser writes it in an
+	// Origin header.
+	Origin string
+
+	// AuthCodeURL returns the identity provider's URL that starts a login, with
+	// the S256 challenge of verifier.
+	AuthCodeURL func(state, nonce, verifier string) string
+
+	// Redeem exchanges a code for an ID token, and returns it once the token
+	// and its nonce are verified. Its errors never hold the code, the verifier
+	// or a token, because they are logged.
+	Redeem func(ctx context.Context, code, nonce, verifier string) (string, error)
+
+	Sessions *client.Sessions
+
+	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
+	LoginKey, CSRFKey [32]byte
+
+	Now func() time.Time
+}
+
+// loginState is what the callback needs from the start of the login.
+type loginState struct {
+	State    string `json:"state"`
+	Nonce    string `json:"nonce"`
+	Verifier string `json:"verifier"`
+	Expires  int64  `json:"expires"`
+}
+
+// session is the content of a session cookie.
+type session struct{ id, secret, digest string }
+
+func randomString() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // It never returns an error.
+	return base64url.EncodeToString(b)
+}
+
+// secretDigest returns the digest that storage knows a session's secret by.
+func secretDigest(secret string) (string, error) {
+	b, err := base64url.DecodeString(secret)
+	if err != nil || len(b) != 32 {
+		return "", errSession
+	}
+	sum := sha256.Sum256(b)
+	return base64url.EncodeToString(sum[:]), nil
+}
+
+func newSession(id, secret string) (*session, error) {
+	digest, err := secretDigest(secret)
+	if err != nil || !sessionID.MatchString(id) {
+		return nil, errSession
+	}
+	return &session{id: id, secret: secret, digest: digest}, nil
+}
+
+func (s *session) cookie() string { return s.id + "." + s.secret }
+
+// session returns the session of the request's cookie, which storage hasn't
+// checked. It returns nil for a request without the cookie, and errSession for
+// a malformed one, so a bad cookie never counts as an anonymous request.
+func (h *handler) session(r *http.Request) (*session, error) {
+	if h.auth == nil {
+		return nil, nil
+	}
+	cookies := r.CookiesNamed(sessionCookie)
+	if len(cookies) == 0 {
+		return nil, nil
+	}
+	id, secret, ok := strings.Cut(cookies[0].Value, ".")
+	if len(cookies) > 1 || !ok {
+		return nil, errSession
+	}
+	return newSession(id, secret)
+}
+
+// authenticate returns the handler to serve r with. It has a client with a
+// fresh token for a signed-in request, and is h itself for an anonymous one.
+func (h *handler) authenticate(ctx context.Context, r *http.Request) (*handler, error) {
+	s, err := h.session(r)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return h, nil
+	}
+	tok, err := h.auth.Sessions.Token(ctx, s.id, s.digest)
+	if statusCode(err) == http.StatusUnauthorized {
+		return nil, errSession
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errUnavailable, err)
+	}
+	signedIn := *h
+	signedIn.client = h.client.WithToken(tok)
+	return &signedIn, nil
+}
+
+// csrfToken returns the form token of a session.
+func (a *Auth) csrfToken(s *session) string {
+	m := hmac.New(sha512.New384, a.CSRFKey[:])
+	m.Write([]byte(s.cookie()))
+	return base64url.EncodeToString(m.Sum(nil))
+}
+
+func (a *Auth) loginAEAD() (cipher.AEAD, error) {
+	block, err := aes.NewCipher(a.LoginKey[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func (a *Auth) sealLogin(ls loginState) (string, error) {
+	aead, err := a.loginAEAD()
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(ls)
+	if err != nil {
+		return "", err
+	}
+	return base64url.EncodeToString(aead.Seal(nil, nil, b, []byte(loginCookie))), nil //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires nil here.
+}
+
+// openLogin returns the login of the request's cookie, or false when the
+// cookie is missing, forged or expired.
+func (a *Auth) openLogin(r *http.Request) (loginState, bool) {
+	cookies := r.CookiesNamed(loginCookie)
+	if len(cookies) != 1 || len(cookies[0].Value) > maxLoginCookie {
+		return loginState{}, false
+	}
+	sealed, err := base64url.DecodeString(cookies[0].Value)
+	if err != nil {
+		return loginState{}, false
+	}
+	aead, err := a.loginAEAD()
+	if err != nil {
+		return loginState{}, false
+	}
+	b, err := aead.Open(nil, nil, sealed, []byte(loginCookie))
+	if err != nil {
+		return loginState{}, false
+	}
+	var ls loginState
+	if err := json.Unmarshal(b, &ls); err != nil {
+		return loginState{}, false
+	}
+	ok := ls.State != "" && ls.Nonce != "" && ls.Verifier != "" && a.Now().Before(time.Unix(ls.Expires, 0))
+	return ls, ok
+}
+
+// setCookie sets a cookie, and deletes it when maxAge is negative.
+func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/", MaxAge: maxAge,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func redirect(w http.ResponseWriter, target string) {
+	w.Header().Set("Location", target)
+	w.WriteHeader(http.StatusSeeOther)
+}
+
+// login starts the authorization code flow. Its state is in a sealed cookie,
+// so any pod can serve the callback.
+func (h *handler) login(w http.ResponseWriter, r *http.Request) {
+	ls := loginState{
+		State: randomString(), Nonce: randomString(), Verifier: randomString(),
+		Expires: h.auth.Now().Add(loginLifetime).Unix(),
+	}
+	v, err := h.auth.sealLogin(ls)
+	if err != nil {
+		h.fail(w, r, fmt.Errorf("%w: seal login: %w", errUnavailable, err))
+		return
+	}
+	setCookie(w, loginCookie, v, int(loginLifetime.Seconds()))
+	redirect(w, h.auth.AuthCodeURL(ls.State, ls.Nonce, ls.Verifier))
+}
+
+// callback ends the authorization code flow and starts a session.
+func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
+	ls, ok := h.auth.openLogin(r)
+	q := r.URL.Query()
+
+	// A mismatch leaves the cookie, so a stray request can't cancel a login.
+	if !ok || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(ls.State)) != 1 {
+		h.fail(w, r, fmt.Errorf("%w: no login matches the callback", ErrSignInRefused))
+		return
+	}
+	setCookie(w, loginCookie, "", -1)
+	if q.Has("error") || q.Get("code") == "" {
+		h.fail(w, r, fmt.Errorf("%w: the identity provider sent no code", ErrSignInRefused))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), apiTimeout)
+	defer cancel()
+	s, maxAge, err := h.createSession(ctx, q.Get("code"), ls)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	setCookie(w, sessionCookie, s.cookie(), maxAge)
+	redirect(w, "/")
+}
+
+// createSession redeems code and starts a session. It returns the session and
+// its remaining lifetime in seconds.
+func (h *handler) createSession(ctx context.Context, code string, ls loginState) (*session, int, error) {
+	idToken, err := h.auth.Redeem(ctx, code, ls.Nonce, ls.Verifier)
+	if errors.Is(err, ErrSignInRefused) {
+		return nil, 0, err
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", errUnavailable, err)
+	}
+
+	secret := randomString()
+	digest, err := secretDigest(secret)
+	if err != nil {
+		return nil, 0, err
+	}
+	// A failed create is never sent again, because it may have taken effect.
+	id, expires, err := h.auth.Sessions.Create(ctx, idToken, ls.Nonce, digest)
+	if statusCode(err) == http.StatusUnauthorized {
+		return nil, 0, fmt.Errorf("%w: storage refused the ID token", ErrSignInRefused)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: create session: %w", errUnavailable, err)
+	}
+	s, err := newSession(id, secret)
+	maxAge := int(expires.Sub(h.auth.Now()).Seconds())
+	if err != nil || maxAge <= 0 {
+		return nil, 0, fmt.Errorf("%w: storage answered with an unusable session", errUnavailable)
+	}
+	return s, maxAge, nil
+}
+
+// logout ends the session in storage, and only then clears the cookie. A
+// failure leaves the cookie, so the visitor can try again.
+func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
+	if !h.auth.sameOrigin(r) {
+		h.fail(w, r, errForbidden)
+		return
+	}
+	s, err := h.session(r)
+	if err == nil && s == nil {
+		redirect(w, "/") // Already signed out, for example by a double click.
+		return
+	}
+	if err != nil {
+		h.fail(w, r, errForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxLogoutBody)
+	if err := r.ParseForm(); err != nil {
+		h.fail(w, r, errForbidden)
+		return
+	}
+	// PostForm leaves out the query, where a token could reach a log.
+	got := r.PostForm["csrf"]
+	if len(got) != 1 || subtle.ConstantTimeCompare([]byte(got[0]), []byte(h.auth.csrfToken(s))) != 1 {
+		h.fail(w, r, errForbidden)
+		return
+	}
+
+	// A visitor who closes the page still wants to be signed out.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), apiTimeout)
+	defer cancel()
+	if err := h.auth.Sessions.End(ctx, s.id, s.digest); err != nil {
+		h.fail(w, r, fmt.Errorf("%w: %w", errLogout, err))
+		return
+	}
+	setCookie(w, sessionCookie, "", -1)
+	redirect(w, "/")
+}
+
+// sameOrigin reports whether a page of the forge sent r. The pages' referrer
+// policy makes browsers send a null Origin with their own forms, which counts
+// only together with Fetch Metadata.
+func (a *Auth) sameOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	for _, o := range origins {
+		if o != "null" && o != a.Origin {
+			return false
+		}
+	}
+	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 0 {
+		return len(site) == 1 && site[0] == "same-origin"
+	}
+	return len(origins) == 1 && origins[0] == a.Origin
+}
+
+// failAuth returns the status and the page for an error of sign-in, sign-out
+// or a session, and false for any other error.
+func failAuth(err error) (int, *view, bool) {
+	v := &view{Template: "error"}
+	switch {
+	case errors.Is(err, errSession):
+		v.Title, v.Message, v.OfferSignIn = "Session ended", "Your session has expired or is no longer valid. Sign in again to continue.", true
+		return http.StatusUnauthorized, v, true
+	case errors.Is(err, ErrSignInRefused):
+		v.Title, v.Message, v.OfferSignIn = "Sign-in failed", "You aren't signed in. Start the sign-in again.", true
+		return http.StatusBadRequest, v, true
+	case errors.Is(err, errForbidden):
+		v.Title, v.Message = "Sign-out refused", "The request didn't come from a current page of this site. Reload a page and sign out from there."
+		return http.StatusForbidden, v, true
+	case errors.Is(err, errLogout):
+		v.Title, v.Message = "Sign-out not confirmed", "You may still be signed in. Use Sign out to try again."
+		return http.StatusServiceUnavailable, v, true
+	case errors.Is(err, errUnavailable):
+		v.Title, v.Message = "Sign-in unavailable", "Your sign-in can't be checked right now. Try again in a few seconds."
+		return http.StatusServiceUnavailable, v, true
+	}
+	return 0, nil, false
+}
