@@ -34,6 +34,13 @@ const (
 	// kilobytes, because its link repeats the escaped path.
 	maxRows = 1000
 
+	// maxSubject and maxName bound the characters shown of a commit's subject
+	// and of a person's name, and maxParents the parents of a commit. git
+	// limits none of them.
+	maxSubject = 200
+	maxName    = 100
+	maxParents = 100
+
 	csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
 		"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
@@ -56,6 +63,8 @@ var assetTypes = map[string]string{
 // orgName is the organization name rule of Spec 6 section 2. Checking it here
 // keeps requests such as /favicon.ico away from storage.
 var orgName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`)
+
+var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 var errNotFound = errors.New("webui: not found")
 
@@ -87,13 +96,46 @@ type view struct {
 	Unborn    bool
 	Truncated bool
 
+	// History and Files are the URLs of the history and of the root directory
+	// at the page's revision. They are empty where the page shows no link.
+	History string
+	Files   string
+
 	// Size, Text and Lines are a file's size, its text and its line numbers,
-	// one per line.
-	Size    string
-	Text    string
-	Lines   string
+	// one per line. Text is also a commit's message.
+	Size  string
+	Text  string
+	Lines string
+
+	// HasBidi is set when direction controls were replaced on the page.
 	HasBidi bool
+
+	// Commits is one page of a history. Newest and Older are the URLs of its
+	// first and next page, and empty where there is no such link.
+	Commits []commitRow
+	Newest  string
+	Older   string
+
+	Commit *commitDetails
 }
+
+// commitRow is one commit in a history.
+type commitRow struct {
+	Subject, URL, ShortOID string
+	Author                 person
+}
+
+// commitDetails is the commit of a commit page. MoreParents counts the parents
+// left out of Parents.
+type commitDetails struct {
+	OID               string
+	Author, Committer person
+	Parents           []crumb
+	MoreParents       int
+}
+
+// person is a commit's author or committer.
+type person struct{ Name, Date string }
 
 // crumb is one step of a path. The last one has no URL.
 type crumb struct{ Name, URL string }
@@ -111,6 +153,8 @@ func New(c *client.Client, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /{org}/{repo}", h.page(h.tree))
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page(h.tree))
 	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page(h.file))
+	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page(h.history))
+	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page(h.commit))
 	mux.HandleFunc("GET /-/assets/{file}", h.asset)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -182,8 +226,9 @@ func (h *handler) repos(ctx context.Context, r *http.Request) (*view, error) {
 	return &view{Template: "org", Title: org, Org: org, Repos: repos, Truncated: more}, nil
 }
 
-// open reads the repository of a directory or file page. It returns it with
-// the full ref and a view that lacks only the template and the content.
+// open reads the repository of a directory, file or history page. It returns
+// it with the full ref and a view that lacks only the template and the
+// content.
 func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repository, string, *view, error) {
 	// r.URL.Query drops what it can't parse, which would show the default
 	// branch in place of the ref that was asked for.
@@ -197,11 +242,12 @@ func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repo
 	}
 	path, ref := r.PathValue("path"), cmp.Or(q.Get("ref"), repo.DefaultBranch)
 	v := &view{
-		Title:  repo.Org + "/" + repo.Name,
-		Org:    repo.Org,
-		Repo:   repo.Name,
-		Ref:    display(strings.TrimPrefix(ref, "refs/heads/")),
-		Crumbs: crumbs(repo, ref, path),
+		Title:   repo.Org + "/" + repo.Name,
+		Org:     repo.Org,
+		Repo:    repo.Name,
+		Ref:     display(strings.TrimPrefix(ref, "refs/heads/")),
+		Crumbs:  crumbs(repo, ref, path),
+		History: pageURL(repo, "commits", ref, path),
 	}
 	if path != "" {
 		v.Title = display(path) + " · " + v.Title
@@ -219,9 +265,8 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	v.Template = "repo"
 	path := r.PathValue("path")
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
-	var e *client.Error
-	if path == "" && r.URL.Query().Get("ref") == "" && errors.As(err, &e) && e.StatusCode == http.StatusNotFound {
-		v.Unborn = true
+	if unborn(r, err) {
+		v.Unborn, v.History = true, ""
 		return v, nil
 	}
 	if err != nil {
@@ -229,6 +274,185 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.Entries, v.Truncated = rows(repo, ref, path, tree)
 	return v, nil
+}
+
+// unborn reports whether err, from reading what r asks for, means that the
+// default branch has no commits.
+func unborn(r *http.Request, err error) bool {
+	q := r.URL.Query()
+	return r.PathValue("path") == "" && q.Get("ref") == "" && q.Get("cursor") == "" && statusCode(err) == http.StatusNotFound
+}
+
+// statusCode returns the status of an error response from storage, and 0 for
+// any other error.
+func statusCode(err error) int {
+	var e *client.Error
+	if errors.As(err, &e) {
+		return e.StatusCode
+	}
+	return 0
+}
+
+// history shows one page of the commits of a ref, or of those that change a
+// path. The cursor comes from storage, and holds the commit the history starts
+// at, so a push between two pages doesn't move their commits.
+func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
+	repo, ref, v, err := h.open(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	v.Template, v.Title = "history", "History · "+v.Title
+	first := v.History
+	route := "tree"
+	if r.URL.Query().Get("view") == "blob" {
+		route = "blob"
+		first += "&view=blob"
+	}
+	v.History = ""
+	path, cursor := r.PathValue("path"), r.URL.Query().Get("cursor")
+	page, err := h.client.ListCommits(ctx, repo.Org, repo.Name, client.CommitQuery{Ref: ref, Path: path, Cursor: cursor})
+	// Spec 13 uses 422 for both invalid queries and oversized commits.
+	// Only the latter should get a size notice.
+	var apiErr *client.Error
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && apiErr.Message == "the commit is larger than 8 MiB" {
+		return nil, client.ErrTooLarge
+	}
+	if unborn(r, err) {
+		v.Unborn = true
+		return v, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		v.Files = pageURL(repo, "tree", ref, "")
+	} else {
+		v.Crumbs[len(v.Crumbs)-1].URL = pageURL(repo, route, ref, path)
+	}
+	if cursor != "" {
+		// Storage follows the cursor independently of the ref in the URL.
+		v.Ref = ""
+		v.Newest = first
+	}
+	if page.Next != "" {
+		v.Older = first + "&" + url.Values{"cursor": {page.Next}}.Encode()
+	}
+	v.Commits = make([]commitRow, 0, len(page.Commits))
+	for _, c := range page.Commits {
+		v.Commits = append(v.Commits, commitRow{
+			Subject:  v.subject(c.Message),
+			URL:      commitURL(repo, c.Oid),
+			ShortOID: short(c.Oid),
+			Author:   v.person(c.Author),
+		})
+	}
+	return v, nil
+}
+
+// commit shows one commit.
+func (h *handler) commit(ctx context.Context, r *http.Request) (*view, error) {
+	oid := r.PathValue("oid")
+	if !objectID.MatchString(oid) {
+		return nil, errNotFound
+	}
+	repo := &storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}
+	c, err := h.client.GetCommit(ctx, repo.Org, repo.Name, oid)
+	if statusCode(err) == http.StatusUnprocessableEntity {
+		// The ID is valid, so storage refused the commit for its size.
+		return nil, client.ErrTooLarge
+	}
+	if err != nil {
+		return nil, err
+	}
+	v := &view{
+		Template: "commit",
+		Title:    short(oid) + " · " + repo.Org + "/" + repo.Name,
+		Org:      repo.Org,
+		Repo:     repo.Name,
+		History:  pageURL(repo, "commits", oid, ""),
+		Files:    pageURL(repo, "tree", oid, ""),
+	}
+	msg := strings.TrimRight(c.Message, "\n")
+	if len(msg) > client.PreviewLimit {
+		// Drop the character that the limit may have cut in two.
+		msg, v.Truncated = strings.ToValidUTF8(msg[:client.PreviewLimit], ""), true
+	}
+	v.Text = v.plain(msg)
+	shown := c.Parents[:min(len(c.Parents), maxParents)]
+	v.Commit = &commitDetails{
+		OID:         oid,
+		Author:      v.person(c.Author),
+		Committer:   v.person(c.Committer),
+		Parents:     make([]crumb, 0, len(shown)),
+		MoreParents: len(c.Parents) - len(shown),
+	}
+	for _, p := range shown {
+		v.Commit.Parents = append(v.Commit.Parents, crumb{Name: short(p), URL: commitURL(repo, p)})
+	}
+	return v, nil
+}
+
+func commitURL(repo *storageapiv1.Repository, oid string) string {
+	u := url.URL{Path: "/" + repo.Org + "/" + repo.Name + "/commit/" + oid}
+	return u.String()
+}
+
+func short(oid string) string { return oid[:min(len(oid), 7)] }
+
+// subject returns the first line of a commit message.
+func (v *view) subject(msg string) string {
+	s, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
+	s = v.line(strings.TrimSpace(s), maxSubject)
+	// The subject is the link to the commit, so it needs something to see.
+	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }) {
+		return "(no subject)"
+	}
+	return s
+}
+
+func (v *view) person(s storageapiv1.Signature) person {
+	return person{Name: v.line(s.Name, maxName), Date: date(s.Time, s.TzOffset)}
+}
+
+// line returns at most n characters of s, as plain does.
+func (v *view) line(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			s = s[:i] + "…"
+			break
+		}
+		n--
+	}
+	return v.plain(s)
+}
+
+// plain returns s with LF as its only line break and without direction
+// controls, which can make text appear in a different order. It sets HasBidi
+// when it replaced one.
+func (v *view) plain(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= utf8.RuneSelf && unicode.Is(unicode.Bidi_Control, r) {
+			v.HasBidi = true
+			return unicode.ReplacementChar
+		}
+		return r
+	}, lineBreaks.Replace(s))
+}
+
+// date formats a commit's time in the offset it was made in, or in UTC when
+// the offset isn't a valid one. git stores any 64-bit time, and one outside
+// the years 1 to 9999 is shown as its number of seconds.
+func date(secs int64, offset string) string {
+	const first, last = -62135596800, 253402300799
+	if secs < first || secs > last {
+		return fmt.Sprintf("%d seconds since 1970", secs)
+	}
+	t := time.Unix(secs, 0).UTC()
+	if z, err := time.Parse("-0700", offset); err == nil {
+		_, east := z.Zone()
+		t = t.In(time.FixedZone("", east))
+	}
+	return t.Format("2006-01-02 15:04 -0700")
 }
 
 // file shows a file's text, or only its size when it isn't UTF-8 text of at
@@ -239,6 +463,7 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 		return nil, err
 	}
 	v.Template = "file"
+	v.History += "&view=blob"
 	blob, err := h.client.GetBlobPreview(ctx, repo.Org, repo.Name, ref, r.PathValue("path"))
 	if err != nil {
 		return nil, err
@@ -255,15 +480,7 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	case !utf8.Valid(blob.Data):
 		v.Message = "This file isn't valid UTF-8, so its content isn't shown."
 	default:
-		v.Text = lineBreaks.Replace(string(blob.Data))
-		// Direction controls can make source appear in a different order.
-		v.Text = strings.Map(func(r rune) rune {
-			if r >= utf8.RuneSelf && unicode.Is(unicode.Bidi_Control, r) {
-				v.HasBidi = true
-				return unicode.ReplacementChar
-			}
-			return r
-		}, v.Text)
+		v.Text = v.plain(string(blob.Data))
 		v.Lines = lineNumbers(v.Text)
 	}
 	return v, nil
@@ -388,8 +605,8 @@ func crumbs(repo *storageapiv1.Repository, ref, path string) []crumb {
 	return cs
 }
 
-// pageURL returns the page of the directory (route "tree") or file (route
-// "blob") at path, which is raw bytes.
+// pageURL returns the page of the directory (route "tree"), file (route
+// "blob") or history (route "commits") at path, which is raw bytes.
 func pageURL(repo *storageapiv1.Repository, route, ref, path string) string {
 	u := url.URL{
 		Path:     "/" + repo.Org + "/" + repo.Name + "/" + route + "/" + path,
@@ -424,11 +641,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // The browser is gone.
 	}
-	code := 0
-	var e *client.Error
-	if errors.As(err, &e) {
-		code = e.StatusCode
-	}
+	code := statusCode(err)
 	status := http.StatusBadGateway
 	v := &view{Template: "error", Title: "Storage unavailable", Message: "The storage server didn't answer as expected. Try again later."}
 	switch {
@@ -437,6 +650,9 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		code == http.StatusNotFound, code == http.StatusUnprocessableEntity:
 		status = http.StatusNotFound
 		v.Title, v.Message = "Not found", "This page doesn't exist, or the repository isn't public."
+	case errors.Is(err, client.ErrTooLarge):
+		status = http.StatusUnprocessableEntity
+		v.Title, v.Message = "Too large to show", "The commit messages on this page are too large to show. Use git to read them."
 	case code == http.StatusTooManyRequests, code == http.StatusServiceUnavailable:
 		status = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", "10")
@@ -445,7 +661,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status = http.StatusGatewayTimeout
 		v.Message = "The storage server took too long to answer. Try again later."
 	}
-	if status != http.StatusNotFound {
+	if status >= http.StatusInternalServerError {
 		h.log.ErrorContext(r.Context(), "page failed", "path", r.URL.Path, "status", status, "error", err)
 	}
 	h.render(w, r, status, v)

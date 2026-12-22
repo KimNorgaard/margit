@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -23,8 +24,12 @@ import (
 // the request path, such as "", "." or a name with a "/".
 var ErrName = errors.New("client: invalid name")
 
-// ErrLink reports a Link header whose next URI isn't path-absolute.
-var ErrLink = errors.New("client: link is not path-absolute")
+// ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
+// the next page of the commit list it came with.
+var ErrLink = errors.New("client: invalid next link")
+
+// ErrTooLarge reports a response with commits that is over commitsLimit.
+var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2.
 type Error struct {
@@ -406,6 +411,131 @@ func (c *Client) GetBlobPreview(ctx context.Context, org, repo, ref, path string
 		return &BlobPreview{Size: -1, TooLarge: true}, nil
 	}
 	return &BlobPreview{Data: b, Size: int64(len(b))}, nil
+}
+
+const (
+	// commitsPerPage is the number of commits ListCommits asks for.
+	commitsPerPage = 30
+
+	// commitsLimit bounds the bytes read from a response with commits. The
+	// server sends at most 8 MiB of commits, before JSON escaping.
+	commitsLimit = 16 << 20
+)
+
+// CommitQuery selects one page of a history.
+type CommitQuery struct {
+	// Ref is a full ref name or an object ID, and "" means the default branch.
+	// It is ignored when Cursor is set, because the cursor holds the commit
+	// that the history starts at.
+	Ref string
+
+	// Path keeps only the commits that change the file or directory at this
+	// literal path, given as raw bytes. "" keeps all commits.
+	Path string
+
+	// Cursor is the Next of the page before, and "" for the first page.
+	Cursor string
+}
+
+// CommitPage is one page of a history, newest first.
+type CommitPage struct {
+	Commits []storageapiv1.Commit
+
+	// Next is the opaque cursor of the next page, and "" on the last one.
+	Next string
+}
+
+// ListCommits reads one page of a repository's history.
+func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuery) (*CommitPage, error) {
+	endpoint, err := repoPath(org, repo, "/commits")
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{"limit": {strconv.Itoa(commitsPerPage)}}
+	if q.Path != "" {
+		for name := range strings.SplitSeq(q.Path, "/") {
+			if _, err := segment(name); err != nil {
+				return nil, err
+			}
+		}
+		params.Set("path", q.Path)
+	}
+	if q.Cursor != "" {
+		params.Set("cursor", q.Cursor)
+	} else if q.Ref != "" {
+		params.Set("ref", q.Ref)
+	}
+	var list storageapiv1.CommitList
+	h, err := c.getCommits(ctx, endpoint+"?"+params.Encode(), &list)
+	if err != nil {
+		return nil, err
+	}
+	next, err := commitsCursor(h, endpoint, q.Path)
+	if err != nil {
+		return nil, err
+	}
+	return &CommitPage{Commits: list.Commits, Next: next}, nil
+}
+
+// commitsCursor returns the cursor in the next link of a commit list, or ""
+// when there is none. It refuses a link that differs in anything but the
+// cursor from the request ListCommits makes for the next page. So sending the
+// cursor back follows the server's link, and reaches no other endpoint.
+func commitsCursor(h http.Header, endpoint, path string) (string, error) {
+	next, err := nextLink(h)
+	if err != nil || next == "" {
+		return "", err
+	}
+	target, query, _ := strings.Cut(next, "?")
+	got, err := url.ParseQuery(query)
+	cursor := got.Get("cursor")
+	want := url.Values{"limit": {strconv.Itoa(commitsPerPage)}, "cursor": {cursor}}
+	if path != "" {
+		want.Set("path", path)
+	}
+	if err != nil || target != endpoint || cursor == "" || got.Encode() != want.Encode() {
+		return "", fmt.Errorf("%w: %q", ErrLink, next)
+	}
+	return cursor, nil
+}
+
+// GetCommit reads the commit with the full object ID oid.
+func (c *Client) GetCommit(ctx context.Context, org, repo, oid string) (*storageapiv1.Commit, error) {
+	id, err := segment(oid)
+	if err != nil {
+		return nil, err
+	}
+	p, err := repoPath(org, repo, "/commits/"+id)
+	if err != nil {
+		return nil, err
+	}
+	var commit storageapiv1.Commit
+	if _, err := c.getCommits(ctx, p, &commit); err != nil {
+		return nil, err
+	}
+	return &commit, nil
+}
+
+// getCommits reads path into out, and at most commitsLimit bytes of it. It
+// returns the response's headers.
+func (c *Client) getCommits(ctx context.Context, path string, out any) (http.Header, error) {
+	resp, err := c.send(ctx, http.MethodGet, path, "application/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.ContentLength > commitsLimit {
+		return nil, ErrTooLarge
+	}
+	body := &io.LimitedReader{R: resp.Body, N: commitsLimit + 1}
+	err = json.UnmarshalRead(body, out)
+	if body.N <= 0 {
+		return nil, ErrTooLarge
+	}
+	if err != nil {
+		return nil, fmt.Errorf("client: decode GET %s: %w", path, err)
+	}
+	return resp.Header, nil
 }
 
 // UpdateRepo changes a repository's visibility or default branch.
