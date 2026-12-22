@@ -334,6 +334,7 @@ A principal carries a subject, groups and token scopes.
 
 The [account directory format](spec/04-formats.md#59-account-directory) binds subjects from one issuer to stable account IDs.
 `internal/accounts` verifies both signatures and checks the directory against the operator's pin and confirmed OIDC clients.
+For consecutive generations in one epoch, it checks the preceding envelope digest and rejects changes to existing bindings.
 Sign-in does not yet read or write this directory.
 
 | Client | Credential |
