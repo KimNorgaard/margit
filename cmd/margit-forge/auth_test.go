@@ -1,0 +1,586 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/transport/webui"
+)
+
+const module = "github.com/KimNorgaard/margit/"
+
+var b64 = base64.RawURLEncoding
+
+// keyText returns the content of a key file whose 32 bytes are all n.
+func keyText(n byte) string { return b64.EncodeToString(bytes.Repeat([]byte{n}, 32)) }
+
+// authArgs returns valid sign-in flags by name, with their files.
+func authArgs(t *testing.T, issuer string) map[string]string {
+	t.Helper()
+	args := map[string]string{
+		"public-url":     "https://forge.example.com/",
+		"oidc-issuer":    issuer,
+		"oidc-client-id": "forge",
+	}
+	for name, content := range map[string]string{
+		"oidc-client-secret-file": "idp-client-secret\n",
+		"session-secret-file":     keyText(1) + "\n",
+		"login-key-file":          keyText(2),
+		"csrf-key-file":           keyText(3) + "\n",
+	} {
+		args[name] = writeFile(t, content)
+	}
+	return args
+}
+
+func writeFile(t *testing.T, content string) string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func flags(args map[string]string) []string {
+	list := make([]string, 0, len(args))
+	for name, v := range args {
+		list = append(list, "-"+name+"="+v)
+	}
+	return list
+}
+
+func config(args map[string]string) authConfig {
+	return authConfig{
+		publicURL:         args["public-url"],
+		issuer:            args["oidc-issuer"],
+		clientID:          args["oidc-client-id"],
+		clientSecretFile:  args["oidc-client-secret-file"],
+		sessionSecretFile: args["session-secret-file"],
+		loginKeyFile:      args["login-key-file"],
+		csrfKeyFile:       args["csrf-key-file"],
+	}
+}
+
+// TestAuthFlags checks that sign-in never starts with a part of its flags.
+func TestAuthFlags(t *testing.T) {
+	valid := authArgs(t, "https://127.0.0.1:1")
+	usage := func(args map[string]string, want string) {
+		t.Helper()
+		var out strings.Builder
+		err := run(t.Context(), append([]string{"serve", "-storage-url=https://git.example.com"}, flags(args)...), io.Discard, &out)
+		if !errors.Is(err, errUsage) || !strings.Contains(out.String(), want) {
+			t.Errorf("err %v, want errUsage and %q in %q", err, want, out.String())
+		}
+	}
+	for name := range valid {
+		args := maps.Clone(valid)
+		delete(args, name)
+		usage(args, "sign-in needs -"+name+"\n")
+	}
+	for _, v := range []string{"http://forge.example.com", "https://forge.example.com/ui", "https://forge.example.com?x", "forge.example.com"} {
+		args := maps.Clone(valid)
+		args["public-url"] = v
+		usage(args, "-public-url must")
+	}
+	if enabled, msg := (&authConfig{}).check(); enabled || msg != "" {
+		t.Errorf("no flags: enabled %v, %q", enabled, msg)
+	}
+}
+
+func TestOrigin(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Forge.Example.com/":     "https://forge.example.com",
+		"https://forge.example.com:443":  "https://forge.example.com",
+		"https://forge.example.com:8443": "https://forge.example.com:8443",
+		"https://[::1]:443":              "https://[::1]",
+	} {
+		if got, err := origin(in); err != nil || got != want {
+			t.Errorf("%s: %q, %v, want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestReadKey(t *testing.T) {
+	good := keyText(7)
+	for _, content := range []string{good, good + "\n", good + "\r\n"} {
+		if key, err := readKey(writeFile(t, content)); err != nil || !bytes.Equal(key[:], bytes.Repeat([]byte{7}, 32)) {
+			t.Errorf("%q: %v, %v", content, key, err)
+		}
+	}
+	for _, content := range []string{
+		"", "\n", good + "\n\n", " " + good, good + "=", good[:42], good[:20] + "\n" + good[20:], good[:42] + "d",
+		b64.EncodeToString(make([]byte, 31)), b64.EncodeToString(make([]byte, 33)), strings.Repeat("+", 43),
+	} {
+		_, err := readKey(writeFile(t, content))
+		if err == nil {
+			t.Errorf("%q is accepted", content)
+		} else if len(content) > 40 && strings.Contains(err.Error(), content[:20]) {
+			t.Errorf("the error shows the key: %v", err)
+		}
+	}
+	if _, err := readKey(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file: %v", err)
+	}
+}
+
+func TestNewAuthRefused(t *testing.T) {
+	for name, tt := range map[string]struct {
+		flag, content, want string
+	}{
+		"blank client secret": {"oidc-client-secret-file", " \n", "is empty"},
+		"bad session secret":  {"session-secret-file", "x", "session secret: "},
+		"bad login key":       {"login-key-file", "x", "login key: "},
+		"bad CSRF key":        {"csrf-key-file", "x", "csrf key: "},
+		"shared key":          {"csrf-key-file", keyText(2), "must differ"},
+		"shared secret":       {"login-key-file", keyText(1), "must differ"},
+	} {
+		args := authArgs(t, "https://127.0.0.1:1")
+		args[tt.flag] = writeFile(t, tt.content)
+		if _, err := newAuth(t.Context(), config(args), "https://git.example.com"); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v, want %q", name, err, tt.want)
+		}
+	}
+	for _, flag := range []string{"oidc-client-secret-file", "session-secret-file", "login-key-file", "csrf-key-file"} {
+		args := authArgs(t, "https://127.0.0.1:1")
+		args[flag] = filepath.Join(t.TempDir(), "missing")
+		if _, err := newAuth(t.Context(), config(args), "https://git.example.com"); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("missing %s: %v", flag, err)
+		}
+	}
+	for _, issuer := range []string{"https://127.0.0.1:1", "http://127.0.0.1:1"} {
+		if _, err := newAuth(t.Context(), config(authArgs(t, issuer)), "https://git.example.com"); err == nil {
+			t.Errorf("issuer %s is accepted", issuer)
+		}
+	}
+}
+
+// fakeIdP is an OIDC issuer on TLS with one confidential client, forge.
+type fakeIdP struct {
+	*httptest.Server
+	key *rsa.PrivateKey
+
+	mu sync.Mutex
+	// codes has the authorization request of each unused code.
+	codes map[string]url.Values
+	// claims replace those of the next ID tokens.
+	claims map[string]any
+	// response, when set, is the token endpoint's whole answer.
+	response func(w http.ResponseWriter)
+	keysDown bool
+	issued   []string
+}
+
+func newIdP(t *testing.T) *fakeIdP {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeIdP{key: key, codes: map[string]url.Values{}}
+	p.Server = httptest.NewTLSServer(p)
+	t.Cleanup(p.Close)
+
+	// The forge uses the default transport, which has to trust the test
+	// servers. They all have the same certificate.
+	old := http.DefaultTransport
+	http.DefaultTransport = p.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	return p
+}
+
+func (p *fakeIdP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch r.URL.Path {
+	case "/.well-known/openid-configuration":
+		writeJSON(w, map[string]any{
+			"issuer": p.URL, "authorization_endpoint": p.URL + "/auth", "token_endpoint": p.URL + "/token", "jwks_uri": p.URL + "/keys",
+			"id_token_signing_alg_values_supported": []string{"RS256"},
+		})
+	case "/keys":
+		if p.keysDown {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, map[string]any{"keys": []any{map[string]string{
+			"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig", "n": b64.EncodeToString(p.key.N.Bytes()), "e": "AQAB",
+		}}})
+	case "/token":
+		p.token(w, r)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (p *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
+	if p.response != nil {
+		p.response(w)
+		return
+	}
+	id, secret, ok := r.BasicAuth()
+	if !ok {
+		id, secret = r.PostFormValue("client_id"), r.PostFormValue("client_secret")
+	}
+	code := r.PostFormValue("code")
+	req, known := p.codes[code]
+	challenge := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+	if !known || id != "forge" || secret != "idp-client-secret" || r.PostFormValue("redirect_uri") != req.Get("redirect_uri") ||
+		b64.EncodeToString(challenge[:]) != req.Get("code_challenge") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `{"error":"invalid_grant","error_description":"%s"}`, code)
+		return
+	}
+	delete(p.codes, code)
+	now := time.Now().Unix()
+	claims := map[string]any{"iss": p.URL, "sub": "alice", "aud": "forge", "iat": now, "exp": now + 300, "nonce": req.Get("nonce")}
+	maps.Copy(claims, p.claims)
+	tok, err := p.sign(claims)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	p.issued = append(p.issued, tok)
+	writeJSON(w, map[string]any{"access_token": "idp-access-token", "token_type": "Bearer", "id_token": tok})
+}
+
+func (p *fakeIdP) sign(claims map[string]any) (string, error) {
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	input := b64.EncodeToString([]byte(`{"alg":"RS256","kid":"k1"}`)) + "." + b64.EncodeToString(payload)
+	sum := sha256.Sum256([]byte(input))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, sum[:])
+	if err != nil {
+		return "", err
+	}
+	return input + "." + b64.EncodeToString(sig), nil
+}
+
+// approve returns the code for an authorization request.
+func (p *fakeIdP) approve(t *testing.T, authURL string) (code string, q url.Values) {
+	t.Helper()
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	q = u.Query()
+	code = fmt.Sprintf("secret-code-%d", len(p.issued))
+	p.codes[code] = q
+	return code, q
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.MarshalWrite(w, v)
+}
+
+func TestRedeem(t *testing.T) {
+	answer := func(status int, contentType, body string) func(*fakeIdP) {
+		return func(p *fakeIdP) {
+			p.response = func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", contentType)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			}
+		}
+	}
+	claim := func(name string, v any) func(*fakeIdP) {
+		return func(p *fakeIdP) { p.claims = map[string]any{name: v} }
+	}
+	for name, tt := range map[string]struct {
+		change        func(*fakeIdP)
+		code          string // Empty means the right one.
+		nonce         string // Empty means the right one.
+		ok, isRefusal bool
+	}{
+		"valid":             {ok: true},
+		"other nonce":       {nonce: "other", isRefusal: true},
+		"token's nonce":     {change: claim("nonce", "other"), isRefusal: true},
+		"CLI audience":      {change: claim("aud", "cli"), isRefusal: true},
+		"store audience":    {change: claim("aud", "web"), isRefusal: true},
+		"other issuer":      {change: claim("iss", "https://evil.example/secret-code-a"), isRefusal: true},
+		"expired":           {change: claim("exp", 1), isRefusal: true},
+		"unknown code":      {code: "secret-code-x", isRefusal: true},
+		"groups of any use": {change: claim("groups", "not an array"), ok: true},
+		"no ID token":       {change: answer(200, "application/json", `{"access_token":"secret-code-a","token_type":"Bearer"}`), isRefusal: true},
+		"error with text":   {change: answer(400, "text/html", "secret-code-a"), isRefusal: true},
+		"IdP down":          {change: answer(503, "text/plain", "secret-code-a")},
+		"redirect": {change: func(p *fakeIdP) {
+			p.response = func(w http.ResponseWriter) {
+				w.Header().Set("Location", "https://evil.example/secret-code-a")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			}
+		}},
+		"bad form":  {change: answer(200, "text/plain", "%secret-code-a")},
+		"keys down": {change: func(p *fakeIdP) { p.keysDown = true }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newIdP(t)
+			auth, err := newAuth(t.Context(), config(authArgs(t, p.URL)), "https://git.example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, q := p.approve(t, auth.AuthCodeURL("the-state", "the-nonce", "the-verifier"))
+			for k, want := range map[string]string{
+				"client_id": "forge", "redirect_uri": "https://forge.example.com/-/callback", "response_type": "code",
+				"scope": "openid", "state": "the-state", "nonce": "the-nonce", "code_challenge_method": "S256",
+			} {
+				if q.Get(k) != want {
+					t.Errorf("%s is %q, want %q", k, q.Get(k), want)
+				}
+			}
+			if strings.Contains(q.Encode(), "the-verifier") {
+				t.Error("the verifier is in the authorization URL")
+			}
+			if tt.change != nil {
+				tt.change(p)
+			}
+			if tt.code != "" {
+				code = tt.code
+			}
+			nonce := "the-nonce"
+			if tt.nonce != "" {
+				nonce = tt.nonce
+			}
+			raw, err := auth.Redeem(t.Context(), code, nonce, "the-verifier")
+			if (err == nil) != tt.ok || (raw != "") != tt.ok || errors.Is(err, webui.ErrSignInRefused) != tt.isRefusal {
+				t.Fatalf("token %v, err %v, want ok %v, refusal %v", raw != "", err, tt.ok, tt.isRefusal)
+			}
+			if err != nil {
+				for _, s := range append([]string{"secret-code", "the-verifier", "idp-client-secret", "idp-access-token"}, p.issued...) {
+					if strings.Contains(err.Error(), s) {
+						t.Errorf("%q in the error %v", s, err)
+					}
+				}
+				return
+			}
+			if _, err := auth.Redeem(t.Context(), code, nonce, "the-verifier"); !errors.Is(err, webui.ErrSignInRefused) {
+				t.Errorf("replayed code: %v", err)
+			}
+		})
+	}
+}
+
+// startForge runs serve until the test ends or stop is called, which returns
+// the log.
+func startForge(t *testing.T, args []string) (base string, stop func() string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	logs, stderr := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := run(ctx, append([]string{"serve", "-listen=127.0.0.1:0"}, args...), io.Discard, stderr)
+		_ = stderr.Close()
+		done <- err
+	}()
+	br := bufio.NewReader(logs)
+	first, err := br.ReadString('\n')
+	if err != nil {
+		cancel()
+		t.Fatalf("no log line: %v, serve: %v", err, <-done)
+	}
+	var line struct {
+		Addr string `json:"addr"`
+	}
+	if err := json.Unmarshal([]byte(first), &line); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	var rest strings.Builder
+	copied := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&rest, br)
+		close(copied)
+	}()
+	stop = sync.OnceValue(func() string {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+		<-copied
+		return first + rest.String()
+	})
+	t.Cleanup(func() { stop() })
+	return "http://" + line.Addr, stop
+}
+
+// TestServeSignIn signs in and out through serve, with a real authorization
+// code flow against a test issuer.
+func TestServeSignIn(t *testing.T) {
+	p := newIdP(t)
+	const id = "01J00000000000000000000000"
+	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		switch {
+		case r.URL.Path == "/-/api/v1/orgs/acme/repos" && auth == "Bearer mgt_session":
+			writeJSON(w, map[string]any{"repositories": []any{map[string]string{
+				"id": "01J", "org": "acme", "name": "hidden", "visibility": "private", "default_branch": "refs/heads/main",
+			}}})
+		case r.URL.Path == "/-/api/v1/orgs/acme/repos" && auth == "":
+			writeJSON(w, map[string]any{"repositories": []any{}})
+		case auth != "Bearer "+keyText(1):
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.URL.Path == "/-/sessions":
+			writeJSON(w, map[string]any{"id": id, "expires_at": time.Now().Add(8 * time.Hour)})
+		case r.URL.Path == "/-/sessions/token":
+			writeJSON(w, map[string]string{"token": "mgt_session"})
+		case r.URL.Path == "/-/sessions/end":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer storage.Close()
+
+	base, stop := startForge(t, append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL))
+	hc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// A cookie jar would hold back Secure cookies from the plain listener.
+	cookies := map[string]string{}
+	send := func(method, target, form string) (status int, location, page string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, base+target, strings.NewReader(form))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, v := range cookies {
+			req.AddCookie(&http.Cookie{Name: name, Value: v})
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", "https://forge.example.com")
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range resp.Cookies() {
+			if c.MaxAge < 0 {
+				delete(cookies, c.Name)
+			} else {
+				cookies[c.Name] = c.Value
+			}
+		}
+		return resp.StatusCode, resp.Header.Get("Location"), string(body)
+	}
+
+	if _, _, body := send(http.MethodGet, "/acme", ""); strings.Contains(body, "hidden") {
+		t.Errorf("an anonymous visitor sees the private repository:\n%s", body)
+	}
+	_, authURL, _ := send(http.MethodGet, "/-/login", "")
+	code, q := p.approve(t, authURL)
+	status, _, body := send(http.MethodGet, "/-/callback?"+url.Values{"code": {code}, "state": {q.Get("state")}}.Encode(), "")
+	if status != http.StatusSeeOther || len(cookies) != 1 {
+		t.Fatalf("callback: status %d, cookies %v\n%s", status, cookies, body)
+	}
+	sessionValue := ""
+	for _, v := range cookies {
+		sessionValue = v
+	}
+	_, _, body = send(http.MethodGet, "/acme", "")
+	m := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(body)
+	if m == nil || !strings.Contains(body, `href="/acme/hidden"`) {
+		t.Fatalf("signed-in page:\n%s", body)
+	}
+	status, _, body = send(http.MethodPost, "/-/logout", url.Values{"csrf": {m[1]}}.Encode())
+	if status != http.StatusSeeOther || len(cookies) != 0 {
+		t.Errorf("logout: status %d, cookies %v\n%s", status, cookies, body)
+	}
+
+	// A refused callback is logged without its query.
+	send(http.MethodGet, "/-/callback?code="+code+"&state="+q.Get("state"), "")
+	log := stop()
+	if !strings.Contains(log, `"path":"/-/callback"`) {
+		t.Errorf("the refused callback isn't in the log:\n%s", log)
+	}
+	_, secret, _ := strings.Cut(sessionValue, ".")
+	for _, s := range append([]string{code, q.Get("state"), q.Get("nonce"), secret, keyText(1), keyText(2), keyText(3), "idp-client-secret", "mgt_"}, p.issued...) {
+		if strings.Contains(log, s) {
+			t.Errorf("%q in the log:\n%s", s, log)
+		}
+	}
+}
+
+// TestDependencies checks that the forge links no code that reads the bucket
+// or holds storage's keys.
+func TestDependencies(t *testing.T) {
+	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{
+		"cmd/margit-forge": true, "internal/transport/webui": true, "internal/authn/oidc": true,
+		// What internal/authn/oidc uses.
+		"internal/requestid": true, "internal/ulid": true,
+	}
+	for pkg := range strings.FieldsSeq(string(out)) {
+		name, ok := strings.CutPrefix(pkg, module)
+		if ok && !allowed[name] && !strings.HasPrefix(name, "pkg/") {
+			t.Errorf("the forge links %s", pkg)
+		}
+	}
+}
+
+func TestForgeOIDCOptions(t *testing.T) {
+	p := newIdP(t)
+	c := config(authArgs(t, p.URL))
+	c.scopes = "openid,groups"
+	c.algorithms = "RS256"
+	if _, msg := c.check(); msg != "" {
+		t.Fatal(msg)
+	}
+	auth, err := newAuth(t.Context(), c, "https://git.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, q := p.approve(t, auth.AuthCodeURL("s", "n", "v"))
+	if q.Get("scope") != "openid groups" {
+		t.Fatal("missing groups scope")
+	}
+	if _, err := auth.Redeem(t.Context(), code, "n", "v"); err != nil {
+		t.Fatal(err)
+	}
+	c.algorithms = "none"
+	if _, msg := c.check(); msg == "" {
+		t.Error("accepted unsigned tokens")
+	}
+	c.algorithms = "RS256"
+	for _, scopes := range []string{"groups", "openid,", "openid,openid"} {
+		c.scopes = scopes
+		if _, msg := c.check(); msg == "" {
+			t.Error("accepted invalid scopes")
+		}
+	}
+}

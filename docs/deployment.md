@@ -12,7 +12,7 @@ The measured limits behind the sizing advice are in [performance.md](performance
 
 A deployment is one object store bucket and several identical `margit-store serve` pods.
 
-- The bucket holds every repository, the audit log, the public signing keys and the token revocations.
+- The bucket holds every repository, the audit log, the public signing keys, the token revocations and the browser sessions.
   It is the only state.
 - Every pod serves every repository.
   A pod keeps a local cache of the repositories it serves, rebuilt from the bucket as needed.
@@ -30,6 +30,7 @@ A pod needs:
 | Token HMAC keys | A Secret mounted at `-token-key-dir` |
 | Cache volume | An `emptyDir` or a per-pod volume at `-cache-dir` |
 | OIDC client secret and scope map | A Secret and a ConfigMap, only with `-oidc-issuer` |
+| Session secret of the web UI | A Secret, only with `-oidc-forge-client-id` ([Web UI sign-in](#sign-in)) |
 | Webhook file and secrets | A Secret, only with `-webhooks` |
 
 ## Image
@@ -176,6 +177,7 @@ The table lists those limits.
 | Audit event | 10 s | 60 s, or the limit of its operation | Up to 3 times |
 | Token revocation | 30 s | 30 s | Until the limit |
 | Token revocation refresh | 10 s | 10 s | The next request with a token |
+| Browser session create, token and end | 30 s, or 10 s for the audit event and the logout marker | 30 s | The audit event and the logout marker up to 3 times, the session record never |
 | Signing key revocation | 10 s | 30 s for each object | Each write up to 3 times |
 | Storage API browse and download | 30 s | 30 s | None beyond those of every read |
 | Startup: store probe, signing keys, token revocations | 30 s | 30 s each | The pod exits, and Kubernetes restarts it |
@@ -310,6 +312,7 @@ Rotate token keys like this:
 1. Remove the old key once every token it signed has expired or been replaced, at most 366 days later.
 
 Removing a key immediately invalidates every token it signed.
+It also ends every browser session it signed, and those last at most 8 hours.
 
 ## Cache volume
 
@@ -385,14 +388,14 @@ volumes:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-listen` | `:8080` | Git, the Storage API and OIDC login |
+| `-listen` | `:8080` | Git, the Storage API, OIDC login and the web UI's session endpoints |
 | `-admin-listen` | `:8081` | Probes and metrics |
 | `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
 
 - Pods serve plain HTTP.
   Terminate TLS at the ingress or gateway.
 - Clients address a repository at `/<org>/<repo>`, with or without `.git`.
-  The Storage API is under `/-/api/v1/`, and OIDC login under `/-/auth/`.
+  The Storage API is under `/-/api/v1/`, OIDC login under `/-/auth/`, and the web UI's session endpoints under `/-/sessions`.
 - Route only `-listen` through the ingress.
   The admin listener has no authentication, so restrict it to the scraper and the kubelet with a NetworkPolicy.
 - Allow request bodies of up to 2 GiB and request times long enough for the largest clone and push.
@@ -462,7 +465,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -862,9 +865,10 @@ The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/s
 
 ## Web UI
 
-`margit-forge serve` is an optional process that shows public repositories in a browser ([ADR 0074](adr/0074-web-ui-architecture.md)).
+`margit-forge serve` is an optional process that shows repositories in a browser ([ADR 0074](adr/0074-web-ui-architecture.md)).
 A visitor enters an organization name, picks a repository and browses its branches, tags, directories, text files, commit history and commit diffs.
-It has no sign-in yet.
+Anyone can browse public repositories.
+With [sign-in](#sign-in) turned on, users can also browse the private repositories they can read.
 Releases don't include it, so build it with `just build`.
 
 | Flag | Default | Meaning |
@@ -873,21 +877,159 @@ Releases don't include it, so build it with `just build`.
 | `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
 
 - Give it a host name of its own, apart from the one of `margit-store`, and terminate TLS at the ingress.
-- It keeps no state and needs no bucket access, keys or database.
-- It calls the Storage API without credentials and never forwards the browser's.
+- It keeps no state and needs no bucket access, signing keys, token keys or database.
+- It calls the Storage API anonymously for visitors who aren't signed in, and with a short-lived read token for those who are.
+  It never forwards the browser's cookies or headers.
 - Set request rate and connection limits per address at its ingress.
   A repository, directory, file, history, branch or tag page makes two Storage API calls.
   A commit page makes one.
   A diff page makes two, or one for an initial commit.
   An organization page makes one for every 30 repositories.
+  Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   Storage sees them all coming from the forge.
 - `GET /` answers without calling storage, so it works as a probe.
 
-To try it locally, point the forge at the HTTPS origin of your store and open <http://localhost:8090>.
+To try it locally without sign-in, point the forge at the HTTPS origin of your store and open <http://localhost:8090>.
 
 ```sh
 just run margit-forge serve -listen=localhost:8090 -storage-url=https://git.example.com
 ```
+
+### Sign-in
+
+Sign-in is off by default ([ADR 0075](adr/0075-browser-sessions.md)).
+It needs [human login](#human-login) on storage, and storage applies the same groups claim and scope map to it.
+
+- A session lasts 8 hours and is never extended.
+- A session can only read.
+  Every repository scope of the user becomes `read` on the same target, and `host:admin` is dropped.
+- The scopes are fixed at sign-in, so a change to a user's groups or to the scope map applies from the next sign-in.
+- The browser holds only a cookie with the session ID and a random secret.
+  Storage tokens stay in the forge, live at most 5 minutes and serve one page request each.
+- Any forge pod can serve any request, so no sticky routing is needed.
+
+#### OIDC client
+
+Register a third client at the IdP, separate from those in `-oidc-client-id` and `-oidc-cli-client-id`:
+
+- It is confidential and uses the authorization code flow with PKCE (S256).
+- Its redirect URI is `<forge public URL>/-/callback`, with the host in lowercase and without `:443`.
+- Its ID tokens carry the claim in storage's `-oidc-groups-claim`.
+  If the IdP adds that claim only for a certain scope, add the scope to the forge's `-oidc-scopes`.
+- It needs no refresh scope.
+
+#### Flags
+
+Storage needs these flags besides those for human login:
+
+| Flag of `margit-store serve` | Default | Meaning |
+|---|---|---|
+| `-oidc-forge-client-id` | empty | The forge's client ID, which turns on `/-/sessions` |
+| `-session-secret-file` | empty | File with the session secret, required with `-oidc-forge-client-id` |
+| `-previous-session-secret-file` | empty | File with a second accepted session secret, only while it rotates |
+
+The forge needs every flag here except the last two, or none of them:
+
+| Flag of `margit-forge serve` | Default | Meaning |
+|---|---|---|
+| `-public-url` | empty | The forge's own external URL, `https://host[:port]` |
+| `-oidc-issuer` | empty | The same issuer URL as on storage |
+| `-oidc-client-id` | empty | The forge's client ID, the value of storage's `-oidc-forge-client-id` |
+| `-oidc-client-secret-file` | empty | File with that client's secret |
+| `-session-secret-file` | empty | File with the session secret, the same as on storage |
+| `-login-key-file` | empty | File with the key that encrypts the login cookie |
+| `-csrf-key-file` | empty | File with the key that protects the sign-out form |
+| `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included |
+| `-oidc-algorithms` | As on storage | Accepted ID token signature algorithms, which must match storage's if you set them there |
+
+#### Secrets
+
+| Secret | Storage pods | Forge pods |
+|---|---|---|
+| Session secret | Yes | Yes |
+| OIDC client secret of the forge | No | Yes |
+| Login key | No | Yes |
+| CSRF key | No | Yes |
+
+The session secret, the login key and the CSRF key are each 32 random bytes in unpadded URL-safe base64.
+Generate each one separately, because the forge refuses to start when two of them are equal:
+
+```sh
+umask 077
+for f in session-secret login-key csrf-key; do
+  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > "$f"
+done
+```
+
+- Every forge pod needs the same files.
+- Mount them from Secrets, one for storage with only the session secret and one for the forge with all four.
+- Both processes read the files only at startup, so a changed Secret needs a rollout.
+- The session secret grants no repository access by itself.
+
+#### Rollout
+
+Turn sign-in on in storage first:
+
+1. Upgrade every storage pod to a build with `/-/sessions`, and wait until no older pod runs.
+   An older pod exits on the new flags and doesn't serve the endpoints.
+1. Register the OIDC client and create the two Secrets.
+1. Add `-oidc-forge-client-id` and `-session-secret-file` to storage, and wait until every pod has them.
+1. Add the sign-in flags to the forge and roll it out.
+   A forge pod fetches the issuer's discovery document at startup, so it can't start while the IdP is unreachable.
+1. Sign in, open a private repository, sign out, and check that the same URL then shows "Not found".
+
+While the forge rolls out, a sign-in that reaches a pod without the flags fails, and the user can start it again.
+
+To turn sign-in off, remove the flags from the forge first and then from storage.
+To go back to a storage build without `/-/sessions`, turn sign-in off first.
+
+#### Network
+
+- Terminate TLS in front of the forge, because browsers send its cookies only over HTTPS.
+- Pass the `Cookie`, `Origin` and `Sec-Fetch-Site` headers through unchanged, because sign-out checks them.
+- Leave the query string of `/-/callback` out of the ingress's access log, because it holds the login code.
+  The forge's own log leaves it out.
+- The forge connects to `-storage-url`, the issuer, and the token and JWKS endpoints that the issuer's discovery document names, all over HTTPS.
+- Only the forge calls `/-/sessions`.
+  If it reaches storage through an internal HTTPS origin, block that path at the public ingress.
+
+#### Rotation
+
+Storage accepts two session secrets, so rotating that secret interrupts nobody:
+
+1. On storage, set `-session-secret-file` to the new secret and `-previous-session-secret-file` to the old one, and roll out.
+1. On the forge, set `-session-secret-file` to the new secret and roll out.
+1. On storage, remove `-previous-session-secret-file` and roll out.
+
+After a leak, replace the secret on both sides without `-previous-session-secret-file`.
+Signed-in pages, sign-in and sign-out then fail until both rollouts finish, and sessions continue afterwards.
+
+The forge accepts one value of each of its other secrets:
+
+| Secret | Effect of replacing it |
+|---|---|
+| Login key | Sign-ins in progress fail, and the user starts again |
+| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded |
+| OIDC client secret | Sign-ins fail on pods whose secret the IdP doesn't accept, so let the IdP accept both during the rollout if it can |
+
+None of them ends a session.
+While a rollout replaces the login key or the CSRF key, sign-in or sign-out can also fail when two requests reach pods with different keys.
+
+Keep storage pod clocks within one minute of each other and of the object store.
+A slower pod can reject a newly created session or read token if the issuing pod is more than a minute ahead.
+
+#### Ending sessions
+
+- **Sign out** ends the session on every storage pod, and leaves the user's session at the IdP alone.
+  If storage can't confirm it, the forge says so and keeps the cookie, so the user can try again.
+- `margit admin token revoke --id <session ID>` ends one session.
+  The ID is in the `session_grant` audit event, and in storage's `created browser session` log line.
+- `margit admin token revoke --subject <subject>` ends all of a user's sessions and access tokens.
+- A revocation reaches every pod within 10 seconds.
+- When storage can't check a session, the forge answers 503 and keeps the cookie.
+  It never falls back to anonymous access.
+- GC deletes the objects under `sessions/` once the session has expired and they are older than 7 days.
+  Don't delete the `ended` objects by hand, because that can bring a signed-out session back until it expires.
 
 ## Webhooks
 
@@ -948,7 +1090,7 @@ Every pod runs maintenance, and the holder of `maintenance/lease` does the work 
 - Every minute it reads each repository's manifest, and queues a repository with 16 packs or more, or 256 WAL entries or more, for compaction.
   Compaction merges only the small packs, so a busy repository is not rewritten whole each minute.
   Up to `-max-compactions` compactions take repositories from the queue in order, so a long one delays no other.
-- Once an hour it runs GC, which deletes replaced packs, orphan uploads and probe objects older than 7 days.
+- Once an hour it runs GC, which deletes replaced packs, orphan uploads, probe objects and expired browser sessions older than 7 days.
   It deletes nothing in a repository whose manifest an older release wrote, until the next write to it.
 - History is kept forever.
   Compaction never drops an object.

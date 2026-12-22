@@ -15,10 +15,11 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Authentication, authorization and the audit log.
 - Webhooks.
 - The CLI's handling of credentials on the user's machine.
+- Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)).
 
 Out of scope:
 
-- The forge, the web UI and ref policy.
+- The rest of the forge, and ref policy.
 - The operator's object store, network and Kubernetes cluster, beyond what margit requires of them.
   Those requirements are listed under [Deployer requirements](#deployer-requirements).
 - SSH, planned under Git compatibility.
@@ -54,6 +55,8 @@ Controls name a file and function.
 Tests name a test function, in the control's package unless the path says otherwise.
 Every mapping was checked by reading the code and the test at the commit above.
 A mapping marked *(unverified)* was not.
+The mappings for browser sessions (B9, B10, T3.10a and the session parts of other rows) are newer than that commit.
+They were checked by reading the change that built ADR 0075, without removing each control to see its test fail.
 
 ## Data flow
 
@@ -63,7 +66,9 @@ flowchart LR
         git[git client]
         cli[margit CLI]
         helpers[credential helpers]
+        browser[browser]
     end
+    forge[Web UI, margit-forge]
     idp[(Identity provider)]
     subgraph pod[Storage pod]
         http[Smart HTTP, Storage API, login]
@@ -80,6 +85,9 @@ flowchart LR
     git -- B1 --> http
     cli -- B1 --> http
     cli -- B8 --- helpers
+    browser -- B9 --> forge
+    forge -- B10 --> http
+    forge -- B5 --> idp
     http -- B2 --> sub
     sub --- cache
     http -- B3 --> store
@@ -95,6 +103,7 @@ flowchart LR
 
 TLS ends at the ingress, and pods serve plain HTTP ([deployment](deployment.md#networking)).
 B1 therefore runs from the client to the ingress over TLS and from the ingress to the pod in plain HTTP.
+The forge also serves plain HTTP behind an ingress, and calls storage only over HTTPS.
 
 ## Assets
 
@@ -107,6 +116,9 @@ B1 therefore runs from the client to the ingress over TLS and from the ingress t
 | Token HMAC keys | Secret at `-token-key-dir`, pod memory | Confidentiality |
 | Access tokens | Client host, CLI `hosts.json` or a Docker credential helper, Flux and Tekton Secrets | Confidentiality |
 | Token revocations | Bucket (`auth/revocations`) | Integrity, freshness |
+| Browser session cookies | Browser | Confidentiality |
+| Browser session records and logout markers | Bucket (`sessions/`) | Integrity, presence of the marker |
+| Forge secrets (login key, form token key, OIDC client secret, client secret for the session routes) | Secrets, forge pod memory. Storage pods hold the last one too | Confidentiality |
 | Host audit events | Bucket (`audit/`) | Integrity, completeness |
 | Object store credentials | Workload identity or Secret, pod environment | Confidentiality |
 | Webhook secrets | Files named by `-webhooks` | Confidentiality |
@@ -123,6 +135,7 @@ B1 therefore runs from the client to the ingress over TLS and from the ingress t
 | Bucket reader | Read every object | Nothing |
 | Bucket writer | Write and delete every object | Nothing, see [question 1](#is-a-bucket-writer-an-attacker) |
 | Identity provider | Assert identities and groups | Identities and group membership, as far as the scope map reaches |
+| Forge (`margit-forge`) | See its visitors' cookies and ID tokens, and read as a visitor whose session it serves | Its visitors' read access |
 | Webhook receiver | Receive push events | Nothing |
 | A compromised `git` process | Whatever its UID can do in the pod | Nothing |
 
@@ -134,10 +147,12 @@ B1 therefore runs from the client to the ingress over TLS and from the ingress t
 | B2 | Pod to `git` subprocess | `git upload-pack`, `receive-pack` and Storage API reads, the `pre-receive` hook socket |
 | B3 | Pod to object store | Every GET, PUT, LIST and DELETE |
 | B4 | Pod to its keys | Signing and token keys loaded from Secrets |
-| B5 | Pod and CLI to identity provider | Discovery, JWKS, the device and authorization-code flows |
+| B5 | Pod, forge and CLI to identity provider | Discovery, JWKS, the device and authorization-code flows |
 | B6 | Pod to webhook receivers | Push event delivery |
 | B7 | Operator to pod | Flags, Secrets, `margit-store` commands, the admin listener |
 | B8 | CLI on the client host | Token storage and git credential helpers |
+| B9 | Browser to forge | Sign-in, logout and repository pages |
+| B10 | Forge to pod | The session routes under `/-/sessions`, and Storage API reads with a session's token |
 
 ## The audit plan's questions
 
@@ -149,6 +164,7 @@ What margit defends is the authenticity of what it signs.
 A bucket writer can't forge a WAL entry, an audit event or an endorsement, because readers verify both signatures before decoding and trust only key IDs from configuration ([Spec 7](spec/07-signatures.md#6-trust)).
 Adding a key to `auth/signing-keys` doesn't make it trusted.
 An entry can't be moved to another repository or sequence number, because its repository ID and `seq` must match its key.
+A browser session record can't be forged, changed or moved to another ID either, because it carries a MAC by a token key and names its own ID.
 
 What margit doesn't defend is the state it doesn't sign.
 The manifest, `auth/revocations`, name claims and organizations carry no signature.
@@ -158,6 +174,7 @@ A bucket writer can:
 - move refs to any commit whose objects are in the bucket, without a WAL entry,
 - change a repository's visibility to public,
 - remove revocations, re-enabling revoked tokens that haven't expired,
+- delete a logout marker, which makes the session usable again until it expires, or create one, which ends a session,
 - point a name at another repository,
 - delete audit events, WAL entries and packs, and through the manifest steer GC into deleting more.
 
@@ -174,11 +191,13 @@ A freeze, and a split view in which each pod sees only its own history, stay und
 Yes, against confidentiality only.
 
 Bucket read access reads every repository, private ones included, and every object no ref reaches.
-It also reads WAL metadata (subjects, token IDs, request IDs) and the host audit log.
+It also reads WAL metadata (subjects, token IDs, request IDs), browser session records (subjects, scopes, secret digests) and the host audit log.
 
-Bucket read access can't become write access or a credential.
+Bucket read access alone can't become write access or a credential.
 The bucket holds no secret: signing and token keys, webhook secrets, the OIDC client secret and the store credentials all live outside it.
 Public signing keys and token IDs are in the bucket, and neither lets a reader sign or authenticate.
+A session record holds the SHA-256 digest of a random 32-byte secret, which doesn't reveal the cookie.
+The session routes take that digest, so a bucket reader who also has the forge's client secret can read as every user with a live session (T10.6).
 
 margit adds no encryption of its own.
 Client-side encryption would put the key in the same pod that already holds the store credentials, so it would protect only against a reader who has bucket access without pod access.
@@ -255,16 +274,17 @@ See [Accepted risks](#accepted-risks).
 | T3.5 | S, T | A forgery signed with a revoked key, or an endorsement forged, moved to another scope or deleted | `internal/signing/endorsement.go` `Verifier.endorsed`, `loadEndorsement` (verified, scope and key ID checked, no self-endorsement), `verifier.go` `check` | `TestVerifyEndorsementRejects`, `TestVerifyEndorsed`, `TestVerifySecondRevocation` | Controlled. A deleted endorsement fails its scope closed, after a restart, because a pod caches endorsements it loaded. Forgeries dated before `-before` are accepted |
 | T3.6 | T | A bucket writer stores a format a pod misreads | Schema version checks in the manifest, name claim, key set, revocations, checkpoint, endorsement, organization, lease and cursor decoders | `manifest` `TestSchemaVersion`, `names` `TestRead`, `signing` `TestDecodeSchemaVersion`, `TestDecodeEndorsementSchemaVersion`, `token` `TestDecodeRevocationsSchemaVersion`, `checkpoint` `TestSchemaVersion`, `org` `TestInvalid`, `lease` `TestSchemaVersion`, `eventbridge` `TestAdvanceSchemaVersion` | Controlled |
 | T3.7 | T, S | A bucket writer rolls a manifest back, freezes it, shows pods different manifests, rewrites refs without an entry, or drops, reorders or replays whole signed entries | `internal/wal/guard.go` `Guard.Read` ([ADR 0052](adr/0052-signed-state-hash.md)): refuses a `seq` below the pod's high-water `seq`, and a state that differs from the `state_sha384` the head entry signs. The cache, both lookups, the upload-pack target, the settings use cases and the writer's read-back read through it, and `cache.go` `Read` serves no cached copy below the high-water `seq`. `storageapi/replay.go` replays the WAL backward in verify | `wal` `TestGuardRead`, `TestPushRetryForged`, `cache` `TestReadBelowHighWater`, `TestReconcileRefusesForged`, `smarthttp` `TestForgedManifest`, `storageapi` `TestForgedManifest`, `TestVerifyReplay` | Controlled for a rollback below the highest `seq` a pod has seen, and for a state the entry at the manifest's `seq` doesn't sign. Pods check only that entry, so dropped, reordered or replayed entries below it are found only when an operator runs verify. Accepted, as ADR 0052 lists: a rollback to a `seq` a pod hasn't passed, a losing writer's entry at the newest `seq` or with the same state below it, a head entry without a hash, a freeze and a split view |
-| T3.8 | I, E | A bucket writer flips visibility, removes revocations, repoints a name or deletes audit events | Visibility is part of the signed state, so the controls of T3.7 cover it. None for the rest | `smarthttp` `TestForgedManifest`, `storageapi` `TestForgedManifest` | Controlled for visibility as far as T3.7. Accepted for the rest, see [question 1](#is-a-bucket-writer-an-attacker) |
-| T3.9 | D | A bucket writer stores a huge manifest, claim, key set or revocations object | None. These readers use an unbounded `io.ReadAll` | None | Accepted: a bucket writer can already stop every pod, by deleting `auth/signing-keys` (pods refuse to start) or `auth/revocations` (every authenticated request fails). A pusher who grows the manifest is T1.19b |
+| T3.8 | I, E | A bucket writer flips visibility, removes revocations, repoints a name or deletes audit events or logout markers | Visibility is part of the signed state, so the controls of T3.7 cover it. None for the rest | `smarthttp` `TestForgedManifest`, `storageapi` `TestForgedManifest` | Controlled for visibility as far as T3.7. Accepted for the rest, see [question 1](#is-a-bucket-writer-an-attacker) |
+| T3.9 | D | A bucket writer stores a huge manifest, claim, key set, revocations object or browser session record | None. These readers use an unbounded `io.ReadAll`. For a session record that is only GC, because exchange and logout read at most 4 KiB | None | Accepted: a bucket writer can already stop every pod, by deleting `auth/signing-keys` (pods refuse to start) or `auth/revocations` (every authenticated request fails). A pusher who grows the manifest is T1.19b |
 | T3.10 | T | GC deletes live data because a bucket writer edited a manifest or deleted a claim | `internal/gc/gc.go`: 7-day retention, skips repositories whose manifest is unreadable or has no checksum, deletes no unnamed repository while a claim is unreadable, names a missing repository or repeats an ID, never lists `audit/`, `names/`, `auth/`, `orgs/`, `events/` | `gc` `TestRun`, `TestUncheckedManifest`, `TestUnreadableClaim`, `TestFlippedClaim`, `TestDuplicateClaims`, `TestRetentionEdge` | Accepted beyond these checks: a bucket writer can delete the data directly |
+| T3.10a | T | GC deletes a live session, or deletes a logout marker while the session could still be used | `internal/gc/sessions.go` `session`: both the time in the ULID plus 8 hours and the record's expiry have passed, each object is older than 7 days, the marker goes first, and a GET shows it is gone before the record goes. GC lists `sessions/` only to find candidates. `internal/authn/token/session.go` `Exchange` and `End` use GET, so an incomplete listing only delays deletion | `gc` `TestSessions`, `TestSessionNotExpired`, `TestSessionFailsClosed`, `TestSessionMarkerMissingFromListing`, `TestSessionRestored`, `TestSessionStopped`, `TestSessionKeyRotatedOut`, the [session model](../model/README.md#browser-session-collection) | Controlled. GC checks no MAC on a record that names its own ID and the fixed lifetime, because its token key may be gone. No pod accepts such a session after that lifetime. GC keeps a damaged record, and its marker, and logs an error on every run until an operator deletes them |
 | T3.11 | T | A store without conditional writes lets two writers win | `internal/objectstore/probe.go` `Probe` at startup | `TestProbeBrokenStores`, `TestProbeFaults`, `TestProbeRaces`, `cmd/margit-store` `TestServeProbeFailure` | Controlled |
 | T3.12 | T | A lost CAS reply leads to a double commit or a lost acknowledged write | `internal/wal/push.go` `Writer.commit`, `readBack`. SDK retries off on `Put` (S3 `NopRetryer`, GCS single request) | `TestPushCASLanded`, `TestPushResends`, `TestPushRetryUnknownOutcome`, `s3` `TestLostReply`, `gcs` `TestPutErrors` | Controlled |
 | T3.13 | R | CAS contention, from load or an attacker, hides behind retries, because pushes retry on a newer manifest up to 5 times ([ADR 0043](adr/0043-disjoint-cas-retry.md)) | `internal/usecases/push/push.go` `recheck` calls `Request.Retried`, which Smart HTTP counts in `margit_push_retries_total` | `push` `TestRetry`, `smarthttp` `TestPushRetryCounted` | Controlled |
 | T3.14 | T | A pod serves a stale name claim after a hand edit to `names/` | `internal/names/names.go` `Cache` never expires, which is safe while claims never change ([ADR 0045](adr/0045-fetch-store-reads.md)) | `names` `TestCache` | Accepted: a hand edit needs a pod restart. Rename and transfer must make a stale claim detectable first, [#33](https://github.com/KimNorgaard/margit/issues/33) |
 | T3.15 | I | Store credentials reach `git` through its environment | `gitexec.go` `Command`. Landlock denies `git` the server's `/proc/<pid>/environ` (T2.6) | `TestEnvironment`, `TestSandboxLayers` | Controlled |
 | T3.16 | I, T | Requests to the store travel over plain HTTP or without certificate checks | The SDKs use TLS and system roots for AWS and GCS. `-s3-endpoint` accepts any URL, `http` included | `cmd/margit-store` `TestOutboundTLS` (S3 and the GCS token request, not the GCS connection that carries objects), `s3` `TestPayloadSigning` | Accepted: the deployer gives an `https` endpoint. S3 `PUT`s over HTTPS don't sign the payload, so TLS alone protects it ([cryptography](cryptography.md#signatures-and-macs)) |
-| T3.17 | I | A bucket reader reads every repository, WAL metadata and the audit log | None in margit | None | Accepted, see [question 2](#is-a-bucket-reader-an-attacker) |
+| T3.17 | I | A bucket reader reads every repository, WAL metadata, browser session records and the audit log | None in margit | None | Accepted, see [question 2](#is-a-bucket-reader-an-attacker) |
 
 ### B4: pod to its keys
 
@@ -280,7 +300,7 @@ See [Accepted risks](#accepted-risks).
 
 | ID | STRIDE | Threat | Control | Test | Status |
 |---|---|---|---|---|---|
-| T5.1 | S, I | Discovery, JWKS, the token endpoint or the CLI's device flow over plain HTTP or through a redirect, leaking the client secret or an ID token | `oidc/verify.go` `Discover` (https for every endpoint), `oidc/client.go` `NewHTTPClient` (no redirects, 10 seconds), `cmd/margit/login.go` (`httpsURL`, `noRedirect`) | `TestDiscoverRefused`, `TestNoRedirects`, `cmd/margit-store` `TestOutboundTLS`, `cmd/margit` `TestLoginRefuses`, `TestTLS` | Controlled |
+| T5.1 | S, I | Discovery, JWKS, the token endpoint or the CLI's device flow over plain HTTP or through a redirect, leaking the client secret or an ID token | `oidc/verify.go` `Discover` (https for every endpoint), `oidc/client.go` `NewHTTPClient` (no redirects, 10 seconds), `cmd/margit/login.go` (`httpsURL`, `noRedirect`). The forge uses the same `Discover` and `NewHTTPClient` (`cmd/margit-forge/auth.go` `newIdentityProvider`) | `TestDiscoverRefused`, `TestNoRedirects`, `cmd/margit-store` `TestOutboundTLS`, `cmd/margit` `TestLoginRefuses`, `TestTLS`, `cmd/margit-forge` `TestNewAuthRefused`, `TestRedeem` | Controlled |
 | T5.2 | D | The IdP or its JWKS is unreachable | `keyset.go` `keySet.VerifySignature` maps fetch failures to `ErrUnavailable`. Issued tokens keep working until they expire | `TestVerifyUnavailable`, `cmd/margit-store` `TestOIDCDiscoveryFails` | Controlled |
 | T5.3 | D | The IdP rotates its keys, and logins with the new key fail | `keyset.go` `keySet.VerifySignature` refetches the JWKS when no key verifies, at most once a minute | `TestVerifyKeyRotation` | Controlled |
 | T5.3a | S, D | A key the IdP removed, for example after a compromise, stays trusted until something triggers a refetch. Any unauthenticated token with an unknown key ID triggers one, with no rate limit | `oidc/keyset.go` `keySet` ([ADR 0051](adr/0051-idp-key-refresh.md)) trusts keys for at most 15 minutes and starts at most one JWKS fetch a minute | `TestVerifyKeyExpiry`, `TestVerifyFetchLimit` | Controlled |
@@ -308,7 +328,7 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | T7.1 | I, D | Anyone on the pod network reads metrics or probes | `cmd/margit-store/admin.go` `adminHandler` serves only `/livez`, `/readyz` and `/metrics`, with no authentication | `TestAdminHandler`, e2e `TestServeWebhooks` (metrics carry no repository, receiver, secret or token names) | Accepted: the deployer restricts the admin listener with a NetworkPolicy ([deployment](deployment.md#networking)) |
 | T7.2 | R | A pod's new signing key is published, and the pod crashes before writing its audit event | `serve.go` `publishKeys` writes the event after the key | `TestPublishKeys` | Accepted ([ADR 0026](adr/0026-audit-log.md)) |
 | T7.3 | E | `host:admin` reaches every repository | `host:admin` tokens come only from `margit-store token issue` in a pod, or from the scope map | `storageapi` `TestIssueToken` | Accepted ([ADR 0036](adr/0036-storage-api-admin.md)) |
-| T7.4 | R | A host action succeeds without its audit event | Token issue and revoke, login and organization creation write the event first and fail when the write fails, and a revocation finishes after its event even when the client disconnects (`internal/authn/token/audited.go`, `internal/usecases/createorg`) | `token` `TestIssueAudited`, `TestRevokeAuditedAuditFails`, `TestRevokeAuditedClientGone`, `createorg` `TestCreateAuditFails`, `cmd/margit-store` `TestIssueAudited` | Controlled |
+| T7.4 | R | A host action succeeds without its audit event | Token issue and revoke, login, browser session creation and logout, and organization creation write the event first and fail when the write fails. A revocation and a logout finish after their event even when the client disconnects (`internal/authn/token/audited.go`, `internal/authn/token/session.go`, `internal/usecases/createorg`) | `token` `TestIssueAudited`, `TestRevokeAuditedAuditFails`, `TestRevokeAuditedClientGone`, `TestSessionCreateFaults`, `TestSessionEndFaults`, `TestSessionEndClientGone`, `createorg` `TestCreateAuditFails`, `cmd/margit-store` `TestIssueAudited`, `TestSessionAuditFails` | Controlled. Session events prove the request, not that it completed. Exchanges for read tokens leave no event |
 
 ### B8: CLI on the client host
 
@@ -318,10 +338,47 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | T8.2 | I | The token is sent to another host or over plain HTTP | `cmd/margit/host.go` `normalizeHost` (https, or http only on loopback), `target`, `pkg/client` `New` (no redirects) | `TestNormalizeHost`, `FuzzNormalizeHost`, `TestNoTokenForOtherHost`, `client` `TestNoRedirect` | Controlled |
 | T8.3 | I | Another git credential helper keeps the token | `cmd/margit/credential.go` `answer`: an ephemeral Bearer credential for git 2.46 and later ([ADR 0046](adr/0046-ephemeral-git-credential.md)) | `TestCredentialGet`, e2e `TestCLIGitCredential` | Accepted for helpers that ignore `ephemeral` and for git before 2.46, as ADR 0046 states. The deployment guide tells users to remove other helpers for margit's hosts |
 
+### B9: browser to forge
+
+Controls without a path are in `internal/transport/webui/auth.go`, and tests without a package are in `webui`.
+
+| ID | STRIDE | Threat | Control | Test | Status |
+|---|---|---|---|---|---|
+| T9.1 | S | A forged, replayed or injected login callback signs a visitor in as somebody else | `login`, `openLogin`, `callback`: fresh state, nonce and PKCE verifier in an AES-GCM cookie for 10 minutes, constant-time state compare. `cmd/margit-forge/auth.go` `redeem` checks the ID token, its audience and nonce | `TestCallbackRefused`, `TestCallbackReplay`, `TestLoginKey`, `cmd/margit-forge` `TestRedeem` | Controlled. The forge keeps no list of used logins, so the identity provider must accept a code only once. Another site can start a login, which signs visitors in only as themselves |
+| T9.2 | S | A stolen session cookie is used elsewhere | The cookie is `__Host-`, `Secure`, `HttpOnly` and `SameSite=Lax`, holds a random 32-byte secret and gives read access only | `TestSessionAcrossPods` (attributes), `TestCookieLifetimes`, `TestInvalidSession` | Accepted: the cookie is a bearer credential until logout, revocation or its 8-hour expiry, and isn't bound to a device. A new sign-in doesn't end the older session |
+| T9.3 | T | Another site signs a visitor out | `logout`: POST only, `sameOrigin` (Fetch Metadata or the exact Origin), `csrfToken` (HMAC-SHA-384 over the session cookie) | `TestLogoutOrigin`, `TestLogoutToken` | Controlled |
+| T9.4 | I, E | A page is built with another visitor's access, or a refused session silently becomes an anonymous one | `authenticate` copies the handler with a client for this request, `session` refuses malformed and repeated cookies, `pkg/client` `WithToken` never falls back | `TestInvalidSession`, `TestDuplicateSessionCookie`, `TestPrivateNavigation`, `client` `TestWithToken` | Controlled |
+| T9.5 | I | A private page leaks through a cache, a frame or a referrer | `webui.go` `New`: `no-store`, `no-referrer`, `frame-ancestors 'none'` on every response | `TestPages`, `TestPrivateNavigation` (every response) | Controlled as far as the browser and proxies honor the headers |
+| T9.6 | E, I | Repository text runs as script in a signed-in visitor's page | `html/template` escapes it, pages have no scripts, and the content security policy blocks inline scripts and other origins | `TestHostileNames`, `TestHostileRefs`, `TestHostileCommits`, `TestFile`, `TestDiff` | Controlled |
+| T9.7 | I | Cookies, codes or tokens reach logs or pages | `webui.go` `fail` logs the path without the query. `redeem` and `pkg/client/sessions.go` `post` drop the text of upstream errors | `TestNoLeaks`, `cmd/margit-forge` `TestServeSignIn` | Controlled in margit. An ingress that logs queries records the code and state of a callback. The code works once and needs the verifier from the login cookie |
+| T9.8 | D | Request floods from anonymous visitors | `webui.go` `page`: 16 pages at once, then 503. Login, callback and logout take no slot, and a visitor can make a callback send a request to the identity provider | `TestSlowReaders` | Accepted: per-address limits belong at the ingress, as in T1.19c |
+| T9.9 | S | The next user of a shared browser signs in again after a logout | None. Logout leaves the identity provider's session alone | None | Accepted ([ADR 0075](adr/0075-browser-sessions.md)): that session belongs to the identity provider |
+
+### B10: forge to pod
+
+Controls without a path are in `internal/authn/token/session.go`, and tests without a package are in `token`.
+
+| ID | STRIDE | Threat | Control | Test | Status |
+|---|---|---|---|---|---|
+| T10.1 | S | A caller other than the forge uses the session routes | `internal/authn/oidc/sessions.go` `authenticated`: a 32-byte client secret, compared in constant time before the body is read, with a second one for rotation. The routes are off by default. `pkg/client` `NewSessions` needs `https` | `oidc` `TestSessionAuthentication`, `TestSessionRoutes`, `cmd/margit-store` `TestSessionFlags`, `client` `TestSessionFailure` | Controlled. The hop from the ingress to the pod is plain HTTP (T1.21) and also carries this secret, ID tokens and digests |
+| T10.2 | S | An ID token for another client, or from another login, starts a session | `oidc/sessions.go` `create`: only the forge's audience, and a nonce is required. `cmd/margit-store/oidc.go` `checkSessionFlags`: the forge's client ID differs from the others | `oidc` `TestSessionIDToken`, `cmd/margit-store` `TestSessionsAcrossPods`, `TestSessionFlags` | Controlled. Storage keeps no replay table, so a holder of the ID token and the forge's client secret can start more sessions while the token is valid, as in T1.4a |
+| T10.3 | E | A session gives more than read access | `reduceScopes` at creation, and `openSession` refuses a record with any other scope | `TestSession`, `TestSessionExpiry`, `cmd/margit-store` `TestSessionsAcrossPods` | Controlled. Scopes are fixed at sign-in, so a user removed from a group keeps read access for up to 8 hours unless an operator revokes the subject |
+| T10.4 | S, T | A forged, changed or moved session record | `openSession`: a MAC in its own domain, ID equal to the key, fixed lifetime | `TestSessionExpiry`, `TestSessionExchangeRefused`, `FuzzSessionExpiry` | Controlled |
+| T10.5 | S | A session is used after logout or revocation | `Exchange` checks revocations and then reads the marker by an uncached GET, and any error but "not found" refuses. `End` succeeds only when the marker is confirmed | `TestSessionEnd`, `TestSessionEndRace`, `TestSessionEndFaults`, `TestSessionEndSkew`, `TestSessionRevoked`, `TestSessionExchangeStoreFails`, `cmd/margit-store` `TestBrowserLogoutAcrossPods` | Controlled. An exchange that overlaps the logout can finish, a read token issued earlier works for up to 5 minutes, and a revocation takes up to 10 seconds plus one GET. A deleted or rolled back marker restores the session until it expires (T3.8) |
+| T10.6 | S, I | The forge or its client secret is compromised | A session gives read access only, and the secret alone opens no session, because each call also needs a session's digest or an ID token for the forge | `cmd/margit-store` `TestBrowserForgeSecret` | Accepted: a compromised forge reads as every visitor it serves while their sessions last. The secret together with bucket read access opens every live session. The operator rotates the secret and revokes the affected subjects |
+| T10.7 | D | A user signs in many times and fills the bucket | None. Each session adds a record and an audit event, and a logout adds a marker and another event. GC deletes session objects after about 7 days, and lists all of `sessions/` once an hour. Audit events stay | None | Accepted until "Quotas and limits" in [features.md](features.md#later) |
+
 ## Accepted risks
 
 | Risk | Reason |
 |---|---|
+| A stolen session cookie works until logout, revocation or expiry (T9.2) | It is a bearer credential with read access only, for at most 8 hours |
+| A read token outlives the logout by up to 5 minutes (T10.5) | Pods verify tokens locally. The forge drops the token after the page |
+| A deleted or rolled back logout marker restores a session (T3.8, T10.5) | A bucket writer can already remove revocations, and the session still expires after 8 hours |
+| A compromised forge reads as its visitors, and its client secret with bucket read access opens every live session (T10.6) | The forge handles the cookies, and storage must accept its calls. Sessions are read-only and short |
+| Sessions and their audit events have no limit per user (T10.7) | A limit waits for "Quotas and limits" |
+| Logout leaves the identity provider's session (T9.9) | That session belongs to the identity provider |
+| Request floods on the web UI (T9.8) | Per-address limits belong at the ingress |
 | Objects no ref reaches stay readable by ID (T1.11) | Git protocol v2 serves any object by ID, and the repository is the read boundary. Purge is [#147](https://github.com/KimNorgaard/margit/issues/147) |
 | A bucket writer changes unsigned state (T3.8, T3.10) | Signing the manifest, revocations and claims would not stop rollback without a trusted copy outside the bucket. The deployer limits bucket write access |
 | A bucket writer rolls the manifest back to a `seq` a pod hasn't passed, points it at a losing writer's entry or a head entry without a hash, freezes it or shows pods a split view (T3.7, T3.8) | Detecting these on every read needs a copy of the state outside the bucket, which stays a deployment's choice. Verify finds a state change no entry records ([ADR 0052](adr/0052-signed-state-hash.md)) |
@@ -364,10 +421,13 @@ margit relies on the deployer for:
 - Store-side encryption and IAM for bucket read access.
 - `audit/` under versioning or S3 Object Lock, and the store's access logs, where deletions must be detectable.
   Not every store supports this safely, and Object Lock needs a retention set on each object, not a default one ([recovery.md](recovery.md#versioning)).
-- TLS at the ingress, and protection of the ingress-to-pod hop.
+- TLS at the ingress, and protection of the ingress-to-pod hop, for the forge too.
+- Callback queries of the forge kept out of ingress logs.
+- An identity provider that accepts each authorization code only once.
 - Request rate and connection limits per client address at the ingress.
 - A NetworkPolicy on the admin listener.
 - The signing key, token key, OIDC client secret, webhook secret and store credential Secrets readable only by the pods.
+- The forge's Secrets readable only by the forge pods, except the client secret for the session routes, which the storage pods also read.
 - The OIDC scope map writable only by administrators, because it decides who gets `host:admin`.
 - An `https` endpoint for an S3-compatible store.
 - Pod and operator clocks synchronized, within 1 minute.

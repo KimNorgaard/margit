@@ -43,11 +43,11 @@ func TestVersion(t *testing.T) {
 	}
 }
 
-func TestCheckStorageURL(t *testing.T) {
+func TestCheckURL(t *testing.T) {
 	for _, v := range []string{
 		"https://git.example.com", "https://git.example.com:8443/", "https://[::1]:8080",
 	} {
-		if msg := checkStorageURL(v); msg != "" {
+		if msg := checkURL("storage-url", v); msg != "" {
 			t.Errorf("%s: %s", v, msg)
 		}
 	}
@@ -56,7 +56,7 @@ func TestCheckStorageURL(t *testing.T) {
 		"https://user:pw@git.example.com", "https://git.example.com/sub", "https://git.example.com?", "https://git.example.com?a=b",
 		"https://git.example.com#", "://",
 	} {
-		if checkStorageURL(v) == "" {
+		if checkURL("storage-url", v) == "" {
 			t.Errorf("%q is accepted", v)
 		}
 	}

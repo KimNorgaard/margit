@@ -94,6 +94,15 @@ linters:
           list-mode: strict
           files:
             - "**/cmd/margit-forge/**"
+          allow:
+            - $gostd
+            - golang.org/x/oauth2
+            - github.com/KimNorgaard/margit/internal/authn/oidc
+            - github.com/KimNorgaard/margit/internal/transport/webui
+            - github.com/KimNorgaard/margit/pkg
+        webui:
+          list-mode: strict
+          files:
             - "**/internal/transport/webui/**"
           allow:
             - $gostd
