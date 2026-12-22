@@ -32,8 +32,9 @@ var (
 
 // archive stores whole generations in a bucket of its own.
 type archive struct {
-	st   *fake.Store
-	down bool
+	verifier accounts.Verifier
+	st       *fake.Store
+	down     bool
 	// lossy makes Export report success without a write.
 	lossy bool
 }
@@ -83,7 +84,7 @@ func (a *archive) get(ctx context.Context, gen uint64) ([]byte, error) {
 
 // CheckHistory follows the digests from g back to startGeneration.
 func (a *archive) CheckHistory(ctx context.Context, g accounts.Generation, startGeneration uint64) error {
-	d := g.Directory
+	d, current := g.Directory, g.Envelope
 	for d.GetGeneration() > startGeneration {
 		gen := d.GetGeneration() - 1
 		b, err := a.get(ctx, gen)
@@ -98,7 +99,12 @@ func (a *archive) CheckHistory(ctx context.Context, g accounts.Generation, start
 		if !bytes.Equal(sum[:], d.GetPreviousSha384()) || prev.GetGeneration() != gen {
 			return errRecord
 		}
-		d = prev
+		pc, nc := config(prev), config(d)
+		pc.StartGeneration, nc.StartGeneration = startGeneration, startGeneration
+		if _, err := accounts.VerifySuccessor(ctx, a.verifier, accounts.Signed{Config: pc, Envelope: env}, accounts.Signed{Config: nc, Envelope: current}); err != nil {
+			return fmt.Errorf("%w: %w", errRecord, err)
+		}
+		d, current = prev, env
 	}
 	if m := d.GetMutation(); m != initialize && m != recovery {
 		return errRecord
@@ -161,6 +167,7 @@ func newBucket(t *testing.T) *bucket {
 		Config:   config(directory(initialize)),
 		Now:      now,
 	}
+	b.arch.verifier = b.opts.Verifier
 	return b
 }
 
@@ -1107,5 +1114,35 @@ func TestRejectedBeforeExport(t *testing.T) {
 	checkRejected(t, "load", err, objectstore.ErrNotFound)
 	if read(t, b.arch.st, archiveKey(1)) != nil {
 		t.Error("recreated a record after rejection")
+	}
+}
+
+func TestWarmArchiveRejectsLostBinding(t *testing.T) {
+	b := newBucket(t)
+	warm, s := b.initialized(t)
+	bound, err := warm.Replace(t.Context(), operator, s, bindTo("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := b.pod(t).Replace(t.Context(), operator, bound, accounts.Change{Mutation: resign})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The signed intent for a re-sign names no binding. Removing a binding
+	// leaves the intent and predecessor digest intact but invalidates replay.
+	bad := proto.CloneOf(next.Directory())
+	bad.Bindings = nil
+	env, err := accounts.Encode(signingtest.Signer(), b.opts.Config, bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overwrite(t, b.st, accounts.Key, env)
+	deleteRecord(t, b, 3)
+	_, err = warm.Load(t.Context())
+	checkRejected(t, "load", err, accounts.ErrSuccessor)
+	_, err = b.pod(t).Load(t.Context())
+	checkRejected(t, "cold load", err, accounts.ErrSuccessor)
+	if read(t, b.arch.st, archiveKey(3)) != nil {
+		t.Error("exported a re-sign that dropped a binding")
 	}
 }

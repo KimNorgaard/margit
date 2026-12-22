@@ -68,8 +68,8 @@ type Generation struct {
 type Archive interface {
 	// CheckHistory reads the records from startGeneration through the
 	// predecessor of g. It returns an error unless every one exists, the first
-	// starts the epoch, and each later one and g hold the SHA-384 of the
-	// envelope before them. The live directory anchors the digest chain.
+	// starts the epoch, and every step through g is a valid successor of
+	// the preceding directory. The live directory anchors the digest chain.
 	// This does not authorize retired keys for live use. The record of g
 	// itself may be missing.
 	CheckHistory(ctx context.Context, g Generation, startGeneration uint64) error
@@ -446,6 +446,11 @@ func (r *Repository) checkHistory(ctx context.Context, g Generation, sum [sha512
 	// Another pod may have stopped between the live write and export.
 	// Never append to an archive that has lost the predecessor since our last read.
 	if follows {
+		// A digest links envelopes, but only a transition check establishes
+		// that replay can recover the same bindings from a delta.
+		if err := checkSuccessor(previous.Directory, g.Directory, sha512.Sum384(previous.Envelope)); err != nil {
+			return r.settle(gen, err)
+		}
 		return r.settle(gen-1, r.o.Archive.Confirm(ctx, previous))
 	}
 	return r.settle(gen, r.o.Archive.CheckHistory(ctx, g, start))
