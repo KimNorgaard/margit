@@ -1,5 +1,7 @@
-// Command margit-forge is the margit forge server. It serves the web UI.
-// See docs/adr/0074-web-ui-architecture.md and docs/adr/0075-browser-sessions.md.
+// Command margit-forge is the margit forge server. It serves the web UI and
+// manages the schema of the collaboration database.
+// See docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md
+// and docs/adr/0078-forge-persistence.md.
 package main
 
 import (
@@ -44,11 +46,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	switch {
 	case len(args) > 0 && args[0] == "serve":
 		return serve(ctx, args[1:], stderr)
+	case len(args) > 0 && args[0] == "database":
+		return database(ctx, args[1:], stdout, stderr)
 	case len(args) == 1 && args[0] == "version":
 		_, err := fmt.Fprintln(stdout, "margit-forge", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge version")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge database bootstrap|migrate|check [flags]\n       margit-forge version")
 	return errUsage
 }
 

@@ -863,6 +863,44 @@ Clients that don't use the CLI call the Storage API directly, with a `host:admin
 
 The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
 
+## Forge database
+
+Git and the repository browser run without PostgreSQL.
+The optional `margit-forge database` commands manage the [collaboration schema](architecture.md#forge-database-migrations).
+Use an existing, dedicated database and a role with permission to create the schema and manage its tables.
+
+Mount a private file containing one PostgreSQL URL.
+For example, a deployment using a client certificate can use the following form.
+
+```text
+postgres://migrator@db.example.org:5432/forge?sslmode=verify-full&sslrootcert=/certs/ca.pem&sslcert=/certs/client.pem&sslkey=/certs/client.key
+```
+
+Name the user, host and database explicitly.
+Percent-encode special characters in credentials.
+Use `sslmode=verify-full` for remote connections.
+Only a literal loopback IP address permits `sslmode=disable`.
+Unset `PGSERVICE` and supply connection settings in the file.
+
+For a new installation only, run the following command once.
+
+```sh
+margit-forge database bootstrap -database-dsn-file /run/secrets/forge-db
+```
+
+Before upgrading, back up the entire database, including the migration ledger.
+Apply pending migrations and verify the resulting version.
+
+```sh
+margit-forge database migrate -database-dsn-file /run/secrets/forge-db
+margit-forge database check -database-dsn-file /run/secrets/forge-db
+```
+
+A failed command can leave earlier migration steps committed.
+After a lost connection, check the ledger before retrying.
+If an existing installation reports a missing schema, stop and investigate the target and backups.
+Bootstrapping an empty replacement cannot restore collaboration data.
+
 ## Web UI
 
 `margit-forge serve` is an optional process that shows repositories in a browser ([ADR 0074](adr/0074-web-ui-architecture.md)).

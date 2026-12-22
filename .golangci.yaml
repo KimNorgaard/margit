@@ -97,6 +97,9 @@ linters:
           files:
             - "**/cmd/margit-forge/**"
           allow:
+            - github.com/jackc/pgx/v5$
+            - github.com/jackc/pgx/v5/stdlib$
+            - github.com/KimNorgaard/margit/internal/forge/collabdb$
             - $gostd
             - golang.org/x/oauth2$
             - github.com/coreos/go-oidc/v3/oidc$
