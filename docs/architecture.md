@@ -419,7 +419,12 @@ It keeps no state and links no storage code.
 - Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
 - Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
-- File views, history and sign-in ([ADR 0075](adr/0075-browser-sessions.md)) are not built yet.
+- A file page shows UTF-8 text of at most 1 MiB with line numbers, and only the size of any other file.
+  The preview replaces bidirectional control characters with U+FFFD and warns the reader.
+  The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.
+- The line numbers are one block of text beside the file, not markup for each line, so the largest page is about 8 MiB of HTML.
+  Characters other than LF that can break a line in a browser are shown as symbols, so the numbers match git's.
+- History and sign-in ([ADR 0075](adr/0075-browser-sessions.md)) are not built yet.
 
 ## CLI
 

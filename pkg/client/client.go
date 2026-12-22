@@ -103,6 +103,20 @@ func repoPath(org, repo, suffix string) (string, error) {
 // do sends one request and decodes a 2xx body into out. It returns the
 // response's headers.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) (http.Header, error) {
+	resp, err := c.send(ctx, method, path, "application/json", in)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if err := json.UnmarshalRead(resp.Body, out); err != nil {
+		return nil, fmt.Errorf("client: decode %s %s: %w", method, path, err)
+	}
+	return resp.Header, nil
+}
+
+// send sends one request and returns a 2xx response, whose body the caller
+// closes. Any other status is an *Error.
+func (c *Client) send(ctx context.Context, method, path, accept string, in any) (*http.Response, error) {
 	var body io.Reader
 	if in != nil {
 		// The generated request types mark optional fields as pointers with
@@ -121,7 +135,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) (http
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", c.userAgent)
 	tok, err := c.token(ctx)
 	if err != nil {
@@ -135,15 +149,11 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) (http
 	if err != nil {
 		return nil, fmt.Errorf("client: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer func() { _ = resp.Body.Close() }()
 		return nil, responseError(resp)
 	}
-	if err := json.UnmarshalRead(resp.Body, out); err != nil {
-		return nil, fmt.Errorf("client: decode %s %s: %w", method, path, err)
-	}
-	return resp.Header, nil
+	return resp, nil
 }
 
 // errorBodyLimit bounds the bytes read from an error response.
@@ -323,15 +333,25 @@ func (c *Client) GetRepo(ctx context.Context, org, repo string) (*storageapiv1.R
 // names separated by "/", as raw bytes. ref is a full ref name or an object
 // ID, and "" means the default branch.
 func (c *Client) GetTree(ctx context.Context, org, repo, ref, path string) (*storageapiv1.Tree, error) {
-	p, err := repoPath(org, repo, "/tree")
+	p, err := browsePath(org, repo, "/tree", ref, path)
 	if err != nil {
 		return nil, err
+	}
+	return call[storageapiv1.Tree](ctx, c, http.MethodGet, p, nil)
+}
+
+// browsePath returns the request path of a browse route, such as "/tree", for
+// the raw bytes of path at ref.
+func browsePath(org, repo, route, ref, path string) (string, error) {
+	p, err := repoPath(org, repo, route)
+	if err != nil {
+		return "", err
 	}
 	if path != "" {
 		names := strings.Split(path, "/")
 		for i, name := range names {
 			if names[i], err = segment(name); err != nil {
-				return nil, err
+				return "", err
 			}
 		}
 		p += "/" + strings.Join(names, "/")
@@ -339,7 +359,53 @@ func (c *Client) GetTree(ctx context.Context, org, repo, ref, path string) (*sto
 	if ref != "" {
 		p += "?" + url.Values{"ref": {ref}}.Encode()
 	}
-	return call[storageapiv1.Tree](ctx, c, http.MethodGet, p, nil)
+	return p, nil
+}
+
+// PreviewLimit is the size in bytes of the largest file GetBlobPreview
+// returns.
+const PreviewLimit = 1 << 20
+
+// BlobPreview is a file of at most PreviewLimit bytes, or the size alone of a
+// larger one.
+type BlobPreview struct {
+	// Data is the whole file, and nil when TooLarge is set.
+	Data []byte
+
+	// Size is the file's length in bytes. It is -1 for a file that is too
+	// large and whose response didn't declare a length over the limit.
+	Size int64
+
+	TooLarge bool
+}
+
+// GetBlobPreview reads the file at path, with ref and path as in GetTree. It
+// reads nothing of a file whose declared length is over PreviewLimit, and
+// never more than PreviewLimit plus one byte.
+func (c *Client) GetBlobPreview(ctx context.Context, org, repo, ref, path string) (*BlobPreview, error) {
+	if path == "" {
+		return nil, fmt.Errorf("%w: %q", ErrName, path)
+	}
+	p, err := browsePath(org, repo, "/blob", ref, path)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.send(ctx, http.MethodGet, p, "*/*", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.ContentLength > PreviewLimit {
+		return &BlobPreview{Size: resp.ContentLength, TooLarge: true}, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, PreviewLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("client: read GET %s: %w", p, err)
+	}
+	if len(b) > PreviewLimit {
+		return &BlobPreview{Size: -1, TooLarge: true}, nil
+	}
+	return &BlobPreview{Data: b, Size: int64(len(b))}, nil
 }
 
 // UpdateRepo changes a repository's visibility or default branch.

@@ -3,9 +3,13 @@ package webui_test
 import (
 	"encoding/json/v2"
 	"fmt"
+	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,8 +28,18 @@ type storage struct {
 	// trees maps "<org>/<repo> <ref> <path>" to a directory.
 	trees map[string]storageapiv1.Tree
 
-	// status, when set, answers every request.
-	status int
+	// blobs maps the same keys to a file's bytes.
+	blobs map[string]string
+
+	// chunked sends files without a declared length.
+	chunked bool
+
+	// cutOff ends each file response before its declared length.
+	cutOff bool
+
+	// status, when set, answers every request, and blobStatus every request
+	// for a file.
+	status, blobStatus int
 
 	mu       sync.Mutex
 	requests []*http.Request
@@ -65,7 +79,35 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tree", tree)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", tree)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", s.blob)
 	mux.ServeHTTP(w, r)
+}
+
+func (s *storage) blob(w http.ResponseWriter, r *http.Request) {
+	repo := s.public(w, r)
+	if repo == nil {
+		return
+	}
+	b, ok := s.blobs[repo.Org+"/"+repo.Name+" "+r.URL.Query().Get("ref")+" "+r.PathValue("path")]
+	switch {
+	case s.blobStatus != 0:
+		s.error(w, s.blobStatus)
+		return
+	case !ok:
+		s.error(w, http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	n := len(b)
+	if s.cutOff {
+		n++
+	}
+	if s.chunked {
+		_ = http.NewResponseController(w).Flush()
+	} else {
+		w.Header().Set("Content-Length", strconv.Itoa(n))
+	}
+	_, _ = io.WriteString(w, b)
 }
 
 func (s *storage) list(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +171,9 @@ func newStorage() *storage {
 			"acme/app " + mainRef + " src/deep": {Entries: []storageapiv1.TreeEntry{}},
 			"acme/app refs/tags/v1" + " ":       {Entries: []storageapiv1.TreeEntry{dir("old")}},
 		},
+		blobs: map[string]string{
+			"acme/app " + mainRef + " README.md": "# app\n",
+		},
 	}
 }
 
@@ -185,10 +230,10 @@ func TestPages(t *testing.T) {
 			"<title>acme/app · margit</title>",
 			`<bdi>main</bdi>`,
 			`href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"`,
-			`<bdi>README.md</bdi></td><td>File</td><td>1.5 KiB</td>`,
-			`<bdi>run</bdi></td><td>Executable</td><td>12 B</td>`,
-			`<bdi>link</bdi></td><td>Symbolic link</td><td>6 B</td>`,
-			`<bdi>vendored</bdi></td><td>Submodule</td><td></td>`,
+			`<a href="/acme/app/blob/README.md?ref=refs%2Fheads%2Fmain"><bdi>README.md</bdi></a></td><td>File</td><td>1.5 KiB</td>`,
+			`<bdi>run</bdi></a></td><td>Executable</td><td>12 B</td>`,
+			`<bdi>link</bdi></a></td><td>Symbolic link</td><td>6 B</td>`,
+			`</svg><bdi>vendored</bdi></td><td>Submodule</td><td></td>`,
 		}},
 		{"/acme/app/tree/?ref=refs/tags/v1", []string{`<bdi>refs/tags/v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`}},
 		{"/acme/app/tree/src?ref=refs/heads/main", []string{
@@ -255,7 +300,9 @@ func TestNotFound(t *testing.T) {
 		"/acme/missing", "/acme/secret", "/acme/secret/tree/src", "/acme/app/tree/nope", "/acme/app/tree/README.md",
 		"/acme/app/tree/src/", "/acme/app/tree/%2e%2e/x", "/acme/%2e%2e", "/acme/a%2Fb",
 		"/acme/app?ref=refs/heads/nope", "/acme/app?ref=main", "/acme/app?ref=a;b",
-		"/favicon.ico", "/acme/app/blob/README.md", "/-/login", "/-/assets/nope.css",
+		"/acme/secret/blob/README.md", "/acme/app/blob/", "/acme/app/blob/nope", "/acme/app/blob/src", "/acme/app/blob/README.md/",
+		"/acme/app/blob/%2e%2e/x", "/acme/app/blob/README.md?ref=refs/heads/nope", "/acme/app/blob/README.md?ref=a;b",
+		"/favicon.ico", "/-/login", "/-/assets/nope.css",
 	} {
 		w, body := get(t, h, target)
 		if w.Code != http.StatusNotFound {
@@ -309,6 +356,183 @@ func TestHostileNames(t *testing.T) {
 	}
 	if n != len(names)+1 {
 		t.Errorf("%d directory links, want %d", n-1, len(names))
+	}
+}
+
+func TestFile(t *testing.T) {
+	const tail = "</code></pre>"
+	for name, tt := range map[string]struct {
+		content string
+		want    []string
+	}{
+		"final newline":      {"a\n\nb\n", []string{`<pre aria-hidden="true">1` + "\n2\n3\n</pre>", "<code>a\n\nb\n" + tail, "5 B"}},
+		"no final newline":   {"a\nb", []string{`<pre aria-hidden="true">1` + "\n2\n</pre>", "<code>a\nb" + tail}},
+		"direction controls": {"a\u202eb\u2066c\u061cd", []string{"bidirectional control characters", "<code>a�b�c�d" + tail}},
+		"leading newline":    {"\na", []string{`<pre aria-hidden="true">1` + "\n2\n</pre>", "<code>\na" + tail}},
+		"line breaks": {"a\r\nb\rc\vd\fe\u0085f\u2028g\u2029h", []string{
+			`<pre aria-hidden="true">1` + "\n2\n</pre>", "<code>a\nb\u240Dc\u240Bd\u240Ce\uFFFDf\uFFFDg\uFFFDh" + tail,
+		}},
+		"markup": {`</code></pre><script>alert("1")</script>{{.Org}} &amp;`, []string{
+			"<code>&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;alert(&#34;1&#34;)&lt;/script&gt;{{.Org}} &amp;amp;" + tail,
+		}},
+		"UTF-8": {"blåbær 🫐\uFFFD", []string{"<code>blåbær 🫐\uFFFD" + tail}},
+		"empty": {"", []string{"This file is empty.", "0 B"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStorage()
+			s.blobs["acme/app "+mainRef+" src/f.txt"] = tt.content
+			w, body := get(t, start(t, s), "/acme/app/blob/src/f.txt")
+			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+				t.Errorf("status %d, Content-Type %q", w.Code, w.Header().Get("Content-Type"))
+			}
+			contains(t, body, tt.want...)
+			contains(
+				t, body, "<title>src/f.txt · acme/app · margit</title>", "<bdi>main</bdi>",
+				`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain"><bdi>app</bdi></a>`,
+				`<a href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"><bdi>src</bdi></a>`,
+				`<bdi>f.txt</bdi></h1>`,
+			)
+			if strings.Contains(body, "<script") {
+				t.Errorf("script in:\n%s", body)
+			}
+		})
+	}
+}
+
+// TestFileLimits covers both sides of the preview limit and the files that
+// have no preview, with and without a declared length.
+func TestFileLimits(t *testing.T) {
+	text := "SENTINEL" + strings.Repeat("a", client.PreviewLimit-len("SENTINEL"))
+	for name, tt := range map[string]struct {
+		content, size, chunkedSize, notice string
+	}{
+		"at limit":     {text, "1.0 MiB", "1.0 MiB", ""},
+		"over limit":   {text + "a", "1.0 MiB", "More than 1.0 MiB", "too large to show"},
+		"far over":     {text + text + text, "3.0 MiB", "More than 1.0 MiB", "too large to show"},
+		"binary":       {"SENTINEL\x00", "9 B", "9 B", "binary file"},
+		"late binary":  {text[:9000] + "\x00", "8.8 KiB", "8.8 KiB", "binary file"},
+		"not UTF-8":    {"SENTINEL\xff", "9 B", "9 B", "valid UTF-8"},
+		"late invalid": {text[:9000] + "\xe2\x82", "8.8 KiB", "8.8 KiB", "valid UTF-8"},
+	} {
+		for _, chunked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, chunked %v", name, chunked), func(t *testing.T) {
+				s := newStorage()
+				s.chunked = chunked
+				s.blobs["acme/app "+mainRef+" f"] = tt.content
+				w, body := get(t, start(t, s), "/acme/app/blob/f")
+				size := tt.size
+				if chunked {
+					size = tt.chunkedSize
+				}
+				if w.Code != http.StatusOK || !strings.Contains(body, `<p class="notice muted">`+size+"</p>") {
+					t.Errorf("status %d, want size %q", w.Code, size)
+				}
+				if !strings.Contains(body, tt.notice) {
+					t.Errorf("no notice %q", tt.notice)
+				}
+				if shown := strings.Contains(body, "SENTINEL"); shown != (tt.notice == "") {
+					t.Errorf("content shown: %v", shown)
+				}
+				if tt.notice != "" && strings.Contains(body, "<pre") {
+					t.Error("a file without a preview has a text block")
+				}
+			})
+		}
+	}
+}
+
+// TestFileExpansion bounds the page of the files that grow the most.
+func TestFileExpansion(t *testing.T) {
+	for name, char := range map[string]string{"newlines": "\n", "quotes": `"`, "carriage returns": "\r"} {
+		s := newStorage()
+		s.blobs["acme/app "+mainRef+" f"] = strings.Repeat(char, client.PreviewLimit)
+		w, body := get(t, start(t, s), "/acme/app/blob/f")
+		if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
+			t.Errorf("%s: status %d, %d bytes of HTML", name, w.Code, len(body))
+		}
+		if n := strings.Count(body, "<"); n > 100 {
+			t.Errorf("%s: %d tags", name, n)
+		}
+	}
+}
+
+func TestFileLinks(t *testing.T) {
+	const ref = "refs/heads/x&y+z %2F#é"
+	s := newStorage()
+	names := []string{`"><script>alert(1)`, "a b?c#d%2Fe&f+g'", "javascript:alert(1)", "bad\xff", "bad\xfe", "*"}
+	parent := "p\xff %41"
+	entries := make([]storageapiv1.TreeEntry, 0, len(names))
+	for i, n := range names {
+		e := file(n, "100644", 1)
+		e.Name = strings.ToValidUTF8(n, "\uFFFD")
+		entries = append(entries, e)
+		s.blobs["acme/app "+ref+" "+parent+"/"+n] = fmt.Sprintf("content %d", i)
+	}
+	s.trees["acme/app "+ref+" "] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{dir(parent)}}
+	s.trees["acme/app "+ref+" "+parent] = storageapiv1.Tree{Entries: entries}
+	h := start(t, s)
+
+	follow := func(body, route string) []string {
+		hrefs := make([]string, 0, len(names))
+		for _, m := range regexp.MustCompile(`<a href="(/acme/app/`+route+`/[^"]*)"`).FindAllStringSubmatch(body, -1) {
+			hrefs = append(hrefs, html.UnescapeString(m[1]))
+		}
+		return hrefs
+	}
+	_, root := get(t, h, "/acme/app?ref=refs%2Fheads%2Fx%26y%2Bz+%252F%23%C3%A9")
+	dirs := follow(root, "tree")
+	if len(dirs) != 1 {
+		t.Fatalf("directory links %q in:\n%s", dirs, root)
+	}
+	_, list := get(t, h, dirs[0])
+	files := follow(list, "blob")
+	if len(files) != len(names) {
+		t.Fatalf("file links %q, want %d", files, len(names))
+	}
+	for i, href := range files {
+		w, body := get(t, h, href)
+		if w.Code != http.StatusOK || strings.Contains(body, "<script") {
+			t.Errorf("%s: status %d\n%s", href, w.Code, body)
+		}
+		contains(t, body, fmt.Sprintf("<code>content %d</code>", i))
+
+		// The breadcrumbs lead back to the root and the same directory.
+		up := follow(body, "tree")
+		if len(up) != 2 {
+			t.Fatalf("%s: breadcrumb links %q", href, up)
+		}
+		if _, got := get(t, h, up[0]); got != root {
+			t.Errorf("%s: %s isn't the root", href, up[0])
+		}
+		if _, got := get(t, h, up[1]); got != list {
+			t.Errorf("%s: %s isn't the parent", href, up[1])
+		}
+	}
+}
+
+func TestFileErrors(t *testing.T) {
+	for status, want := range map[int]int{
+		http.StatusNotFound:            http.StatusNotFound,
+		http.StatusUnauthorized:        http.StatusNotFound,
+		http.StatusUnprocessableEntity: http.StatusNotFound,
+		http.StatusTooManyRequests:     http.StatusServiceUnavailable,
+		http.StatusServiceUnavailable:  http.StatusServiceUnavailable,
+		http.StatusInternalServerError: http.StatusBadGateway,
+		http.StatusFound:               http.StatusBadGateway,
+	} {
+		s := newStorage()
+		s.blobStatus = status
+		w, body := get(t, start(t, s), "/acme/app/blob/README.md")
+		if w.Code != want || strings.Contains(body, "storage detail") {
+			t.Errorf("storage %d: status %d, want %d:\n%s", status, w.Code, want, body)
+		}
+	}
+
+	s := newStorage()
+	s.cutOff = true
+	w, body := get(t, start(t, s), "/acme/app/blob/README.md")
+	if w.Code != http.StatusBadGateway || strings.Contains(body, "# app") {
+		t.Errorf("cut off file: status %d:\n%s", w.Code, body)
 	}
 }
 
@@ -372,15 +596,15 @@ func TestStorageDown(t *testing.T) {
 func TestNoCredentialsForwarded(t *testing.T) {
 	s := newStorage()
 	h := start(t, s)
-	for _, target := range []string{"/acme", "/acme/app/tree/src"} {
+	for _, target := range []string{"/acme", "/acme/app/tree/src", "/acme/app/blob/README.md"} {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
 		r.Header.Set("Authorization", "Bearer browser-token")
 		r.Header.Set("Cookie", "session=browser-cookie")
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 3 {
-		t.Fatalf("%d storage requests, want 3", len(s.requests))
+	if len(s.requests) != 5 {
+		t.Fatalf("%d storage requests, want 5", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {
@@ -391,7 +615,7 @@ func TestNoCredentialsForwarded(t *testing.T) {
 
 func TestReadOnly(t *testing.T) {
 	h := start(t, newStorage())
-	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src"} {
+	for _, target := range []string{"/", "/acme", "/acme/app", "/acme/app/tree/src", "/acme/app/blob/README.md"} {
 		w, _ := do(t, h, httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, nil))
 		if w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s: status %d", target, w.Code)
@@ -440,6 +664,17 @@ func TestDirectoryBudget(t *testing.T) {
 	if strings.Contains(body, "dir799") {
 		t.Fatal("directory links exceeded budget")
 	}
+	for i := range entries {
+		entries[i] = file(fmt.Sprintf("file%03d", i), "100644", 1)
+	}
+	_, body = get(t, h, "/acme/app/tree/"+path)
+	contains(t, body, "too large", "file000")
+	if strings.Contains(body, "file799") {
+		t.Fatal("file links exceeded budget")
+	}
+	entries[len(entries)-1] = dir("src")
+	_, body = get(t, h, "/acme/app/tree/"+path)
+	contains(t, body, "too large", "<bdi>src</bdi>", "file000")
 	w, _ := get(t, h, "/"+strings.Repeat("x", 8192))
 	if w.Code != http.StatusRequestURITooLong {
 		t.Fatalf("long URL: %d", w.Code)

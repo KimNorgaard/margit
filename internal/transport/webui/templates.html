@@ -40,20 +40,30 @@
 {{else}}<p>No public repositories. Check the name, because an organization that doesn't exist looks the same.</p>
 {{end}}{{template "foot" .}}{{end}}
 
-{{define "repo"}}{{template "head" .}}
-<div class="bar">
+{{define "path"}}<div class="bar">
   <h1>{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
   <span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> <bdi>{{.Ref}}</bdi></span>
-</div>
+</div>{{end}}
+
+{{define "repo"}}{{template "head" .}}
+{{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if or .Entries .Truncated}}{{if .Truncated}}<p class="notice">This directory is too large to show in full. Only the first {{len .Entries}} entries are listed.</p>
 {{end}}<table class="files" aria-label="Files on {{.Ref}}">
 <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Size</th></tr></thead>
 <tbody>
-{{range .Entries}}<tr><td>{{if .URL}}<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M1 3h5l2 2h7v9H1Z"/></svg><a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 1h6l4 4v10H3ZM9 1v4h4"/></svg><bdi>{{.Name}}</bdi>{{end}}</td><td>{{.Kind}}</td><td>{{.Size}}</td></tr>
+{{range .Entries}}<tr><td><svg aria-hidden="true" viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}</td><td>{{.Kind}}</td><td>{{.Size}}</td></tr>
 {{end}}</tbody>
 </table>
 {{else}}<p>This directory is empty.</p>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "file"}}{{template "head" .}}
+{{template "path" .}}
+<p class="notice muted">{{.Size}}</p>
+{{if .Message}}<p>{{.Message}}</p>
+{{else if .Text}}{{if .HasBidi}}<p class="notice">This preview replaces bidirectional control characters with �.</p>{{end}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{.Text}}</code></pre></div>
+{{else}}<p>This file is empty.</p>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "error"}}{{template "head" .}}
