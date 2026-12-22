@@ -33,9 +33,10 @@ A Git push uploads a pack pair under `repos/<id>/packs/` (pack data, then its in
 Repository metadata updates (such as changing the default branch or visibility) upload only a WAL entry under `repos/<id>/wal/` and then compare-and-swap `repos/<id>/manifest`.
 Revoking an access token rewrites `auth/revocations` with `If-Match`, or creates it with a create-only write if it is missing.
 Revoking a signing key writes endorsements under `auth/endorsements/`, each once.
+Starting a browser session writes an audit event and then `sessions/<id>/record`, and logout writes an audit event and then `sessions/<id>/ended`.
 
 In the table below, "Create-only" means `If-None-Match: *` on S3 and `ifGenerationMatch=0` on GCS, and "`If-Match`" means `If-Match` on S3 and `ifGenerationMatch=<generation>` on GCS ([Spec 2, The object store contract](02-object-store.md)).
-All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, Data formats](04-formats.md), except `Revocations`, which is defined in [Spec 9, Authentication and authorization](09-auth.md).
+All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, Data formats](04-formats.md), except `Revocations` and `SignedToken`, which are defined in [Spec 9, Authentication and authorization](09-auth.md).
 
 | Key pattern | Contents | Write condition | Mutability | Specification |
 | --- | --- | --- | --- | --- |
@@ -52,6 +53,8 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `maintenance/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
+| `sessions/<id>/record` | `SignedToken` with a `BrowserSession` | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
+| `sessions/<id>/ended` | Empty | Create-only | Immutable | [Spec 9, Authentication and authorization](09-auth.md) |
 | `audit/<ulid>` | `SignedAuditEvent` protobuf | Create-only | Immutable (never deleted) | [Spec 11, Audit log](11-audit-log.md) |
 | `probe/<hex>` | Probe test bytes | Create-only, then `If-Match` | Overwritten once at startup | [Spec 2, The object store contract](02-object-store.md) |
 
@@ -68,7 +71,7 @@ Every identifier that enters a key has a strict syntax because keys double as st
 
 ### 3.1. ULIDs
 
-Repository IDs (`<id>`), organization IDs (`Organization.id`), and upload IDs (`<ulid>` in WAL entries and pack pairs) are ULIDs.
+Repository IDs (`<id>` under `repos/`), browser session IDs (`<id>` under `sessions/`), organization IDs (`Organization.id`), and upload IDs (`<ulid>` in WAL entries and pack pairs) are ULIDs.
 A ULID encodes 48 bits of millisecond timestamp followed by 80 bits of cryptographic randomness in Crockford base32.
 Nothing in margit relies on ULIDs generated within the same millisecond sorting in creation order.
 
@@ -116,8 +119,8 @@ Separating write-once payloads from small conditional pointers is what lets marg
 
 ### 4.1. Immutable objects
 
-Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), and audit events (`audit/<ulid>`) are immutable.
-A writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
+Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), audit events (`audit/<ulid>`), endorsements (`auth/endorsements/<key-id>/<scope>`), session records (`sessions/<id>/record`), and logout markers (`sessions/<id>/ended`) are immutable.
+Except for endorsements and logout markers, a writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
 
 Reusing a key breaks integrity in two ways.
 First, an overwritten key lets a reader or a local cache read bytes that do not match the byte size and SHA-384 digest promised by the manifest's `ObjectRef`, or observe two different payloads under one key.
@@ -134,6 +137,14 @@ Neither failure above applies.
 An endorsement is written once, with a create-only write, and nothing deletes it in normal operation, so no stale writer can reuse its key.
 Its signed bytes name the key ID and the scope, so a reader detects an endorsement moved to another key.
 A writer MUST NOT overwrite an endorsement.
+
+A writer MUST create a logout marker at `sessions/<id>/ended` with the ULID of the session, using a create-only write.
+The record and the marker have different keys.
+The marker reuses the session's ULID so that every pod can find it with one `GET`.
+It is empty, so every writer of the key writes the same bytes, and its presence only ever denies access.
+An uncertain creation of a session record fails the login without a second attempt.
+The next login gets a new ID and secret, so nobody holds the secret of a record that landed anyway.
+On conflict or uncertainty writing the marker, the writer checks that key by GET before it reports success.
 
 ### 4.2. Contended objects
 
@@ -196,7 +207,7 @@ To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
 1. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
 1. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
 
-Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, `auth/endorsements/<key-id>/<scope>` when verifying a signature by a revoked key, and `auth/revocations` when reading token revocations ([Spec 9, Authentication and authorization](09-auth.md)).
+Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, `auth/endorsements/<key-id>/<scope>` when verifying a signature by a revoked key, `auth/revocations` when reading token revocations, and `sessions/<id>/record` and `sessions/<id>/ended` when a browser session is used or ended ([Spec 9, Authentication and authorization](09-auth.md)).
 
 Readers MUST NOT use `LIST` to discover packs, pack indexes, WAL entries, or checkpoints.
 Listing a repository prefix fails in two ways.
@@ -210,7 +221,7 @@ No reader discovers packs, WAL entries or checkpoints by listing the bucket.
 - Enumerating repositories by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   The webhook sweep ([Spec 10, Webhooks](10-webhooks.md)) and compaction ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) enumerate repositories this way.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
-- Garbage collection, which lists `names/`, `repos/` and `probe/` to find unreferenced objects older than the retention window (Section 7).
+- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
 - Revoking a signing key, which lists `names/` to enumerate repositories, lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, lists `audit/` to find audit events and read their `LastModified`, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
@@ -234,9 +245,12 @@ Four kinds of unreferenced objects can exist in the bucket:
   Compaction writes a new pack and a checkpoint without deleting the packs it replaces ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
   WAL entries it folds stay, because the checkpoint chain names them.
 
+Browser session objects belong to no repository, and nothing names them either.
+They matter until the session expires, so Section 7 has rules of their own for them.
+
 These unreferenced objects are harmless to correctness.
 Readers resolve repositories exclusively through `names/` and resolve packs and WAL entries exclusively through `repos/<id>/manifest`, so an unreferenced upload or unnamed repository is never served, replayed, or enumerated.
-Every upload uses a fresh ULID and every probe uses a fresh 128-bit random suffix, so unreferenced objects never collide with future writes.
+Every repository upload uses a fresh ULID and every probe uses a fresh 128-bit random suffix, so unreferenced objects never collide with future writes.
 Their only cost is storage space until removal.
 
 Garbage collection removes them once they are older than the retention window (Section 7).
@@ -266,6 +280,8 @@ Correctness does not depend on the lease, because two runs at once delete only w
 | `repos/<id>/checkpoints/<ulid>`, not on the chain | The object is older than the window |
 | `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
 | `probe/<hex>` | The object is older than the window |
+| `sessions/<id>/ended` | The session has expired and the object is older than the window |
+| `sessions/<id>/record` | The session has expired, the object is older than the window, and `sessions/<id>/ended` is gone |
 
 A replaced pack counts its age from the checkpoint that replaced it, because that is when it stopped being live.
 Its own age counts too, because an operator may have just restored it from a backup, and a restore is a promise to keep it ([ADR 0066](../adr/0066-compaction-failures-and-gc-timing.md)).
@@ -301,6 +317,14 @@ Garbage collection MUST follow these rules:
    It judges a `.pack` and its `.idx` each on its own, so one whose other half is gone is still found, and a failed delete is retried on the next run.
 1. It MUST NOT delete under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`.
 1. It MUST NOT read the manifest of an unnamed repository, which a crashed creation may never have written.
+1. It MUST NOT delete an object of a browser session until 8 hours after the time in `<id>` and the expiry its record names have both passed.
+   Without a record no pod accepts the session, so the time in `<id>` alone decides for a marker whose record is gone.
+1. It MUST keep both objects of a session whose record it can't read, or whose record fails the checks of [Spec 4, Data formats](04-formats.md), section 5.8.
+   The exception is a record of a known `schema_version` that names `<id>` and the fixed expiry, because its token key may have been removed since, and no pod accepts the session after that expiry whatever the MAC says.
+1. It MUST list `sessions/<id>/` again after it read the record, and keep an object that is no longer older than the window.
+1. It MUST delete the marker of a session before the record, and MUST NOT delete the record until a GET finds no marker.
+   A listing can miss a marker, and a run can stop between the two deletes.
+   In either case the record that says when the session expires is still there.
 
 The manifest of an unnamed repository is the one contended object garbage collection deletes.
 That is safe because no writer reaches a repository except through a `NameClaim`, and creation sends its claim within 1 day of its first upload ([Spec 6, Names and repository creation](06-names.md)).
@@ -327,3 +351,4 @@ This document uses the terminology and invariants of [Spec 1, Overview and termi
 - [ADR 0007](../adr/0007-cas-probe.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
 - [ADR 0013](../adr/0013-orgs-and-repositories.md).
+- [ADR 0075](../adr/0075-browser-sessions.md).
