@@ -599,6 +599,114 @@ Keep private fragments out of persistent client-side history caches.
 margit ships no browser script, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
 The rule applies once the UI uses htmx or its own history code.
 
+## Lessons for pull requests and reviews
+
+These cases inform the [Forge API](https://github.com/KimNorgaard/margit/issues/50) and [pull requests](https://github.com/KimNorgaard/margit/issues/51).
+They come from selected merged Gitea fixes and published advisories.
+Verdicts describe commit `dd65b6f`.
+The [planned design](planned-design.md) describes intent.
+The rules below are cases for the ADR and its tests.
+
+### What an approval covers
+
+Gitea kept an approval after a push undid a later fix on the target branch ([GHSA-55cc-42g6-4gp4](https://github.com/go-gitea/gitea/security/advisories/GHSA-55cc-42g6-4gp4)).
+Retargeting a pull request to a protected branch could preserve the review's `official` flag even when the reviewer no longer qualified ([GHSA-w5pg-649r-p6gg](https://github.com/go-gitea/gitea/security/advisories/GHSA-w5pg-649r-p6gg)).
+
+- Bind each approval to the repository ID, full target ref, reviewed head OID and authenticated reviewer.
+  Reject a submission from a stale review page instead of applying it to the latest head.
+- Test a force push that removes a file from the original change and a retarget that keeps the head unchanged.
+  Any future exception for rebases needs to account for changes on both sides of the comparison.
+
+**Not covered.**
+`docs/planned-design.md:144` calls for fresh approval after a rebase.
+Storage has no approval attestations yet (`docs/features.md:49`, #39).
+
+### Who can approve
+
+A team and a service account shared a numeric ID in Gitea.
+Removing a team review request made the account's approval count as a human review ([GHSA-74jf-6hjp-549c](https://github.com/go-gitea/gitea/security/advisories/GHSA-74jf-6hjp-549c)).
+
+- Keep users, teams and services distinct when checking reviewer eligibility.
+  A review request grants no authority.
+- Test that an author cannot satisfy an independent review requirement through a second token, a team membership or a repeated submission.
+  Count distinct eligible reviewers again at admission.
+
+**Not covered.**
+Browser sessions issue read tokens (`docs/adr/0075-browser-sessions.md:47-50`).
+The ADR needs to say how storage authenticates a reviewer's write and distinguishes it from a forge service action.
+
+### Private review data
+
+A reply in Gitea could quote a diff from another repository by naming its review ID ([GHSA-wgx7-537g-xfrg](https://github.com/go-gitea/gitea/security/advisories/GHSA-wgx7-537g-xfrg)).
+Draft reviews also appeared in feeds before submission ([GHSA-859w-9wv7-c5x9](https://github.com/go-gitea/gitea/security/advisories/GHSA-859w-9wv7-c5x9)).
+
+- Resolve each review, thread and reply under its repository and pull request before reading or copying any content.
+  Test a foreign review ID in a public pull request.
+- Apply the same visibility rules to diffs, events and lists.
+  If drafts exist, test every read path before publication.
+
+**Partly covered.**
+Storage checks repository access (`internal/transport/storageapi/storageapi.go:333-343`).
+That check cannot establish which pull request owns a comment in the forge.
+
+### Diff positions
+
+Expanding a Gitea diff twice changed its line numbers ([#31431](https://github.com/go-gitea/gitea/pull/31431)).
+Commenting on an outdated file also failed ([#13041](https://github.com/go-gitea/gitea/pull/13041)).
+
+- Resolve the base and head first and pass both commit IDs to Compare.
+  Save them with the returned merge base for that version.
+  Anchor a comment to the reviewed version, raw path, side and line.
+  Test repeated expansion, a rename and a force push that puts unrelated text at the same line.
+- Keep the original anchor when the line disappears.
+  Show when the original diff is unavailable or incomplete.
+
+**Partly covered.**
+Compare reports the merge base, raw paths and truncation (`docs/spec/13-storage-api.md:282-298`).
+It does not return the resolved tips.
+`docs/ui.md:74-75` describes comment anchors, but the forge does not yet store them.
+
+### Conditions at merge time
+
+Gitea checked the queued head but lost that condition at the final merge ([#39235](https://github.com/go-gitea/gitea/pull/39235)).
+A new head could also appear ready before review and check results caught up ([#40697](https://github.com/go-gitea/gitea/pull/40697)).
+On a pull request from a fork, a skipped workflow could satisfy a required check ([GHSA-5xp7-r6cr-39ff](https://github.com/go-gitea/gitea/security/advisories/GHSA-5xp7-r6cr-39ff)).
+
+- Carry the reviewed head and expected target tip to the write.
+  Use full branch refs even when a tag has the same name ([#13882](https://github.com/go-gitea/gitea/pull/13882)).
+- Race a source push and a target push separately against merge.
+  Never substitute a newer source commit.
+  Recheck admission on the snapshot used for each conditional write.
+- Require success from the expected check producer for the reviewed head.
+  Test missing, pending and skipped results while the forge projection lags.
+
+**Partly covered.**
+Storage checks the old OID of an updated ref (`internal/wal/push.go:366-367`).
+A fast-forward updates only the target.
+That check alone cannot tell whether the source moved or the required checks passed.
+
+[ADR 0043](adr/0043-disjoint-cas-retry.md) lets a push retry without repeating admission because its inputs stay the same (`internal/usecases/push/push.go:114-129`).
+An approval withdrawal could change the decision without moving the target.
+Before adding attestations, revisit that assumption in the policy ADR.
+Test a withdrawal that wins the manifest write just before the merge retries.
+
+### Merge retries and recovery
+
+Gitea recorded a merge commit that a failed push never delivered ([#39831](https://github.com/go-gitea/gitea/pull/39831)).
+An empty pull request could also look merged because its head was already an ancestor of the target ([#39807](https://github.com/go-gitea/gitea/pull/39807)).
+
+- Distinguish an attempted merge from a committed ref update.
+  Correlate retries with durable evidence of the update before reporting success.
+  Ancestry alone cannot identify who moved a ref or which request succeeded.
+- Test two simultaneous merge clicks, a failed push, a lost success reply followed by another push, and a forge restart before projection.
+  Expect one ref transition and no duplicate merge event for the same operation.
+
+**Partly covered.**
+Storage reads back an uncertain manifest write (`docs/architecture.md:154-156`).
+Matching refs cannot identify the writer (`docs/spec/05-wal.md:373-374`).
+The planned projector can lag (`docs/planned-design.md:187-191`).
+The ADR needs to explain how the forge recovers the result after losing the storage response.
+
 ## Adding lessons
 
 Collect lessons for one subsystem just before its ADR is written.
