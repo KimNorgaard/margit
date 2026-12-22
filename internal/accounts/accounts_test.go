@@ -462,19 +462,20 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(c *cfg){
-		"directory":           func(c *cfg) { c.DirectoryID = "" },
-		"epoch":               func(c *cfg) { c.Epoch = "x" },
-		"generation":          func(c *cfg) { c.StartGeneration = 0 },
-		"http issuer":         func(c *cfg) { c.Issuer = "http://idp.example" },
-		"issuer without host": func(c *cfg) { c.Issuer = "https:///x" },
-		"issuer not a URL":    func(c *cfg) { c.Issuer = "https://%" },
-		"long issuer":         func(c *cfg) { c.Issuer = "https://" + strings.Repeat("a", accounts.MaxIssuerSize-7) },
-		"no browser client":   func(c *cfg) { c.BrowserClientID = "" },
-		"no CLI client":       func(c *cfg) { c.CLIClientID = "" },
-		"browser is CLI":      func(c *cfg) { c.BrowserClientID = c.CLIClientID },
-		"browser is forge":    func(c *cfg) { c.ForgeClientID = c.BrowserClientID },
-		"CLI is forge":        func(c *cfg) { c.ForgeClientID = c.CLIClientID },
-		"long client":         func(c *cfg) { c.ForgeClientID = strings.Repeat("a", accounts.MaxClientIDSize+1) },
+		"directory":            func(c *cfg) { c.DirectoryID = "" },
+		"epoch":                func(c *cfg) { c.Epoch = "x" },
+		"generation":           func(c *cfg) { c.StartGeneration = 0 },
+		"http issuer":          func(c *cfg) { c.Issuer = "http://idp.example" },
+		"issuer without host":  func(c *cfg) { c.Issuer = "https:///x" },
+		"issuer with userinfo": func(c *cfg) { c.Issuer = "https://user:pass@idp.example" },
+		"issuer not a URL":     func(c *cfg) { c.Issuer = "https://%" },
+		"long issuer":          func(c *cfg) { c.Issuer = "https://" + strings.Repeat("a", accounts.MaxIssuerSize-7) },
+		"no browser client":    func(c *cfg) { c.BrowserClientID = "" },
+		"no CLI client":        func(c *cfg) { c.CLIClientID = "" },
+		"browser is CLI":       func(c *cfg) { c.BrowserClientID = c.CLIClientID },
+		"browser is forge":     func(c *cfg) { c.ForgeClientID = c.BrowserClientID },
+		"CLI is forge":         func(c *cfg) { c.ForgeClientID = c.CLIClientID },
+		"long client":          func(c *cfg) { c.ForgeClientID = strings.Repeat("a", accounts.MaxClientIDSize+1) },
 	} {
 		c := good
 		change(&c)
