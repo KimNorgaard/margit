@@ -202,7 +202,11 @@ model *configs: _tlc
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
 
-    tlc() { java -XX:+UseParallelGC -cp "{{ tlc_jar }}" tlc2.TLC -workers auto -metadir "$tmp/states" -config "$1" model/Margit.tla > "$tmp/out" 2>&1; }
+    tlc() {
+        local module=model/Margit.tla
+        if [[ "$config" == sessions/* ]]; then module=model/sessions/Sessions.tla; fi
+        java -XX:+UseParallelGC -cp "{{ tlc_jar }}" tlc2.TLC -workers auto -metadir "$tmp/states" -config "$1" "$module" > "$tmp/out" 2>&1
+    }
 
     failed=()
     if (( $# == 0 )); then
@@ -229,10 +233,13 @@ model *configs: _tlc
             fi
             rm -rf "$tmp/states"
         done < model/broken.txt
-        set -- model/*.cfg
+        set -- model/*.cfg model/sessions/*.cfg
     fi
     for config in "$@"; do
-        config="$(basename "$config" .cfg)"
+        case "$config" in
+            sessions/*|*/sessions/*) config="sessions/$(basename "$config" .cfg)" ;;
+            *) config="$(basename "$config" .cfg)" ;;
+        esac
         if tlc "model/$config.cfg"; then
             echo "ok    $config, $(grep -o '[0-9]* distinct states found' "$tmp/out" | tail -n 1), $(grep -o '^Finished in [^ ]*' "$tmp/out")"
         else

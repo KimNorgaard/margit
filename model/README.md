@@ -78,3 +78,11 @@ The failure message names the directory of the rejected history.
   Check them against the spec and the code first, because the model can be wrong too.
 - More pushes, pods or retries multiply the states.
   Keep `just model` under 30 minutes in CI.
+
+## Browser session collection
+
+[Sessions.tla](sessions/Sessions.tla) models a single session, concurrent logouts and collection of its record and marker ([ADR 0075](../docs/adr/0075-browser-sessions.md)).
+The model checks that a confirmed logout stays effective until every pod considers the session expired, and that GC leaves the record while a marker remains.
+It assumes a bounded clock difference and a bounded delay between checking the session and writing its marker.
+It excludes bucket restores, operator deletion and token revocation.
+Run `just model sessions/expiry sessions/skew` for the two configurations, or `just model` to include the variants that must fail.
