@@ -280,6 +280,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The guard refuses a manifest whose `seq` is below the highest the pod accepted or committed before the read, or whose state differs from the hash in the entry at its `seq`.
   The cache serves its copy only at or above that `seq`.
   `Manifest.seq` never goes down, and compaction never changes the state.
+- The live account directory at `auth/accounts` is usable only after its signed generation and audit intent match the independent archive and its history connects to the pinned epoch start.
 
 ## Assurance
 

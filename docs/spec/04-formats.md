@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-23
 
 ## Abstract
 
@@ -29,6 +29,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 | `repos/<id>/packs/<ulid>.idx` | Git pack index (raw bytes) | Create-only |
 | `names/<org>/<repo>` | `margit.v1.NameClaim` | Create-only |
 | `orgs/<org>/org` | `margit.v1.Organization` | Create-only |
+| `auth/accounts` | `margit.v1.SignedAccountDirectory` | Create-only, then CAS |
 | `auth/signing-keys` | `margit.v1.KeySet` | Create-only, then CAS |
 | `auth/revocations` | `margit.v1.Revocations` | Create-only, then CAS |
 | `auth/endorsements/<key-id>/<scope>` | `margit.v1.SignedEndorsement` | Create-only |

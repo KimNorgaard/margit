@@ -1,7 +1,7 @@
 # 1. Overview and terminology
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-23
 
 ## Abstract
 
@@ -110,7 +110,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
    The startup probe objects at `probe/<hex>` are the only non-contended objects that are ever overwritten, and each pod start chooses new random 128-bit keys for them ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Every mutation of a contended object MUST be a conditional write.
-   Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, and `auth/revocations` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
+   Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, and `auth/revocations` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
    Checking a version in one request and issuing an unconditional write in another lets a concurrent writer's update disappear without notice, and automatic PUT retries hide whether an ambiguous write landed ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Contended objects MUST NOT be deleted.

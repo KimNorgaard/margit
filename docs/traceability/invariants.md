@@ -56,6 +56,7 @@ This matrix maps each claim in the [storage invariants](../architecture.md#stora
 | INV-48 | 16 | The guard refuses a manifest whose `seq` is below the highest the pod accepted or committed before the read, or whose state differs from the hash in the entry at its `seq`. | `internal/wal/guard.go` `(*Guard).Read`<br>`internal/wal/guard.go` `(*Guard).check` | `internal/wal/guard_test.go` `TestGuardRead` | verified |
 | INV-49 | 16 | The cache serves its copy only at or above that `seq`. | `internal/cache/cache.go` `(*repo).readIfCurrent` | `internal/cache/cache_test.go` `TestReadBelowHighWater` | verified |
 | INV-50 | 16 | `Manifest.seq` never goes down, and compaction never changes the state. | `internal/wal/push.go` `nextManifest`<br>`internal/compact/compact.go` `(*plan).apply` | `internal/wal/push_test.go` `TestPush`<br>`internal/compact/compact_test.go` `TestRepack` | covered |
+| INV-53 | 17 | The live account directory at `auth/accounts` is usable only after its signed generation and audit intent match the independent archive and its history connects to the pinned epoch start. | `internal/accounts/repository.go` `(*Repository).confirm` | `internal/accounts/repository_test.go` `TestArchiveFailsAfterWrite`<br>`internal/accounts/repository_test.go` `TestArchiveHistory` | covered |
 
 ## Not mapped
 

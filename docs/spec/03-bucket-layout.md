@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-23
 
 ## Abstract
 
@@ -47,6 +47,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/checkpoints/<ulid>` | `Checkpoint` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
+| `auth/accounts` | `SignedAccountDirectory` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Section 4.4](#44-account-directory) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
 | `auth/endorsements/<key-id>/<scope>` | `SignedEndorsement` protobuf | Create-only | Immutable (fixed key, see section 4.1) | [Spec 7, Signatures](07-signatures.md) |
@@ -149,7 +150,7 @@ On conflict or uncertainty writing the marker, the writer checks that key by GET
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
-In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>`.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>`.
 
 Writers MUST obey four rules for every contended object:
 
@@ -161,10 +162,10 @@ Writers MUST obey four rules for every contended object:
    Deleting `auth/revocations` makes every revoked token valid again, because the next pod start recreates it empty.
    A lease is released by a conditional write that marks it free, so no store needs a conditional delete.
    The one exception is the manifest of an unnamed repository, which garbage collection deletes with the rest of the repository (Section 7).
-1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
+1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `AccountDirectory`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
-In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
 `orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
 `auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
 `auth/revocations` grows too, except that a subject's `before` time can move forward and every write drops token IDs and subject entries whose ULID time or `before` time is more than 367 days before the writer's clock ([Spec 9, Authentication and authorization](09-auth.md)).
@@ -176,6 +177,34 @@ During startup, a pod creates four of them with create-only writes and then over
 On three of the keys, four writers in the same pod race to do the overwrite.
 No other pod writes to these keys because each `<hex>` contains 128 fresh random bits.
 The probe MUST NOT delete its `probe/<hex>` objects after it finishes.
+
+### 4.4. Account directory
+
+Only explicit initialization creates `auth/accounts`.
+A missing directory blocks reads and routine writes.
+A reader verifies the [signed directory](04-formats.md#59-account-directory) against its configured pin and OIDC clients.
+It verifies the corresponding [audit intent](11-audit-log.md#33-bodies), exports the committed generation and confirms an exact match in the independent archive.
+Before exporting a later generation, establish a continuous chain from the pinned epoch start through the preceding envelope digest.
+If this process has already confirmed the exact predecessor and its history, read back that predecessor again before extending the chain.
+Otherwise check the preceding records in order, even when the new archive key is empty.
+During an archive outage, a process may reuse its confirmation for the same signed bytes.
+A delayed confirmation cannot evict a newer generation.
+A missing record on read-back or a mismatch blocks further use of that repository instance, including cached reads.
+After repairing the archive, restart affected pods to verify the evidence again.
+
+Before replacing a generation, a writer MUST read its recovery record again and verify an exact match.
+The cached confirmation does not suffice.
+The writer records a signed intent before attempting a conditional write.
+A failed audit write stops the attempt.
+For a replacement it verifies that the proposal is a valid successor, then uses the version from the original read.
+
+After a conflict or lost reply the writer rereads the live key.
+The exact proposed envelope proves the write landed.
+A different verified envelope at the proposed generation or later prevents the outstanding write from landing.
+It cannot tell the caller whether an earlier write already succeeded.
+Resolve the binding from a fresh confirmed read before retrying.
+A failed reread or an older generation leaves the outcome uncertain.
+Never export an unconfirmed candidate or return an account on an uncertain outcome.
 
 ## 5. Discovery
 

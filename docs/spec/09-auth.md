@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-23
 
 ## Abstract
 
@@ -79,6 +79,10 @@ Pods no longer issue tokens with that prefix and refuse any token that carries i
 
 Groups grant no permissions in the built-in authorizer.
 They are carried on the principal and passed to admission for future authorization models.
+
+The [account directory](03-bucket-layout.md#44-account-directory) stores permanent bindings independently of credentials.
+The directory operations do not issue tokens or sessions.
+Sign-in does not yet provision accounts.
 
 ## 4. Access tokens
 
