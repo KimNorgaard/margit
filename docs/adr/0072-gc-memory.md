@@ -1,6 +1,6 @@
 # 0072. Memory of garbage collection
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: none, soak finding [#659](https://github.com/KimNorgaard/margit/issues/659)
 - Supersedes: in "GC" in [0029](0029-compaction-and-gc.md), the walk of the whole chain before the listing, the cache of every checkpoint read, and the deletion of a WAL entry that is the only one at its `seq`
