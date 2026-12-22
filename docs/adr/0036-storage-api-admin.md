@@ -1,6 +1,6 @@
 # 0036. Storage API admin
 
-- Status: accepted, the `storageapi.proto` messages, `ttl` as `google.protobuf.Duration` and the sentence on how GC measures retention under Verify superseded by [0038](0038-storage-api-openapi.md)
+- Status: accepted, the `storageapi.proto` messages, `ttl` as `google.protobuf.Duration` and the sentence on how GC measures retention under Verify superseded by [0038](0038-storage-api-openapi.md), the rejection of `git fsck` under Alternatives superseded by [0073](0073-git-check-in-verify.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 
