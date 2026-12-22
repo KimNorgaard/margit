@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,6 +180,7 @@ func TestNewAuthRefused(t *testing.T) {
 
 // fakeIdP is an OIDC issuer on TLS with one confidential client, forge.
 type fakeIdP struct {
+	exchanges atomic.Int32
 	*httptest.Server
 	key *rsa.PrivateKey
 
@@ -189,8 +191,13 @@ type fakeIdP struct {
 	claims map[string]any
 	// response, when set, is the token endpoint's whole answer.
 	response func(w http.ResponseWriter)
-	keysDown bool
-	issued   []string
+	// doc replaces members of the discovery document.
+	doc map[string]any
+	// jwks, when set, is the JWKS endpoint's whole answer.
+	jwks       func(w http.ResponseWriter)
+	keyFetches int
+	keysDown   bool
+	issued     []string
 }
 
 func newIdP(t *testing.T) *fakeIdP {
@@ -216,19 +223,24 @@ func (p *fakeIdP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
-		writeJSON(w, map[string]any{
+		doc := map[string]any{
 			"issuer": p.URL, "authorization_endpoint": p.URL + "/auth", "token_endpoint": p.URL + "/token", "jwks_uri": p.URL + "/keys",
 			"id_token_signing_alg_values_supported": []string{"RS256"},
-		})
-	case "/keys":
-		if p.keysDown {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
 		}
-		writeJSON(w, map[string]any{"keys": []any{map[string]string{
-			"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig", "n": b64.EncodeToString(p.key.N.Bytes()), "e": "AQAB",
-		}}})
+		maps.Copy(doc, p.doc)
+		writeJSON(w, doc)
+	case "/keys":
+		p.keyFetches++
+		switch {
+		case p.keysDown:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case p.jwks != nil:
+			p.jwks(w)
+		default:
+			writeJSON(w, map[string]any{"keys": []any{p.jwk()}})
+		}
 	case "/token":
+		p.exchanges.Add(1)
 		p.token(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -258,7 +270,7 @@ func (p *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 	claims := map[string]any{"iss": p.URL, "sub": "alice", "aud": "forge", "iat": now, "exp": now + 300, "nonce": req.Get("nonce")}
 	maps.Copy(claims, p.claims)
-	tok, err := p.sign(claims)
+	tok, err := p.sign(`{"alg":"RS256","kid":"k1"}`, claims)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -267,12 +279,20 @@ func (p *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"access_token": "idp-access-token", "token_type": "Bearer", "id_token": tok})
 }
 
-func (p *fakeIdP) sign(claims map[string]any) (string, error) {
+// jwk returns the public key as the JWKS endpoint serves it.
+func (p *fakeIdP) jwk() map[string]any {
+	return map[string]any{
+		"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig", "n": b64.EncodeToString(p.key.N.Bytes()), "e": "AQAB",
+	}
+}
+
+// sign returns a token with an RS256 signature, whatever header says.
+func (p *fakeIdP) sign(header string, claims map[string]any) (string, error) {
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
 	}
-	input := b64.EncodeToString([]byte(`{"alg":"RS256","kid":"k1"}`)) + "." + b64.EncodeToString(payload)
+	input := b64.EncodeToString([]byte(header)) + "." + b64.EncodeToString(payload)
 	sum := sha256.Sum256([]byte(input))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, sum[:])
 	if err != nil {
@@ -326,6 +346,8 @@ func TestRedeem(t *testing.T) {
 		"CLI audience":      {change: claim("aud", "cli"), isRefusal: true},
 		"store audience":    {change: claim("aud", "web"), isRefusal: true},
 		"other issuer":      {change: claim("iss", "https://evil.example/secret-code-a"), isRefusal: true},
+		"foreign azp":       {change: claim("azp", "secret-code-a"), isRefusal: true},
+		"malformed claim":   {change: claim("exp", "secret-code-a"), isRefusal: true},
 		"expired":           {change: claim("exp", 1), isRefusal: true},
 		"unknown code":      {code: "secret-code-x", isRefusal: true},
 		"groups of any use": {change: claim("groups", "not an array"), ok: true},
@@ -370,6 +392,9 @@ func TestRedeem(t *testing.T) {
 				nonce = tt.nonce
 			}
 			raw, err := auth.Redeem(t.Context(), code, nonce, "the-verifier")
+			if n := p.exchanges.Load(); n != 1 {
+				t.Fatalf("sent authorization code %d times", n)
+			}
 			if (err == nil) != tt.ok || (raw != "") != tt.ok || errors.Is(err, webui.ErrSignInRefused) != tt.isRefusal {
 				t.Fatalf("token %v, err %v, want ok %v, refusal %v", raw != "", err, tt.ok, tt.isRefusal)
 			}
@@ -533,23 +558,30 @@ func TestServeSignIn(t *testing.T) {
 	}
 }
 
-// TestDependencies checks that the forge links no code that reads the bucket
-// or holds storage's keys.
+// TestDependencies checks that the forge, with its tests, links no store
+// package (docs/adr/0001-project-layout.md).
 func TestDependencies(t *testing.T) {
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", ".").Output()
+	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", "-test", "-f", "{{if not .ForTest}}{{.ImportPath}}{{end}}", ".").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	allowed := map[string]bool{
-		"cmd/margit-forge": true, "internal/transport/webui": true, "internal/authn/oidc": true,
-		// What internal/authn/oidc uses.
-		"internal/requestid": true, "internal/ulid": true,
+		"cmd/margit-forge": true, "cmd/margit-forge.test": true, "internal/transport/webui": true,
+		"pkg/api/storageapi/v1": true, "pkg/client": true,
 	}
+	linked := map[string]bool{}
 	for pkg := range strings.FieldsSeq(string(out)) {
 		name, ok := strings.CutPrefix(pkg, module)
-		if ok && !allowed[name] && !strings.HasPrefix(name, "pkg/") {
+		if !ok {
+			continue
+		}
+		linked[name] = true
+		if !allowed[name] {
 			t.Errorf("the forge links %s", pkg)
 		}
+	}
+	if !linked["pkg/client"] {
+		t.Error("go list doesn't show pkg/client, so this test checks nothing")
 	}
 }
 

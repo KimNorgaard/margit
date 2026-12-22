@@ -15,7 +15,6 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -72,7 +71,7 @@ func (c *authConfig) check() (enabled bool, msg string) {
 	if !slices.Contains(scopes, "openid") || slices.Contains(scopes, "") || len(slices.Compact(slices.Sorted(slices.Values(scopes)))) != len(scopes) {
 		return true, "-oidc-scopes needs openid and no empty or duplicate scopes"
 	}
-	if err := oidc.CheckAlgorithms(c.allowedAlgorithms()); err != nil {
+	if err := checkAlgorithms(c.allowedAlgorithms()); err != nil {
 		return true, "-oidc-algorithms: " + err.Error()
 	}
 	return true, checkURL("public-url", c.publicURL)
@@ -87,7 +86,7 @@ func (c authConfig) loginScopes() []string {
 
 func (c authConfig) allowedAlgorithms() []string {
 	if c.algorithms == "" {
-		return oidc.DefaultAlgorithms
+		return defaultAlgorithms
 	}
 	return strings.Split(c.algorithms, ",")
 }
@@ -155,27 +154,18 @@ func newAuth(ctx context.Context, c authConfig, storageURL string) (*webui.Auth,
 // identityProvider runs the authorization code flow with one issuer.
 type identityProvider struct {
 	oauth2   oauth2.Config
-	verifier *oidc.Provider
+	verifier *idTokenVerifier
 	client   *http.Client
 }
 
 func newIdentityProvider(ctx context.Context, c authConfig, conf oauth2.Config) (*identityProvider, error) {
-	hc := oidc.NewHTTPClient()
-	p, err := oidc.Discover(ctx, oidc.Config{
-		Issuer:     c.issuer,
-		Algorithms: c.allowedAlgorithms(),
-
-		// Storage verifies the ID token again, and applies its groups claim,
-		// scope map and revocations when it creates the session.
-		RevokedBefore: func(context.Context, string) (time.Time, bool, error) { return time.Time{}, false, nil },
-		Now:           time.Now,
-		HTTPClient:    hc,
-	})
+	hc := newIdPClient()
+	v, endpoint, err := newVerifier(ctx, c, hc, time.Now)
 	if err != nil {
 		return nil, err
 	}
-	conf.Endpoint = p.Endpoint()
-	return &identityProvider{oauth2: conf, verifier: p, client: hc}, nil
+	conf.Endpoint = endpoint
+	return &identityProvider{oauth2: conf, verifier: v, client: hc}, nil
 }
 
 func (p *identityProvider) authCodeURL(state, nonce, verifier string) string {
@@ -190,8 +180,8 @@ func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier str
 	switch {
 	case errors.As(err, &refused):
 		return "", fmt.Errorf("%w: the token endpoint answered with status %d", webui.ErrSignInRefused, refused.Response.StatusCode)
-	case errors.Is(err, oidc.ErrUnavailable):
-		return "", oidc.ErrUnavailable
+	case errors.Is(err, errUnavailable):
+		return "", errUnavailable
 	case err != nil:
 		return "", errors.New("the token endpoint sent an invalid response")
 	}
@@ -199,12 +189,7 @@ func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier str
 	if !ok {
 		return "", fmt.Errorf("%w: no id_token in the token response", webui.ErrSignInRefused)
 	}
-	_, err = p.verifier.Verify(ctx, raw, p.oauth2.ClientID, nonce)
-	if errors.Is(err, oidc.ErrInvalid) {
-		// Verifier errors can quote claims from the token.
-		return "", fmt.Errorf("%w: invalid ID token", webui.ErrSignInRefused)
-	}
-	if err != nil {
+	if err := p.verifier.verify(ctx, raw, nonce); err != nil {
 		return "", err
 	}
 	return raw, nil

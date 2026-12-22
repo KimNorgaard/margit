@@ -1,0 +1,242 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	gooidc "github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/KimNorgaard/margit/internal/transport/webui"
+)
+
+const (
+	idpTimeout = 10 * time.Second
+
+	// maxIdPResponse bounds the body of every response from the IdP.
+	maxIdPResponse = 1 << 20
+
+	// maxTokenAge and maxTokenSkew match storage, which verifies the same ID
+	// token again.
+	maxTokenAge  = 10 * time.Minute
+	maxTokenSkew = time.Minute
+)
+
+var (
+	// errUnavailable means the IdP couldn't be reached or sent an unusable
+	// answer, so the sign-in fails with 503 and not as refused.
+	errUnavailable = errors.New("identity provider unavailable")
+
+	// errIDToken is the only error for a token that fails a check. go-oidc's
+	// errors quote claims, which must not reach the log.
+	errIDToken = fmt.Errorf("%w: invalid ID token", webui.ErrSignInRefused)
+)
+
+// supportedAlgorithms lists what -oidc-algorithms may name. HMAC and none
+// would let anyone who knows the client secret, or no one, sign a token.
+var supportedAlgorithms = []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
+
+// defaultAlgorithms leaves out ES256 and EdDSA. See docs/architecture.md.
+var defaultAlgorithms = []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES384", "ES512"}
+
+func checkAlgorithms(algs []string) error {
+	if len(algs) == 0 {
+		return errors.New("no signature algorithms")
+	}
+	for _, a := range algs {
+		if !slices.Contains(supportedAlgorithms, a) {
+			return fmt.Errorf("signature algorithm %q isn't one of %v", a, supportedAlgorithms)
+		}
+	}
+	return nil
+}
+
+// newIdPClient returns the client for every request to the IdP. It follows no
+// redirect, so a redirect can't carry a code, verifier or secret elsewhere.
+func newIdPClient() *http.Client {
+	return &http.Client{
+		Timeout:   idpTimeout,
+		Transport: idpTransport{http.DefaultTransport},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the identity provider redirected")
+		},
+	}
+}
+
+// idpTransport wraps network errors and 5xx replies in errUnavailable, and
+// bounds response bodies, which go-oidc reads whole.
+type idpTransport struct{ next http.RoundTripper }
+
+func (t idpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errUnavailable, err)
+	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s %s", errUnavailable, r.URL.Redacted(), resp.Status)
+	}
+	resp.Body = http.MaxBytesReader(nil, resp.Body, maxIdPResponse)
+	return resp, nil
+}
+
+// idTokenVerifier verifies ID tokens from one issuer for one client, by the
+// rules of docs/spec/09-auth.md section 7.2. Storage applies the groups claim
+// and revocations when it creates the session.
+type idTokenVerifier struct {
+	clientID string
+	oidc     *gooidc.IDTokenVerifier
+	now      func() time.Time
+}
+
+// newVerifier discovers the issuer. It refuses an issuer, or an authorization,
+// token or JWKS endpoint, that isn't https.
+func newVerifier(ctx context.Context, c authConfig, hc *http.Client, now func() time.Time) (*idTokenVerifier, oauth2.Endpoint, error) {
+	var none oauth2.Endpoint
+	algs := c.allowedAlgorithms()
+	if err := checkAlgorithms(algs); err != nil {
+		return nil, none, err
+	}
+	if err := checkHTTPS("issuer", c.issuer); err != nil {
+		return nil, none, err
+	}
+	p, err := gooidc.NewProvider(gooidc.ClientContext(ctx, hc), c.issuer)
+	if err != nil {
+		return nil, none, fmt.Errorf("oidc discovery: %w", err)
+	}
+	var doc struct {
+		JWKSURI string   `json:"jwks_uri"`
+		Methods []string `json:"token_endpoint_auth_methods_supported"`
+	}
+	if err := p.Claims(&doc); err != nil {
+		return nil, none, fmt.Errorf("oidc discovery: %w", err)
+	}
+	endpoint := p.Endpoint()
+	// Auto-detection retries a single-use code even after a lost reply.
+	switch {
+	case doc.Methods == nil || slices.Contains(doc.Methods, "client_secret_basic"):
+		endpoint.AuthStyle = oauth2.AuthStyleInHeader
+	case slices.Contains(doc.Methods, "client_secret_post"):
+		endpoint.AuthStyle = oauth2.AuthStyleInParams
+	default:
+		return nil, none, errors.New("oidc: token endpoint does not accept a client secret")
+	}
+	for name, u := range map[string]string{"authorization_endpoint": endpoint.AuthURL, "token_endpoint": endpoint.TokenURL, "jwks_uri": doc.JWKSURI} {
+		if err := checkHTTPS(name, u); err != nil {
+			return nil, none, err
+		}
+	}
+	v := gooidc.NewVerifier(c.issuer, newKeySet(doc.JWKSURI, hc, algs, now), &gooidc.Config{
+		ClientID:             c.clientID,
+		SupportedSigningAlgs: algs,
+		Now:                  now,
+	})
+	return &idTokenVerifier{clientID: c.clientID, oidc: v, now: now}, endpoint, nil
+}
+
+func checkHTTPS(name, s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("oidc: %s %q isn't an https URL", name, s)
+	}
+	return nil
+}
+
+// verify returns errIDToken for a token that fails a check. An unreachable IdP
+// wraps errUnavailable, and an ended request returns the context's error.
+func (v *idTokenVerifier) verify(ctx context.Context, raw, nonce string) error {
+	now := v.now()
+	var unavailable error
+	t, err := v.oidc.Verify(context.WithValue(ctx, unavailableKey{}, &unavailable), raw)
+	switch {
+	case unavailable != nil:
+		return unavailable
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil || !validType(raw) || !v.validClaims(t, nonce, now):
+		return errIDToken
+	}
+	return nil
+}
+
+// validType refuses JOSE types other than an ID token's. The signature has
+// been checked, so the header is trusted.
+func validType(raw string) bool {
+	head, _, _ := strings.Cut(raw, ".")
+	b, err := base64.RawURLEncoding.DecodeString(head)
+	if err != nil {
+		return false
+	}
+	var h map[string]json.RawMessage
+	if err := json.Unmarshal(b, &h); err != nil {
+		return false
+	}
+	v, ok := h["typ"]
+	if !ok {
+		return true
+	}
+
+	// A null typ decodes to "" and fails the comparison.
+	var typ string
+	err = json.Unmarshal(v, &typ)
+	return err == nil && (strings.EqualFold(typ, "JWT") || strings.EqualFold(typ, "application/jwt"))
+}
+
+// idTokenClaims are the claims go-oidc doesn't check or expose.
+type idTokenClaims struct {
+	Subject string           `json:"sub"`
+	AZP     *string          `json:"azp"`
+	NBF     *json.Number     `json:"nbf"`
+	Email   string           `json:"email"`
+	Events  *json.RawMessage `json:"events"`
+	Scope   *json.RawMessage `json:"scope"`
+	SCP     *json.RawMessage `json:"scp"`
+}
+
+func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, nonce string, now time.Time) bool {
+	var c idTokenClaims
+	var all map[string]json.RawMessage
+	if t.Claims(&c) != nil || t.Claims(&all) != nil {
+		return false
+	}
+
+	// encoding/json reads a null as absent, so a null is refused here.
+	for _, k := range []string{"sub", "azp", "email", "events", "scope", "scp", "nbf"} {
+		if string(all[k]) == "null" {
+			return false
+		}
+	}
+	switch {
+	// go-oidc accepts exp equal to now.
+	case !now.Before(t.Expiry):
+		return false
+	// An access or logout token.
+	case c.Events != nil || c.Scope != nil || c.SCP != nil:
+		return false
+	case c.AZP != nil && *c.AZP != v.clientID:
+		return false
+	case len(t.Audience) > 1 && c.AZP == nil:
+		return false
+	case c.Subject == "":
+		return false
+	// A missing iat reads as the zero time, so it fails here.
+	case t.IssuedAt.Before(now.Add(-maxTokenAge)) || t.IssuedAt.After(now.Add(maxTokenSkew)):
+		return false
+	case nonce == "" || t.Nonce != nonce:
+		return false
+	case c.NBF == nil:
+		return true
+	}
+
+	// go-oidc allows 5 minutes of leeway on nbf.
+	nbf, err := c.NBF.Float64()
+	return err == nil && float64(now.UnixNano())/1e9 >= nbf
+}
