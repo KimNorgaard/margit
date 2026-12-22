@@ -1,6 +1,6 @@
 # Recovery
 
-This runbook covers damaged objects, going back to an earlier state, and the loss of a pod or a bucket.
+This runbook covers damaged objects, going back to an earlier state, and the loss of a pod, a bucket or the [forge database](#forge-database).
 For the deployment itself see [deployment.md](deployment.md), and for the object keys [Spec 3](spec/03-bucket-layout.md).
 
 The bucket holds all repositories, so most of this is about restoring objects.
@@ -287,6 +287,122 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
 
 Pushes after the backup are lost, and their event IDs repeat, as in [Restore a manifest](#restore-a-manifest).
 
+## Forge database
+
+This section applies only if you created the optional [forge database](deployment.md#forge-database).
+Git and the repository browser run without it.
+
+The database holds only the migration ledger today.
+[ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
+No release writes them yet, but neither the bucket nor a projection rebuild will be able to recreate them.
+
+The commands use three [libpq services](https://www.postgresql.org/docs/17/libpq-pgservice.html) that you manage outside margit:
+
+- `forge` is the production database.
+- `forge-restore` is the database `forge_restore` on a separate drill server, with the role `migrator`.
+- `forge-restore-admin` is the maintenance database on the drill server, with a role that can create databases owned by `migrator`.
+
+Write a second DSN file for `forge_restore`, here `/run/secrets/forge-restore-db`.
+Leave `PGSERVICE` unset, because `margit-forge` refuses to run with it.
+Use `pg_dump` and `pg_restore` of the server's major version.
+
+### Back up the database
+
+Back up on a schedule and before the first `margit-forge database migrate` of each upgrade.
+Use the old build for the pre-upgrade check.
+If a migration stops between steps, keep that backup and follow the retry instructions below.
+Neither build may recognize the intermediate ledger as current.
+Don't run a migration during the backup, or the saved ledger may not match the dump.
+
+```sh
+umask 077
+at=$(date -u +%Y%m%dT%H%M%SZ)
+cat > ledger.sql <<'SQL'
+SELECT version, name, checksum, extract(epoch FROM applied_at)
+FROM margit_collaboration.schema_migrations ORDER BY version;
+SQL
+margit-forge database check -database-dsn-file /run/secrets/forge-db &&
+  pg_dump -Fc --file="forge-$at.dump" service=forge &&
+  psql -XAt -v ON_ERROR_STOP=1 -d service=forge -f ledger.sql > "forge-$at.ledger"
+```
+
+- If any command fails, delete the files and run the backup again.
+- Store the dump and the ledger encrypted, away from the database server, and note which margit build made them.
+- Roles, passwords and grants on the database itself are not in the dump.
+  Keep their definitions with the server's configuration.
+- Everything written after the dump is lost in a restore.
+
+### Restore the database
+
+Run these steps on the drill server on a schedule, and with the first backup after each migration.
+For a real restore, stop all `margit-forge database` jobs and point the `forge-restore` services and DSN file at a new database on the production server.
+Restore only dumps you made, because a dump can run any SQL as the restoring role.
+
+1. Create the `migrator` role if the server lacks it, and then an empty database:
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -d service=forge-restore-admin \
+     -c 'CREATE DATABASE forge_restore OWNER migrator TEMPLATE template0'
+   ```
+
+   If the name is taken, stop.
+   Choose a new name and update the creation command, restore service and DSN file together.
+   Record the server and database you actually created.
+   Never restore over an existing database.
+
+1. Restore the dump:
+
+   ```sh
+   at=20261217T120000Z
+   pg_restore --no-owner --no-acl --exit-on-error --single-transaction \
+     --dbname=service=forge-restore "forge-$at.dump"
+   ```
+
+1. Compare the ledger with the backup, and check it with the build that made the backup:
+
+   ```sh
+   psql -XAt -v ON_ERROR_STOP=1 -d service=forge-restore -f ledger.sql > restored.ledger &&
+     diff "forge-$at.ledger" restored.ledger &&
+     margit-forge database check -database-dsn-file /run/secrets/forge-restore-db
+   ```
+
+   `diff` must print nothing, and `check` must print `collaboration schema matches this build`.
+
+1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
+   Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
+   The dump omits database privileges and `--no-acl` skips object privileges.
+1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
+   After a real restore, run `migrate` if the deployed build is newer, point the production DSN file and the `forge` service at the new database, and take a new backup.
+   Keep the damaged database until you have finished investigating.
+
+If a step fails, leave production on its current database:
+
+- After a failed `pg_restore`, verify the recorded server and database name before dropping only the new copy and starting again.
+  The transaction normally leaves it empty, but a lost connection can hide a commit.
+- After a failed `migrate`, run `check`.
+  Completed steps stay committed, so fix the cause and run `migrate` again if `check` reports `needs a migration`.
+- If `check` reports `incompatible collaboration schema`, use the build that last migrated the database, or restore.
+  Never edit the ledger.
+- If `check` reports `no collaboration schema` on an existing installation, check the DSN file, then restore.
+  **Never run `bootstrap` to repair it.**
+  It creates an empty schema that passes `check` and hides the loss.
+- To go back to an older build, restore the backup from before the migration, because that build refuses a newer schema.
+
+### Reconcile with storage
+
+A dump and a [bucket backup](#backup) represent different points in time.
+Today you can restore either one alone, because no database record refers to storage.
+
+Before the forge accepts collaboration writes, ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
+
+1. Stop the affected collaboration writes and drain operations in flight.
+1. Restore, then start a new operation epoch so that storage rejects delayed requests.
+1. Reconcile accounts, repositories, version commits and operation outcomes with storage.
+1. Rebuild the projection from the verified WAL.
+1. Reopen the records that match, and keep disputed ones blocked.
+
+The epoch, the outcome lookup and the [projector](https://github.com/KimNorgaard/margit/issues/49) are not built, and editing rows by hand can't replace them.
+
 ## What is tested
 
 `TestRecovery` in `cmd/margit-store` runs the manifest, claim and bucket restores against real pods.
@@ -298,3 +414,6 @@ The AWS CLI commands were run against RustFS 1.0.7 with versioning on.
 They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
+
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.

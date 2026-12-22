@@ -888,7 +888,7 @@ For a new installation only, run the following command once.
 margit-forge database bootstrap -database-dsn-file /run/secrets/forge-db
 ```
 
-Before upgrading, back up the entire database, including the migration ledger.
+Before upgrading, [back up the entire database](recovery.md#back-up-the-database), including the migration ledger.
 Apply pending migrations and verify the resulting version.
 
 ```sh
@@ -900,6 +900,7 @@ A failed command can leave earlier migration steps committed.
 After a lost connection, check the ledger before retrying.
 If an existing installation reports a missing schema, stop and investigate the target and backups.
 Bootstrapping an empty replacement cannot restore collaboration data.
+[recovery.md](recovery.md#forge-database) describes restores, drills and partial failures.
 
 ## Web UI
 
