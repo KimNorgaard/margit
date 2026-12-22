@@ -95,6 +95,16 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+        env:
+          POSTGRES_PASSWORD: localtest
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,7 +122,13 @@ jobs:
           key: go-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-test-${{ hashFiles('go.sum') }}-
       - uses: ./.github/actions/setup-just
+      - name: Run migration tests against this PostgreSQL image
+        run: go test -race -count=1 ./internal/forge/collabdb
+        env:
+          MARGIT_TEST_POSTGRES_DSN: postgres://postgres:localtest@127.0.0.1:5432/postgres?sslmode=disable
       - run: just race
+        env:
+          MARGIT_TEST_POSTGRES_DSN: postgres://postgres:localtest@127.0.0.1:5432/postgres?sslmode=disable
       - if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

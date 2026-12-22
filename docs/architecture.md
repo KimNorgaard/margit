@@ -443,6 +443,20 @@ It downloads the packs to a directory of its own, because a compromised `git` ca
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
 The CLI and the web UI use only the public APIs, and the web UI also uses the session routes.
 
+## Forge database migrations
+
+`internal/forge/collabdb` manages the [collaboration schema](adr/0078-forge-persistence.md) in PostgreSQL.
+Only explicit bootstrap creates `margit_collaboration` and its `schema_migrations` table.
+The migrator takes a transaction-scoped advisory lock before reading the ledger for each step.
+It commits the SQL and its version, name and checksum together.
+The schema check requires the exact ordered history for this build.
+A missing schema, a pending upgrade and an incompatible history are distinct failures.
+The check never creates a replacement database.
+The ledger covers migration history, not manual changes to tables.
+
+The browser and Git paths do not call the migrator.
+The forge command does not yet open a database.
+
 ## Web UI
 
 `margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).
