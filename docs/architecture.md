@@ -427,6 +427,13 @@ It keeps no state and links no storage code.
 - A history page shows 30 commits of a ref, or of those that change one literal path.
   The link to older commits carries only storage's opaque cursor, which holds the commit the history starts at, so a push doesn't move commits between pages.
   `pkg/client` refuses a next link from storage that isn't the next page of the same history.
+- Directory, file and history pages name the ref as a branch, a tag or a commit, and link to a page of branches and a page of tags.
+  Each ref there opens the same path and kind of page, and its root directory, because the path may not exist on that ref.
+- A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
+  Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
+- An annotated tag opens the commit it tags, which storage resolves.
+  The API doesn't say which tags are annotated, so the page doesn't either.
+- Bidirectional control characters in ref names are replaced on every page that shows them.
 - History and commit pages replace bidirectional control characters as a file page does.
   They cut long names and subjects, list at most 100 parents and show at most 1 MiB of a message.
   The forge accepts up to 16 MiB of JSON per commit response and reads one extra byte to detect overflow.

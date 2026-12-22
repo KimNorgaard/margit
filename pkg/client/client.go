@@ -26,11 +26,11 @@ import (
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
-// the next page of the commit list it came with.
+// the next page of the commit or ref list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
-// ErrTooLarge reports a response with commits that is over commitsLimit, or a
-// patch over PreviewLimit.
+// ErrTooLarge reports a response with commits that is over commitsLimit, a list
+// of refs over refsLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2.
@@ -509,22 +509,24 @@ func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuer
 		params.Set("ref", q.Ref)
 	}
 	var list storageapiv1.CommitList
-	h, err := c.getCommits(ctx, endpoint+"?"+params.Encode(), &list)
+	h, err := c.getLimited(ctx, endpoint+"?"+params.Encode(), commitsLimit, &list)
 	if err != nil {
 		return nil, err
 	}
-	next, err := commitsCursor(h, endpoint, q.Path)
+	params.Del("ref") // The cursor replaces it.
+	next, err := nextCursor(h, endpoint, params)
 	if err != nil {
 		return nil, err
 	}
 	return &CommitPage{Commits: list.Commits, Next: next}, nil
 }
 
-// commitsCursor returns the cursor in the next link of a commit list, or ""
-// when there is none. It refuses a link that differs in anything but the
-// cursor from the request ListCommits makes for the next page. So sending the
-// cursor back follows the server's link, and reaches no other endpoint.
-func commitsCursor(h http.Header, endpoint, path string) (string, error) {
+// nextCursor returns the cursor in the next link of a list, or "" when there
+// is none. params is the query of the request for this page. It refuses a link
+// that differs from that request in anything but the cursor. So sending the
+// cursor back follows the server's link, and reaches no other endpoint. It
+// sets the cursor in params.
+func nextCursor(h http.Header, endpoint string, params url.Values) (string, error) {
 	next, err := nextLink(h)
 	if err != nil || next == "" {
 		return "", err
@@ -532,14 +534,65 @@ func commitsCursor(h http.Header, endpoint, path string) (string, error) {
 	target, query, _ := strings.Cut(next, "?")
 	got, err := url.ParseQuery(query)
 	cursor := got.Get("cursor")
-	want := url.Values{"limit": {strconv.Itoa(commitsPerPage)}, "cursor": {cursor}}
-	if path != "" {
-		want.Set("path", path)
-	}
-	if err != nil || target != endpoint || cursor == "" || got.Encode() != want.Encode() {
+	params.Set("cursor", cursor)
+	if err != nil || target != endpoint || cursor == "" || got.Encode() != params.Encode() {
 		return "", fmt.Errorf("%w: %q", ErrLink, next)
 	}
 	return cursor, nil
+}
+
+const (
+	// refsPerPage is the number of refs ListRefs asks for, the most a server
+	// allows.
+	refsPerPage = 100
+
+	// refsLimit bounds the bytes read from a list of refs. A pushed ref name
+	// has at most 1,000 bytes, so a page stays far below it.
+	refsLimit = 4 << 20
+)
+
+// RefQuery selects one page of a repository's refs.
+type RefQuery struct {
+	// Prefix keeps only the refs whose full name starts with these raw bytes,
+	// such as refs/heads/. "" keeps all refs.
+	Prefix string
+
+	// Cursor is the Next of the page before, and "" for the first page.
+	Cursor string
+}
+
+// RefPage is one page of refs, in byte order of their names.
+type RefPage struct {
+	Refs []storageapiv1.Ref
+
+	// Next is the opaque cursor of the next page, and "" on the last one.
+	Next string
+}
+
+// ListRefs reads one page of a repository's refs. NameRaw is the name that
+// addresses a ref, because two refs can have the same Name.
+func (c *Client) ListRefs(ctx context.Context, org, repo string, q RefQuery) (*RefPage, error) {
+	endpoint, err := repoPath(org, repo, "/refs")
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{"limit": {strconv.Itoa(refsPerPage)}}
+	if q.Prefix != "" {
+		params.Set("prefix", q.Prefix)
+	}
+	if q.Cursor != "" {
+		params.Set("cursor", q.Cursor)
+	}
+	var list storageapiv1.RefList
+	h, err := c.getLimited(ctx, endpoint+"?"+params.Encode(), refsLimit, &list)
+	if err != nil {
+		return nil, err
+	}
+	next, err := nextCursor(h, endpoint, params)
+	if err != nil {
+		return nil, err
+	}
+	return &RefPage{Refs: list.Refs, Next: next}, nil
 }
 
 // GetCommit reads the commit with the full object ID oid.
@@ -553,24 +606,25 @@ func (c *Client) GetCommit(ctx context.Context, org, repo, oid string) (*storage
 		return nil, err
 	}
 	var commit storageapiv1.Commit
-	if _, err := c.getCommits(ctx, p, &commit); err != nil {
+	if _, err := c.getLimited(ctx, p, commitsLimit, &commit); err != nil {
 		return nil, err
 	}
 	return &commit, nil
 }
 
-// getCommits reads path into out, and at most commitsLimit bytes of it. It
-// returns the response's headers.
-func (c *Client) getCommits(ctx context.Context, path string, out any) (http.Header, error) {
+// getLimited reads path into out. A response over limit bytes is ErrTooLarge,
+// and is read no further than one byte past it. It returns the response's
+// headers.
+func (c *Client) getLimited(ctx context.Context, path string, limit int64, out any) (http.Header, error) {
 	resp, err := c.send(ctx, http.MethodGet, path, "application/json", nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.ContentLength > commitsLimit {
+	if resp.ContentLength > limit {
 		return nil, ErrTooLarge
 	}
-	body := &io.LimitedReader{R: resp.Body, N: commitsLimit + 1}
+	body := &io.LimitedReader{R: resp.Body, N: limit + 1}
 	err = json.UnmarshalRead(body, out)
 	if body.N <= 0 {
 		return nil, ErrTooLarge

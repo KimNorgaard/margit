@@ -3,7 +3,7 @@
 Start with repository browsing.
 [ADR 0074](adr/0074-web-ui-architecture.md) describes how the forge renders pages and calls the Storage API through `pkg/client`.
 Browsing does not depend on the Forge API (#50).
-Today it shows public repositories, their directories, text files, commit history and commit diffs ([how to run it](deployment.md#web-ui)).
+Today it shows public repositories, their branches, tags, directories, text files, commit history and commit diffs ([how to run it](deployment.md#web-ui)).
 [Sign-in](adr/0075-browser-sessions.md) comes next.
 Add review screens alongside the pull request workflow.
 
