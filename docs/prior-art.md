@@ -707,6 +707,76 @@ Matching refs cannot identify the writer (`docs/spec/05-wal.md:373-374`).
 The planned projector can lag (`docs/planned-design.md:187-191`).
 The ADR needs to explain how the forge recovers the result after losing the storage response.
 
+## Lessons for forge persistence
+
+These cases inform [forge persistence #719](https://github.com/KimNorgaard/margit/issues/719) and the [WAL projector #49](https://github.com/KimNorgaard/margit/issues/49).
+Verdicts describe commit `465249c`.
+They cover selected Gitea fixes and an installer advisory.
+The [roadmap](features.md#accounts-and-collaboration) leaves the ownership of collaboration data open.
+
+### Migrate from a populated database
+
+A Gitea migration expected a repository column that older installations lacked ([#6387](https://github.com/go-gitea/gitea/pull/6387)).
+Another fix changed how a migration quoted identifiers on PostgreSQL 16 ([#31209](https://github.com/go-gitea/gitea/pull/31209)).
+
+- Read the columns present at that migration step.
+  A later change to the application's model must not change an earlier migration.
+- Test upgrades from populated supported releases on each supported PostgreSQL major version.
+  Start two pods together, interrupt the migrator and retry.
+  Check that only one migrator advances the schema and that incompatible pods refuse collaboration writes.
+
+**Not covered.**
+`docs/features.md:51` calls for migrations.
+The version checks in `docs/spec/04-formats.md:543-544` apply to bucket objects.
+
+### Restore and then write
+
+Gitea fixed table names in its database dump ([#6394](https://github.com/go-gitea/gitea/pull/6394)).
+Recreating a table also left PostgreSQL sequences out of step with existing IDs ([#15015](https://github.com/go-gitea/gitea/pull/15015)).
+
+- Identify which tables need backups and which can be rebuilt.
+  Replaying Git events cannot recover a comment stored only in PostgreSQL.
+- Restore into an empty database and stop on the first error ([pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html)).
+  Compare IDs, ownership and links between records.
+  Insert a new record in each table that generates IDs and check for collisions.
+- Rebuild derived tables twice.
+  Verify that both passes preserve profiles, versions and discussion history if the database owns them.
+
+**Partly covered.**
+`docs/recovery.md:265-285` covers bucket recovery.
+It provides no recovery procedure for authoritative database rows.
+
+### Reconcile different restore points
+
+Gitea found release rows whose tags no longer existed in Git ([#6387](https://github.com/go-gitea/gitea/pull/6387)).
+A [consistent database dump](https://www.postgresql.org/docs/current/app-pgdump.html) covers one database.
+The bucket can represent a different point in time.
+
+- Test restoring either side behind the other.
+  Resolve repositories by immutable ID and review versions by their recorded commits.
+  Keep a comment whose commit is unavailable and mark the comparison unavailable.
+  Never attach it to the latest branch tip.
+- Restore a manifest before sequence N, then make a different push at N.
+  Check that the projector detects the changed history even when the sequence equals its cursor.
+  Rebuild affected indexes without replaying collaboration writes or creating approvals.
+- Lose the database connection after storage commits a merge.
+  Reconcile against durable storage evidence before reporting success or retrying the operation.
+
+**Partly covered.**
+`docs/recovery.md:219-232` describes repeated event IDs after restore.
+The planned replay in `docs/planned-design.md:187-191` needs a way to distinguish different entries at the same sequence.
+
+### Bootstrap after a restore
+
+Rerunning Gitea's installer against a populated database could grant a session for an existing administrator ([GHSA-9h7g-h754-c8x2](https://github.com/go-gitea/gitea/security/advisories/GHSA-9h7g-h754-c8x2)).
+
+- Start a fresh forge pod against a restored database with an existing administrator profile.
+  Neither schema setup nor a matching username may authenticate a caller or grant a role.
+
+**Not applicable to storage's current bootstrap.**
+An operator issues the first administrator token with bucket access and signing keys (`docs/deployment.md:829-838`).
+The forge needs to preserve that boundary if it stores profiles.
+
 ## Adding lessons
 
 Collect lessons for one subsystem just before its ADR is written.
