@@ -63,9 +63,13 @@ flowchart LR
 ## One source of truth
 
 - The WAL and the manifest are authoritative for Git state.
-  Everything else, including the local cache, the Postgres projection and in-memory ref caches, is derived and can be rebuilt.
+  Storage decides admission without consulting the forge database.
+- [Forge collaboration](adr/0078-forge-persistence.md) owns profiles, pull requests, versions and comments in PostgreSQL.
+  Rebuilding caches and derived indexes must never overwrite these records.
 - Never store the same fact in two places that can disagree.
-- Never acknowledge a write before it is durable in the bucket.
+- Storage acknowledges writes only after they are durable in the bucket.
+  The forge acknowledges collaboration writes only after durable PostgreSQL commit.
+  A pending operation in PostgreSQL cannot prove that storage moved a ref.
 
 ## Capabilities, not opinions
 

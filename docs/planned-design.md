@@ -9,7 +9,7 @@ When a feature is built, its text moves to `architecture.md` and the [specs](spe
 ## Overview
 
 The storage pods gain SSH, OpenFGA and the rest of policy.
-The forge is a second, optional deployment with pull requests, review and the web UI, built from the storage event stream.
+The optional forge adds pull requests and review to the repository browser.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
@@ -39,11 +39,12 @@ flowchart TB
     client -->|Smart HTTP, SSH| git
     cli --> git
     cli --> fapi
-    ui --> fapi
+    ui -->|browse| git
+    ui -->|review| fapi
     fapi -->|merge, browse, compare| git
     proj -->|read WAL via Storage API| git
-    proj --> pg
-    fapi --> pg
+    proj -->|derived indexes and cursors| pg
+    fapi -->|collaboration records| pg
     git --> pol
     pol --> rebac
     git --> bucket
@@ -184,11 +185,26 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 
 ## Forge
 
-- The projector reads the WAL through the Storage API and writes pull requests, versions and comments to Postgres.
-  Replays are idempotent from any WAL sequence.
-- Postgres is a projection and is never the source of truth for Git state, approvals or status checks.
-- Merging a pull request is a fast-forward push through storage, so it goes through admission like any other push.
-- The merge API waits (up to ~500 ms) for the projector to reach the new WAL sequence before returning, so the UI reads its own writes.
+[ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
+
+- The forge stores profiles, pull requests, immutable versions, comments and operation records in PostgreSQL.
+  Back up these records separately from the bucket.
+  If PostgreSQL is unavailable, affected operations return 503.
+  Git and lightweight browsing continue through storage.
+- The projector reads verified WAL entries through the Storage API.
+  It updates derived indexes and cursors in a separate schema.
+  Replaying an entry twice has the same effect as replaying it once.
+  After a restore, the same sequence can name a different entry.
+  On rewind or entry identity mismatch, block affected collaboration operations and reconcile with storage before rebuilding the projection.
+- Before restoring either store, even one repository manifest, stop affected collaboration writes and drain in-flight operations.
+  After restore, storage must reject delayed requests from before the restore using a new operation epoch.
+  Reconcile identities, versions and operation outcomes before reopening affected records.
+  Keep disputed results blocked.
+- Storage verifies identity, permissions and admission independently of PostgreSQL.
+  It records the facts needed to enforce independent review and decides whether a fast-forward can commit.
+  The forge records a pending merge before contacting storage.
+  If the reply is lost, resolve or cancel the operation through storage before releasing the reservation.
+  Only a matching committed result proves success.
 
 ## Open questions
 
