@@ -163,7 +163,7 @@ The table lists those limits.
 | Pack upload | Idle only | None, but the push fails to commit 24 hours after it started | None |
 | Push commit | 10 s | 60 s | The manifest write up to 3 times while the manifest is unchanged. After another push won, up to 5 times, the last one started within 10 s |
 | Compaction commit | 10 s | 60 s | The manifest write up to 3 times, then the next sweep |
-| Maintenance sweep and GC | Idle only | Until the lease is lost | The next sweep after a minute, the next GC after an hour |
+| Maintenance sweep and GC | Idle only | Until the lease is lost | The next sweep after a minute, the next GC after an hour. GC tries a failed checkpoint read again for up to 5 minutes |
 | Event bridge reads | 20 s | 20 s | The next sweep after 10 s |
 | Webhook cursor write | 20 s | 20 s | Until the limit |
 | Lease acquire, maintenance | Idle only | None | Every 10 s |

@@ -186,6 +186,7 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
 - **GC** deletes an object only when no current state references it and it is older than the retention window of 7 days.
   A pack that compaction replaced must be older than the window and so must the checkpoint that replaced it, so a pack an operator restores stays.
   GC runs on its own goroutine once an hour, so a slow run delays no compaction.
+  Between runs it keeps the IDs of all checkpoints and what the checkpoints of the last 7 days hold, so its memory grows little with history ([ADR 0072](adr/0072-gc-memory.md)).
   It skips what it can't read whole, because damaged metadata can make live objects look unreferenced ([ADR 0060](adr/0060-corrupt-metadata.md)).
 - WAL entries that were committed are never deleted.
 

@@ -347,7 +347,8 @@ These hold on the setup above and are lower bounds for a real store.
   More writers add latency, about 0.23 seconds per writer at that rate.
 - **Pod resources.**
   In the 24-hour soak, the busiest pod used at most 0.52 cores and 99 MiB, or 138 MiB with its git processes apart from one 5-minute row at 257 MiB.
-  The pod with the maintenance lease grows with the bucket's push history, about 90 bytes per push ([#659](https://github.com/KimNorgaard/margit/issues/659)).
+  Since [ADR 0072](adr/0072-gc-memory.md), the pod with the maintenance lease holds about 90 bytes for each push of the last 7 days, measured in a unit test, and at most 14 MB for each year that a repository compacts every minute (estimated).
+  The soak ran before that change.
   Start with requests of 0.5 CPU and 512 MiB per pod and the 2 GiB limit of the targets, with `GOMEMLIMIT` below the limit to leave room for git processes.
   Raise them for repositories larger than 50 MiB or for more writers.
 - **On GCS, plan for 1 push per second on one repository.**

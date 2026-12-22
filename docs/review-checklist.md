@@ -164,7 +164,9 @@ Compaction:
 Garbage collection:
 
 - Is the clock read once, before any claim or manifest?
-- Are the manifest and the whole checkpoint chain read before the repository's objects are listed? ([Spec 3, section 7](spec/03-bucket-layout.md#7-garbage-collection))
+- Is the manifest read before the repository's objects are listed, and every checkpoint on its chain before anything there is deleted? ([Spec 3, section 7](spec/03-bucket-layout.md#7-garbage-collection))
+- Does an entry at or below the manifest's `seq` stay unless the manifest or the chain names another one at that `seq`?
+- Is each object of a named repository listed again right before its delete, and kept if it is no longer old?
 - Does any failed, partial or unreadable read stop the deletions that depend on it?
 - Is an unnamed repository deleted only when all of these hold? ([A repository is unnamed only when nothing names it](prior-art.md#a-repository-is-unnamed-only-when-nothing-names-it))
     - The listing of `names/` is complete and every claim can be read.

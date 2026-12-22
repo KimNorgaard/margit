@@ -17,7 +17,8 @@ import (
 var listCallers = map[string]string{
 	"internal/gc/gc.go (*GC).repos":                                  "GC",
 	"internal/gc/gc.go (*GC).named":                                  "GC",
-	"internal/gc/gc.go (*GC).repo":                                   "GC",
+	"internal/gc/gc.go (*GC).candidates":                             "GC",
+	"internal/gc/gc.go (*GC).stillOld":                               "GC",
 	"internal/gc/gc.go (*GC).unnamed":                                "GC",
 	"internal/gc/gc.go (*GC).probes":                                 "GC",
 	"internal/maintenance/maintenance.go (*Maintainer).sweep":        "enumerates names",
