@@ -120,9 +120,14 @@ jobs:
       - env:
           DIGEST: ${{ steps.image.outputs.digest }}
           VERSION: ${{ steps.check.outputs.version }}
+        # Docker refuses to pull the index digest a second time for another
+        # platform ("cannot overwrite digest"), so check each platform's manifest.
         run: |
           for arch in amd64 arm64; do
-            .github/scripts/check-image-sources.sh "ghcr.io/$IMAGE@$DIGEST" "linux/$arch" "image-sources/linux_$arch/packages.txt"
+            manifest="$(docker buildx imagetools inspect --raw "ghcr.io/$IMAGE@$DIGEST" |
+              jq -r --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')"
+            [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            .github/scripts/check-image-sources.sh "ghcr.io/$IMAGE@$manifest" "linux/$arch" "image-sources/linux_$arch/packages.txt"
             tar -czf "dist/margit-store_${VERSION}_linux_${arch}_sources.tar.gz" --owner=0 --group=0 -C "image-sources/linux_$arch" .
           done
 
