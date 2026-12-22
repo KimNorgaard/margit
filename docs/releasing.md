@@ -84,7 +84,7 @@ The tag message becomes the release notes.
 1. Verify an archive and the image as [Verifying a release](dependencies.md#verifying-a-release) describes.
    Those commands also check the workflow and the tag.
 1. Read the notes on the release page.
-1. Set `previousRelease` in `internal/compat/compat_e2e_test.go` to the new release, as [Previous release](#previous-release) describes.
+1. If the release becomes the [previous release](#previous-release), set `previousRelease` in `internal/compat/compat_e2e_test.go` to it.
 
 ### Previous release
 
@@ -94,6 +94,9 @@ The tag message becomes the release notes.
   Release candidates promise no compatibility, so a pull request that breaks it on purpose sets `previousRelease` to `""`, which skips the test, and says so in its description.
 - From `v0.1.0`, it is the latest patch release of the newest minor version, such as `v0.2.3` while `main` holds the changes for `v0.3.0`.
   A release candidate or a patch release of an older minor version doesn't change it, and it is never empty.
+
+A patch release must also share a bucket with the minor version before its own.
+Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally and run `go test -count=1 -race -tags e2e ./internal/compat`.
 
 ## When a run fails
 

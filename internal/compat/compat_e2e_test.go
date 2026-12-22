@@ -149,8 +149,8 @@ func share(t *testing.T, firstBin, secondBin string) {
 		}
 	}
 
-	first.stop(t)
 	e.waitEvent("two")
+	first.stop(t)
 	e.push(second, "two")
 	e.clone(second, "two")
 	e.waitEvent("two")
@@ -160,9 +160,13 @@ func share(t *testing.T, firstBin, secondBin string) {
 	e.clone(first, "two")
 	e.call(second, "POST", "/revocations", map[string]any{"token_id": issued.Id}, nil)
 	e.waitFor("the first pod to refuse the revoked token", 3*token.MaxStale, func() bool {
-		_, err := git(t, e.work, "ls-remote", e.url(first, "two"))
-		return err != nil
+		return e.refsStatus(first, e.token) == http.StatusUnauthorized
 	})
+
+	// A pod that can't read the revocations refuses every token.
+	if got := e.refsStatus(first, e.admin); got != http.StatusOK {
+		t.Errorf("%s answers a token that isn't revoked with %d", first.bin, got)
+	}
 }
 
 // env is one bucket and what the pods on it share.
@@ -289,6 +293,23 @@ func (e *env) clone(p *pod, repo string) {
 	if got, want := mustGit(e.T, dir, "rev-parse", "origin/main"), mustGit(e.T, e.work, "rev-parse", "refs/pushed/"+repo); got != want {
 		e.Fatalf("%s serves main of %s at %s, want %s", p.bin, repo, got, want)
 	}
+}
+
+// refsStatus returns the status of p's ref advertisement of the private
+// repository two/app for a token.
+func (e *env) refsStatus(p *pod, tok string) int {
+	e.Helper()
+	req, err := http.NewRequestWithContext(e.Context(), http.MethodGet, "http://"+p.addr+"/two/app.git/info/refs?service=git-upload-pack", nil)
+	if err != nil {
+		e.Fatal(err)
+	}
+	req.SetBasicAuth("ci", tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
 
 // call sends a Storage API request to p with the admin token, and decodes the
