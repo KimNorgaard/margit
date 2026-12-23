@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -102,7 +103,10 @@ type Archive interface {
 	Export(ctx context.Context, g Generation) error
 
 	// Confirm reads the record of g from the archive on every call, without a
-	// cache. It returns an error unless the record matches g byte for byte.
+	// cache. It returns an error unless the record matches g byte for byte. A
+	// missing record is objectstore.ErrNotFound. That error is marked as a loss if
+	// the Repository knew the record before the read, and as an existing record if
+	// the read found one and failed later.
 	Confirm(ctx context.Context, g Generation) error
 
 	// Preflight confirms g and checks the proposed successor against the client history.
@@ -151,7 +155,8 @@ type Repository struct {
 	// schema is the only directory version that the Repository reads or writes.
 	schema uint32
 
-	// finder is nil in version 1, which has no check for a later generation.
+	// finder is nil in version 1, which has no check for a later generation or for
+	// a hidden record before an export.
 	finder recordFinder
 
 	mu sync.Mutex
@@ -171,6 +176,13 @@ type Repository struct {
 	// rejected is the first archive error that wasn't transient. It is never
 	// cleared, because a new export would hide the loss of a record.
 	rejected error
+
+	// newEpoch remembers what Recovery.Publish learned about the epoch it starts.
+	// Its generation is the highest one found or exported, so a retry can tell a lost
+	// record from one that never existed. Its latest is the first generation once the
+	// archive held that exact record, so a retry refuses another one. It is apart
+	// because the fields of this Repository are about the parent epoch.
+	newEpoch *Repository
 }
 
 // Snapshot is a live directory that the archive has confirmed.
@@ -208,7 +220,9 @@ func New(o Options) (*Repository, error) {
 	if o.Archive == nil {
 		return nil, fmt.Errorf("%w: no archive", ErrConfig)
 	}
-	return &Repository{o: o, audit: audit.NewWriter(o.Store, o.Signer, o.Now), schema: SchemaVersion}, nil
+	return &Repository{
+		o: o, audit: audit.NewWriter(o.Store, o.Signer, o.Now), schema: SchemaVersion, newEpoch: &Repository{},
+	}, nil
 }
 
 // NewV2 is New for version 2 directories. The caller selects the version, and no
@@ -343,10 +357,14 @@ func (r *Repository) findLater(ctx context.Context, gen uint64) (*Generation, ob
 // holds only the one after gen, the record of gen was lost, and r refuses every
 // generation for good. A new record of gen would hide that loss.
 //
-// It misses a record further on, as ArchiveStore.checkEnd does.
+// It misses a record further on, as ArchiveStore.checkEnd does. gen is 0 if the
+// caller looks for a successor of the largest generation, which can't exist.
 func (r *Repository) isArchived(ctx context.Context, gen uint64) (bool, error) {
+	if gen == 0 {
+		return false, nil
+	}
 	found, err := r.hasRecord(ctx, gen)
-	if err != nil || found {
+	if err != nil || found || gen == math.MaxUint64 {
 		return found, err
 	}
 	next, err := r.hasRecord(ctx, gen+1)
@@ -413,26 +431,67 @@ func (r *Repository) readLive(ctx context.Context, schema uint32) (Generation, o
 	if err != nil {
 		return Generation{}, "", err
 	}
-	d, err := decodeVersion(ctx, r.o.Verifier, r.o.Config, b, schema)
+	g, err := r.decodeLive(ctx, r.o.Config, Generation{Envelope: b}, schema)
 	if err != nil {
-		return Generation{}, "", err
-	}
-	g := Generation{Directory: d, Envelope: b}
-
-	// The caller's next reads can fail, which would hide a proven conflict.
-	if err := r.checkLatest(g); err != nil {
 		return Generation{}, "", err
 	}
 	return g, version, nil
 }
 
-// readIntent reads and verifies the audit intent of the verified directory d.
-func (r *Repository) readIntent(ctx context.Context, d *margitv1.AccountDirectory) (*margitv1.SignedAuditEvent, error) {
+// verifyUnpinned verifies either known version before the caller checks the pin.
+// A signed replacement can contradict a confirmed envelope even when the
+// version, starting mutation or clients would rule it out.
+func (r *Repository) verifyUnpinned(ctx context.Context, env []byte) (*margitv1.AccountDirectory, error) {
+	b, err := verifyEnvelope(ctx, r.o.Verifier, env)
+	if err != nil {
+		return nil, err
+	}
+	d, err := decodeUnpinned(b, r.schema)
+	if errors.Is(err, ErrSchemaVersion) {
+		other := uint32(schemaVersion2)
+		if r.schema == schemaVersion2 {
+			other = SchemaVersion
+		}
+		d, err = decodeUnpinned(b, other)
+	}
+	return d, err
+}
+
+// decodeLive returns a generation only if it verifies against c and schema.
+// A contradiction also returns an error, but resolve still needs the verified
+// generation to decide whether an outstanding write can land.
+func (r *Repository) decodeLive(ctx context.Context, c Config, g Generation, schema uint32) (Generation, error) {
+	d, err := r.verifyUnpinned(ctx, g.Envelope)
+	if err != nil {
+		return Generation{}, err
+	}
+	g.Directory = d
+	var refused error
+	if d.GetDirectoryId() == c.DirectoryID && d.GetEpoch() == c.Epoch {
+		refused = r.checkLatest(g)
+	}
+	if v := d.GetSchemaVersion(); v != schema {
+		return Generation{}, errors.Join(fmt.Errorf("%w: %d", ErrSchemaVersion, v), refused)
+	}
+	if err := c.match(d); err != nil {
+		return Generation{}, errors.Join(err, refused)
+	}
+	return g, refused
+}
+
+// readIntent compares the signed event with the one confirmed in g's epoch
+// before MatchIntent can reject it for proposing a different write.
+func (r *Repository) readIntent(ctx context.Context, g Generation, check func(Generation) error) (*margitv1.SignedAuditEvent, error) {
+	d := g.Directory
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	se, e, err := audit.Read(ctx, r.o.Store, r.o.Verifier, audit.Prefix+d.GetEventId())
 	if err != nil {
 		return nil, fmt.Errorf("accounts: intent of generation %d: %w", d.GetGeneration(), err)
+	}
+	g.Intent = se
+	if err := check(g); err != nil {
+		return nil, err
 	}
 	if err := MatchIntent(e, d); err != nil {
 		return nil, err
@@ -554,17 +613,9 @@ func (r *Repository) replaceWithEvent(ctx context.Context, a wal.Actor, cur Snap
 
 	// Decoding again refuses a zero Snapshot and one of another directory, and
 	// ignores changes the caller made to its copy.
-	gen := cur.gen
-	prev, err := decodeVersion(ctx, r.o.Verifier, r.o.Config, gen.Envelope, r.schema)
+	gen, err := r.decodeLive(ctx, r.o.Config, cur.gen, r.schema)
 	if err != nil {
 		return Snapshot{}, "", fmt.Errorf("current generation: %w", err)
-	}
-	gen.Directory = prev
-
-	// The snapshot may come from another Repository. Neither an invalid change nor
-	// an archive outage may hide that it contradicts this one.
-	if err := r.checkLatest(gen); err != nil {
-		return Snapshot{}, "", err
 	}
 	next, err := r.propose(gen, ch)
 	if err != nil {
@@ -763,13 +814,12 @@ func (r *Repository) resolve(ctx context.Context, c Config, gen uint64, env []by
 	if bytes.Equal(b, env) {
 		return version, nil
 	}
-	d, err := decodeVersion(ctx, r.o.Verifier, c, b, r.schema)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w, then %w", ErrUnknownOutcome, cause, err)
+	g, refused := r.decodeLive(ctx, c, Generation{Envelope: b}, r.schema)
+	d := g.Directory
+	if d == nil {
+		return "", fmt.Errorf("%w: %w, then %w", ErrUnknownOutcome, cause, refused)
 	}
 
-	// The outcome of the write and a contradiction are separate facts.
-	refused := r.checkLatest(Generation{Directory: d, Envelope: b})
 	if d.GetGeneration() < gen {
 		return "", errors.Join(fmt.Errorf("%w: %w, and generation %d is live", ErrUnknownOutcome, cause, d.GetGeneration()), refused)
 	}
@@ -794,7 +844,7 @@ func (r *Repository) confirm(ctx context.Context, d *margitv1.AccountDirectory, 
 		return Snapshot{gen: g, version: version}, nil
 	}
 
-	se, err := r.readIntent(ctx, d)
+	se, err := r.readIntent(ctx, g, r.checkLatest)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -802,26 +852,46 @@ func (r *Repository) confirm(ctx context.Context, d *margitv1.AccountDirectory, 
 	if err := r.checkHistory(ctx, g, sum); err != nil {
 		return Snapshot{}, err
 	}
-	// The audit read or history check may have overlapped a rejection.
-	highest, err := r.state()
-	if err != nil {
-		return Snapshot{}, err
-	}
-
-	// If this process already knows that the record exists, exporting it again
-	// would hide that it was lost.
-	if d.GetGeneration() > highest {
-		if err := r.settle(d.GetGeneration(), r.o.Archive.Export(ctx, g)); err != nil {
-			return Snapshot{}, err
-		}
-	}
-	if err := r.settle(d.GetGeneration(), r.o.Archive.Confirm(ctx, g)); err != nil {
+	if err := r.confirmRecord(ctx, g); err != nil {
 		return Snapshot{}, err
 	}
 	if err := r.remember(g, sum); err != nil {
 		return Snapshot{}, err
 	}
 	return Snapshot{gen: g, version: version}, nil
+}
+
+// confirmRecord returns nil once the archive holds the record of g, which it
+// exports if r doesn't know of one.
+func (r *Repository) confirmRecord(ctx context.Context, g Generation) error {
+	gen := g.Directory.GetGeneration()
+
+	// On S3 a create-only write succeeds on top of a delete marker and would hide
+	// that the record was deleted, so only an absent record is exported. The first
+	// read also compares the bytes, because a second one can fail or find another
+	// record, and that would hide a conflict. A known record that is gone isn't
+	// absent but lost.
+	if r.finder != nil {
+		if err := r.o.Archive.Confirm(ctx, g); !absent(err) {
+			return r.settle(gen, err)
+		}
+	}
+
+	// The archive reads so far may have overlapped a rejection, or another call
+	// that found or exported the record.
+	highest, err := r.state()
+	if err != nil {
+		return err
+	}
+
+	// If this process already knows that the record exists, exporting it again
+	// would hide that it was lost.
+	if gen > highest {
+		if err := r.settle(gen, r.o.Archive.Export(ctx, g)); err != nil {
+			return err
+		}
+	}
+	return r.settle(gen, r.o.Archive.Confirm(ctx, g))
 }
 
 // checkHistory checks the archive back to the latest generation this process
@@ -855,9 +925,9 @@ func (r *Repository) checkHistory(ctx context.Context, g Generation, sum [sha512
 // this process confirmed. At the same generation the envelopes and the intents
 // must be equal, and at an adjacent one the later must be the successor of the
 // earlier. The archive never replaces a record, so both can't be genuine
-// otherwise. It returns every earlier rejection too. g must be verified against
-// the pin of r, which keeps both in one epoch. Its Intent is nil until the caller
-// has read it, and only the envelopes are compared then.
+// otherwise. It returns every earlier rejection too. g must be verified and
+// name the same directory ID and epoch. Its Intent is nil until the caller has
+// read it, and only the envelopes are compared then.
 func (r *Repository) checkLatest(g Generation) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

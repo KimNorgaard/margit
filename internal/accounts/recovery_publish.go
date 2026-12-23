@@ -23,7 +23,9 @@ var ErrParent = errors.New("accounts: parent generation differs from the indepen
 type Recovery struct {
 	// Repo has the live bucket, the signer, and the pin and clients of the parent
 	// generation. Its Archive is never used, but what it already knows about the
-	// parent epoch counts, as in ReconcileFenced.
+	// parent epoch counts, as in ReconcileFenced. It also keeps a permanent refusal
+	// about the new epoch, and remembers separately which records of that epoch
+	// exist and which first generation the archive confirmed.
 	Repo *Repository
 
 	// From is the archive of the parent epoch, of either version. To is the
@@ -58,16 +60,22 @@ type Recovery struct {
 //   - Stop using Repo afterwards. It still has the pin of the parent epoch.
 //
 // After an error the live directory may be Parent or the new generation, so the
-// fence stays. Publish can run again with the same Recovery. It then finishes a
-// generation that landed, without signing or writing another one. If Parent is a
-// client change that Publish exported, the ClientChanges of From can list it from
-// then on or still leave it out.
+// fence stays. Unless the archive refused for good, Publish can run again with the
+// same Recovery. It then finishes a generation that landed, without signing or
+// writing another one. If Parent is a client change that Publish exported, the
+// ClientChanges of From can list it from then on or still leave it out.
 //
-// ErrArchive means an archive didn't confirm the parent, or that the new
-// generation is live and its record isn't confirmed. Check the evidence before
-// retrying even after ErrArchiveUnavailable. A timeout can follow a refusal to
-// overwrite a record that the next attempt might find missing. A permanent
-// refusal about the parent requires a new Repo after investigation.
+// ErrArchive means an archive didn't confirm the parent or that the new epoch is
+// unused, or that the new generation is live and its record isn't confirmed.
+// Without ErrArchiveUnavailable it is permanent. Repo then refuses every later
+// Publish, even after a repair, so another attempt needs an investigation and a
+// new Repo. Check the evidence before retrying with a new Repo even after
+// ErrArchiveUnavailable. A timeout can follow a refusal to overwrite a record, and
+// only the old Repo remembers that the record existed.
+// ErrRecordLost means that a record existed and is gone. Another attempt with a
+// new Repo can write the record again and hide the loss.
+// ErrArchiveConflict also means that the live directory or its intent isn't the
+// one whose record an earlier Publish with Repo confirmed.
 // ErrRollback means Repo knew a generation after Parent.
 //
 // ErrUnknownOutcome means the write may still land, or that the reread failed or
@@ -81,9 +89,11 @@ func (r Recovery) Publish(ctx context.Context, a wal.Actor) (Generation, error) 
 	if err := r.check(); err != nil {
 		return Generation{}, err
 	}
+
+	// An earlier refusal can be about either epoch.
 	highest, err := r.Repo.state()
 	if err != nil {
-		return Generation{}, fmt.Errorf("parent epoch: %w", err)
+		return Generation{}, err
 	}
 
 	// The version is from this read, so the write can only replace these bytes.
@@ -104,10 +114,28 @@ func (r Recovery) Publish(ctx context.Context, a wal.Actor) (Generation, error) 
 	if err != nil {
 		return Generation{}, err
 	}
-	if err := r.export(ctx, g); err != nil {
-		return Generation{}, fmt.Errorf("%w: recovered generation %d: %w", ErrArchive, g.Directory.GetGeneration(), err)
+	if err := r.settleNew(r.export(ctx, g)); err != nil {
+		return Generation{}, err
 	}
 	return g, nil
+}
+
+// settleNew is Repo.settle for an archive call about the new epoch, so a permanent
+// refusal also stops every later Publish with Repo. It doesn't raise the highest
+// generation that Repo knows, which counts only the parent epoch.
+func (r Recovery) settleNew(err error) error {
+	c := r.To.o.Config
+	if err != nil {
+		err = fmt.Errorf("new epoch %s: %w", c.Epoch, err)
+	}
+	return r.Repo.settle(c.StartGeneration, err)
+}
+
+// checkNew refuses every later Publish with Repo if g, a verified generation of
+// the new epoch, contradicts the one that an earlier Publish confirmed. The Intent
+// of g is nil until the caller has read it.
+func (r Recovery) checkNew(g Generation) error {
+	return r.settleNew(r.Repo.newEpoch.checkLatest(g))
 }
 
 // inNewEpoch verifies live and reports whether it is a directory that the
@@ -115,16 +143,25 @@ func (r Recovery) Publish(ctx context.Context, a wal.Actor) (Generation, error) 
 // can't be part of the pinned epoch it claims, is an error, so it never passes
 // for a valid one of another epoch.
 func (r Recovery) inNewEpoch(ctx context.Context, live []byte) (bool, error) {
-	b, err := verifyEnvelope(ctx, r.Repo.o.Verifier, live)
+	d, err := r.Repo.verifyUnpinned(ctx, live)
 	if err != nil {
 		return false, err
 	}
-	d, err := decodeUnpinned(b, SchemaVersion)
-	if errors.Is(err, ErrSchemaVersion) {
-		d, err = decodeUnpinned(b, schemaVersion2)
-	}
-	if err != nil {
-		return false, err
+
+	// A conflict in either epoch is permanent even if the pin or the
+	// independent evidence would also rule out this directory.
+	c := r.To.o.Config
+	if d.GetDirectoryId() == c.DirectoryID {
+		g := Generation{Directory: d, Envelope: live}
+		switch d.GetEpoch() {
+		case c.Epoch:
+			err = r.checkNew(g)
+		case r.Parent.GetEpoch():
+			err = r.Repo.checkLatest(g)
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 
 	// The version and the start are known only for the two pinned epochs.
@@ -139,7 +176,8 @@ func (r Recovery) inNewEpoch(ctx context.Context, live []byte) (bool, error) {
 			return false, err
 		}
 	}
-	return r.To.match(r.To.o.Config, d) == nil, nil
+
+	return r.To.match(c, d) == nil, nil
 }
 
 // check returns ErrConfig unless the pins and Parent describe one recovery.
@@ -245,7 +283,8 @@ func (r Recovery) replace(ctx context.Context, a wal.Actor, live []byte, version
 
 	// A record here means the epoch was used before, and the live directory was
 	// restored since. A write would then leave a generation without a record.
-	if err := r.checkUnused(ctx, r.To.o.Config.StartGeneration); err != nil {
+	unused := r.checkUnused(withRepository(ctx, r.Repo.newEpoch), r.To.o.Config.StartGeneration)
+	if err := r.settleNew(unused); err != nil {
 		return Generation{}, err
 	}
 	g, err := r.propose(ctx, a, parent)
@@ -320,7 +359,7 @@ func (r Recovery) verify(ctx context.Context, parent Generation, env []byte) (Ge
 		return Generation{}, err
 	}
 	g := Generation{Directory: d, Envelope: env}
-	if g.Intent, err = r.Repo.readIntent(ctx, d); err != nil {
+	if g.Intent, err = r.Repo.readIntent(ctx, g, r.checkNew); err != nil {
 		return Generation{}, err
 	}
 	b, err := r.To.encode(g)
@@ -363,10 +402,16 @@ func (r Recovery) resolve(ctx context.Context, env []byte, cause error) error {
 // generation first through the second one after its start. A replay after the
 // export looks no further.
 func (r Recovery) checkUnused(ctx context.Context, first uint64) error {
-	for gen := first; gen-r.To.o.Config.StartGeneration <= 2; gen++ {
+	start := r.To.o.Config.StartGeneration
+
+	// After the largest generation gen wraps to 0, which is below every start.
+	for gen := first; gen >= start && gen-start <= 2; gen++ {
 		_, err := r.To.readRetained(ctx, gen)
-		if err == nil {
-			return fmt.Errorf("%w: new epoch already has %s", ErrArchiveConflict, r.To.key(gen))
+
+		// The record proves that the epoch was used even if the rest of its read
+		// failed.
+		if err == nil || errors.Is(err, errFound) {
+			return errors.Join(fmt.Errorf("%w: new epoch already has %s", ErrArchiveConflict, r.To.key(gen)), err)
 		}
 		if !absent(err) {
 			return archiveOutcome(err)
@@ -381,26 +426,49 @@ func (r Recovery) export(ctx context.Context, g Generation) error {
 	// A later record would make every replay refuse the epoch or end elsewhere,
 	// and the export can't be taken back.
 	gen := g.Directory.GetGeneration()
+
+	// Once a write, a 412 or a read shows that the record exists, a later read that
+	// finds none is a loss, also in a later Publish with the same Repo.
+	ctx = withRepository(ctx, r.Repo.newEpoch)
 	if err := r.checkUnused(ctx, gen+1); err != nil {
+		return err
+	}
+
+	want, err := r.To.encode(g)
+	if err != nil {
 		return err
 	}
 
 	// An earlier Publish may have exported g. A create-only write succeeds on top
 	// of a delete marker and would hide that the record was deleted, so only a
-	// key that the store reports as missing is written.
-	_, err := r.To.readRetained(ctx, gen)
+	// key that the store reports as missing is written. The bytes of this read are
+	// compared before the replay reads the key again, because that read can fail or
+	// return other bytes and would hide a conflict.
+	got, err := r.To.readRetained(ctx, gen)
 	switch {
 	case err == nil:
-		err = r.To.Confirm(ctx, g)
+		if !bytes.Equal(got, want) {
+			return fmt.Errorf("%w: %s", ErrArchiveConflict, r.To.key(gen))
+		}
 	case absent(err):
-		err = r.To.Export(ctx, g)
+		if err := r.To.Export(ctx, g); err != nil {
+			return err
+		}
 	default:
-		err = archiveOutcome(err)
+		return archiveOutcome(err)
 	}
-	if err != nil {
+
+	// The archive held the exact record of g. The replay can still fail, and a later
+	// Publish must not accept another generation then.
+	if err := r.Repo.newEpoch.remember(g, sha512.Sum384(g.Envelope)); err != nil {
 		return err
 	}
-	last, err := r.To.ReplayFenced(ctx)
+
+	// Equal bytes confirm only this record. The replay reads it again to check
+	// that the archive alone proves the epoch and where it ends. It compares that
+	// record with g before it reads a key or the next record, because a failure of
+	// either would hide a conflict.
+	last, err := r.To.replayToEnd(ctx, g)
 	if err != nil {
 		return err
 	}

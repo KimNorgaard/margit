@@ -218,13 +218,18 @@ A record is written once and never replaced, so one that is gone or has other by
 - A process MUST refuse a directory that has the generation it confirmed last but another envelope, even if the archive now holds a record of that envelope.
   This refusal is permanent, like the ones for a missing or different record below.
   It also covers a directory one generation before or after the confirmed one if the later of the two is not a valid successor of the earlier.
-  The process compares the envelopes as soon as it has verified the live directory, before it reads the audit intent or the archive.
-  Either of those reads can fail, and the failure would hide the conflict.
+  Once the signatures and the directory itself verify under a known version, the directory ID and epoch tell the process which envelopes to compare.
+  It compares them before checking the configured version, starting generation, issuer and clients, and before reading the audit intent or the archive.
+  A mismatch or a failed read would otherwise hide the conflict.
 - A process MUST refuse a directory with the envelope it confirmed last but another signed audit intent, even if the archive now holds a record of both.
   This refusal is permanent too.
   The envelope names only the event ID of its intent, so an intent that names another administrator can fit the same envelope.
   The process compares the intents once it has both, and an intent it has not read yet is no conflict.
   A writer compares the intent of the generation it is about to replace before it writes anything.
+- When replay reaches the record immediately before the verified live generation, the process MUST refuse every generation permanently if the record's envelope digest differs from the live directory's `previous_sha384`.
+  The reader hashes a snapshot directly and takes the digest of a delta from its `sha384` field.
+  It compares the digest before looking up a verification key, because an outage could hide the conflict.
+  A match still requires the full replay checks of [Spec 4, section 5.10](04-formats.md#510-account-archive-records).
 
 Every request for the live directory, its audit intent, an archive record or a verification key has a time limit of its own.
 A replay of a long epoch therefore has no fixed limit, but no single request can hang it.
@@ -280,6 +285,18 @@ The archive gets a record only after its generation was live, so a record right 
   The repeated lookup then finds the record, and the rules above apply to it.
   A generation is archived before it is replaced, so a record that is still absent was lost.
 - A failed lookup says nothing about the record, so a version 2 process MUST NOT treat it as an absence.
+- Before a version 2 process exports a generation, it MUST read the key of its record, and MUST NOT write the record unless the store says that the key does not exist.
+  On S3 a create-only write succeeds on top of a delete marker, and the new record would hide that the first one was deleted.
+  This applies to every export, including the one right after a live write.
+- If that read finds a record, the process MUST compare the bytes it returned with the record it expects, and MUST refuse every generation permanently if they differ.
+  A second read can fail or return other bytes, and either would hide the conflict.
+  Equal bytes confirm this one record, so the process does not write it, and an ordinary load or write does not read it again.
+  A recovery still reads it again, because it has to replay the new epoch independently (Section 4.9).
+- If the store reports that a delete marker hides the record, the process MUST refuse every generation permanently.
+  The record existed, so its loss needs an investigation.
+
+The read and the export are two requests, so a delete marker that appears between them goes unnoticed.
+A store that leaves out the delete marker header hides the deletion too (Section 4.6).
 
 A process that confirmed a generation keeps using it without another lookup, so the operator restarts every pod after a restore of the live bucket.
 Once any archive operation finds a later record, the process drops its confirmation and refuses every generation before that record, even if the operation then fails.
@@ -439,7 +456,10 @@ The reader verifies the live directory and its audit intent, replays the epoch, 
   An outage is not permanent, and neither is a live directory that is only older than the archive.
   The reader reads the record its process confirmed last before it replays the epoch.
   It compares each record with the live directory and with the generation its process confirmed last before it reads the next one.
+  It compares the bytes of a record for one of these generations before it verifies the signatures in it, because reading a verification key can fail too.
+  For the record right before one of them, it compares the envelope digest in the same way.
   At the first absent generation it checks what the replay already proves, and only then looks for a later record.
+  A listed client change at that generation or later proves the record was lost, even if a key outage prevents verification of the proposed export.
   If one of those reads timed out first, a lost or conflicting record would look like an outage.
   A later record proves the gap as soon as the store returns it, even if the lookup of its retention then fails.
   The fence rules out that both records landed between the two reads.
@@ -541,8 +561,27 @@ The writer can compare the evidence, but it cannot tell where it came from.
   An earlier attempt may have exported it, and someone may have hidden it behind a delete marker since.
   A create-only write would succeed on top of the marker, and the next replay would find nothing wrong.
 - The writer MUST export the new generation under Section 4.5, then replay the new epoch under Section 4.6 and require that its only record matches the live directory and its intent.
+  The replay reads the first record again, even if the read before the export already returned equal bytes.
+  Equal bytes confirm that one record and say nothing about the chain.
+  The replay starts from the pin alone, verifies the signatures, the intent and the retention of each record, and checks that the epoch ends after the first one.
+  A later recovery has only that chain to start from.
+- If a record of the new epoch is lost, invalid, without retention, different from the expected one or hidden behind a delete marker, or exists where the epoch must have none, the writer MUST refuse every later attempt in the same process, even after a repair.
+  This applies before and after the live write.
+  If the next attempt found the expected record again, it would report success and hide that someone had changed the archive.
+  The refusal does not change the highest generation that the process knows in the parent epoch, because the record belongs to another epoch.
+  The replay compares the bytes of the first record before it verifies the signatures in it, so an outage of the verification keys cannot hide a different record.
+- Once the recovery bucket has accepted the first record or returned the expected bytes, the writer MUST refuse every later attempt in the same process if it finds another envelope or another signed audit intent for that generation in the live bucket, even if the recovery bucket holds a record of both.
+  This refusal is permanent, as in Section 4.4, and applies even if the attempt that confirmed the record failed later.
+  Another recovery of the same parent has the same generation and passes every other check, so the generation number alone does not reveal the replacement.
+  In either epoch the writer compares the verified envelope with the one it confirmed before checking the epoch settings or the independent evidence.
+  For example, a version 1 directory or a `RESIGN` at the start of the new epoch proves a replacement even though neither can start that epoch.
+  The comparison also precedes replay of the parent epoch, which can fail.
+  The writer compares the signed intent as soon as it verifies the event, even if the writer token differs from the one in the directory.
 
-A failed attempt ends in one of these states, and the operator can run the same recovery again in each of them.
+A failed attempt ends in one of these states.
+Before another attempt, the operator compares the live directory and the records of the parent and of the new generation with records kept outside both buckets.
+An error can hide that a record existed, for example when the store refuses an export with a 412 and the read after it times out.
+If that record is lost, another attempt in a new process can write it again and hide the loss.
 
 | Live directory | What the next attempt does |
 | --- | --- |
@@ -559,6 +598,7 @@ If the older one wins, the attempt that lost reports a conflict, and the one aft
   Any holder of a trusted key could have signed it, and an export is permanent.
 
 A record that differs, has no retention, is hidden behind a delete marker or follows the first generation needs an investigation, and another attempt does not repair it.
+After the investigation, the operator runs the recovery in a new process.
 
 Starting a new epoch when the live directory is missing, old or signed by a compromised key is not specified yet.
 A successful publication does not reopen anything.

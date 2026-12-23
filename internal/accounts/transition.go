@@ -43,8 +43,8 @@ func verifySuccessorVersion(ctx context.Context, v Verifier, prev, next Signed, 
 
 	// decodeVersion matched each directory to its own configuration.
 	pc, nc := prev.Config, next.Config
-	if nc.DirectoryID != pc.DirectoryID || nc.Epoch != pc.Epoch || nc.StartGeneration != pc.StartGeneration || nc.Issuer != pc.Issuer {
-		return nil, fmt.Errorf("%w: pin or issuer differs", ErrSuccessor)
+	if nc.DirectoryID != pc.DirectoryID || nc.Epoch != pc.Epoch || nc.StartGeneration != pc.StartGeneration {
+		return nil, fmt.Errorf("%w: pin differs", ErrSuccessor)
 	}
 	if err := checkSuccessor(p, n, sha512.Sum384(prev.Envelope)); err != nil {
 		return nil, err
@@ -60,10 +60,13 @@ func checkSuccessor(p, n *margitv1.AccountDirectory, digest [sha512.Size384]byte
 		return fmt.Errorf("%w: %s starts an epoch", ErrSuccessor, m)
 	}
 
-	// The archive checks call this without decoding both directories as one
-	// version first.
+	// A live read compares signed directories before it checks the configured
+	// version and issuer.
 	if n.GetSchemaVersion() != p.GetSchemaVersion() {
 		return fmt.Errorf("%w: schema version %d after %d", ErrSuccessor, n.GetSchemaVersion(), p.GetSchemaVersion())
+	}
+	if n.GetIssuer() != p.GetIssuer() {
+		return fmt.Errorf("%w: issuer changed", ErrSuccessor)
 	}
 
 	// Every other mutation has a generation above 1, so this can't wrap.

@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
@@ -169,6 +172,30 @@ func TestReconcileFencedClientChange(t *testing.T) {
 	f.o.ClientChanges = listed
 	f.accept(t, f.chain[2])
 	f.checkPuts(t, 1)
+}
+
+// The largest generation is a client change. Nothing can follow it, so a listed
+// change there doesn't look like one after the end of the archive.
+func TestReconcileFencedLargestGeneration(t *testing.T) {
+	d := directory(recovery)
+	d.Generation, d.Parent.Generation = math.MaxUint64-1, math.MaxUint64-2
+	v, chain := archiveChain(t, d, setClients)
+	last := chain[1]
+	st, o := epochArchive(t, chain)
+	setRecords(t, st, chain[0])
+
+	// The first run exports the change, and the second one finds it.
+	for _, changes := range [][]accounts.ClientChange{nil, {{Generation: math.MaxUint64, Clients: last.gen.Directory.GetClients()}}} {
+		o.ClientChanges = changes
+		got, err := reconcileLive(t, newArchive(t, o), v, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkGeneration(t, got, last.gen)
+	}
+	if st.puts != 1 {
+		t.Errorf("%d archive writes, want 1", st.puts)
+	}
 }
 
 func TestReconcileFencedRefuses(t *testing.T) {
@@ -507,6 +534,76 @@ func TestReconcileFencedProofBeforeOutage(t *testing.T) {
 			checkRejected(t, "Load after repair", err, tt.want)
 		})
 	}
+}
+
+// A record that contradicts a known generation is refused for good, even if the
+// key that signed it can't be read.
+func TestReconcileFencedConflictBeforeKeyOutage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		live, replaced int
+
+		// confirmed makes the repository load generation 4 first.
+		confirmed bool
+		want      error
+	}{
+		"record of the live generation":          {4, 4, false, accounts.ErrArchiveConflict},
+		"record before the live generation":      {5, 4, false, accounts.ErrSuccessor},
+		"record before the confirmed generation": {5, 3, true, accounts.ErrSuccessor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFencedBuckets(t, 4)
+			v, signer := uncachedKey(t)
+			f.o.Verifier = v
+			a, r := f.open(t)
+			if tt.confirmed {
+				load(t, r)
+				f.arch.puts = 0
+			}
+			f.setLive(t, f.chain[tt.live-1])
+			good := f.chain[tt.replaced-1]
+			setRecord(t, f.arch.Store, uint64(tt.replaced), archiveRecord(t, archiveGeneration(t, signer, good.Directory)))
+
+			_, err := a.ReconcileFenced(t.Context(), r)
+			checkRejected(t, "ReconcileFenced", err, tt.want)
+
+			// Without a generation to compare, the replay needs the key.
+			_, err = newArchive(t, f.o).ReplayFenced(t.Context())
+			wantUnavailable(t, "ReplayFenced", err, errArchiveDown)
+
+			setRecord(t, f.arch.Store, uint64(tt.replaced), archiveRecord(t, good))
+			_, err = a.ReconcileFenced(t.Context(), r)
+			checkRejected(t, "after repair", err, tt.want)
+			f.checkPuts(t, 0)
+		})
+	}
+}
+
+// The list proves generation 5 was exported. Its absence is a loss even if
+// the archive cannot look up the key that signed the live copy.
+func TestReconcileFencedListedLossBeforeKeyOutage(t *testing.T) {
+	f := newFencedBuckets(t, 5)
+	v, signer := uncachedKey(t)
+	d := proto.CloneOf(f.chain[4].Directory)
+	d.Mutation = setClients
+	d.Clients = &margitv1.AccountClients{Browser: "web3", Cli: "cli"}
+	g := archiveGeneration(t, signer, d)
+	f.setLive(t, g)
+	f.o.ClientChanges = append(f.o.ClientChanges, accounts.ClientChange{Generation: 5, Clients: d.GetClients()})
+	ks := fake.New(now)
+	f.o.Verifier = signing.NewVerifier(ks, publishKeys(t, ks, signer), nil)
+	_, r := f.open(t)
+	f.o.Verifier = v
+	a := newArchive(t, f.o)
+
+	_, err := a.ReconcileFenced(t.Context(), r)
+	checkRejected(t, "listed record missing", err, accounts.ErrRecordLost)
+	setRecord(t, f.arch.Store, 5, archiveRecord(t, g))
+	_, err = a.ReplayFenced(t.Context())
+	wantUnavailable(t, "key lookup after repair", err, errArchiveDown)
+	_, err = a.ReconcileFenced(t.Context(), r)
+	checkRejected(t, "after repair", err, accounts.ErrRecordLost)
+	f.accept(t, g)
+	f.checkPuts(t, 0)
 }
 
 // A live generation that no replay would accept is refused for good before the

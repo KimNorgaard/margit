@@ -371,6 +371,27 @@ func publishKeys(t *testing.T, ks *fake.Store, s *signing.Signer) []string {
 	return out
 }
 
+// uncachedKey returns a second signer and a verifier that trusts it and
+// signingtest.Signer. The verifier has cached only the keys of the latter, and its
+// next read of the key set fails.
+func uncachedKey(t *testing.T) (*signing.Verifier, *signing.Signer) {
+	t.Helper()
+	cur, other, ks := signingtest.Signer(), signingtest.NewSigner(t), fake.New(now)
+	ids := slices.Concat(publishKeys(t, ks, cur), publishKeys(t, fake.New(now), other))
+	v := signing.NewVerifier(ks, ids, nil)
+	msg := []byte("cache the keys")
+	sigs, err := cur.Sign(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.VerifyTrusted(t.Context(), msg, sigs); err != nil {
+		t.Fatal(err)
+	}
+	publishKeys(t, ks, other)
+	ks.Add(fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Fail(errArchiveDown)})
+	return v, other
+}
+
 // Only the trust given to the archive decides which old keys count.
 func TestArchiveStoreRetiredKeys(t *testing.T) {
 	old, cur := signingtest.NewSigner(t), signingtest.Signer()
@@ -421,7 +442,11 @@ func TestArchiveStoreExportOutage(t *testing.T) {
 	a := newArchive(t, o)
 
 	st.Add(fake.Rule{Op: fake.OpPut, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	wantUnavailable(t, "absent after uncertain put", a.Export(t.Context(), chain[4]), objectstore.ErrUnknownOutcome)
+	err := a.Export(t.Context(), chain[4])
+	wantUnavailable(t, "absent after uncertain put", err, objectstore.ErrUnknownOutcome)
+	if errors.Is(err, accounts.ErrRecordLost) {
+		t.Errorf("absent after uncertain put: got %v, which claims a loss", err)
+	}
 }
 
 type concurrentWrite struct{}
@@ -434,7 +459,11 @@ func TestArchiveStoreConcurrentExport(t *testing.T) {
 	st, chain, o := filledArchive(t)
 	a := newArchive(t, o)
 	st.Add(fake.Rule{Op: fake.OpPut, Key: archiveKey(5), Times: 1, Fault: fake.Fail(concurrentWrite{})})
-	wantUnavailable(t, "competing write", a.Export(t.Context(), chain[4]), objectstore.ErrPreconditionFailed)
+	err := a.Export(t.Context(), chain[4])
+	wantUnavailable(t, "competing write", err, objectstore.ErrPreconditionFailed)
+	if errors.Is(err, accounts.ErrRecordLost) {
+		t.Errorf("competing write: got %v, which claims a loss", err)
+	}
 	if err := a.Export(t.Context(), chain[4]); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +473,9 @@ func TestArchiveStoreLostAfterConflict(t *testing.T) {
 	st, chain, o := filledArchive(t)
 	a := newArchive(t, o)
 	st.Add(fake.Rule{Op: fake.OpPut, Key: archiveKey(5), Times: 1, Fault: fake.Fail(objectstore.ErrPreconditionFailed)})
-	wantRefused(t, "lost after conflict", a.Export(t.Context(), chain[4]), objectstore.ErrNotFound)
+	err := a.Export(t.Context(), chain[4])
+	wantRefused(t, "lost after conflict", err, objectstore.ErrNotFound)
+	wantRefused(t, "lost after conflict", err, accounts.ErrRecordLost)
 	if _, err := st.Get(t.Context(), archiveKey(5), ""); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("record recreated: %v", err)
 	}
@@ -854,6 +885,55 @@ func TestWarmReplayOutage(t *testing.T) {
 	}
 }
 
+// The live digest identifies the predecessor even when the archive cannot
+// look up the key that signed its replacement.
+func TestLoadConflictBeforeKeyOutage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		predecessor int
+		warm        bool
+	}{
+		"cold snapshot": {1, false},
+		"cold delta":    {5, false},
+		"warm delta":    {5, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFencedBuckets(t, 4)
+			v, signer := uncachedKey(t)
+			f.o.Verifier = v
+			prev := f.chain[tt.predecessor-1]
+			live := f.chain[1]
+			if tt.predecessor == 5 {
+				d := successor(prev.Directory, prev.Envelope, resign)
+				d.EventId, d.WriterToken = id(50), bytes.Repeat([]byte{12}, 16)
+				live = archiveGeneration(t, signingtest.Signer(), d)
+			}
+			if !tt.warm {
+				f.setLive(t, live)
+			}
+			a, r := f.open(t)
+			if tt.warm {
+				load(t, r)
+				f.setLive(t, live)
+				f.arch.puts = 0
+			}
+			gen := prev.Directory.GetGeneration()
+			setRecord(t, f.arch.Store, gen, archiveRecord(t, archiveGeneration(t, signer, prev.Directory)))
+			_, err := r.Load(t.Context())
+			checkRejected(t, "Load", err, accounts.ErrSuccessor)
+
+			// A replay without the live digest still needs the unavailable key.
+			_, err = a.ReplayFenced(t.Context())
+			wantUnavailable(t, "ReplayFenced", err, errArchiveDown)
+			setRecord(t, f.arch.Store, gen, archiveRecord(t, prev))
+			_, err = r.Load(t.Context())
+			checkRejected(t, "after repair", err, accounts.ErrSuccessor)
+			f.checkPuts(t, 0)
+			_, fresh := f.open(t)
+			load(t, fresh)
+		})
+	}
+}
+
 // A record found by a replay ends the use of the older generation in version 1
 // too, although the export after the replay fails.
 func TestWarmReplayFound(t *testing.T) {
@@ -905,9 +985,18 @@ func TestWarmReplayRejects(t *testing.T) {
 			b := getRecord(t, st, 4)
 			return b[:len(b)-1]
 		}, accounts.ErrRecord},
+		// Re-signing the directory changes its digest even before the key check.
 		"untrusted signature": {5, func(t *testing.T, _ *fake.Store, fifth *margitv1.AccountDirectory) []byte {
 			t.Helper()
 			return archiveRecord(t, archiveGeneration(t, signingtest.NewSigner(t), fifth))
+		}, accounts.ErrSuccessor},
+		// Keep the envelope digest so the replay reaches signature verification.
+		"untrusted intent": {5, func(t *testing.T, st *fake.Store, fifth *margitv1.AccountDirectory) []byte {
+			t.Helper()
+			intent := archiveGeneration(t, signingtest.NewSigner(t), fifth).Intent
+			return editRecord(t, getRecord(t, st, 5), func(r *margitv1.AccountArchiveRecord, _ *margitv1.AccountArchiveDelta) {
+				r.Intent = marshal(t, intent)
+			})
 		}, signing.ErrSignature},
 
 		// Signatures are randomized, so this generation 5 is valid and follows 4,
