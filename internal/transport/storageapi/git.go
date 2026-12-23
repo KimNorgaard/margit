@@ -26,7 +26,8 @@ var (
 	// gitTimeout bounds a request's git work, the cache's reconcile included.
 	gitTimeout = 30 * time.Second
 
-	// readWait bounds the wait for a read slot or an account lookup slot.
+	// readWait bounds the wait for a read slot, an account lookup slot or an
+	// account change slot.
 	readWait = 30 * time.Second
 )
 

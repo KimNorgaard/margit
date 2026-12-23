@@ -130,7 +130,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 |---|---|---|
 | Anonymous client | Read public repositories | Nothing |
 | Authenticated user or service account | What its token's scopes grant | Its scopes |
-| Host admin (`host:admin`) | Create organizations, issue and revoke tokens, read the audit log, verify | Everything, because it can issue any repository scope ([ADR 0036](adr/0036-storage-api-admin.md)) |
+| Host admin (`host:admin`) | Create organizations, issue and revoke tokens, suspend and reactivate accounts, read the audit log, verify | Everything, because it can issue any repository scope ([ADR 0036](adr/0036-storage-api-admin.md)) |
 | Operator | Configure pods, run `margit-store` in a pod, hold keys | Everything |
 | Bucket reader | Read every object | Nothing |
 | Bucket writer | Write and delete every object | Nothing, see [question 1](#is-a-bucket-writer-an-attacker) |
@@ -243,6 +243,8 @@ See [Accepted risks](#accepted-risks).
 | T1.20 | I | Tokens, `Authorization` headers, login cookies, keys, the OIDC client secret or store credentials in logs and error messages | No log call writes headers, tokens or keys | `smarthttp` `TestCredentialsNotLogged` (Bearer, Basic and cookie on refused, failed and denied requests), `storageapi` `TestCredentialsNotLogged`, `oidc` `TestExchangeRefused`, `token` `TestAuthenticateRefused` (no credential in the error) | Controlled |
 | T1.20a | I | Private repository names and user emails in logs | Request logs carry the path, and the subject and token ID of a refused token or denied request. Browser login logs the subject and email. Metrics carry no repository names | e2e `TestServeWebhooks` (metrics) | Accepted: logs are operator data, and the operator can read every repository anyway |
 | T1.21 | I | Traffic between the ingress and the pod is plain HTTP and carries bearer tokens | None in margit | None | Accepted: the deployer's network or a service mesh protects that hop |
+| T1.22 | E | A caller without `host:admin`, or an administrator who was suspended meanwhile, suspends or reactivates an account through the API | `internal/transport/storageapi/storageapi.go` `routes` (signed-in caller and `HostAdmin`), `internal/accounts/administrator.go` `checkActor` against the generation each write replaces | `storageapi` `TestAccountAdminRefused`, `TestAccountAdminErrors` | Controlled. `serve` configures no administrator yet, so both routes answer 501 |
+| T1.23 | D | Many concurrent suspensions and reactivations each load the account directory, up to 8 MiB, or caller lookups keep an administrator from suspending an account | `internal/transport/storageapi/accountadmin.go` `changeAccount` (2 slots per pod, apart from those of caller lookups, 30-second wait, 429) | `storageapi` `TestAccountAdminOverload`, `TestAccountAdminDuringLookups` | Controlled. Host admins can fill the slots of a pod with their own requests |
 
 ### B2: pod to `git` subprocess
 

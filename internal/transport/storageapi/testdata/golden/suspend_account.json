@@ -1,0 +1,6 @@
+{
+  "account_id": "<ulid>",
+  "event_id": "<ulid>",
+  "not_before": null,
+  "suspended": true
+}

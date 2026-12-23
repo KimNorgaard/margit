@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -70,6 +70,7 @@ Every error response has this body:
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
 The only code is `invalid_reviewer_client` (section 4.2), and every other error leaves the field out.
+A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
 
@@ -116,7 +117,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Caller identity, organization create and get, audit log, tokens, verify, usage |
+| The host | Caller identity, account suspension, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, active accounts, refs, browse, write-ahead log |
 
@@ -215,6 +216,82 @@ The route takes no subject, handle or search term, and it doesn't say what the a
 A caller lookup that gets no slot is 429, as in section 4.1.
 A pod that runs an older version answers 404, so an operator upgrades every pod before turning on the forge routes that need this one.
 No server can configure the secret or the account state yet, so today the route refuses everyone.
+
+### 4.3. Account suspension
+
+Someone who leaves, or whose laptop is stolen, has to lose access on every pod, whatever the identity provider still says about them ([ADR 0083](../adr/0083-account-suspension.md)).
+A host admin suspends the person's account, and pods that check credentials against accounts refuse every credential of that person within 10 seconds ([Spec 9, Authentication and authorization](09-auth.md), section 6.4).
+Reactivating the account lets the person sign in again, but the old credentials stay refused.
+Service-account tokens that the person issued or knows keep working, so an administrator revokes those separately (section 11).
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/accounts/suspend` | Signed in, `HostAdmin` on the host | 200 and an `AccountStatus` |
+| `POST /-/api/v1/accounts/reactivate` | Signed in, `HostAdmin` on the host | 200 and an `AccountStatus` |
+
+`SuspendAccountRequest` has `subject`, the exact subject of the person's access tokens, `oidc-<issuer key>:<sub>`.
+`ReactivateAccountRequest` has `subject` and `suspension_event_id`, the event ID of the suspension to lift.
+The subject is in the body and not in the path, because an identity provider may put any character in a `sub`.
+
+`AccountStatus` is the confirmed state of the account.
+
+| Field | Content |
+| --- | --- |
+| `account_id` | The account's ULID |
+| `suspended` | Whether the account is suspended |
+| `not_before` | The cutoff before which the account's credentials are refused, or null before the first reactivation |
+| `event_id` | The ID of the audit event of the last suspension or reactivation, or empty for an account that was never suspended |
+
+[Spec 3, Bucket layout](03-bucket-layout.md), section 4.4, defines the write behind both routes and the checks it repeats on every attempt.
+The server answers with its outcome.
+
+| Outcome | Answer |
+| --- | --- |
+| The account was suspended or reactivated | 200 |
+| The account to suspend is already suspended | 200 with the event ID of the existing suspension, and nothing is written |
+| The writer refuses the administrator's credential | 401 |
+| The account to reactivate is the administrator's own | 403 |
+| The subject has no account | 404 |
+| The suspension to lift is not in effect, or no longer is | 409 with the confirmed current state |
+| Another administrator reactivated the account while the suspension ran | 409 with the confirmed current state |
+| No slot for the change comes free in time | 429, and this request changed nothing |
+| The server can't change accounts | 501 |
+| The server can't establish the outcome | 503 |
+| Any other failure, after which this request changed nothing | 500 |
+
+A 409 has an `AccountConflict` as its body, which is the error body of section 3.2 with the `AccountStatus` in `account`.
+
+- A server MUST record the caller's subject and token ID and the request ID in the signed intent of the change, so the audit log names the administrator who made it.
+- A server MUST refuse with 422 a `subject` that isn't the full subject of a human, because a bare `sub` can name different people at two issuers.
+- A server MUST refuse with 422 a reactivation whose `suspension_event_id` isn't a ULID.
+  A reactivation that named no suspension could arrive late and lift a newer one.
+- A server MUST answer 401 when the writer refuses the administrator's credential, as it does for any suspended or outdated credential.
+- A server MUST answer 403 when administrators ask to reactivate their own account.
+- A server MUST put the confirmed current state of the account and its event ID in the 409, so an administrator decides from the state the account is in now.
+- A server MUST NOT say in a 409 that the request changed nothing, because its change can commit and lose its reply before another change supersedes it.
+- A server MUST answer 503 when it can't establish whether the change took effect or still can, even if the writer has refused the administrator's credential since.
+  A 401 or a 500 would tell the administrator that nothing changed.
+- A server MUST bound the suspensions and reactivations that run at once, because each attempt can read 8 MiB and an administrator may send many requests together.
+  margit runs 2 per pod, counting both routes.
+  A request that gets no slot within 30 seconds is 429 with `Retry-After: 10` on a closed connection, and this request changed nothing.
+- A server MUST NOT let account lookups (section 4.1) take the slots of these changes, because a lookup can hold its slot for as long as a replay takes, and a suspension can't wait for that.
+
+A 503 doesn't say that a write was sent.
+The server can fail before the write, and then fail to read the directory that would settle the outcome.
+
+After a 503, sending a reactivation again is safe, because it names the one suspension it lifts.
+The second request can be 409 whether or not the first one took effect, and the account in it can be active or suspended.
+If the first one landed and another administrator suspended the account again, the 409 shows that newer suspension.
+A client MUST take the state of the account from `suspended` and `event_id` in the answer, and MUST NOT treat a 409 as proof that the account is active.
+An administrator who finds a newer suspension decides whether to lift it, and names its event ID in a new request.
+Sending a suspension again also suspends an account that another administrator reactivated in the meantime.
+Only a 200 says that the account was suspended when the server confirmed its state.
+A 409 can report a reactivation that overtook the second request, and the account is then active.
+
+margit spends at most 30 seconds on a change once it has a slot.
+A pod that has confirmed no generation yet may need longer to replay the directory's history, and then answers 500 without a change.
+A pod that runs an older version answers 404, as for a subject without an account, so an operator upgrades every pod before anyone relies on these routes.
+No server can enable accounts yet, so today both routes answer an administrator's valid request with 501.
 
 ## 5. Organizations
 
@@ -715,13 +792,19 @@ This table covers the routes under `/-/api/v1/`.
 | The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |
 | The client secret of an active accounts request is missing or wrong, or the caller has no human account (section 4.2) | 403 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
+| The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
+| The subject of a suspension or reactivation has no account (section 4.3) | 404 |
+| A suspension or reactivation doesn't apply to the account's current state, or another change superseded it (section 4.3) | 409 |
+| An administrator asks to reactivate their own account (section 4.3) | 403 |
+| A suspension or reactivation reaches a server that can't change accounts (section 4.3) | 501 |
 | A caller or active accounts request gets no account lookup slot in time (section 4.1) | 429 |
+| A suspension or reactivation gets no slot in time (section 4.3) | 429 |
 | A git check already runs on the pod (section 12.1) | 429 |
 | A browse request runs past the server's bound | 503 |
 | A browse request gets no read slot in time (section 8.7) | 429 |
 | A response over 64 KiB passes the bound on waiting responses (section 8.7) | 429 |
 | A token issue request reaches a server without an issuing key | 501 |
-| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) | 503 |
+| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md), and section 4.3 for accounts) | 503 |
 | A WAL entry fails its checks, or the chain skips a sequence number | 500 |
 | Any other failure | 500 |
 
@@ -735,6 +818,7 @@ Responses never depend on whether a repository exists unless the caller may read
 The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
 The active accounts route does tell whether a known account ID is active, so it needs the forge's secret as well as a writer's token.
 A compromised forge that holds such a token can check any ID it knows or guesses.
+The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.
@@ -745,8 +829,8 @@ Its holder also needs an ID token issued to the forge, or the ID and secret of a
 
 - Enabling accounts on a server, with the replay at startup that section 4.1 calls for, is not specified yet.
 - The settings for the client secret and the account state of the active accounts route are not specified yet.
-- Account suspension is not specified yet.
-  A suspended human will get 401 from every route, the caller route included.
+- The settings that turn on the suspension routes and the check of each credential against its account are not specified yet.
+  With the check on, a suspended human gets 401 from every route, the caller route included.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References

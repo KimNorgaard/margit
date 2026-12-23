@@ -144,6 +144,9 @@ type Config struct {
 	// AccountStates finds the active ones of a list of accounts. nil makes the
 	// active accounts route fail.
 	AccountStates accountStates
+	// AccountAdmin suspends and reactivates accounts. nil means the server can't,
+	// and both routes answer 501.
+	AccountAdmin accountAdministrator
 	// ReviewerSecrets are the credentials that the active accounts route
 	// accepts from the forge, 32 bytes each. There are two while the secret
 	// rotates, and without any the route refuses every request.
@@ -215,6 +218,8 @@ func (c *call) actor(r *http.Request) wal.Actor {
 // routes is the only place a handler is registered.
 var routes = []route{
 	{"GET /-/api/v1/caller", authz.ReadSelf, host, (*handler).getCaller, signedIn},
+	{"POST /-/api/v1/accounts/suspend", authz.HostAdmin, host, (*handler).suspendAccount, signedIn},
+	{"POST /-/api/v1/accounts/reactivate", authz.HostAdmin, host, (*handler).reactivateAccount, signedIn},
 	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg, anyone},
 	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg, anyone},
 	{"POST /-/api/v1/tokens", authz.HostAdmin, host, (*handler).issueToken, anyone},
@@ -255,6 +260,10 @@ type handler struct {
 
 	// lookups holds one slot for each account lookup that maxLookups allows.
 	lookups chan struct{}
+
+	// changes holds one slot for each account change that maxAccountChanges
+	// allows.
+	changes chan struct{}
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
@@ -263,7 +272,10 @@ func New(c Config) http.Handler {
 	if cap(c.ReadSlots) < 1 {
 		panic("storageapi: ReadSlots without capacity")
 	}
-	h := &handler{Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now), lookups: make(chan struct{}, maxLookups)}
+	h := &handler{
+		Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now),
+		lookups: make(chan struct{}, maxLookups), changes: make(chan struct{}, maxAccountChanges),
+	}
 	for _, rt := range routes {
 		h.mux.Handle(rt.pattern, h.wrap(rt))
 	}

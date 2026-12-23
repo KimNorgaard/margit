@@ -424,7 +424,7 @@ After a failed write it compares the event ID in the account's confirmed state r
 Only the latter shows that the change is its own.
 It never reads an intent again to find out, because the audit log or the archive could return another signed intent with the same event ID.
 An attempt that sent no write has a known outcome, even if it recorded an intent, and a failed reread doesn't replace its error.
-It expects a caller that already checked `host:admin`, and no route or command calls it yet.
+It expects a caller that already checked `host:admin`, which the two suspension routes of the Storage API do.
 Before that repository uses a generation it has not confirmed, or replaces one, it looks for the next one in the archive ([Spec 3](spec/03-bucket-layout.md#44-account-directory)).
 If the archive holds it and the live directory has not advanced, the live directory was restored from an old copy, and the repository refuses it.
 It also refuses to initialize a directory whose first generation is already archived.
@@ -477,6 +477,18 @@ Its log names the kind of failure without the text of the store's error.
 - `accounts.CredentialChecker` can supply the account state, from the same copy of the directory as its credential checks.
   Without a recent copy it fails, and never returns a shorter list.
 - `serve` configures neither the secret nor the source of the account state yet, so the route refuses every request.
+
+`POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
+
+- The request names the exact subject of the person's access tokens, and a reactivation also the event ID of the suspension it lifts.
+- A change that doesn't apply, or that another change superseded, is 409 with the confirmed current state of the account.
+  The request may have changed the account before the other change did.
+- A change whose outcome the server can't establish is 503, even if no write was sent.
+- Every other error means that the request changed nothing.
+- At most 2 changes run at once per pod, because each attempt can read the whole directory.
+  They have slots of their own, so caller lookups can't hold up a suspension.
+  A request that gets no slot within 30 seconds is 429.
+- `serve` configures no `accounts.Administrator` yet, so both routes answer 501.
 
 | Client | Credential |
 |---|---|
@@ -601,7 +613,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, for the forge only and off by default |
 
 All run on the same listener.

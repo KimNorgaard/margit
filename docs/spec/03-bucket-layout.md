@@ -331,7 +331,7 @@ The writer therefore checks the administrator again, and because every write rep
 An administrator names the account by the exact subject of its access tokens, issuer key included.
 A suspension of an account that is already suspended succeeds without a write and returns the event ID of the existing suspension.
 A reactivation that names any other suspension than the current one fails, and the failure carries the confirmed current state and its event ID.
-An administrator who lost a reply can compare the two.
+That state doesn't show whether an earlier request took effect, because a reactivation whose reply was lost can be followed by another suspension.
 
 A write can also fail without showing whether it landed.
 The writer then reads the directory again and compares the event ID of the account's state record with the one it saw before the write.
@@ -350,7 +350,7 @@ Every change sets a new event ID, so an unchanged one in a later generation show
   An attempt that stopped before its conditional write, for example because the archive record had changed, is not a failed write, even if it recorded an intent.
   It changed nothing, so if the next read of the directory fails too, the writer reports the error that stopped the attempt.
 
-The requests that carry a suspension or a reactivation and their answers are not specified yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.3, defines the requests that carry a suspension or a reactivation and their answers.
 [Spec 9, section 6.4](09-auth.md#64-deciding-from-the-account-directory) covers how pods refuse the credentials of a suspended account.
 
 ### 4.5. Account recovery bucket
@@ -784,6 +784,7 @@ This document uses the terminology and invariants of [Spec 1, Overview and termi
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 11, Audit log](11-audit-log.md).
+- [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0007](../adr/0007-cas-probe.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
 - [ADR 0013](../adr/0013-orgs-and-repositories.md).

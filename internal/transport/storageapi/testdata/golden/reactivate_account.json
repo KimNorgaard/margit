@@ -1,0 +1,6 @@
+{
+  "account_id": "<ulid>",
+  "event_id": "<ulid>",
+  "not_before": "2026-12-23T12:01:00Z",
+  "suspended": false
+}
