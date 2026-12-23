@@ -32,7 +32,11 @@ func TestReplayUndo(t *testing.T) {
 		DefaultBranch: []byte("refs/heads/main"), Visibility: pub,
 	}
 	hashed := func(e *margitv1.Entry, m *margitv1.Manifest) *margitv1.Entry {
-		e.StateSha384 = wal.StateHash(m)
+		h, err := wal.StateHash(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.StateSha384 = h
 		return e
 	}
 	for name, tc := range map[string]struct {

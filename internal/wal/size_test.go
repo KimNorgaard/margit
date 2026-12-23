@@ -180,7 +180,7 @@ func TestPushManifestSizeAfterRebase(t *testing.T) {
 		m.Seq++
 		m.WriterToken = []byte("rival")
 		grow(m, wal.MaxManifestSize-100)
-		b, err := wal.Encode(&margitv1.Entry{Seq: m.GetSeq(), RepoId: repo, StateSha384: wal.StateHash(m)}, signingtest.Signer())
+		b, err := wal.Encode(&margitv1.Entry{Seq: m.GetSeq(), RepoId: repo, StateSha384: stateHash(t, m)}, signingtest.Signer())
 		if err != nil {
 			t.Fatal(err)
 		}
