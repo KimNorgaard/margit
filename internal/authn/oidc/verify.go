@@ -17,6 +17,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/requestid"
 )
 
 // ErrInvalid means an ID token fails a check.
@@ -66,8 +67,11 @@ type Config struct {
 	// RevokedBefore returns the time before which a subject's tokens are
 	// revoked, and whether there is one.
 	RevokedBefore func(ctx context.Context, subject string) (time.Time, bool, error)
-	Now           func() time.Time
-	HTTPClient    *http.Client
+	// Accounts decides on every sign-in through this Provider. Nil turns the
+	// account checks off.
+	Accounts   AccountPolicy
+	Now        func() time.Time
+	HTTPClient *http.Client
 }
 
 // Provider verifies ID tokens from one issuer.
@@ -133,6 +137,8 @@ type Claims struct {
 // Identity is a verified login.
 type Identity struct {
 	Claims Claims
+	// Login is what the account policy decides on.
+	Login Login
 	// Email is the ID token's email claim, for the server log only.
 	Email string
 }
@@ -290,7 +296,11 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 			return Identity{}, fmt.Errorf("%w: subject %s is revoked", ErrInvalid, s)
 		}
 	}
-	return Identity{Claims: p.claims(subject, groups), Email: c.Email}, nil
+	return Identity{
+		Claims: p.claims(subject, groups),
+		Login:  Login{Issuer: p.cfg.Issuer, Subject: c.Subject, RequestID: requestid.FromContext(ctx), IDTokenIssued: c.IssuedAt},
+		Email:  c.Email,
+	}, nil
 }
 
 // checkType refuses JOSE types other than an ID token's. The signature has

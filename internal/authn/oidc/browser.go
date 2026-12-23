@@ -110,22 +110,18 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		h.refusePage(w, r, http.StatusBadRequest, errors.New("oidc: no id_token in the token response"))
 		return
 	}
-	id, err := h.Provider.Verify(r.Context(), raw, h.WebClientID, ls.GetNonce())
+	id, err := h.Provider.signIn(r.Context(), raw, h.WebClientID, ls.GetNonce())
 	if err != nil {
-		status := http.StatusBadRequest
-		if !errors.Is(err, ErrInvalid) {
-			status = http.StatusInternalServerError
-		}
-		h.refusePage(w, r, status, err)
+		h.refusePage(w, r, loginStatus(err), err)
 		return
 	}
 	tok, tokenID, err := h.Issue(r.Context(), id.Claims)
-	switch {
-	case errors.Is(err, ErrInvalid):
-		h.refusePage(w, r, http.StatusBadRequest, err)
+	if err != nil {
+		h.refusePage(w, r, loginStatus(err), err)
 		return
-	case err != nil:
-		h.refusePage(w, r, http.StatusInternalServerError, err)
+	}
+	if err := h.Provider.confirm(r.Context(), id.Login, tokenID); err != nil {
+		h.refusePage(w, r, loginStatus(err), err)
 		return
 	}
 	h.Log.InfoContext(r.Context(), "issued token", "subject", id.Claims.Subject, "email", id.Email, "token_id", tokenID)
@@ -133,7 +129,7 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 // refusePage logs why a login failed and shows the error page. Only a
-// revocations, JWKS or audit error gives 500.
+// revocations, JWKS, audit or account policy error gives 500.
 func (h *handler) refusePage(w http.ResponseWriter, r *http.Request, status int, err error) {
 	h.Log.InfoContext(r.Context(), "browser login refused", "reason", err)
 	h.page(w, status, "")

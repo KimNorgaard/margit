@@ -137,7 +137,7 @@ func (s *sessions) create(w http.ResponseWriter, r *http.Request) {
 		s.malformed(w, r, errors.New("missing ID token or nonce, or invalid digest"))
 		return
 	}
-	id, err := s.Provider.Verify(r.Context(), req.IDToken, s.ClientID, req.Nonce)
+	id, err := s.Provider.signIn(r.Context(), req.IDToken, s.ClientID, req.Nonce)
 	if err != nil {
 		// Verifier errors can quote claims from the token.
 		if errors.Is(err, ErrInvalid) {
@@ -148,6 +148,10 @@ func (s *sessions) create(w http.ResponseWriter, r *http.Request) {
 	}
 	session, expires, err := s.Create(r.Context(), id.Claims.Subject, id.Claims.Scopes, digest)
 	if err != nil {
+		s.fail(w, r, "login refused", err)
+		return
+	}
+	if err := s.Provider.confirm(r.Context(), id.Login, session); err != nil {
 		s.fail(w, r, "login refused", err)
 		return
 	}
@@ -224,9 +228,15 @@ func (s *sessions) malformed(w http.ResponseWriter, r *http.Request, reason erro
 	s.refuse(w, r, http.StatusBadRequest, "malformed request", reason)
 }
 
-// fail answers 401 with msg when err wraps ErrInvalid. Any other error is no
-// decision about the session, so it gets 503 and the forge keeps its cookie.
+// fail answers 403 when the account policy refused the login, and 401 with msg
+// when err wraps ErrInvalid. Any other error is no decision about the session,
+// so it gets 503 and the forge keeps its cookie.
 func (s *sessions) fail(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	if errors.Is(err, ErrRefused) {
+		// pkg/client tells this 403 from that of a wrong secret by the message.
+		s.refuse(w, r, http.StatusForbidden, "sign-in refused", err)
+		return
+	}
 	if errors.Is(err, ErrInvalid) {
 		s.refuse(w, r, http.StatusUnauthorized, msg, err)
 		return

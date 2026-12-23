@@ -636,6 +636,12 @@ A server checks a request in this order.
    Anything else is 400.
 1. The ID token or the session is valid.
    A refusal is 401 with `WWW-Authenticate: Bearer realm="margit"`, and says nothing about which check failed.
+1. For `POST /-/sessions`, the account checks of [Spec 9, Authentication and authorization](09-auth.md), section 7.7, accept the login when they are on.
+   A refusal is 403 with the message `sign-in refused`, where a wrong secret has `invalid client credentials`.
+   These two messages are part of the contract, because the forge tells a refused person from a fault of its own by the exact text.
+   It treats a 403 with any other message as a fault.
+   Sending the login again at once doesn't help, but a refusal isn't permanent.
+   A later login can succeed after an operator changes the account, or without a change once the cutoff that a reactivation sets has passed ([ADR 0083](../adr/0083-account-suspension.md)).
 
 A server MUST answer 503, and not 401, when it can't decide whether the ID token or the session is valid or can't confirm a write.
 The forge then keeps the browser's cookie, and the visitor tries again.

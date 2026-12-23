@@ -25,6 +25,10 @@ type exchangeEnv struct {
 	handler http.Handler
 	revs    *token.RevocationCache
 	log     *bytes.Buffer
+	// provider is the handler's, so a test can set its account policy.
+	provider *Provider
+	// issued counts the calls to Issue.
+	issued int
 	// issueErr, when set, is what Issue returns.
 	issueErr error
 }
@@ -46,13 +50,14 @@ func newExchange(t *testing.T, scopeMap ScopeMap) *exchangeEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &exchangeEnv{is: is, keys: token.Keys{k.ID: k}, revs: revs, log: &bytes.Buffer{}}
+	e := &exchangeEnv{is: is, keys: token.Keys{k.ID: k}, revs: revs, log: &bytes.Buffer{}, provider: is.provider(t, cfg)}
 	e.handler = NewHandler(HandlerConfig{
-		Provider:    is.provider(t, cfg),
+		Provider:    e.provider,
 		Issuer:      is.URL,
 		CLIClientID: "cli",
 		Scopes:      []string{"openid", "groups"},
 		Issue: func(_ context.Context, c Claims) (string, string, error) {
+			e.issued++
 			if e.issueErr != nil {
 				return "", "", e.issueErr
 			}

@@ -742,6 +742,8 @@ The forge is a confidential OIDC client of its own, uses the same issuer as stor
 1. It sets the session cookie and redirects with 303 to `/`, a fixed page, so a callback can't send the browser elsewhere.
 
 An error from the IdP, a refused code and an ID token that the forge or storage refuses are a 400 page.
+A person whom storage's account checks refuse (Section 7.7) gets a 403 page without a session cookie, which doesn't say why.
+A refused session secret is a fault of the deployment and counts as an unexpected answer, although storage answers 403 to both ([Spec 13, Storage API](13-storage-api.md), section 14).
 An IdP or storage that can't be reached or answers unexpectedly is a 503 page.
 The profile step has outcomes of its own.
 
@@ -867,6 +869,36 @@ The 404 page is the same for a caller without an account and one without a profi
 
 The page exists only when profiles are on, and only then does the header of a page with a session cookie link to it.
 There is no page for another person's profile and no list of profiles.
+
+### 7.7. Account checks at sign-in
+
+The identity provider says who a person is.
+Whether that person may use this installation is a separate question, which the [account directory](03-bucket-layout.md#44-account-directory) will answer ([ADR 0080](../adr/0080-account-provisioning.md), [ADR 0083](../adr/0083-account-suspension.md)).
+A pod can therefore put two checks around the creation of a credential, admission before it and confirmation after it.
+They are optional, and no setting turns them on yet (Section 12).
+Without them, a valid ID token is enough to sign in.
+
+Both checks get the configured issuer, the `sub` claim verbatim, the request ID and the ID token's `iat` without its fraction (Section 7.2).
+Confirmation also gets the issue time in the ULID of the new token or session, because later checks of the credential use that time.
+Admission alone is not enough, because an administrator can suspend the person while the pod creates the credential.
+Confirmation reads the account state again, without a cache, so it sees every suspension that was committed before that read.
+
+- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), storage's browser login (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
+- A pod MUST ask for admission after the ID token passes every check in Section 7.2 and before it creates a token or a session.
+- A pod MUST ask for confirmation after it has created the credential and MUST NOT return the credential until it is confirmed.
+- A pod MUST NOT return a credential when either check can't reach a decision.
+- A pod MUST NOT log the subject or the email of a login that a check refused.
+
+| Outcome of either check | Token exchange | Browser login | Session creation |
+| --- | --- | --- | --- |
+| Refused | 403 with `access_denied` | 403 HTML error page | 403 |
+| No decision | 500 with `server_error` | 500 HTML error page | 503 |
+
+A failed confirmation leaves the `TokenIssued` or `SessionGrant` audit event in place, and the session record too.
+Such an event shows that a credential was created, and does not prove that anyone received it.
+
+Exchanging a session for a token and ending a session are not sign-ins and run neither check.
+A CLI refresh (Section 7.5) ends in a token exchange with a new ID token, so it runs both.
 
 ## 8. Authorization
 
@@ -1069,12 +1101,14 @@ The session routes under `/-/sessions` take the forge's secret there and have th
 | `POST /-/auth/token` with query string, wrong media type, body over 16384 bytes, malformed form body, duplicate or unknown parameter, missing `grant_type`, empty `subject_token`, or wrong `subject_token_type` | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_request"}` |
 | `POST /-/auth/token` with a present `grant_type` other than token exchange | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"unsupported_grant_type"}` |
 | `POST /-/auth/token` with an invalid ID token or token-issuing failure | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_grant"}` |
-| `POST /-/auth/token` with IdP or JWKS unavailable, revocations error, audit write failure, or aborted request | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
+| `POST /-/auth/token` refused by an account check (Section 7.7) | 403 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"access_denied"}` |
+| `POST /-/auth/token` with IdP or JWKS unavailable, revocations error, audit write failure, no decision from an account check, or aborted request | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
 | `POST /-/auth/token` valid exchange | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, RFC 8693 JSON token response |
 | `GET /-/auth/login` normal redirect | 302 | `Cache-Control: no-store`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
 | `GET /-/auth/login` cookie sealing failure | 500 | HTML error page with callback security headers |
 | `GET /-/auth/callback` with missing or invalid cookie, mismatched `state`, IdP `error` or empty `code`, code-exchange failure, missing `id_token`, invalid ID token, or issuing failure | 400 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared once `state` matches) |
-| `GET /-/auth/callback` with JWKS unavailable, revocations error, audit write failure, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
+| `GET /-/auth/callback` refused by an account check (Section 7.7) | 403 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
+| `GET /-/auth/callback` with JWKS unavailable, revocations error, audit write failure, no decision from an account check, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
 | `GET /-/auth/callback` valid login | 200 | HTML page displaying the token once with callback security headers (cookie cleared) |
 
 ## 11. Security considerations
@@ -1119,7 +1153,7 @@ A compromised forge can read whatever its visitors can read while they use it.
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- The operations that suspend and reactivate an account, the setting that turns the account check on and the check at sign-in are not specified yet.
+- The operations that suspend and reactivate an account and the setting that turns on credential checks are not specified yet.
 - A search of the recovery archive for a generation after the live one, which would reveal a restored directory to a pod that has read no other, is not specified yet.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
@@ -1127,6 +1161,8 @@ The items below are left for later specifications.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Ref policy and additional admission steps are not specified yet.
   Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
+- The setting that turns on the account checks at sign-in is not specified yet.
+  It will come with [directory version 2](04-formats.md#595-version-2), which holds the suspension records that confirmation reads.
 
 ## References
 
@@ -1153,5 +1189,6 @@ This document relies on the specifications and companion documents below.
 - [Spec 11, Audit log](11-audit-log.md).
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
+- [ADR 0080](../adr/0080-account-provisioning.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
 - [ADR 0083](../adr/0083-account-suspension.md).

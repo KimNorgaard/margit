@@ -47,6 +47,10 @@ var (
 	errUnavailable = errors.New("webui: sign-in service unavailable")
 	errLogout      = errors.New("webui: sign-out not confirmed")
 	errForbidden   = errors.New("webui: sign-out request refused")
+
+	// errNoAccess means the person proved who they are, and storage's account
+	// checks don't let them in.
+	errNoAccess = errors.New("webui: storage's account checks refused the sign-in")
 )
 
 // base64url refuses encodings whose unused bits are set, so each value has one
@@ -350,6 +354,9 @@ func (h *handler) createSession(ctx context.Context, code string, ls loginState)
 	}
 	// A failed create is never sent again, because it may have taken effect.
 	id, expires, err := h.auth.Sessions.Create(ctx, idToken, ls.Nonce, digest)
+	if errors.Is(err, client.ErrSignInRefused) {
+		return nil, 0, errNoAccess
+	}
 	if statusCode(err) == http.StatusUnauthorized {
 		return nil, 0, fmt.Errorf("%w: storage refused the ID token", ErrSignInRefused)
 	}
@@ -440,6 +447,9 @@ func failAuth(err error) (int, *view, bool) {
 	case errors.Is(err, ErrSignInRefused):
 		v.Title, v.Message, v.OfferSignIn = "Sign-in failed", "You aren't signed in. Start the sign-in again.", true
 		return http.StatusBadRequest, v, true
+	case errors.Is(err, errNoAccess):
+		v.Title, v.Message = "Access refused", "Your identity was confirmed, but you can't sign in to this site right now. Contact an administrator if you need access."
+		return http.StatusForbidden, v, true
 	case errors.Is(err, errForbidden):
 		v.Title, v.Message = "Sign-out refused", "The request didn't come from a current page of this site. Reload a page and sign out from there."
 		return http.StatusForbidden, v, true

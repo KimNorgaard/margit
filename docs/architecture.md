@@ -374,6 +374,20 @@ It accepts a version 1 or 2 parent and requires version 2 for the new epoch, wit
 It only compares two signed directories, and trusts no retired or revoked key.
 No command runs any of these steps yet, and publishing a recovered directory and changing the pin are not built.
 Sign-in does not yet read or write this directory.
+
+The three sign-in flows (storage login, CLI exchange and browser session) share one optional account policy, `oidc.AccountPolicy`.
+Its two hooks fail closed ([Spec 9](spec/09-auth.md#77-account-checks-at-sign-in)):
+
+- `Admit` runs after OIDC verification and before a credential exists.
+  It is the place for the resolver.
+- `Confirm` runs after the credential and its audit event exist and before anyone receives it.
+  It gets the ID token's `iat` and the credential's issue time, and must read the directory without a cache.
+
+When a hook refuses a web UI sign-in, the forge shows a 403 page and sets no session cookie.
+A forge secret that storage refuses is a 503 page, because the person can't fix it.
+
+`main` sets no policy, because `Confirm` needs the suspension records of directory version 2.
+
 `internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
 It checks that a suspension or a reactivation changes the record of exactly one account, and that no other change touches these records.
 The directory version cannot change within an epoch.
