@@ -385,7 +385,9 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
    Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
    The dump omits database privileges and `--no-acl` skips object privileges.
 1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
-   After a real restore, run `migrate` if the deployed build is newer, point the production DSN file and the `forge` service at the new database, and take a new backup.
+   After a real restore, run `migrate` if the deployed build is newer.
+   Disable handle assignment on all pods and [restore missing handles](#restore-missing-handles) before cutover.
+   Point the production DSN file and the `forge` service at the new database and take a new backup.
    Keep the damaged database until you have finished investigating.
 
 If a step fails, leave production on its current database:
@@ -405,8 +407,7 @@ If a step fails, leave production on its current database:
 
 A dump and a [bucket backup](#backup) represent different points in time.
 Today you can restore either one alone, because the forge writes no record that refers to storage.
-Once it assigns handles, a restore can lose some of them, and another account could then take one.
-[ADR 0082](adr/0082-forge-profiles.md) therefore blocks new handles after a restore until the lost ones are reconciled.
+Once it assigns handles, a restored database also needs the steps in [Restore missing handles](#restore-missing-handles).
 
 Before the forge accepts collaboration writes, ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
 
@@ -417,6 +418,38 @@ Before the forge accepts collaboration writes, ADR 0078 requires a restore of ei
 1. Reopen the records that match, and keep disputed ones blocked.
 
 The epoch, the outcome lookup and the [projector](https://github.com/KimNorgaard/margit/issues/49) are not built, and editing rows by hand can't replace them.
+
+### Restore missing handles
+
+No release assigns handles yet, so this section describes what an operator must have in place before one does.
+
+A handle belongs to one account forever, and only the `profiles` table records which.
+A restore loses the handles assigned after the dump, and another account could then take one.
+[ADR 0082](adr/0082-forge-profiles.md) therefore blocks new handles after a restore until the lost ones are back.
+margit can't detect that a database was restored, so the operator has to keep assignment off.
+
+Before you turn on assignment, set up a history of the `profiles` table that covers the time between dumps and survives the loss of the database server.
+For example, configure a [synchronous standby](https://www.postgresql.org/docs/17/warm-standby.html#SYNCHRONOUS-REPLICATION) in a separate failure domain and require it to flush every acknowledged assignment.
+Keep that requirement in place during failover or stop assignments.
+A standby also replays accidental deletions.
+Keep a protected physical base backup and a complete WAL history for point-in-time recovery to before any destructive change.
+A [PostgreSQL WAL archive](https://www.postgresql.org/docs/17/continuous-archiving.html) needs a physical base backup for replay.
+A logical dump cannot serve as that base, and asynchronous archiving can miss the latest commits.
+If you cannot prove the history is complete, leave assignment disabled.
+The dumps alone aren't enough, and neither the bucket nor margit's logs hold any handles.
+
+After a restore:
+
+1. Before any forge pod uses the restored database, turn assignment off on every pod and stop the pods that still run with it on.
+   Existing profiles stay readable.
+1. Get every `account_id`, `handle` and `created_at` from the history, up to the last commit before the loss.
+   If the damaged database can still be read, compare it with the history too.
+1. Insert the missing rows in one transaction, without changing existing rows.
+   Stop if an account has two handles or a handle has two accounts, and find out which row is right.
+1. Compare the whole table with the history again, and take a new backup.
+1. Turn assignment on.
+
+If the history has a gap, or you can't tell whether it has one, keep assignment off.
 
 ## What is tested
 
