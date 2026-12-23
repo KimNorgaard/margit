@@ -866,8 +866,8 @@ When several teams could approve, Gitea might count the same user more than once
 [ADR 0076](adr/0076-pull-request-versions.md) counts each account once, excludes the opener and everyone who introduced a commit, and refuses when a required account is unknown (`docs/adr/0076-pull-request-versions.md:71-73`).
 It leaves the attribution of pushes to #39 (`docs/adr/0076-pull-request-versions.md:74`).
 Admission sees only the principal that sent the push (`pkg/api/margit/v1/admission.proto:17-18`).
-A WAL entry records the pusher's subject but no account ID (`pkg/api/margit/v1/wal.proto:28-35`).
-[ADR 0077](adr/0077-storage-accounts.md) forbids inferring an old actor's account from a later binding (`docs/adr/0077-storage-accounts.md:25`), so #39 has to say how pushes recorded this way count.
+A WAL entry records the pusher's subject and the account ID that authentication found (`actor_account_id` in `pkg/api/margit/v1/wal.proto`), and older entries have no account ID.
+[ADR 0077](adr/0077-storage-accounts.md) forbids inferring an old actor's account from a later binding (`docs/adr/0077-storage-accounts.md:25`), so [ADR 0086](adr/0086-approval-attestations.md) refuses independent review of commits from pushes without one.
 
 ### Who reports a check
 

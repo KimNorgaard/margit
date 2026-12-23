@@ -68,6 +68,7 @@ Input and bounds:
 - Can any input, or an operator's path, be read as a pattern, an option, a path outside its directory or a symlink?
 - Does a decoder refuse an organization or repository ID that isn't a ULID?
 - Does a reader skip WAL entry types it doesn't know?
+- Does a reader take an empty `actor_account_id` as unknown, without looking up the subject? ([Spec 4, section 4.2](spec/04-formats.md#42-entry))
 - Does a decoder refuse a schema version of 0 or above the one it knows, and keep unknown fields on a rewrite? ([Spec 4, section 2.1](spec/04-formats.md#21-schema-version))
 
 Logging:

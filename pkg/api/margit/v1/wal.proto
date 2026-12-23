@@ -39,6 +39,10 @@ message Entry {
   // SHA-384 of Manifest.review. Empty in every entry so far. See
   // docs/adr/0087-review-storage.md.
   bytes review_sha384 = 8;
+  // The ID of the human account that authentication found for the actor. Empty
+  // if it found none, and in entries written before margit recorded it. Never
+  // infer it from actor. See docs/adr/0086-approval-attestations.md.
+  string actor_account_id = 9;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;

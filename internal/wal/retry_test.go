@@ -96,6 +96,7 @@ func refsOf(m *margitv1.Manifest) map[string]string {
 func noRecheck(_, _ *margitv1.Manifest) error { return nil }
 
 func TestPushRetry(t *testing.T) {
+	const account = "01JF0000000000000000000004"
 	errRecheck := errors.New("recheck refused")
 	for name, tc := range map[string]struct {
 		write   func(*testing.T, *fake.Store)
@@ -144,7 +145,7 @@ func TestPushRetry(t *testing.T) {
 			if updates == nil {
 				updates = move(oidA, oidB)
 			}
-			got, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, updates, pack, tc.recheck)
+			got, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{AccountID: account}, repo, snap, updates, pack, tc.recheck)
 			if tc.want == nil {
 				if !errors.Is(err, wal.ErrConflict) || errors.Is(err, wal.ErrStale) || errors.Is(err, errRecheck) {
 					t.Fatalf("got %v, want ErrConflict alone", err)
@@ -169,8 +170,12 @@ func TestPushRetry(t *testing.T) {
 			}
 			verify(t, s)
 			state := stateHash(t, stored.Manifest)
-			if _, e := entryAt(t, s); !bytes.Equal(e.GetStateSha384(), state) {
+			_, e := entryAt(t, s)
+			if !bytes.Equal(e.GetStateSha384(), state) {
 				t.Fatalf("entry signs state %x, manifest has %x", e.GetStateSha384(), state)
+			}
+			if e.GetActorAccountId() != account {
+				t.Fatalf("retried entry signs account %q, want %q", e.GetActorAccountId(), account)
 			}
 
 			// The pack was uploaded once, and the first attempt's entry is an

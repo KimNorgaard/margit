@@ -157,7 +157,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if advertise {
 		r.Pattern = "GET /{org}/{repo}/info/refs"
 	}
-	p, _, err := h.Authn.Authenticate(r)
+	p, accountID, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		unauthorized(w)
@@ -193,7 +193,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case service == uploadPack:
 		h.uploadPack(w, r, h.recheck(r, p, act, res, repoID), repoID)
 	default:
-		h.receivePack(w, r, p, org, repo, repoID)
+		h.receivePack(w, r, p, accountID, org, repo, repoID)
 	}
 }
 
@@ -456,7 +456,7 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 
 // receivePack spools the body before it takes the exclusive lock, so a slow
 // client doesn't block fetches of the repository.
-func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Principal, org, repo, repoID string) { //nolint:revive // argument-limit: the request plus the repository's names and ID
+func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID, org, repo, repoID string) { //nolint:revive // argument-limit: the request plus the account and the repository's names and ID
 	if r.Header.Get("Content-Type") != "application/x-git-receive-pack-request" || r.Header.Get("Content-Encoding") != "" {
 		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
 		return
@@ -520,7 +520,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
 			return h.commit(r, push.Request{
 				Git: h.Git,
-				WAL: h.WAL, Admit: h.Admit, Principal: p,
+				WAL: h.WAL, Admit: h.Admit, Principal: p, AccountID: accountID,
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
 				Atomic: atomic, Retried: func() { h.Retries.Inc() },

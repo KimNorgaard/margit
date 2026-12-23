@@ -190,6 +190,10 @@ func (g *golden) repository(v *signing.Verifier, id string) {
 			if e.GetSeq() != seq {
 				g.Errorf("%s has seq %d, want %d", ref.GetKey(), e.GetSeq(), seq)
 			}
+			// The rc.1 writer predates the field.
+			if previousRelease == "v0.1.0-rc.1" && e.GetActorAccountId() != "" {
+				g.Errorf("%s names account %q, want none", ref.GetKey(), e.GetActorAccountId())
+			}
 			seq--
 			if p := e.GetPush().GetPack(); p != nil {
 				packs = append(packs, p)

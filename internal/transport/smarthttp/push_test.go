@@ -34,6 +34,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -763,6 +764,99 @@ func TestPushEntryHoldsNoCredential(t *testing.T) {
 	}
 	if pushes != 1 {
 		t.Errorf("%d push entries, want 1", pushes)
+	}
+}
+
+// accountChecker accepts every human credential for the account it holds.
+type accountChecker struct{ id atomic.Pointer[string] }
+
+func (c *accountChecker) Accepts(context.Context, string, time.Time) (string, bool, error) {
+	return *c.id.Load(), true, nil
+}
+
+// The entry signs the account that authenticated the push, also after a lost
+// CAS, and admission never sees it.
+func TestPushAccount(t *testing.T) {
+	const account, later = "01JF000000000000000000000A", "01JF000000000000000000000B"
+	alice := authn.HumanSubject("https://idp.example.com", "alice")
+	for name, tc := range map[string]struct{ subject, checked, want string }{
+		"bound human":     {alice, account, account},
+		"unbound human":   {alice, "", ""},
+		"service account": {"serviceaccount:ci", account, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, err := token.NewKey(bytes.Repeat([]byte{0x5a}, 48))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			tok, _, err := token.Issue(k, token.Claims{Subject: tc.subject, Scopes: []string{"acme/widgets:write"}}, now, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := fake.New(nil)
+			if err := token.EnsureRevocations(t.Context(), s, now); err != nil {
+				t.Fatal(err)
+			}
+			checker := &accountChecker{}
+			checker.id.Store(&tc.checked)
+
+			// The armed push loses its CAS to a write that lands after it read the
+			// manifest. The subject gets another account at the same time.
+			var e *env
+			var armed atomic.Bool
+			a := allow
+			a.authn = &token.Authenticator{Keys: token.Keys{k.ID: k}, Revocations: token.NewRevocationCache(s, time.Now), Accounts: checker, Now: time.Now}
+			a.retries = metrics.NewRegistry().Counter("retries_total", "Retries.")
+			a.admit = admitFunc(func(ctx context.Context, req *margitv1.AdmissionRequest) error {
+				if strings.Contains(req.String(), account) {
+					t.Errorf("admission request %v holds the account", req)
+				}
+				if !armed.Swap(false) {
+					return nil
+				}
+				checker.id.Store(new(later))
+				snap, err := manifest.Read(ctx, e.s, e.id)
+				if err != nil {
+					return err
+				}
+				_, err = e.w.SetDefaultBranch(ctx, wal.Actor{}, e.id, snap, []byte("refs/heads/other"))
+				return err
+			})
+			e = newEnv(t, a)
+			w := work(t, e.url+"/acme/widgets")
+			git(t, w, "checkout", "-q", "-b", "main")
+			git(t, w, "config", "http.extraHeader", "Authorization: Bearer "+tok)
+			commitFile(t, w, "a", []byte("a"))
+			git(t, w, "push", "-q", "origin", "main", "main:other")
+			armed.Store(true)
+			git(t, w, "push", "-q", "origin", "main:dev")
+			if got := a.retries.Value(); got != 1 {
+				t.Fatalf("retries = %v, want 1", got)
+			}
+
+			snap, err := manifest.Read(t.Context(), e.s, e.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pushes int
+			for _, ref := range snap.Manifest.GetEntries() {
+				_, entry, err := wal.Read(t.Context(), e.s, signingtest.Verifier(t, fake.New(time.Now)), e.id, ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if entry.GetPush() == nil {
+					continue
+				}
+				pushes++
+				if entry.GetActor() != tc.subject || entry.GetActorAccountId() != tc.want {
+					t.Errorf("entry %d by %q with account %q, want %q with %q", entry.GetSeq(), entry.GetActor(), entry.GetActorAccountId(), tc.subject, tc.want)
+				}
+			}
+			if pushes != 2 {
+				t.Errorf("%d push entries, want 2", pushes)
+			}
+		})
 	}
 }
 

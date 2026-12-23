@@ -335,7 +335,7 @@ Every request resolves to a principal before any authorization runs, and a reque
 A principal carries a subject, groups and token scopes.
 The authorizer and admission get the same principal that authentication returned.
 For a human token that passed the account check below, authentication also returns the ID of the account that the check found, separate from the principal.
-That ID stays inside the process, so it reaches no authorizer, admission request, log line or response.
+The ID goes only into the signed [WAL entries](#audit) that the request causes, so it reaches no authorizer, admission request, log line, webhook or response.
 
 The [account directory format](spec/04-formats.md#59-account-directory) binds subjects from one issuer to stable account IDs.
 `internal/accounts` verifies both signatures and checks the directory against the operator's pin and confirmed OIDC clients.
@@ -560,7 +560,7 @@ Its log names the kind of failure without the text of the store's error.
   A human without an account passes, and the check never creates one.
 - With its decision the check returns the account ID from the same copy of the directory, and `token.Authenticator` returns it next to the principal ([ADR 0088](adr/0088-checked-account.md)).
   The ID is empty for a human without an account, for service accounts and anonymous clients, and while the check is off.
-  No handler uses it yet.
+  Smart HTTP and the Storage API pass it in `wal.Actor` to the WAL writer, which signs it as `actor_account_id` and uses the same value for every CAS retry.
   Nothing fills it in later from the subject, because a binding made after the request says nothing about who the request came from ([ADR 0086](adr/0086-approval-attestations.md)).
 - All checks on a pod share one verified and archive-confirmed copy of the directory.
   They never use it once 10 seconds have passed since its read began, on the monotonic or the wall clock.
@@ -637,6 +637,8 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 ## Audit
 
 - A change to a repository is a WAL entry that names its actor, the actor's token ID and the request ID.
+  If authentication found a human account, the entry names that too.
+  An entry without an account ID, such as one from before the field existed, has an unknown account.
   It commits with the change, so the record can't diverge from it.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.

@@ -373,6 +373,10 @@ When any of these rules leaves no copy to use, the check can't decide (Section 6
 A suspension therefore takes effect on every pod within 10 seconds of its commit.
 A request that passed the check before then can finish, a push included.
 
+When the check accepts the credential of a bound person, it also returns the account ID from the copy it decided on.
+The pod signs that ID into the WAL entries that the request causes ([Spec 4, Data formats](04-formats.md), section 4.2).
+Authorization and admission don't get it.
+
 When the copy is too old, the next check starts a read, and the checks that arrive meanwhile wait for the same one.
 A check sets a monotonic timer for the remaining lifetime of the read and stops waiting when the timer fires or another check observes expiry.
 If the pod sleeps, the timer can fire more than 10 wall-clock seconds after the read began.
