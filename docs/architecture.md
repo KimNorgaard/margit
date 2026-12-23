@@ -689,14 +689,18 @@ Version 2 adds the `profiles` table ([ADR 0082](adr/0082-forge-profiles.md)).
   The code that assigns handles must check both.
 
 Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076](adr/0076-pull-request-versions.md), [ADR 0078](adr/0078-forge-persistence.md)).
-[Forge pull requests](#forge-pull-requests) describes the code that uses them.
+Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the idempotency keys and request digests of existing versions to the latter.
+[Forge pull requests](#forge-pull-requests) describes the code that uses these tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at` |
-| `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `idempotency_key`, `request_digest`, `created_at` |
+| `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
+| `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at` |
+| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id` |
 
 - Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
+  A comment belongs to one version in the same way.
 - Every pull request has a current version.
   That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
 - `state` is `open` or `closed`.
@@ -709,10 +713,11 @@ Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076
 - Only versions hold the refs.
   The code that adds a version must copy them from the current one, because a pull request can't be retargeted.
 - OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
-- One request creates each version, so the version holds that request's idempotency key and SHA-384 digest.
-  A key is 1 to 255 visible ASCII characters and is unique per repository and author account.
-- The tables don't stop an `UPDATE` of a version.
-  The role that writes versions must get only `SELECT` and `INSERT` on that table.
+- One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
+  A key is 1 to 255 visible ASCII characters.
+  Its row holds the SHA-384 digest of the request and names the result, which is a version, or a comment on that version if `comment_id` is set.
+- The tables don't stop an `UPDATE` of a version, a comment or a key.
+  The role that writes them must get only `SELECT` and `INSERT` on those tables.
 
 Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write` transaction.
 
@@ -805,13 +810,24 @@ To open a pull request, the handler makes these calls to storage with the caller
 
 The database code keeps these rules:
 
-- One statement inserts the pull request and its version, or neither if the opener's account already used the idempotency key in that repository.
+- One statement inserts the idempotency key, the pull request and its version, or nothing if the opener's account already used the key in that repository.
   A concurrent request with the same key waits for the first one to end.
-- The digest covers the title and both refs.
+- The digest covers the operation, the title and both refs.
   It leaves out the OIDs, because a branch can move between a request and its retry.
 - A retry with the same digest returns the pull request as it was opened, with the OIDs recorded then.
   A different digest under the same key is a conflict and changes nothing.
 - The pull requests aren't registered in storage, so they never qualify for independent review.
+
+The package also stores comments on a version as a whole, but no API route uses them yet.
+
+- A comment names its repository, pull request and version, and an unknown combination is refused.
+  The version need not be the current one, and the pull request can be closed.
+- One statement inserts the key and the comment.
+  The digest covers the operation, the pull request ID, the version ID and the body, so a key used to open a pull request is a conflict for a comment, and the other way round.
+- A retry returns the comment as it was first recorded.
+- Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
+  A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
+- The code bounds neither the length of a comment nor their number, so the route that accepts comments must limit the body.
 
 ## Web UI
 

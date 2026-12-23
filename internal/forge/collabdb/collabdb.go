@@ -134,6 +134,57 @@ ALTER TABLE margit_collaboration.pull_requests
 	REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id)
 	DEFERRABLE INITIALLY DEFERRED;
 `},
+
+	// See docs/adr/0076-pull-request-versions.md and
+	// docs/adr/0078-forge-persistence.md. A caller's key is unique in a
+	// repository across all operations, and a constraint covers only one table.
+	// So one table holds every key, with its request's digest and result. The keys
+	// of existing versions move there, or their retries would open duplicates.
+	{name: "create comments and shared idempotency keys", sql: `
+CREATE TABLE margit_collaboration.pull_request_comments (
+	repository_id     text        COLLATE "C" NOT NULL,
+	pull_request_id   text        COLLATE "C" NOT NULL,
+	version_id        text        COLLATE "C" NOT NULL,
+	id                text        COLLATE "C" NOT NULL
+		CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	author_account_id text        COLLATE "C" NOT NULL
+		CHECK (author_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	author_subject    bytea       NOT NULL
+		CHECK (octet_length(author_subject) BETWEEN 39 AND 293
+			AND encode(substring(author_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	body              text        NOT NULL CHECK (body <> ''),
+	created_at        timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, pull_request_id, version_id, id),
+	CONSTRAINT pull_request_comments_version_fkey
+		FOREIGN KEY (repository_id, pull_request_id, version_id)
+		REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id)
+);
+CREATE TABLE margit_collaboration.idempotency_keys (
+	repository_id   text  COLLATE "C" NOT NULL,
+	account_id      text  COLLATE "C" NOT NULL
+		CHECK (account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	idempotency_key text  COLLATE "C" NOT NULL
+		CHECK (idempotency_key ~ '^[!-~]{1,255}$'),
+	request_digest  bytea NOT NULL CHECK (octet_length(request_digest) = 48),
+	pull_request_id text  COLLATE "C" NOT NULL,
+	version_id      text  COLLATE "C" NOT NULL,
+	comment_id      text  COLLATE "C",
+	PRIMARY KEY (repository_id, account_id, idempotency_key),
+	CONSTRAINT idempotency_keys_version_fkey
+		FOREIGN KEY (repository_id, pull_request_id, version_id)
+		REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id),
+	CONSTRAINT idempotency_keys_comment_fkey
+		FOREIGN KEY (repository_id, pull_request_id, version_id, comment_id)
+		REFERENCES margit_collaboration.pull_request_comments (repository_id, pull_request_id, version_id, id)
+);
+INSERT INTO margit_collaboration.idempotency_keys
+	(repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id)
+SELECT repository_id, author_account_id, idempotency_key, request_digest, pull_request_id, id
+FROM margit_collaboration.pull_request_versions;
+ALTER TABLE margit_collaboration.pull_request_versions
+	DROP COLUMN idempotency_key,
+	DROP COLUMN request_digest;
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

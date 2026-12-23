@@ -1,0 +1,176 @@
+package pulls
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+)
+
+// VersionRef names one version of a pull request.
+type VersionRef struct {
+	RepositoryID, PullRequestID, VersionID string
+}
+
+// Comment is a published comment on a version as a whole.
+type Comment struct {
+	ID        string
+	Author    Actor
+	Body      string
+	CreatedAt time.Time
+}
+
+// CommentRequest is the input of AddComment. The pull request, the version, the
+// key and the body come from the caller's request, and the repository ID and
+// the author from storage's answers.
+type CommentRequest struct {
+	Version        VersionRef
+	Author         Actor
+	IdempotencyKey string // 1 to 255 visible ASCII characters
+	Body           string
+}
+
+// AddComment records a comment on a version, which need not be the current one,
+// and returns it. It returns ErrNotFound if the pull request or version isn't in
+// the repository. The pull request can be closed.
+//
+// On every request, retries included, the caller authenticates the author and
+// checks write access. The idempotency key belongs to the author's account and
+// the repository, and Open uses the same keys. A retry for the same version and
+// body returns the comment as it was first recorded, even if the login differs
+// now. Any other use of the key returns ErrConflict.
+//
+// After any other error the comment may exist, because the reply to the commit
+// can be lost. Retrying with the same key is safe. If the schema doesn't match
+// this build, it returns the errors of collabdb.Check.
+func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, error) {
+	if err := r.check(); err != nil {
+		return Comment{}, err
+	}
+	v := r.Version
+	k := keyUse{v.RepositoryID, r.Author.AccountID, r.IdempotencyKey, r.digest()}
+	var c Comment
+	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, insertComment,
+			v.RepositoryID, v.PullRequestID, v.VersionID, newID(time.Now()),
+			k.accountID, []byte(r.Author.Subject), k.key, k.digest, r.Body)
+		if err != nil {
+			return fmt.Errorf("pulls: insert comment: %w", err)
+		}
+
+		// Without the version, the insert claimed no key and this is ErrNotFound.
+		res, err := k.result(ctx, tx)
+		if err != nil {
+			return err
+		}
+		c, err = scanComment(tx.QueryRowContext(ctx, selectComment, v.RepositoryID, v.PullRequestID, v.VersionID, res.commentID))
+		return err
+	})
+	if err != nil {
+		return Comment{}, err
+	}
+	return c, nil
+}
+
+// ListComments returns up to limit comments on the version, and whether more
+// follow. They are in ascending order of ID, which is oldest first to the
+// millisecond. after is the last ID of the previous page, and "" for the first
+// page. A comment gets its ID before its commit, so one that commits during
+// paging can sort before after and be missed.
+//
+// It returns ErrNotFound if the pull request or version isn't in the repository.
+// The caller has checked read access to the repository and that limit is
+// positive. If the schema doesn't match this build, it returns the errors of
+// collabdb.Check.
+func ListComments(ctx context.Context, db *sql.DB, v VersionRef, after string, limit int) (comments []Comment, more bool, err error) {
+	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		var found bool
+		if err := tx.QueryRowContext(ctx, versionExists, v.RepositoryID, v.PullRequestID, v.VersionID).Scan(&found); err != nil {
+			return fmt.Errorf("pulls: look up version: %w", err)
+		}
+		if !found {
+			return ErrNotFound
+		}
+
+		// One row past limit tells whether more follow. The cap keeps the sum from
+		// overflowing.
+		rows, err := tx.QueryContext(ctx, selectComments, v.RepositoryID, v.PullRequestID, v.VersionID, after, min(limit, math.MaxInt-1)+1)
+		if err != nil {
+			return fmt.Errorf("pulls: list comments: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			c, err := scanComment(rows)
+			if err != nil {
+				return err
+			}
+			comments = append(comments, c)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("pulls: list comments: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(comments) > limit {
+		return comments[:limit], true, nil
+	}
+	return comments, false, nil
+}
+
+func (r CommentRequest) check() error {
+	if err := checkText("comment", r.Body); err != nil {
+		return err
+	}
+	return checkKey(r.IdempotencyKey)
+}
+
+func (r CommentRequest) digest() []byte {
+	return digestOf("comment", r.Version.PullRequestID, r.Version.VersionID, r.Body)
+}
+
+// insertComment inserts both rows, or neither if the version doesn't exist or
+// the key is taken. The comment on insertPull describes concurrent requests.
+const insertComment = `
+WITH claimed AS (
+	INSERT INTO margit_collaboration.idempotency_keys
+		(repository_id, pull_request_id, version_id, comment_id, account_id, idempotency_key, request_digest)
+	SELECT repository_id, pull_request_id, id, $4::text, $5::text, $7::text, $8::bytea
+	FROM margit_collaboration.pull_request_versions
+	WHERE repository_id = $1 AND pull_request_id = $2 AND id = $3
+	ON CONFLICT (repository_id, account_id, idempotency_key) DO NOTHING
+	RETURNING repository_id, pull_request_id, version_id, comment_id, account_id
+)
+INSERT INTO margit_collaboration.pull_request_comments
+	(repository_id, pull_request_id, version_id, id, author_account_id, author_subject, body)
+SELECT repository_id, pull_request_id, version_id, comment_id, account_id, $6::bytea, $9::text FROM claimed`
+
+const versionExists = `
+SELECT EXISTS (
+	SELECT FROM margit_collaboration.pull_request_versions
+	WHERE repository_id = $1 AND pull_request_id = $2 AND id = $3
+)`
+
+const selectVersionComments = `
+SELECT id, author_account_id, author_subject, body, created_at
+FROM margit_collaboration.pull_request_comments
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 `
+
+const (
+	selectComment  = selectVersionComments + `AND id = $4`
+	selectComments = selectVersionComments + `AND id > $4 ORDER BY id LIMIT $5`
+)
+
+// scanComment reads a row of selectVersionComments.
+func scanComment(row interface{ Scan(dest ...any) error }) (Comment, error) {
+	var c Comment
+	if err := row.Scan(&c.ID, &c.Author.AccountID, &c.Author.Subject, &c.Body, &c.CreatedAt); err != nil {
+		return Comment{}, fmt.Errorf("pulls: read comment: %w", err)
+	}
+	return c, nil
+}

@@ -871,6 +871,31 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 	}
 }
 
+// Without access to idempotency_keys only POST fails, as the upgrade notes say.
+// The test renames the table, because revoking a grant needs a second role,
+// which the test server's role may not be allowed to create.
+func TestHandlerWithoutKeyTable(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "key-1")
+	exec(t, db, `ALTER TABLE margit_collaboration.idempotency_keys RENAME TO hidden`)
+
+	for _, key := range []string{"key-1", "key-2"} {
+		r := a.request("mgt_alice", pullsPath, openBody)
+		r.Header.Set("Idempotency-Key", key)
+		a.want(r, http.StatusServiceUnavailable)
+	}
+	wantRows(t, db, 1)
+
+	// A diff compares the recorded commits by OID.
+	for _, oid := range []string{strings.Repeat("1", 40), strings.Repeat("2", 40)} {
+		a.branches[oid] = oid
+	}
+	for _, path := range []string{pullsPath, pullsPath + "/" + id, diff} {
+		a.want(a.request("mgt_bob", path, ""), http.StatusOK)
+	}
+}
+
 func TestHandlerPaths(t *testing.T) {
 	a := newAPI(t, nil)
 	for _, path := range []string{

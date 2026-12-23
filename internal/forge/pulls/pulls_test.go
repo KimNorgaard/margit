@@ -233,9 +233,9 @@ func TestOpenReplayAfterRefreshAndClose(t *testing.T) {
 	exec(t, db, `
 INSERT INTO margit_collaboration.pull_request_versions
 	(repository_id, pull_request_id, id, author_account_id, author_subject,
-	 source_ref, target_ref, source_oid, target_oid, merge_base_oid, idempotency_key, request_digest)
+	 source_ref, target_ref, source_oid, target_oid, merge_base_oid)
 SELECT repository_id, pull_request_id, $1, author_account_id, author_subject,
-	source_ref, target_ref, repeat('4', 40), target_oid, merge_base_oid, 'refresh', request_digest
+	source_ref, target_ref, repeat('4', 40), target_oid, merge_base_oid
 FROM margit_collaboration.pull_request_versions`, next)
 	exec(t, db, `UPDATE margit_collaboration.pull_requests SET current_version_id = $1, state = 'closed'`, next)
 
@@ -349,6 +349,12 @@ func TestRefusesOtherSchema(t *testing.T) {
 	if _, _, err := pulls.List(t.Context(), db, repo, "", 1); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("List: got %v, want ErrIncompatible", err)
 	}
+	if _, err := pulls.AddComment(t.Context(), db, comment(pr)); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("AddComment: got %v, want ErrIncompatible", err)
+	}
+	if _, _, err := pulls.ListComments(t.Context(), db, comment(pr).Version, "", 1); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("ListComments: got %v, want ErrIncompatible", err)
+	}
 }
 
 // An outage must not look like a missing pull request.
@@ -425,13 +431,14 @@ func (c *lostCommit) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func TestOpenLostReply(t *testing.T) {
-	db, cfg := newDatabase(t)
+// losingCommits opens the database of cfg with connections that lose the reply
+// to a commit. lost reports whether one did.
+func losingCommits(t *testing.T, cfg *pgx.ConnConfig) (db *sql.DB, lost *atomic.Bool) {
+	t.Helper()
 	if cfg.TLSConfig != nil {
 		t.Skip("the fault needs a DSN with sslmode=disable")
 	}
-
-	var lost atomic.Bool
+	lost = new(atomic.Bool)
 	faulty := cfg.Copy()
 	dial := faulty.DialFunc
 	faulty.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -439,11 +446,17 @@ func TestOpenLostReply(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return &lostCommit{Conn: conn, lost: &lost}, nil
+		return &lostCommit{Conn: conn, lost: lost}, nil
 	}
+	return connect(t, faulty), lost
+}
+
+func TestOpenLostReply(t *testing.T) {
+	db, cfg := newDatabase(t)
+	faulty, lost := losingCommits(t, cfg)
 
 	r := request()
-	if got, err := pulls.Open(t.Context(), connect(t, faulty), r); err == nil {
+	if got, err := pulls.Open(t.Context(), faulty, r); err == nil {
 		t.Errorf("got %+v without a reply to the commit", got)
 	}
 	if !lost.Load() {
