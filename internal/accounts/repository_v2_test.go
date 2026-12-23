@@ -3,6 +3,7 @@ package accounts_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"slices"
 	"sync"
@@ -150,6 +151,10 @@ func TestRepositoryV2(t *testing.T) {
 	d := s.Directory()
 	if d.GetSchemaVersion() != accounts.SchemaVersion2 || d.GetGeneration() != 5 || subjects(d) != "alice bob " || len(d.GetStates()) != 0 {
 		t.Errorf("got %v", d)
+	}
+	sum := sha512.Sum384(read(t, b.live, accounts.Key))
+	if got, want := s.Evidence(), (&margitv1.AccountEpochParent{Epoch: d.GetEpoch(), Generation: 5, Sha384: sum[:]}); !proto.Equal(got, want) {
+		t.Errorf("Evidence = %v, want %v", got, want)
 	}
 	wantLoadError(t, "old clients", r, accounts.ErrMismatch)
 

@@ -1007,6 +1007,182 @@ An interrupted `account init` is one that never reported success and that `confi
 Builds that created version 1 directories refuse a version 2 directory, so do not go back to one of them afterwards.
 For a directory that `account init` created in version 2, a later recovery takes `-parent-schema-version=2`.
 
+### Add an account before its first sign-in
+
+`margit-store account add` binds one person to a new account ([ADR 0080](adr/0080-account-provisioning.md)).
+It prints the account ID and the evidence of the live generation, which the next [recovery](recovery.md#recover-the-account-directory) needs.
+If the person already has an account, it prints that ID and binds nothing.
+It works only on a version 2 directory and refuses a version 1 directory.
+Pods don't use the account directory for sign-in yet, so the account has no effect until they do.
+
+A binding is permanent, and no command removes one.
+Before running the command, check these conditions.
+
+- You have the unchanged pin of the current epoch, saved outside both buckets.
+  The issuer and client IDs you pass must be exactly those in the pin.
+- The issuer gives each person the same `sub` for every client of this deployment.
+- You looked up the person's `sub` in the issuer's own records.
+  Don't use an email address or a username unless the issuer sends exactly that value as `sub`.
+  The command can't tell a wrong `sub` from a right one.
+- You did not take the value from a margit token or audit event.
+  margit writes a different value there, `oidc-<32 hex digits>:<sub>`, and binding it creates a permanent account that the person can't sign in to.
+  If the issuer's own records show a `sub` of that form, use it unchanged.
+- No recovery is in progress.
+  The fence of a recovery covers this command too.
+- You have the evidence of the last generation, saved outside both buckets.
+
+1. Before every run, stop every other writer of the account directory and compare both buckets with your evidence:
+
+    - The digest of the live `auth/accounts` must be the one in your last evidence.
+      Get it with the digest commands in [Initialize the account directory](#initialize-the-account-directory).
+    - The backup bucket must hold the record of every generation that your evidence names, with the checksums you recorded outside both buckets.
+      It must have no delete marker for a record and no record of a later generation.
+
+   Two buckets that agree with each other prove nothing, because both can have gone back.
+   The command can't detect that, and the evidence it prints would then continue the older history.
+   If anything differs or you have no evidence, don't run the command, and investigate as described below.
+   If a failed run left the directory one generation past your evidence, first [establish new evidence](#establish-evidence-after-a-failed-run).
+   Keep the other writers stopped until the command has finished.
+
+1. Create a private file and open it in an editor.
+
+   ```sh
+   umask 077
+   SUBJECT_FILE=$(mktemp) && vi "$SUBJECT_FILE"
+   ```
+
+   Enter the `sub` as one JSON string, with its quotes and nothing else.
+
+   ```json
+   "248289761001"
+   ```
+
+   If the issuer has a JSON export or API, copy the quoted value from there, including its escapes.
+   Otherwise type the quotes yourself, and write `"` as `\"` and `\` as `\\` inside them.
+
+   The command binds exactly the decoded string, at most 255 bytes, and never trims it.
+   A space inside the quotes is part of the `sub`, and a newline after the closing quote is not.
+   Don't pass the `sub` to a command such as `echo`, because it would end up in the shell history.
+
+1. Run the command with the same bucket, trust and OIDC flags as the pods, and the archive flags of `account init`.
+
+   ```sh
+   margit-store account add -store=s3 -bucket=live \
+     -pin-file=account.pin -subject-file="${SUBJECT_FILE:?}" \
+     -account-provisioning=restricted \
+     -signing-key-dir=/run/secrets/signing -trusted-key-ids="$TRUSTED_IDS" \
+     -oidc-issuer=https://id.example.org -oidc-client-id=storage \
+     -oidc-cli-client-id=cli -oidc-forge-client-id=forge \
+     -archive-bucket=account-backup -archive-region=eu-north-1 \
+     -archive-endpoint=https://backup.example.org \
+     -archive-credentials-file=/run/secrets/archive \
+     -confirm-common-namespace -confirm-verified-subject
+   ```
+
+1. If the command exited with status 0, save its standard output outside both buckets, next to the pin:
+
+   ```text
+   account_id=<account ID>
+   epoch=<epoch>
+   generation=<number>
+   sha384=<digest>
+   ```
+
+   The last three lines are the evidence, in the form that `account recover` prints.
+   The evidence with the highest generation is the current one.
+   If the generation is lower than in your last evidence, or the same with another digest, fence every writer and investigate as described below.
+
+   With any other status, don't use anything the command printed, and keep the subject file until the failure is settled.
+
+1. After a success, delete the subject file.
+
+   ```sh
+   rm -- "${SUBJECT_FILE:?}" && unset SUBJECT_FILE
+   ```
+
+`-account-provisioning` states the provisioning mode of the deployment.
+Storage has no such setting yet, so pass `restricted`.
+`restricted` and `automatic` both let an operator add an account.
+With `disabled`, the command only prints the ID of an existing account and refuses anyone else.
+
+The account grants no permissions.
+The command also prints the ID of a suspended account, and doesn't lift the suspension.
+
+The command prints an ID only after the archive confirmed the binding.
+It then writes a confirmation to standard error, and fails if it can't write either one.
+A failed run can therefore leave an ID and evidence on standard output, so check the exit status before you use them.
+
+If the command fails, the message says which case applies.
+
+- If the message says not to run `account add` again, stop and investigate as described below.
+  Do the same if the command was killed or its message is lost.
+- Any other message means that the command stopped before it accessed the account directory.
+  Fix the cause it names and run the command again.
+
+The command asks for an investigation after every failure once it has begun to read the directory, whatever the cause.
+That includes a timeout, a refusal in mode `disabled`, a full directory and a failure to print the result.
+The failed run may have found something that its message doesn't show.
+For example, the archive can answer 412 to the export before the next read times out, or show a later generation before the second read of the live directory times out.
+Only that run knew about the record.
+Another run could export a lost record again, which hides the loss, or accept an older directory.
+
+1. Keep the error message, the pin and the subject file, and fence every writer of the account directory.
+1. Compare both buckets with evidence kept outside them, such as the last recorded generation with its digest and the independently recorded object checksums.
+   Every generation that the evidence names must still be in the archive with the same bytes, and the live directory must not be older than the last one.
+   Two buckets that agree with each other prove nothing, because both can have gone back.
+1. If the live directory is still the generation in your last evidence, with the same digest, and the archive has no later record, there is no new evidence to establish.
+   Run the command again only if the evidence shows that nothing was lost, changed or rolled back, and after you fixed the cause that the message names.
+   A log without an entry doesn't show that.
+   Use the same subject file.
+   The command finds the binding if there is one, and doesn't create a second account for the same `sub`.
+1. If the live directory is exactly one generation later, [establish new evidence](#establish-evidence-after-a-failed-run) before you run the command again.
+1. In any other case, or if the evidence shows a loss or is missing, keep the writers fenced and provisioning disabled, because the directory needs a recovery.
+
+#### Establish evidence after a failed run
+
+A run can bind the person, archive the new generation and then fail, for example when it reads the directory for the evidence it prints.
+Your last evidence then names generation N, and N+1 is live.
+Neither the new digest in the bucket nor a log without later entries proves that N+1 is the latest generation.
+
+You can establish that from your evidence for N and the signed history.
+A run binds at most one person, so it writes at most one generation while every other writer is stopped.
+If one failed run is all that happened since your evidence for N, no generation after N+1 can have existed.
+
+Keep the fence during these steps, and stop and investigate if one of them fails.
+
+1. Confirm from your own records, kept outside both buckets, that exactly one run of `account add` could have written since the evidence for N, and that every other writer was stopped the whole time.
+   If you can't account for every writer, a later generation may be lost, and these steps can't establish evidence.
+1. Compare the archive record of every generation up to N with the checksums you recorded outside both buckets.
+   All of them must match.
+1. List the archive of the epoch with its versions and delete markers, as in [Confirm an interrupted initialization](#confirm-an-interrupted-initialization).
+   Every generation from the start of the epoch to N+1 must have one version, with no delete marker and no later key.
+   Write down the version ID of the record of N+1.
+
+   If the record of N+1 is missing, don't run any `account` command, because the next step would write the record.
+   Go on only if evidence kept outside both buckets positively shows that the record was never written.
+   The evidence must cover every attempt until this list, which are the failed run and every later run with `disabled`, because that mode exports a missing record too.
+1. Run the failed `account add` command with the same flags and the same subject file, but with `-account-provisioning=disabled`, and send its standard output to a new private file.
+   This mode never binds anyone.
+   The command verifies the live directory against the pin and the trusted keys, and verifies its audit intent.
+   It replays the archive from the start of the epoch, which shows that N+1 is a valid successor of the N you compared.
+   It also checks that the record of N+1 matches the live directory and is under COMPLIANCE retention.
+1. Accept the output only if all of these hold:
+
+    - The command exited with status 0.
+      A refusal because the subject has no account means that something else wrote N+1.
+    - The epoch is the one in the pin, and the generation is exactly N+1.
+    - A new list of the archive shows the same single version ID for the record of N+1, and no later key.
+      If you had evidence that the record was never written, the list must instead show the one version that this run wrote.
+
+1. Save the output outside both buckets as your new evidence, with the checksum of the record of N+1 and a note of how you established it.
+
+The person now has the account in the output, so delete the subject file.
+Another run for the same person finds that account, and a run for anyone else starts at step 1 of the procedure above with the new evidence.
+If the run with `disabled` fails, it bound nobody, but start these steps again before you repeat it.
+
+The messages leave the `sub` out.
+The signed audit event and the directory hold it, so anyone who can read the live or the backup bucket can see it.
+
 ## Operator tasks
 
 Operators use the `margit` CLI, which calls the Storage API ([ADR 0040](adr/0040-cli-commands-and-client.md)).
