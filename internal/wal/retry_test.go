@@ -403,10 +403,31 @@ func addOp(h *history, op porcupine.Operation) {
 // TestLinearizableRetry runs writers that push with retries, alternately to
 // their own ref and to main, with faults on the entry upload and the manifest
 // CAS, and checks the history against a ref map with a compare-and-set per push.
+// The history starts with a forced conflict on main, because the schedule may
+// give the writers none.
 func TestLinearizableRetry(t *testing.T) {
 	const writers, pushes = 6, 12
 	s := fake.New(nil)
-	setup(t, s)
+	snap := setup(t, s)
+	h := &history{start: time.Now()}
+	counts := map[string]int{}
+
+	// The rival commits to main inside the push's call, before its CAS. No fault
+	// rule exists yet, so none can hit either push or lose a Skip to them.
+	r := &rival{writerStore: s, s: s, t: t, times: 1, write: func(t *testing.T, s *fake.Store) {
+		t.Helper()
+		call := h.now()
+		pushRef("refs/heads/main", oidA)(t, s)
+		// Left out of counts, so the check for commits still needs a writer's.
+		addOp(h, porcupine.Operation{ClientId: 1, Input: multiIn{ref: "refs/heads/main", old: oidA, new: oidC}, Output: multiOut{result: resOK}, Call: call, Return: h.now()})
+	}}
+	call := h.now()
+	if _, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), fakePack(oidB), noRecheck); !errors.Is(err, wal.ErrConflict) {
+		t.Fatalf("push against a rival: %v, want ErrConflict", err)
+	}
+	addOp(h, porcupine.Operation{ClientId: 0, Input: multiIn{ref: "refs/heads/main", old: oidA, new: oidB}, Output: multiOut{result: resConflict}, Call: call, Return: h.now()})
+	counts[resConflict]++
+
 	chain(s, fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Cond: fake.CondIfMatch, Skip: 3}, 4,
 		fake.DropResponse(),
 		fake.FailAfter(objectstore.ErrPreconditionFailed),
@@ -421,8 +442,6 @@ func TestLinearizableRetry(t *testing.T) {
 		fake.DelayReply(time.Hour),
 		fake.Delay(time.Hour),
 	)
-	h := &history{start: time.Now()}
-	counts := map[string]int{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for c := range writers {
@@ -474,7 +493,7 @@ func TestLinearizableRetry(t *testing.T) {
 	}
 	wg.Wait()
 
-	call := h.now()
+	call = h.now()
 	verify(t, s)
 	addOp(h, porcupine.Operation{ClientId: writers, Input: multiIn{read: true}, Output: multiOut{refs: encodeRefs(refsOf(read(t, s).Manifest))}, Call: call, Return: h.now()})
 
