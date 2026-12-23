@@ -157,7 +157,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if advertise {
 		r.Pattern = "GET /{org}/{repo}/info/refs"
 	}
-	p, err := h.Authn.Authenticate(r)
+	p, _, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		unauthorized(w)

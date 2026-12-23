@@ -1,6 +1,6 @@
 # 0020. Authentication, authorization and admission seams
 
-- Status: accepted, the scope syntax and the order of authorization and name lookup superseded by [0021](0021-visibility-and-builtin-authorizer.md)
+- Status: accepted, the scope syntax and the order of authorization and name lookup superseded by [0021](0021-visibility-and-builtin-authorizer.md), the return values of `authn.Authenticator.Authenticate` superseded by [0088](0088-checked-account.md)
 - Date: 2026-12-12
 - Feature: Admission and read-authz interfaces (phase 1), [#18](https://github.com/KimNorgaard/margit/issues/18)
 

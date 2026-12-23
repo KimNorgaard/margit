@@ -65,7 +65,7 @@ func suspensions(t *testing.T, gen uint64, aliceSuspended bool) *margitv1.Accoun
 // wantAccepts fails t unless c decides want for alice.
 func wantAccepts(t *testing.T, name string, c *accounts.CredentialChecker, want bool) {
 	t.Helper()
-	if got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alice"), now()); err != nil || got != want {
+	if _, got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alice"), now()); err != nil || got != want {
 		t.Errorf("%s: got %t, %v, want %t", name, got, err, want)
 	}
 }
@@ -73,8 +73,8 @@ func wantAccepts(t *testing.T, name string, c *accounts.CredentialChecker, want 
 // wantUndecided fails t unless c fails with want.
 func wantUndecided(t *testing.T, name string, c *accounts.CredentialChecker, want error) {
 	t.Helper()
-	if got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, want) {
-		t.Errorf("%s: got %t, %v, want %v", name, got, err, want)
+	if account, got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alice"), now()); account != "" || got || !errors.Is(err, want) {
+		t.Errorf("%s: got %q, %t, %v, want %v", name, account, got, err, want)
 	}
 }
 
@@ -91,7 +91,7 @@ func TestCredentialCheckerAccepts(t *testing.T) {
 		"no sub":          authn.HumanSubject(issuer, ""),
 		"anonymous":       "",
 	} {
-		if got, err := c.Accepts(t.Context(), subject, now()); got || !errors.Is(err, accounts.ErrMismatch) {
+		if _, got, err := c.Accepts(t.Context(), subject, now()); got || !errors.Is(err, accounts.ErrMismatch) {
 			t.Errorf("%s: got %t, %v, want ErrMismatch", name, got, err)
 		}
 	}
@@ -103,19 +103,20 @@ func TestCredentialCheckerAccepts(t *testing.T) {
 		subject string
 		issued  time.Time
 		want    bool
+		account string
 	}{
-		"suspended":                {authn.HumanSubject(issuer, "alice"), now(), false},
-		"issued at the cutoff":     {authn.HumanSubject(issuer, "bob"), cutoff, true},
-		"issued before the cutoff": {authn.HumanSubject(issuer, "bob"), cutoff.Add(-time.Millisecond), false},
-		"no state record":          {authn.HumanSubject(issuer, "carol"), now(), true},
-		"unbound":                  {authn.HumanSubject(issuer, "dave"), now(), true},
-		"other case":               {authn.HumanSubject(issuer, "Alice"), now(), true},
-		"other issuer's carol":     {authn.HumanSubject("https://other.example", "carol"), now(), false},
-		"other issuer, unbound":    {authn.HumanSubject("https://other.example", "dave"), now(), false},
-		"other spelling of issuer": {authn.HumanSubject(issuer+"/", "carol"), now(), false},
+		"suspended":                {authn.HumanSubject(issuer, "alice"), now(), false, ""},
+		"issued at the cutoff":     {authn.HumanSubject(issuer, "bob"), cutoff, true, id(11)},
+		"issued before the cutoff": {authn.HumanSubject(issuer, "bob"), cutoff.Add(-time.Millisecond), false, ""},
+		"no state record":          {authn.HumanSubject(issuer, "carol"), now(), true, id(12)},
+		"unbound":                  {authn.HumanSubject(issuer, "dave"), now(), true, ""},
+		"other case":               {authn.HumanSubject(issuer, "Alice"), now(), true, ""},
+		"other issuer's carol":     {authn.HumanSubject("https://other.example", "carol"), now(), false, ""},
+		"other issuer, unbound":    {authn.HumanSubject("https://other.example", "dave"), now(), false, ""},
+		"other spelling of issuer": {authn.HumanSubject(issuer+"/", "carol"), now(), false, ""},
 	} {
-		if got, err := c.Accepts(t.Context(), tt.subject, tt.issued); err != nil || got != tt.want {
-			t.Errorf("%s: got %t, %v, want %t", name, got, err, tt.want)
+		if account, got, err := c.Accepts(t.Context(), tt.subject, tt.issued); err != nil || got != tt.want || account != tt.account {
+			t.Errorf("%s: got %q, %t, %v, want %q, %t", name, account, got, err, tt.account, tt.want)
 		}
 	}
 	if n := live.loads.Load(); n != 1 {
@@ -139,7 +140,7 @@ func TestCredentialCheckerSuccessorV2(t *testing.T) {
 	// The last generation suspends alina.
 	wantAlina := func(name string, want bool) {
 		t.Helper()
-		if got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alina"), now()); err != nil || got != want {
+		if _, got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alina"), now()); err != nil || got != want {
 			t.Errorf("%s: got %t, %v, want %t", name, got, err, want)
 		}
 	}
@@ -211,7 +212,7 @@ func TestCredentialCheckerColdReplay(t *testing.T) {
 
 		request, cancel := context.WithCancel(t.Context())
 		cancel()
-		if got, err := c.Accepts(request, authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, context.Canceled) {
+		if _, got, err := c.Accepts(request, authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, context.Canceled) {
 			t.Errorf("canceled request: got %t, %v, want Canceled", got, err)
 		}
 		wantUndecided(t, "during the replay", c, accounts.ErrStale)
@@ -302,7 +303,7 @@ func TestCredentialCheckerRefusedDuringRead(t *testing.T) {
 
 		request, cancel := context.WithCancel(t.Context())
 		cancel()
-		if got, err := c.Accepts(request, authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, context.Canceled) {
+		if _, got, err := c.Accepts(request, authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, context.Canceled) {
 			t.Errorf("request that starts the read: got %t, %v, want Canceled", got, err)
 		}
 
@@ -353,7 +354,7 @@ func TestCredentialCheckerExpiryLatch(t *testing.T) {
 			waiters := make(chan error, waiting)
 			for range waiting {
 				go func() {
-					_, err := c.Accepts(request, authn.HumanSubject(issuer, "alice"), now())
+					_, _, err := c.Accepts(request, authn.HumanSubject(issuer, "alice"), now())
 					waiters <- err
 				}()
 			}
@@ -471,7 +472,7 @@ func TestCredentialCheckerSharedRead(t *testing.T) {
 		start := time.Now()
 		first, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		if got, err := c.Accepts(first, authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
+		if _, got, err := c.Accepts(first, authn.HumanSubject(issuer, "alice"), now()); got || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != time.Second {
 			t.Errorf("first request: got %t, %v after %v, want its own deadline", got, err, time.Since(start))
 		}
 

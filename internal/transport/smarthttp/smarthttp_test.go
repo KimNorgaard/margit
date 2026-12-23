@@ -142,7 +142,10 @@ var allow = access{authn: authn.Anonymous, authz: allowAll, admit: policy.New(al
 
 type authnFunc func(*http.Request) (authn.Principal, error)
 
-func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, error) { return f(r) }
+func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, string, error) {
+	p, err := f(r)
+	return p, "", err
+}
 
 type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
 

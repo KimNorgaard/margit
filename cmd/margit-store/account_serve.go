@@ -112,8 +112,8 @@ func (closedAccounts) Admit(context.Context, oidc.Login) error { return errPinMi
 
 func (closedAccounts) Confirm(context.Context, oidc.Login, time.Time) error { return errPinMismatch }
 
-func (closedAccounts) Accepts(context.Context, string, time.Time) (bool, error) {
-	return false, errPinMismatch
+func (closedAccounts) Accepts(context.Context, string, time.Time) (string, bool, error) {
+	return "", false, errPinMismatch
 }
 
 func (closedAccounts) Active(context.Context, []string) ([]string, error) {

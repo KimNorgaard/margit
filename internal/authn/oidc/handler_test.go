@@ -145,7 +145,7 @@ func TestExchange(t *testing.T) {
 	a := &token.Authenticator{Keys: e.keys, Revocations: e.revs, Now: clock}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/acme/app.git/info/refs", nil)
 	r.Header.Set("Authorization", "Bearer "+got.AccessToken)
-	p, err := a.Authenticate(r)
+	p, _, err := a.Authenticate(r)
 	if err != nil {
 		t.Fatal(err)
 	}
