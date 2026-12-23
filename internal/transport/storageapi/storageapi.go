@@ -6,6 +6,7 @@ package storageapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -37,6 +38,10 @@ import (
 // maxBody bounds a request body.
 const maxBody = 64 << 10
 
+// unmatched is logged for a request that ServeHTTP refuses before the mux sets
+// its pattern. The path is never logged, because the client chooses it.
+const unmatched = "unmatched"
+
 // smallResponse is the largest response that maxWaiting doesn't count, so
 // errors and short answers always go out.
 const smallResponse = 64 << 10
@@ -54,7 +59,7 @@ func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofB
 		return
 	}
 	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
-		h.Log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+		h.Log.ErrorContext(r.Context(), "set read deadline", "route", cmp.Or(r.Pattern, unmatched), "error", err)
 	}
 }
 
@@ -317,7 +322,7 @@ func (h *handler) wrap(rt route) http.Handler {
 		}
 		p, err := h.Authn.Authenticate(r)
 		if errors.Is(err, authn.ErrUnauthenticated) {
-			h.refusals.Unauthenticated(r.Context(), r.URL.Path, err)
+			h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 			h.unauthorized(w, r)
 			return
 		} else if err != nil {
@@ -361,7 +366,7 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 		// A failed lookup leaves no manifest, which reads as private.
 		res = authz.Resource{Org: c.org, Repo: c.repo, Public: manifest.Public(c.snap.Manifest.GetVisibility())}
 	}
-	if !h.authorize(w, r, c.principal, rt.act, res) {
+	if !h.authorize(w, r, c, rt.act, res) {
 		return false
 	}
 	switch {
@@ -377,7 +382,7 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 
 // lookup resolves org/repo to its ID and manifest. missing is true only for a
 // name without a claim. A claim without a manifest is an error, because the
-// claim is written last.
+// claim is written last. On an error, repoID is set if the name resolved.
 func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
 	repoID, err = h.Names.Resolve(r.Context(), org, repo)
 	if err != nil {
@@ -385,24 +390,25 @@ func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap
 	}
 	snap, err = h.Guard.Read(r.Context(), repoID)
 	if err != nil {
-		return "", manifest.Snapshot{}, false, err
+		return repoID, manifest.Snapshot{}, false, err
 	}
 	return repoID, snap, false, nil
 }
 
-// authorize checks p's access to res. It answers the request and returns
-// false when the request may not go on. An error is no decision, so a denial.
-func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, act authz.Action, res authz.Resource) bool {
-	allowed, err := h.Authz.Check(r.Context(), p, act, res)
+// authorize checks the caller's access to res. It answers the request and
+// returns false when the request may not go on. An error is no decision, so a
+// denial.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, c *call, act authz.Action, res authz.Resource) bool {
+	allowed, err := h.Authz.Check(r.Context(), c.principal, act, res)
 	switch {
 	case err != nil:
 		h.fail(w, r, err)
 	case allowed:
 		return true
-	case p.Anonymous():
+	case c.principal.Anonymous():
 		h.unauthorized(w, r)
 	default:
-		h.refusals.Denied(r.Context(), r.URL.Path, p)
+		h.refusals.Denied(r.Context(), r.Pattern, c.repoID, c.principal)
 		h.error(w, r, http.StatusForbidden, "forbidden")
 	}
 	return false
@@ -465,7 +471,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request, status int, conte
 	if n := int64(len(b)); n > smallResponse {
 		if h.waiting.Add(n) > maxWaiting {
 			h.waiting.Add(-n)
-			h.Log.WarnContext(r.Context(), "storage api: response refused, too many wait for their clients", "path", r.URL.Path, "bytes", n)
+			h.Log.WarnContext(r.Context(), "storage api: response refused, too many wait for their clients", "route", r.Pattern, "bytes", n)
 			w.Header().Del("Link")
 			h.busy(w, r, "too many large responses on this server, try again later")
 			return
@@ -497,6 +503,6 @@ func (h *handler) unauthorized(w http.ResponseWriter, r *http.Request) {
 
 // fail logs err and answers 500, so no internal detail reaches the client.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	h.Log.ErrorContext(r.Context(), "storage api", "method", r.Method, "path", r.URL.Path, "error", err)
+	h.Log.ErrorContext(r.Context(), "storage api", "method", r.Method, "route", cmp.Or(r.Pattern, unmatched), "error", err)
 	h.error(w, r, http.StatusInternalServerError, "internal error")
 }

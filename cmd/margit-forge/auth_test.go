@@ -590,7 +590,7 @@ func TestServeSignIn(t *testing.T) {
 	// A refused callback is logged without its query.
 	send(http.MethodGet, "/-/callback?code="+code+"&state="+q.Get("state"), "")
 	log := stop()
-	if !strings.Contains(log, `"path":"/-/callback"`) {
+	if !strings.Contains(log, `"route":"GET /-/callback"`) {
 		t.Errorf("the refused callback isn't in the log:\n%s", log)
 	}
 	_, secret, _ := strings.Cut(sessionValue, ".")

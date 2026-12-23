@@ -790,8 +790,10 @@ func TestCredentialsNotLogged(t *testing.T) {
 	}
 }
 
-// Refused tokens and denied requests are logged with the token's subject, ID
-// and path. Anonymous requests aren't.
+// Refused tokens and denied requests are logged with the token's subject and ID
+// and the route. A denied request also has the repository's ID if the name
+// resolved, even if the manifest can't be read. Anonymous requests aren't
+// logged.
 func TestRefusalsLogged(t *testing.T) {
 	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
 		return authn.Principal{Subject: "alice", TokenID: "T1"}, nil
@@ -800,13 +802,17 @@ func TestRefusalsLogged(t *testing.T) {
 		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"})
 	})
 	for _, tc := range []struct {
-		name  string
-		authn authn.Authenticator
-		want  string
+		name       string
+		authn      authn.Authenticator
+		repo       string
+		unreadable bool
+		want       string
 	}{
-		{"anonymous", authn.Anonymous, ""},
-		{"revoked token", revoked, `level=WARN msg="credentials refused" path=PATH reason="is revoked" subject=alice token_id=T1`},
-		{"denied", alice, `level=WARN msg="request denied" path=PATH subject=alice token_id=T1`},
+		{"anonymous", authn.Anonymous, "app", false, ""},
+		{"revoked token", revoked, "app", false, `level=WARN msg="credentials refused" route="GET /-/api/v1/repos/{org}/{repo}" reason="is revoked" subject=alice token_id=T1`},
+		{"denied", alice, "app", false, `level=WARN msg="request denied" route="GET /-/api/v1/repos/{org}/{repo}" repo=REPO_ID subject=alice token_id=T1`},
+		{"denied, manifest unreadable", alice, "app", true, `level=WARN msg="request denied" route="GET /-/api/v1/repos/{org}/{repo}" repo=REPO_ID subject=alice token_id=T1`},
+		{"denied, unknown name", alice, "ghost", false, `level=WARN msg="request denied" route="GET /-/api/v1/repos/{org}/{repo}" subject=alice token_id=T1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log lockedBuffer
@@ -815,10 +821,14 @@ func TestRefusalsLogged(t *testing.T) {
 				c.Authn = tc.authn
 				c.Log = logger
 			})
-			const path = "/-/api/v1/repos/acme/app"
-			e.do("GET", path, "", "")
+			e.org("acme")
+			id := e.repo("acme", "app", false)
+			if tc.unreadable {
+				e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errors.New("store down"))})
+			}
+			e.do("GET", "/-/api/v1/repos/acme/"+tc.repo, "", "")
 			got := log.String()
-			want := strings.ReplaceAll(tc.want, "PATH", path)
+			want := strings.ReplaceAll(tc.want, "REPO_ID", id)
 			if want == "" && got != "" || !strings.Contains(got, want) || strings.Count(got, "\n") != min(len(want), 1) {
 				t.Errorf("log %q, want %q", got, want)
 			}

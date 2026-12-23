@@ -110,6 +110,9 @@ func TestTurnedPrivate(t *testing.T) {
 			if got := strings.Contains(log.String(), "request denied"); got != (tc.want == http.StatusForbidden) {
 				t.Errorf("denial logged: %v", got)
 			}
+			if tc.want == http.StatusForbidden && !strings.Contains(log.String(), " repo="+src.id+" subject=") {
+				t.Errorf("the denial doesn't name repository %s:\n%s", src.id, log.String())
+			}
 			switch tc.want {
 			case http.StatusUnauthorized:
 				if r.header.Get("WWW-Authenticate") == "" {

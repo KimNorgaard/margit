@@ -46,6 +46,10 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
       The user signs in again to get a new token.
     - A fraction counts for the limit of 1 minute ahead of margit's clock.
       Older builds could accept a token up to a second past that limit.
+- Update log queries and alerts that read the `path` field of `margit-store` or `margit-forge` logs.
+  The field is now `route` and holds the pattern of the matched route, such as `GET /{org}/{repo}/info/refs`, in place of the path the client sent.
+  Lines for refused credentials therefore no longer name the repository.
+  Lines for denied requests hold its ID in the new field `repo` if the server had resolved it.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

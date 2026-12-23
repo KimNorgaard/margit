@@ -995,8 +995,10 @@ func (h *handler) asset(w http.ResponseWriter, r *http.Request) {
 
 // fail answers with the error page for err. The page shows nothing from
 // storage. A repository that the visitor may not read and one that is missing
-// look the same. The log has the path without the query, which holds the code
-// of a login callback.
+// look the same. The log has the pattern of the route in place of the URL,
+// which the client chooses and which holds the code of a login callback. Every
+// caller runs behind the mux, whose "GET /" matches what no other route does,
+// so the pattern is never empty.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return // The browser is gone.
@@ -1004,9 +1006,9 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if status, v, ok := failAuth(err); ok {
 		if status == http.StatusServiceUnavailable {
 			w.Header().Set("Retry-After", "10")
-			h.log.ErrorContext(r.Context(), "sign-in or session failed", "path", r.URL.Path, "status", status, "error", err)
+			h.log.ErrorContext(r.Context(), "sign-in or session failed", "route", r.Pattern, "status", status, "error", err)
 		} else {
-			h.log.InfoContext(r.Context(), "sign-in or session refused", "path", r.URL.Path, "status", status, "reason", err)
+			h.log.InfoContext(r.Context(), "sign-in or session refused", "route", r.Pattern, "status", status, "reason", err)
 		}
 		h.render(w, r, status, v)
 		return
@@ -1035,7 +1037,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		v.Message = "The storage server took too long to answer. Try again later."
 	}
 	if status >= http.StatusInternalServerError {
-		h.log.ErrorContext(r.Context(), "page failed", "path", r.URL.Path, "status", status, "error", err)
+		h.log.ErrorContext(r.Context(), "page failed", "route", r.Pattern, "status", status, "error", err)
 	}
 	h.render(w, r, status, v)
 }

@@ -6,6 +6,7 @@ package smarthttp
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -149,9 +150,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+
+	// The log gets the pattern, as if a ServeMux had set it, and never the path,
+	// which the client chooses.
+	r.Pattern = "POST /{org}/{repo}/git-" + service
+	if advertise {
+		r.Pattern = "GET /{org}/{repo}/info/refs"
+	}
 	p, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
-		h.refusals.Unauthenticated(r.Context(), r.URL.Path, err)
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		unauthorized(w)
 		return
 	} else if err != nil {
@@ -167,7 +175,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		act = authz.Write
 	}
 	res := authz.Resource{Org: org, Repo: repo, Public: manifest.Public(snap.Manifest.GetVisibility())}
-	if !h.authorize(w, r, p, act, res) {
+	if !h.authorize(w, r, p, act, res, repoID) {
 		return
 	}
 	if missing {
@@ -181,9 +189,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	switch {
 	case advertise:
-		h.advertise(w, r, h.recheck(r, p, act, res), service, repoID, snap)
+		h.advertise(w, r, h.recheck(r, p, act, res, repoID), service, repoID, snap)
 	case service == uploadPack:
-		h.uploadPack(w, r, h.recheck(r, p, act, res), repoID)
+		h.uploadPack(w, r, h.recheck(r, p, act, res, repoID), repoID)
 	default:
 		h.receivePack(w, r, p, org, repo, repoID)
 	}
@@ -197,7 +205,7 @@ func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofB
 		return
 	}
 	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
-		h.Log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+		h.Log.ErrorContext(r.Context(), "set read deadline", "route", cmp.Or(r.Pattern, "unmatched"), "error", err)
 	}
 }
 
@@ -217,7 +225,8 @@ func (b *eofBody) Read(p []byte) (int, error) {
 
 // lookup resolves org/repo to its ID and manifest. missing is true only for a
 // name without a claim. A claim without a manifest is an error, because the
-// claim is written last. On an error, snap is zero, which reads as private.
+// claim is written last. On an error, snap is zero, which reads as private, and
+// repoID is set if the name resolved.
 func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
 	repoID, err = h.Names.Resolve(r.Context(), org, repo)
 	if err != nil {
@@ -225,14 +234,14 @@ func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap
 	}
 	snap, err = h.Guard.Read(r.Context(), repoID)
 	if err != nil {
-		return "", manifest.Snapshot{}, false, err
+		return repoID, manifest.Snapshot{}, false, err
 	}
 	return repoID, snap, false, nil
 }
 
 // authorize checks p's access to res. It answers the request and returns
-// false when the request may not go on.
-func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, act authz.Action, res authz.Resource) bool {
+// false when the request may not go on. repoID is only logged.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, act authz.Action, res authz.Resource, repoID string) bool { //nolint:revive // argument-limit: the request plus the check and the repository's ID for the log
 	allowed, err := h.Authz.Check(r.Context(), p, act, res)
 	switch {
 	case err != nil:
@@ -242,7 +251,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Prin
 	case p.Anonymous():
 		unauthorized(w)
 	default:
-		h.refusals.Denied(r.Context(), r.URL.Path, p)
+		h.refusals.Denied(r.Context(), r.Pattern, repoID, p)
 		forbidden(w)
 	}
 	return false
@@ -259,7 +268,7 @@ var (
 // that turned private after authorize read it as public is authorized again,
 // so a client can't be served private state on the authorization of the
 // public state.
-func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, res authz.Resource) func(manifest.Snapshot) error {
+func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, res authz.Resource, repoID string) func(manifest.Snapshot) error {
 	return func(snap manifest.Snapshot) error {
 		if !res.Public || manifest.Public(snap.Manifest.GetVisibility()) {
 			return nil
@@ -274,7 +283,7 @@ func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, 
 		case p.Anonymous():
 			return errUnauthorized
 		default:
-			h.refusals.Denied(r.Context(), r.URL.Path, p)
+			h.refusals.Denied(r.Context(), r.Pattern, repoID, p)
 			return errForbidden
 		}
 	}
@@ -350,7 +359,7 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 		}
 		return h.read(r, func() error { return h.git(r, gitDir, nil, out, service, true, nil) })
 	})
-	if h.refused(w, r, err) || h.busy(w, r, err) {
+	if h.refused(w, r, err) || h.busy(w, r, repoID, err) {
 		return
 	} else if err != nil {
 		h.fail(w, r, err)
@@ -385,11 +394,11 @@ func (h *handler) read(r *http.Request, fn func() error) error {
 }
 
 // busy answers 429 when err is errBusy, as a refused push does.
-func (h *handler) busy(w http.ResponseWriter, r *http.Request, err error) bool {
+func (h *handler) busy(w http.ResponseWriter, r *http.Request, repoID string, err error) bool {
 	if !errors.Is(err, errBusy) {
 		return false
 	}
-	h.Log.WarnContext(r.Context(), "fetch refused, no free read slot", "path", r.URL.Path)
+	h.Log.WarnContext(r.Context(), "fetch refused, no free read slot", "route", r.Pattern, "repo", repoID)
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Retry-After", "10")
 	http.Error(w, "too many reads on this server, try again later", http.StatusTooManyRequests)
@@ -439,10 +448,10 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 			return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 		})
 	})
-	if h.refused(w, r, err) || h.busy(w, r, err) {
+	if h.refused(w, r, err) || h.busy(w, r, repoID, err) {
 		return
 	}
-	h.finish(w, r, out, err)
+	h.finish(w, r, out, repoID, err)
 }
 
 // receivePack spools the body before it takes the exclusive lock, so a slow
@@ -530,7 +539,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		}
 		return err
 	})
-	h.finish(w, r, out, err)
+	h.finish(w, r, out, repoID, err)
 }
 
 var errHookNotCalled = errors.New("receive-pack exited without calling the pre-receive hook")
@@ -603,7 +612,7 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 
 	refuse := func() (func(), bool) {
 		h.Pushes.Inc("busy")
-		h.Log.WarnContext(r.Context(), "push refused, no free slot", "path", r.URL.Path)
+		h.Log.WarnContext(r.Context(), "push refused, no free slot", "route", r.Pattern, "repo", repoID)
 		return nil, false
 	}
 	timer := time.NewTimer(pushWait)
@@ -674,15 +683,16 @@ func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
 
 // finish answers 500 for an error before the response started. After that,
 // only a broken connection tells the client the response is incomplete.
-func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWriter, err error) {
+func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWriter, repoID string, err error) {
 	if err == nil {
 		return
 	}
 	if !out.started {
-		h.fail(w, r, err)
+		h.Log.ErrorContext(r.Context(), "smart http request failed", "route", r.Pattern, "repo", repoID, "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	h.Log.ErrorContext(r.Context(), "git failed", "path", r.URL.Path, "error", err)
+	h.Log.ErrorContext(r.Context(), "git failed", "route", r.Pattern, "repo", repoID, "error", err)
 	panic(http.ErrAbortHandler)
 }
 
@@ -737,7 +747,7 @@ func bodyStatus(err error) int {
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	h.Log.ErrorContext(r.Context(), "smart http request failed", "path", r.URL.Path, "error", err)
+	h.Log.ErrorContext(r.Context(), "smart http request failed", "route", r.Pattern, "error", err)
 	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 }
 

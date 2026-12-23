@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,10 @@ const (
 	invalidRequest = "invalid_request"
 	invalidGrant   = "invalid_grant"
 	accessDenied   = "access_denied"
+
+	// unmatched is logged for a request that matches no route, in place of its
+	// path, which the client chooses.
+	unmatched = "unmatched"
 )
 
 // Issuer signs a margit token for c, valid for TokenLifetime, and returns
@@ -93,7 +98,7 @@ func closeUnread(log *slog.Logger, next http.Handler) http.Handler {
 			return
 		}
 		if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
-			log.ErrorContext(r.Context(), "set read deadline", "path", r.URL.Path, "error", err)
+			log.ErrorContext(r.Context(), "set read deadline", "route", cmp.Or(r.Pattern, unmatched), "error", err)
 		}
 	})
 }
