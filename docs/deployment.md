@@ -1023,6 +1023,7 @@ Releases don't include it, so build it with `just build`.
   A diff page makes two, or one for an initial commit.
   An organization page makes one for every 30 repositories.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
+  The [profile page](#profile-page) makes two and reads the forge database.
   Storage sees them all coming from the forge.
 - `GET /` answers without calling storage, so it works as a probe.
 
@@ -1218,7 +1219,7 @@ margit-forge serve ... \
   Wait ten minutes after the last old pod stops so its login cookies expire before you enable assignment.
 - Select a claim that users can't edit, because the first person with a name keeps it.
 - A handle proves no identity and grants no access.
-- No page shows a handle yet.
+- People see their own handle on the [profile page](#profile-page), and nobody else's.
   Later, others will see it only beside a collaboration record in a repository they can read.
 
 #### Sign-in with profiles
@@ -1229,6 +1230,20 @@ margit-forge serve ... \
 - The forge spends at most two seconds on the profile.
   If storage or PostgreSQL doesn't answer in time, the user is signed in without a profile, and the next sign-in tries again.
   The log then has a `signed in without a profile` line, without the user's identity.
+
+#### Profile page
+
+With profiles on, the header links signed-in users to `/-/profile`, which shows their handle.
+The page never creates a profile, and works while handle assignment is off.
+
+| Status | Meaning |
+|---|---|
+| 401 | The visitor isn't signed in, or storage refused the session |
+| 403 | Storage denied the request for the caller's identity |
+| 404 | The user has no storage account or no profile, or profiles are off |
+| 503 | Storage or PostgreSQL failed or took over two seconds, the schema doesn't match the build, or a storage pod lacks `GET /-/api/v1/caller` |
+
+The forge logs the cause of a 503 without the user's identity.
 
 #### Database role
 

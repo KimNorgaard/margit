@@ -26,6 +26,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;column-gap:24px;min-height
 .logo{display:flex;align-items:center;height:48px}
 .logo img{display:block;height:20px;width:auto}
 .account{margin-left:auto}
+.account+.account{margin-left:0}
 main{padding:0 24px 48px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;padding:12px 0}
 .ref{overflow-wrap:anywhere}

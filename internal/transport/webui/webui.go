@@ -1,6 +1,7 @@
 // Package webui serves the forge's read-only repository browser. It reads
-// everything through the Storage API, and escapes all repository text.
-// See docs/adr/0074-web-ui-architecture.md and docs/adr/0075-browser-sessions.md.
+// everything but profiles through the Storage API, and escapes all repository
+// text. See docs/adr/0074-web-ui-architecture.md,
+// docs/adr/0075-browser-sessions.md and docs/adr/0082-forge-profiles.md.
 package webui
 
 import (
@@ -68,6 +69,8 @@ var assetTypes = map[string]string{
 // keeps requests such as /favicon.ico away from storage.
 var orgName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`)
 
+const reservedOrg = "api"
+
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 var errNotFound = errors.New("webui: not found")
@@ -96,6 +99,11 @@ type view struct {
 	SignIn      bool
 	CSRF        string
 	OfferSignIn bool
+
+	// ProfileLink shows the link to the profile page beside the sign-out form,
+	// and Handle is the visitor's own handle on that page.
+	ProfileLink bool
+	Handle      string
 
 	// Message says what went wrong, on the home and error pages, and why a
 	// file or diff page has no text.
@@ -217,6 +225,9 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 		mux.HandleFunc("GET /-/login", h.login)
 		mux.HandleFunc("GET /-/callback", h.callback)
 		mux.HandleFunc("POST /-/logout", h.logout)
+		if auth.LookupProfile != nil {
+			mux.HandleFunc("GET /-/profile", h.profile)
+		}
 	}
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +249,7 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 // calls fn on a handler whose client has the visitor's access.
 func (h *handler) page(fn func(*handler, context.Context, *http.Request) (*view, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !orgName.MatchString(r.PathValue("org")) || r.PathValue("org") == "api" {
+		if !orgName.MatchString(r.PathValue("org")) || r.PathValue("org") == reservedOrg {
 			h.fail(w, r, errNotFound)
 			return
 		}
@@ -280,7 +291,7 @@ func (h *handler) home(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case v.Query == "":
 		h.render(w, r, http.StatusOK, v)
-	case !orgName.MatchString(v.Query) || v.Query == "api":
+	case !orgName.MatchString(v.Query) || v.Query == reservedOrg:
 		v.Message = "Use 1 to 39 lowercase letters, digits and hyphens. The name can't start or end with a hyphen. The name api is reserved."
 		h.render(w, r, http.StatusBadRequest, v)
 	default:
@@ -1030,12 +1041,13 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 // render executes the template into memory first, so a failure can still
-// change the status. It sets the sign-in and sign-out controls from the
-// request's cookie. A session that storage refuses keeps its sign-out form.
+// change the status. It sets the header's account controls from the request's
+// cookie. A session that storage refuses keeps its sign-out form.
 func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *view) {
 	if h.auth != nil {
 		if s, _ := h.session(r); s != nil {
 			v.CSRF = h.auth.csrfToken(s)
+			v.ProfileLink = h.auth.LookupProfile != nil
 		} else {
 			v.SignIn = true
 		}

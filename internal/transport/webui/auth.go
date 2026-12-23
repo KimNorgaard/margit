@@ -42,6 +42,7 @@ const (
 var ErrSignInRefused = errors.New("webui: sign-in refused")
 
 var (
+	errCookie      = errors.New("webui: malformed or repeated cookie")
 	errSession     = errors.New("webui: invalid session")
 	errUnavailable = errors.New("webui: sign-in service unavailable")
 	errLogout      = errors.New("webui: sign-out not confirmed")
@@ -85,6 +86,11 @@ type Auth struct {
 	// hold an account ID, a claim, a handle or text from the database, because
 	// they are logged. They don't stop the sign-in.
 	AssignProfile func(ctx context.Context, accountID string, claims map[string]any) error
+
+	// LookupProfile returns the handle of the account's profile, or "" if it has
+	// none, and never creates one. It is nil when profiles are off. Its errors
+	// are logged, so the rule for those of AssignProfile holds for them too.
+	LookupProfile func(ctx context.Context, accountID string) (string, error)
 
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
@@ -141,19 +147,44 @@ func newSession(id, secret string) (*session, error) {
 
 func (s *session) cookie() string { return s.id + "." + s.secret }
 
+// cookieValue returns the value of the request's only cookie with this name. It
+// returns http.ErrNoCookie if the request has none, and errCookie if it has a
+// malformed one or more than one.
+func cookieValue(r *http.Request, name string) (string, error) {
+	// CookiesNamed drops malformed cookies, and all of them when there are too
+	// many, so the occurrences are counted in the header itself.
+	sent := 0
+	for _, line := range r.Header.Values("Cookie") {
+		for part := range strings.SplitSeq(line, ";") {
+			if got, _, _ := strings.Cut(part, "="); strings.TrimSpace(got) == name {
+				sent++
+			}
+		}
+	}
+	if sent == 0 {
+		return "", http.ErrNoCookie
+	}
+	cookies := r.CookiesNamed(name)
+	if sent != 1 || len(cookies) != 1 {
+		return "", errCookie
+	}
+	return cookies[0].Value, nil
+}
+
 // session returns the session of the request's cookie, which storage hasn't
 // checked. It returns nil for a request without the cookie, and errSession for
-// a malformed one, so a bad cookie never counts as an anonymous request.
+// a malformed or repeated one, so a bad cookie never counts as an anonymous
+// request.
 func (h *handler) session(r *http.Request) (*session, error) {
 	if h.auth == nil {
 		return nil, nil
 	}
-	cookies := r.CookiesNamed(sessionCookie)
-	if len(cookies) == 0 {
+	value, err := cookieValue(r, sessionCookie)
+	if errors.Is(err, http.ErrNoCookie) {
 		return nil, nil
 	}
-	id, secret, ok := strings.Cut(cookies[0].Value, ".")
-	if len(cookies) > 1 || !ok {
+	id, secret, ok := strings.Cut(value, ".")
+	if err != nil || !ok {
 		return nil, errSession
 	}
 	return newSession(id, secret)
@@ -219,13 +250,13 @@ func (a *Auth) sealLogin(ls loginState) (string, error) {
 }
 
 // openLogin returns the login of the request's cookie, or false when the
-// cookie is missing, forged or expired.
+// cookie is missing, malformed, repeated, forged or expired.
 func (a *Auth) openLogin(r *http.Request) (loginState, bool) {
-	cookies := r.CookiesNamed(loginCookie)
-	if len(cookies) != 1 || len(cookies[0].Value) > maxLoginCookie {
+	value, err := cookieValue(r, loginCookie)
+	if err != nil || len(value) > maxLoginCookie {
 		return loginState{}, false
 	}
-	sealed, err := base64url.DecodeString(cookies[0].Value)
+	sealed, err := base64url.DecodeString(value)
 	if err != nil {
 		return loginState{}, false
 	}
@@ -398,8 +429,8 @@ func (a *Auth) sameOrigin(r *http.Request) bool {
 	return len(origins) == 1 && origins[0] == a.Origin
 }
 
-// failAuth returns the status and the page for an error of sign-in, sign-out
-// or a session, and false for any other error.
+// failAuth returns the status and the page for an error of sign-in, sign-out,
+// a session or the profile page, and false for any other error.
 func failAuth(err error) (int, *view, bool) {
 	v := &view{Template: "error"}
 	switch {
@@ -421,6 +452,15 @@ func failAuth(err error) (int, *view, bool) {
 		return http.StatusServiceUnavailable, v, true
 	case errors.Is(err, errUnavailable):
 		v.Title, v.Message = "Sign-in unavailable", "Your sign-in can't be checked right now. Try again in a few seconds."
+		return http.StatusServiceUnavailable, v, true
+	case errors.Is(err, errProfileDenied):
+		v.Title, v.Message = "Access denied", "You aren't allowed to read your profile."
+		return http.StatusForbidden, v, true
+	case errors.Is(err, errNoProfile):
+		v.Title, v.Message = "No profile", "You have no profile. Contact an administrator if you expected one."
+		return http.StatusNotFound, v, true
+	case errors.Is(err, errProfileUnavailable):
+		v.Title, v.Message = "Profile unavailable", "Your profile can't be read right now. Try again in a few seconds."
 		return http.StatusServiceUnavailable, v, true
 	}
 	return 0, nil, false

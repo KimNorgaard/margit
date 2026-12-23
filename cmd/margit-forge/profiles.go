@@ -114,3 +114,16 @@ func (p *profileStore) assignAtSignIn(ctx context.Context, accountID string, cla
 	}
 	return databaseError(ctx, err)
 }
+
+// lookup implements webui.Auth.LookupProfile. It works while assignment is off
+// too.
+func (p *profileStore) lookup(ctx context.Context, accountID string) (string, error) {
+	handle, err := profiles.Lookup(ctx, p.db, accountID)
+	if errors.Is(err, profiles.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", databaseError(ctx, err)
+	}
+	return handle, nil
+}

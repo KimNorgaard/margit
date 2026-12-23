@@ -45,7 +45,7 @@ const digestField = "digest"
 
 var (
 	errSession   = errors.New("client: session request failed")
-	sessionID    = regexp.MustCompile("^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+	ulidForm     = regexp.MustCompile("^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
 	sessionToken = regexp.MustCompile("^mgt_[A-Za-z0-9_-]+$")
 )
 
@@ -60,7 +60,7 @@ func (s *Sessions) Create(ctx context.Context, idToken, nonce, digest string) (s
 	if err := s.post(ctx, "/-/sessions", in, &result); err != nil {
 		return "", time.Time{}, err
 	}
-	if !sessionID.MatchString(result.ID) || result.Expires.IsZero() {
+	if !ulidForm.MatchString(result.ID) || result.Expires.IsZero() {
 		return "", time.Time{}, errSession
 	}
 	return result.ID, result.Expires, nil
