@@ -1,0 +1,272 @@
+// Package pulls stores pull requests and their immutable versions.
+// See docs/adr/0076-pull-request-versions.md and
+// docs/adr/0078-forge-persistence.md.
+package pulls
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha512"
+	"database/sql"
+	"encoding/base32"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+)
+
+var (
+	// ErrInvalid means the title, a branch or the idempotency key is malformed.
+	ErrInvalid = errors.New("pulls: invalid request")
+
+	// ErrConflict means the caller already used the idempotency key in this
+	// repository for a different request.
+	ErrConflict = errors.New("pulls: idempotency key was used for another request")
+
+	// ErrNotFound means the repository has no pull request with the ID, or none
+	// that the caller opened with the idempotency key.
+	ErrNotFound = errors.New("pulls: no such pull request")
+)
+
+const (
+	stateOpen = "open"
+	maxKey    = 255
+)
+
+// Actor is a person as storage authenticated them.
+type Actor struct {
+	AccountID string
+
+	// Subject is the issuer-qualified subject of the login that acted. It can
+	// hold NUL.
+	Subject string
+}
+
+// Version is one immutable comparison of a pull request.
+type Version struct {
+	ID     string
+	Author Actor
+
+	// SourceRef and TargetRef are full names and need not be UTF-8.
+	SourceRef, TargetRef               string
+	SourceOID, TargetOID, MergeBaseOID string
+	CreatedAt                          time.Time
+}
+
+// PullRequest is a pull request with one of its versions.
+type PullRequest struct {
+	RepositoryID, ID string
+	Opener           Actor
+	Title            string
+	State            string // open or closed
+	CreatedAt        time.Time
+	Version          Version
+}
+
+// OpenRequest is the input of Open and Replay. The title, the refs and the key
+// come from the caller's request, and everything else from storage's answers.
+type OpenRequest struct {
+	RepositoryID   string
+	Opener         Actor
+	IdempotencyKey string // 1 to 255 visible ASCII characters
+
+	Title                string
+	SourceRef, TargetRef string
+
+	// The tips and their merge base come from one manifest snapshot. Replay
+	// ignores them.
+	SourceOID, TargetOID, MergeBaseOID string
+}
+
+// Open creates a pull request with its first version and returns it. It isn't
+// registered in storage, so it never qualifies for independent review.
+//
+// On every request, retries included, the caller authenticates the opener,
+// checks write access and calls Replay. Only if Replay returns ErrNotFound does
+// it compare the branches and call Open.
+//
+// The idempotency key belongs to the opener's account and the repository. A
+// concurrent request can use it after Replay missed. If that was for the same
+// title and refs, Open returns the pull request as it was first opened, even if
+// the OIDs or the login differ now. Otherwise it returns ErrConflict.
+//
+// After any other error the pull request may exist, because the reply to the
+// commit can be lost. Retrying with the same key is safe. If the schema doesn't
+// match this build, it returns the errors of collabdb.Check.
+func Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
+	if err := r.check(); err != nil {
+		return PullRequest{}, err
+	}
+	var pr PullRequest
+	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		now := time.Now()
+		_, err := tx.ExecContext(ctx, insertPull,
+			r.RepositoryID, newID(now), newID(now), r.Opener.AccountID, []byte(r.Opener.Subject),
+			[]byte(r.SourceRef), []byte(r.TargetRef), r.SourceOID, r.TargetOID, r.MergeBaseOID,
+			r.IdempotencyKey, r.digest(), r.Title)
+		if err != nil {
+			return fmt.Errorf("pulls: insert: %w", err)
+		}
+		pr, err = byKey(ctx, tx, r)
+		return err
+	})
+	if err != nil {
+		return PullRequest{}, err
+	}
+	return pr, nil
+}
+
+// Replay returns what Open returned for the same request, or ErrNotFound if
+// the opener hasn't used the idempotency key in the repository. If the key was
+// used for another title or other refs, it returns ErrConflict.
+//
+// The caller has authenticated the opener and checked write access for this
+// request, but hasn't compared the branches. Replay ignores the OIDs of r, so a
+// retry works after a branch was deleted. If the schema doesn't match this
+// build, it returns the errors of collabdb.Check.
+func Replay(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
+	if err := r.check(); err != nil {
+		return PullRequest{}, err
+	}
+	var pr PullRequest
+	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		pr, err = byKey(ctx, tx, r)
+		return err
+	})
+	if err != nil {
+		return PullRequest{}, err
+	}
+	return pr, nil
+}
+
+// byKey returns the pull request that r's idempotency key created, as it was
+// first opened, even if it is closed now.
+func byKey(ctx context.Context, tx *sql.Tx, r OpenRequest) (PullRequest, error) {
+	pr, stored, err := scan(tx.QueryRowContext(ctx, selectByKey, r.RepositoryID, r.Opener.AccountID, r.IdempotencyKey))
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if !bytes.Equal(stored, r.digest()) {
+		return PullRequest{}, ErrConflict
+	}
+	pr.State = stateOpen
+	return pr, nil
+}
+
+// Get returns a pull request of the repository with its current version, or
+// ErrNotFound. The caller has checked read access to the repository. If the
+// schema doesn't match this build, it returns the errors of collabdb.Check.
+func Get(ctx context.Context, db *sql.DB, repositoryID, id string) (PullRequest, error) {
+	var pr PullRequest
+	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		pr, _, err = scan(tx.QueryRowContext(ctx, selectCurrent, repositoryID, id))
+		return err
+	})
+	if err != nil {
+		return PullRequest{}, err
+	}
+	return pr, nil
+}
+
+var crockford = base32.NewEncoding("0123456789ABCDEFGHJKMNPQRSTVWXYZ").WithPadding(base32.NoPadding)
+
+// newID returns a ULID for t: 48 bits of Unix milliseconds, then 80 random bits.
+func newID(t time.Time) string {
+	// A ULID is a 128-bit number in 26 base32 digits, but base32 packs bits from
+	// the left. Four leading zero bytes align it, and add six digits to cut off.
+	var b [20]byte
+	binary.BigEndian.PutUint64(b[2:10], uint64(t.UnixMilli()))
+
+	// crypto/rand.Read never returns an error.
+	_, _ = rand.Read(b[10:])
+	return crockford.EncodeToString(b[:])[6:]
+}
+
+// check covers what the caller's request holds. Git's other rules for branch
+// names are left to storage, which finds both branches in the comparison before
+// Open. The table's constraints refuse malformed values from storage.
+func (r OpenRequest) check() error {
+	switch {
+	case r.Title == "", !utf8.ValidString(r.Title), strings.Contains(r.Title, "\x00"):
+		return fmt.Errorf("%w: the title must be non-empty UTF-8 without NUL", ErrInvalid)
+	case r.IdempotencyKey == "", len(r.IdempotencyKey) > maxKey,
+		strings.ContainsFunc(r.IdempotencyKey, func(c rune) bool { return c < '!' || c > '~' }):
+		return fmt.Errorf("%w: the idempotency key must be 1 to %d visible ASCII characters", ErrInvalid, maxKey)
+	case r.SourceRef == r.TargetRef:
+		return fmt.Errorf("%w: source and target are the same branch", ErrInvalid)
+	}
+	for _, ref := range []string{r.SourceRef, r.TargetRef} {
+		name, ok := strings.CutPrefix(ref, "refs/heads/")
+		if !ok || name == "" || strings.Contains(name, "\x00") {
+			return fmt.Errorf("%w: %q isn't refs/heads/<name> without NUL", ErrInvalid, ref)
+		}
+	}
+	return nil
+}
+
+// digest covers only what the caller sent. The OIDs are left out, because a
+// branch can move between a request and its retry. NUL separates the fields
+// unambiguously, because check refuses it in each of them.
+//
+// Stored digests are compared with new ones, so a changed encoding turns
+// retries into conflicts.
+func (r OpenRequest) digest() []byte {
+	sum := sha512.Sum384([]byte(strings.Join([]string{"open", r.SourceRef, r.TargetRef, r.Title}, "\x00")))
+	return sum[:]
+}
+
+// insertPull inserts both rows, or neither if the key is taken. ON CONFLICT
+// waits for a concurrent insert of the key to end, and a later statement sees
+// its commit because collabdb.Write uses READ COMMITTED. PostgreSQL checks the
+// version's foreign key after the whole statement, when both rows exist.
+const insertPull = `
+WITH version AS (
+	INSERT INTO margit_collaboration.pull_request_versions
+		(repository_id, pull_request_id, id, author_account_id, author_subject,
+		 source_ref, target_ref, source_oid, target_oid, merge_base_oid, idempotency_key, request_digest)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	ON CONFLICT (repository_id, author_account_id, idempotency_key) DO NOTHING
+	RETURNING repository_id, pull_request_id, id, author_account_id, author_subject
+)
+INSERT INTO margit_collaboration.pull_requests
+	(repository_id, id, opener_account_id, opener_subject, title, current_version_id)
+SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::text, id FROM version`
+
+const selectPull = `
+SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.state, p.created_at,
+	v.id, v.author_account_id, v.author_subject, v.source_ref, v.target_ref,
+	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at, v.request_digest
+FROM margit_collaboration.pull_requests p
+JOIN margit_collaboration.pull_request_versions v ON v.repository_id = p.repository_id AND v.pull_request_id = p.id
+`
+
+const (
+	selectByKey   = selectPull + `WHERE v.repository_id = $1 AND v.author_account_id = $2 AND v.idempotency_key = $3`
+	selectCurrent = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = p.current_version_id`
+)
+
+// scan also returns the digest of the request that created the version.
+func scan(row *sql.Row) (PullRequest, []byte, error) {
+	var (
+		pr     PullRequest
+		digest []byte
+	)
+	v := &pr.Version
+	err := row.Scan(&pr.RepositoryID, &pr.ID, &pr.Opener.AccountID, &pr.Opener.Subject, &pr.Title, &pr.State, &pr.CreatedAt,
+		&v.ID, &v.Author.AccountID, &v.Author.Subject, &v.SourceRef, &v.TargetRef,
+		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt, &digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PullRequest{}, nil, ErrNotFound
+	}
+	if err != nil {
+		return PullRequest{}, nil, fmt.Errorf("pulls: read: %w", err)
+	}
+	return pr, digest, nil
+}

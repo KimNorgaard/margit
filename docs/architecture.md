@@ -684,6 +684,32 @@ Version 2 adds the `profiles` table ([ADR 0082](adr/0082-forge-profiles.md)).
 - The table doesn't know the reserved handles or whether a default handle belongs to its account.
   The code that assigns handles must check both.
 
+Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076](adr/0076-pull-request-versions.md), [ADR 0078](adr/0078-forge-persistence.md)).
+[Forge pull requests](#forge-pull-requests) describes the code that uses them.
+
+| Table | Primary key | Other columns |
+|---|---|---|
+| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at` |
+| `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `idempotency_key`, `request_digest`, `created_at` |
+
+- Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
+- Every pull request has a current version.
+  That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
+- `state` is `open` or `closed`.
+- Subjects have the issuer-qualified form of a human, because a service account has no account ID.
+  They are stored as bytes, because an OIDC `sub` can hold NUL, which PostgreSQL's `text` can't.
+  Code must pass them as `[]byte`, because PostgreSQL reads a backslash in the text form of `bytea` as an escape.
+- Refs are stored as bytes, because Git's names need not be UTF-8.
+  The table requires two different names under `refs/heads/`, and the code that writes a version must refuse NUL in them.
+  Git's other rules aren't checked again, because storage must have found both branches in the comparison.
+- Only versions hold the refs.
+  The code that adds a version must copy them from the current one, because a pull request can't be retargeted.
+- OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
+- One request creates each version, so the version holds that request's idempotency key and SHA-384 digest.
+  A key is 1 to 255 visible ASCII characters and is unique per repository and author account.
+- The tables don't stop an `UPDATE` of a version.
+  The role that writes versions must get only `SELECT` and `INSERT` on that table.
+
 Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write` transaction.
 
 - Each transaction shares the migrator's advisory lock and then makes the schema check.
@@ -741,6 +767,27 @@ The sign-in callback assigns the profile after storage has created the session a
 - Assigning new handles is a separate setting that is off by default.
   While it is off, existing profiles can still be read.
   An operator keeps it off after a restore until the [lost handles are back](recovery.md#restore-missing-handles).
+
+## Forge pull requests
+
+`internal/forge/pulls` opens a pull request with its first version and reads one by repository ID and pull request ID ([ADR 0076](adr/0076-pull-request-versions.md)).
+No route calls it yet.
+To open a pull request, its caller must follow these steps on every request, including a retry:
+
+1. Authenticate the person and check write access to the repository.
+1. Call `Replay`, which looks up the idempotency key and needs no OIDs.
+   A retry after a lost reply therefore works even if a branch was deleted since.
+1. Only if `Replay` finds nothing, compare the branches and call `Open`.
+
+To read one, the caller must first check read access to the repository.
+
+- One statement inserts the pull request and its version, or neither if the opener's account already used the idempotency key in that repository.
+  A concurrent request with the same key waits for the first one to end.
+- The digest covers the title and both refs.
+  It leaves out the OIDs, because a branch can move between a request and its retry.
+- A retry with the same digest returns the pull request as it was opened, with the OIDs recorded then.
+  A different digest under the same key is a conflict and changes nothing.
+- The pull requests aren't registered in storage, so they never qualify for independent review.
 
 ## Web UI
 

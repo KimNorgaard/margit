@@ -540,7 +540,7 @@ It doesn't name the person, so record who ran the command elsewhere.
 This section applies only if you created the optional [forge database](deployment.md#forge-database).
 Git and the repository browser run without it.
 
-The database holds the migration ledger and, from schema version 2, the `profiles` table.
+The database holds the migration ledger, from schema version 2 the `profiles` table, and from version 3 the `pull_requests` and `pull_request_versions` tables.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
 The forge writes only profiles so far, and only with [handle assignment](deployment.md#profiles) on.
 Neither the bucket nor a projection rebuild can recreate them.
@@ -617,7 +617,7 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
 
    `diff` must print nothing, and `check` must print `collaboration schema matches this build`.
 
-1. If the ledger has version 2, check that the `profiles` table accepts a new row, without keeping it:
+1. If the ledger has version 2 or later, check that the `profiles` table accepts a new row, without keeping it:
 
    ```sh
    psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
@@ -629,6 +629,29 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
    ```
 
    `psql` must print `INSERT 0 1` and then `ROLLBACK`.
+
+1. If the ledger has version 3 or later, check that the pull request tables accept linked rows, without keeping them:
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
+   BEGIN;
+   INSERT INTO margit_collaboration.pull_requests
+     (repository_id, id, opener_account_id, opener_subject, title, current_version_id)
+   VALUES ('00000000000000000000000000', '00000000000000000000000000', '00000000000000000000000000',
+     'oidc-00000000000000000000000000000000:drill', 'drill', '00000000000000000000000000');
+   INSERT INTO margit_collaboration.pull_request_versions
+     (repository_id, pull_request_id, id, author_account_id, author_subject,
+      source_ref, target_ref, source_oid, target_oid, merge_base_oid, idempotency_key, request_digest)
+   VALUES ('00000000000000000000000000', '00000000000000000000000000', '00000000000000000000000000',
+     '00000000000000000000000000', 'oidc-00000000000000000000000000000000:drill',
+     'refs/heads/drill', 'refs/heads/main', repeat('1', 40), repeat('2', 40), repeat('3', 40),
+     'drill', decode(repeat('00', 48), 'hex'));
+   SET CONSTRAINTS ALL IMMEDIATE;
+   ROLLBACK;
+   SQL
+   ```
+
+   `psql` must print `INSERT 0 1` twice, then `SET CONSTRAINTS` and `ROLLBACK`.
 
 1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
    Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
@@ -721,6 +744,6 @@ They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
 
-The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrade from version 1, the constraints of `profiles`, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1 and from version 2 with a profile, the constraints of `profiles` and of the pull request tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
-That drill used schema version 1, so the insert into `profiles` was not part of it.
+That drill used schema version 1, so the inserts into `profiles` and the pull request tables were not part of it.

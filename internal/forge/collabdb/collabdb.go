@@ -69,6 +69,71 @@ CREATE TABLE margit_collaboration.profiles (
 	created_at timestamptz NOT NULL DEFAULT now()
 );
 `},
+
+	// See docs/adr/0076-pull-request-versions.md and
+	// docs/adr/0078-forge-persistence.md. Only versions hold the refs, so a
+	// request and its versions can't disagree. Refs are bytea, because git's
+	// names need not be UTF-8. A subject is oidc-<issuer key>:<sub>, with a sub of
+	// 1 to 255 bytes. Subjects are bytea, because a sub may hold NUL and text
+	// can't. The foreign key to the current version is deferred, because a request
+	// and its first version refer to each other. One POST creates each version, so
+	// the version holds that POST's Idempotency-Key and the SHA-384 of its request.
+	{name: "create pull requests", sql: `
+CREATE TABLE margit_collaboration.pull_requests (
+	repository_id      text        COLLATE "C" NOT NULL
+		CHECK (repository_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	id                 text        COLLATE "C" NOT NULL
+		CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	opener_account_id  text        COLLATE "C" NOT NULL
+		CHECK (opener_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	opener_subject     bytea       NOT NULL
+		CHECK (octet_length(opener_subject) BETWEEN 39 AND 293
+			AND encode(substring(opener_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	title              text        NOT NULL CHECK (title <> ''),
+	state              text        COLLATE "C" NOT NULL DEFAULT 'open'
+		CHECK (state IN ('open', 'closed')),
+	current_version_id text        COLLATE "C" NOT NULL,
+	created_at         timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, id)
+);
+CREATE TABLE margit_collaboration.pull_request_versions (
+	repository_id     text        COLLATE "C" NOT NULL,
+	pull_request_id   text        COLLATE "C" NOT NULL,
+	id                text        COLLATE "C" NOT NULL
+		CHECK (id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	author_account_id text        COLLATE "C" NOT NULL
+		CHECK (author_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	author_subject    bytea       NOT NULL
+		CHECK (octet_length(author_subject) BETWEEN 39 AND 293
+			AND encode(substring(author_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	source_ref        bytea       NOT NULL
+		CHECK (octet_length(source_ref) > 11 AND substring(source_ref FROM 1 FOR 11) = 'refs/heads/'::bytea),
+	target_ref        bytea       NOT NULL
+		CHECK (octet_length(target_ref) > 11 AND substring(target_ref FROM 1 FOR 11) = 'refs/heads/'::bytea),
+	source_oid        text        COLLATE "C" NOT NULL
+		CHECK (source_oid ~ '^[0-9a-f]{40}$' AND source_oid <> repeat('0', 40)),
+	target_oid        text        COLLATE "C" NOT NULL
+		CHECK (target_oid ~ '^[0-9a-f]{40}$' AND target_oid <> repeat('0', 40)),
+	merge_base_oid    text        COLLATE "C" NOT NULL
+		CHECK (merge_base_oid ~ '^[0-9a-f]{40}$' AND merge_base_oid <> repeat('0', 40)),
+	idempotency_key   text        COLLATE "C" NOT NULL
+		CHECK (idempotency_key ~ '^[!-~]{1,255}$'),
+	request_digest    bytea       NOT NULL CHECK (octet_length(request_digest) = 48),
+	created_at        timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, pull_request_id, id),
+	CONSTRAINT pull_request_versions_idempotency_key
+		UNIQUE (repository_id, author_account_id, idempotency_key),
+	CONSTRAINT pull_request_versions_pull_request_fkey
+		FOREIGN KEY (repository_id, pull_request_id)
+		REFERENCES margit_collaboration.pull_requests (repository_id, id),
+	CONSTRAINT pull_request_versions_distinct_refs_check CHECK (source_ref <> target_ref)
+);
+ALTER TABLE margit_collaboration.pull_requests
+	ADD CONSTRAINT pull_requests_current_version_fkey
+	FOREIGN KEY (repository_id, id, current_version_id)
+	REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id)
+	DEFERRABLE INITIALLY DEFERRED;
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

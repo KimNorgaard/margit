@@ -188,6 +188,7 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
 - Besides the [profiles](architecture.md#forge-profiles) it has today, the forge stores pull requests, immutable versions, comments and operation records in PostgreSQL.
+  The code that [opens and reads a pull request](architecture.md#forge-pull-requests) exists, but no route calls it yet.
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.
