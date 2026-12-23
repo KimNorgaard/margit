@@ -217,6 +217,27 @@ If the subject is still unbound and a later generation is live, the failed write
 If the generation it tried to replace is still live, the write may yet land, and the writer refuses the request.
 A directory without room for another binding refuses new subjects and still resolves the ones it has.
 
+### 4.5. Account recovery bucket
+
+The operator supplies a separately administered bucket with independent credentials and retention.
+It holds one [recovery record](04-formats.md#510-account-archive-records) per committed generation under `accounts/<directory-id>/<epoch>/<generation>`.
+Use the uppercase ULIDs and a 20-digit zero-padded decimal generation.
+Read the known keys in generation order without listing the bucket.
+
+An exporter MUST use a create-only write and require identical record bytes after a conflict or uncertain outcome.
+Read the record back from the backup bucket to confirm it.
+A failed create-only precondition (HTTP 412) proves that a record existed.
+If it disappears before read-back, stop and report lost evidence.
+A concurrent write (HTTP 409) or an uncertain write followed by absence remains unconfirmed.
+A different record is a conflict, even if its generation and directory ID agree.
+A missing record on confirmation or corrupt evidence blocks use.
+A transient failure cannot establish a new confirmation.
+
+To check a gap, replay from the pinned epoch start with the operator-confirmed client sets in effect at each generation.
+Check that the verified live directory is the immediate successor of the last reconstructed envelope.
+Online replay requires trusted signatures throughout.
+It cannot authorize a retired key for recovery.
+
 ## 5. Discovery
 
 A reader finds every byte of a repository by following a chain of direct `GET` requests from the repository's name to its manifest and then to the exact keys the manifest lists.

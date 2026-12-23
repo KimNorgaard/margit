@@ -338,6 +338,9 @@ The [account directory format](spec/04-formats.md#59-account-directory) binds su
 For consecutive generations in one epoch, it checks the preceding envelope digest and rejects changes to existing bindings.
 It looks up the account of an exact issuer and subject, and can bind a new one for a caller that provisioning policy has authorized.
 Pods that race to bind one subject all return the account ID that won.
+The [recovery bucket](spec/03-bucket-layout.md#45-account-recovery-bucket) holds immutable snapshots and deltas.
+A cold start checks the complete history up to the live generation.
+Keep the historical client configuration for every change in the epoch.
 Sign-in does not yet read or write this directory.
 
 | Client | Credential |
