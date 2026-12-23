@@ -304,8 +304,12 @@ func checkHeader(d *margitv1.AccountDirectory) error {
 		ok = gen == 1 && prev == 0 && parent == nil && initial && len(d.GetBindings()) == 0
 	case margitv1.AccountMutation_ACCOUNT_MUTATION_BIND,
 		margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS,
-		margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN:
-		ok = gen > 1 && prev == sha512.Size384 && parent == nil && !initial
+		margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN,
+		margitv1.AccountMutation_ACCOUNT_MUTATION_SUSPEND,
+		margitv1.AccountMutation_ACCOUNT_MUTATION_REACTIVATE:
+		// Version 1 has no state records to change.
+		ok = gen > 1 && prev == sha512.Size384 && parent == nil && !initial &&
+			(d.GetSchemaVersion() == schemaVersion2 || !changesState(d.GetMutation()))
 	case margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER:
 		ok = gen > 1 && prev == 0 && !initial &&
 			ulid.Valid(parent.GetEpoch()) && parent.GetEpoch() != d.GetEpoch() &&

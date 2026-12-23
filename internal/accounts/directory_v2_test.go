@@ -21,17 +21,35 @@ import (
 )
 
 // directoryV2 returns a valid version 2 directory that m produced, with a state
-// record for each of its bindings except one that m added.
+// record for each of its bindings except one that m added. A suspend or
+// reactivate changed account 10.
 func directoryV2(m margitv1.AccountMutation) *margitv1.AccountDirectory {
 	d := directory(m)
 	d.SchemaVersion = accounts.SchemaVersion2
 	if m != initialize {
-		d.States = []*margitv1.AccountState{state(10, true, 0, 30), state(11, false, 100, 31)}
+		d.States = []*margitv1.AccountState{state(10, true, 0, 50), state(11, false, 100, 51)}
 	}
 	if m == bind {
 		d.States = d.GetStates()[:1]
 	}
+	if m == suspend || m == reactivate {
+		d.States[0] = state(10, m == suspend, 100, 4)
+	}
 	return d
+}
+
+// directoriesV2 returns directoryV2(m) with each number of state records that
+// keeps it valid.
+func directoriesV2(m margitv1.AccountMutation) []*margitv1.AccountDirectory {
+	all := directoryV2(m)
+	out := make([]*margitv1.AccountDirectory, 0, len(all.GetStates())+1)
+	if m != suspend && m != reactivate {
+		out = append(out, withStates(all))
+	}
+	for n := range all.GetStates() {
+		out = append(out, withStates(all, all.GetStates()[:n+1]...))
+	}
+	return out
 }
 
 // withStates returns a copy of d that holds exactly states.
@@ -47,10 +65,9 @@ func stateField(raw []byte) []byte {
 
 func TestRoundTripV2(t *testing.T) {
 	v := signingtest.Verifier(t, fake.New(now))
-	for _, m := range mutations {
-		all := directoryV2(m)
-		for n := range len(all.GetStates()) + 1 {
-			d := withStates(all, all.GetStates()[:n]...)
+	for _, m := range mutationsV2 {
+		for _, d := range directoriesV2(m) {
+			n := len(d.GetStates())
 			b, err := accounts.EncodeV2(signingtest.Signer(), config(d), d)
 			if err != nil {
 				t.Fatalf("%s, %d states: Encode: %v", m, n, err)
@@ -94,7 +111,7 @@ func TestRejectsDirectoryV2(t *testing.T) {
 		"unknown field in binding": {resign, func(d *dir) { d.GetBindings()[1].ProtoReflect().SetUnknown(unknown()) }, accounts.ErrCorrupt},
 		"unknown field in state":   {resign, func(d *dir) { d.GetStates()[1].ProtoReflect().SetUnknown(unknown()) }, accounts.ErrCorrupt},
 		"header":                   {resign, func(d *dir) { d.WriterToken = nil }, accounts.ErrCorrupt},
-		"later mutation":           {resign, func(d *dir) { d.Mutation = 6 }, accounts.ErrCorrupt},
+		"later mutation":           {resign, func(d *dir) { d.Mutation = 8 }, accounts.ErrCorrupt},
 		"duplicate subject":        {resign, func(d *dir) { d.Bindings[1].Subject = "alice" }, accounts.ErrCorrupt},
 
 		"empty state":             {resign, func(d *dir) { d.States = states{{}} }, accounts.ErrCorrupt},
@@ -107,6 +124,20 @@ func TestRejectsDirectoryV2(t *testing.T) {
 		"state by binding event":  {bind, func(d *dir) { d.States = states{state(10, true, 0, 21)} }, accounts.ErrCorrupt},
 		"state of a new account":  {bind, func(d *dir) { d.States = states{state(11, true, 0, 31)} }, accounts.ErrCorrupt},
 		"initialize with a state": {initialize, func(d *dir) { d.States = states{state(10, true, 0, 30)} }, accounts.ErrCorrupt},
+
+		"suspend generation 1":         {suspend, func(d *dir) { d.Generation = 1 }, accounts.ErrCorrupt},
+		"suspend without previous":     {suspend, func(d *dir) { d.PreviousSha384 = nil }, accounts.ErrCorrupt},
+		"reactivate with parent":       {reactivate, func(d *dir) { d.Parent = directory(recovery).GetParent() }, accounts.ErrCorrupt},
+		"suspend by init event":        {suspend, func(d *dir) { d.EventId = d.GetInitEventId(); d.States[0].EventId = d.GetInitEventId() }, accounts.ErrCorrupt},
+		"suspend by a binding event":   {suspend, func(d *dir) { d.EventId = id(21); d.States[0].EventId = id(21) }, accounts.ErrCorrupt},
+		"suspend without states":       {suspend, func(d *dir) { d.States = nil }, accounts.ErrCorrupt},
+		"suspend without its state":    {suspend, func(d *dir) { d.States = d.GetStates()[1:] }, accounts.ErrCorrupt},
+		"reactivate without its state": {reactivate, func(d *dir) { d.States = d.GetStates()[1:] }, accounts.ErrCorrupt},
+		"suspend changes two states":   {suspend, func(d *dir) { d.States[1] = state(11, true, 0, 4) }, accounts.ErrCorrupt},
+		"suspend of no binding":        {suspend, func(d *dir) { d.States = states{state(12, true, 0, 4)} }, accounts.ErrCorrupt},
+		"suspend leaves active":        {suspend, func(d *dir) { d.States[0] = state(10, false, 100, 4) }, accounts.ErrCorrupt},
+		"reactivate leaves suspended":  {reactivate, func(d *dir) { d.States[0] = state(10, true, 100, 4) }, accounts.ErrCorrupt},
+		"reactivate without cutoff":    {reactivate, func(d *dir) { d.States[0] = state(10, false, 0, 4) }, accounts.ErrCorrupt},
 	} {
 		d := directoryV2(tt.mutation)
 		c := config(d)
@@ -206,10 +237,10 @@ func TestSignaturesV2(t *testing.T) {
 	}
 }
 
-// A directory at the binding limit has room for the largest record of every
-// account that can have one, next to the largest configuration.
-func TestFullDirectoryV2(t *testing.T) {
-	v := signingtest.Verifier(t, fake.New(now))
+// fullV2 returns the largest state record of every account that fits in version
+// 2, and bindings for those accounts and at least one more.
+func fullV2(t *testing.T) ([]*margitv1.AccountBinding, []*margitv1.AccountState) {
+	t.Helper()
 	full := fullBindings(t)
 	each := proto.Size(&margitv1.AccountDirectory{Bindings: full[:1]}) + accounts.MaxStateSize
 	n := accounts.MaxBindingsSize / each
@@ -217,8 +248,17 @@ func TestFullDirectoryV2(t *testing.T) {
 	for i := range n {
 		states = append(states, state(1_000_000+i, true, lastNotBefore, 3_000_000+i))
 	}
+	return full, states
+}
 
-	for _, m := range []margitv1.AccountMutation{bind, setClients, resign, recovery} {
+// A directory at the binding limit has room for the largest record of every
+// account that can have one, next to the largest configuration.
+func TestFullDirectoryV2(t *testing.T) {
+	v := signingtest.Verifier(t, fake.New(now))
+	full, states := fullV2(t)
+	n := len(states)
+
+	for _, m := range []margitv1.AccountMutation{bind, setClients, resign, recovery, suspend} {
 		d := directoryV2(m)
 		d.Generation = math.MaxUint64
 		d.Issuer = "https://" + strings.Repeat("a", accounts.MaxIssuerSize-8)
@@ -227,6 +267,9 @@ func TestFullDirectoryV2(t *testing.T) {
 		d.Bindings, d.States = full[:n], states
 		if m == bind {
 			d.EventId, d.States = full[0].GetEventId(), states[1:]
+		}
+		if m == suspend {
+			d.EventId = states[0].GetEventId()
 		}
 		if m == recovery {
 			d.Parent.Generation = math.MaxUint64 - 1
@@ -261,7 +304,10 @@ func TestFullDirectoryV2(t *testing.T) {
 // valid and signed by a trusted key.
 func TestLiveRefusesVersion2(t *testing.T) {
 	all := directoryV2(resign)
-	for name, d := range map[string]*margitv1.AccountDirectory{"with states": all, "without states": withStates(all)} {
+	for name, d := range map[string]*margitv1.AccountDirectory{
+		"with states": all, "without states": withStates(all),
+		"suspend": directoryV2(suspend), "reactivate": directoryV2(reactivate),
+	} {
 		b := newBucket(t)
 		warm, v1 := b.initialized(t)
 		if got := v1.Directory().GetSchemaVersion(); got != 1 {
@@ -306,20 +352,11 @@ func TestLiveRefusesVersion2(t *testing.T) {
 // back.
 func TestArchiveRefusesVersion2(t *testing.T) {
 	s, v := signingtest.Signer(), signingtest.Verifier(t, fake.New(now))
-	for _, m := range mutations {
-		all := directoryV2(m)
-		for n := range len(all.GetStates()) + 1 {
-			name := fmt.Sprintf("%s, %d states", m, n)
-			d := withStates(all, all.GetStates()[:n]...)
-			env, err := accounts.EncodeV2(s, config(d), d)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-
-			// The intent doesn't depend on the schema version.
-			g := archiveGeneration(t, s, directory(m))
-			g.Directory, g.Envelope = d, env
-			_, err = accounts.EncodeRecord(g)
+	for _, m := range mutationsV2 {
+		for _, d := range directoriesV2(m) {
+			name := fmt.Sprintf("%s, %d states", m, len(d.GetStates()))
+			g := archiveGeneration(t, s, d)
+			_, err := accounts.EncodeRecord(g)
 			wantRefused(t, name+": EncodeRecord", err, accounts.ErrSchemaVersion)
 
 			st, gen := fake.New(now), d.GetGeneration()
@@ -331,7 +368,7 @@ func TestArchiveRefusesVersion2(t *testing.T) {
 
 			// Confirm must refuse even a snapshot record that holds exactly g.
 			b := marshal(t, &margitv1.AccountArchiveRecord{
-				SchemaVersion: accounts.RecordSchemaVersion, Snapshot: env, Intent: marshal(t, g.Intent),
+				SchemaVersion: accounts.RecordSchemaVersion, Snapshot: g.Envelope, Intent: marshal(t, g.Intent),
 			})
 			setRecord(t, st, gen, b)
 			wantRefused(t, name+": Confirm", a.Confirm(t.Context(), g), accounts.ErrSchemaVersion)
@@ -349,6 +386,8 @@ func FuzzDecodeDirectoryV2(f *testing.F) {
 	for n := range len(d.GetStates()) + 1 {
 		f.Add(marshal(f, withStates(d, d.GetStates()[:n]...)))
 	}
+	f.Add(marshal(f, directoryV2(suspend)))
+	f.Add(marshal(f, directoryV2(reactivate)))
 	f.Add(append(marshal(f, d), unknown()...))
 	f.Add(append(marshal(f, withStates(d)), 0x72, 0x00))
 	f.Add(marshal(f, directory(resign)))

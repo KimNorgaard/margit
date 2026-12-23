@@ -28,16 +28,23 @@ const (
 	setClients = margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS
 	resign     = margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN
 	recovery   = margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER
+	suspend    = margitv1.AccountMutation_ACCOUNT_MUTATION_SUSPEND
+	reactivate = margitv1.AccountMutation_ACCOUNT_MUTATION_REACTIVATE
 )
 
-var mutations = []margitv1.AccountMutation{initialize, bind, setClients, resign, recovery}
+// mutations are those of version 1. Version 2 also has suspend and reactivate.
+var (
+	mutations   = []margitv1.AccountMutation{initialize, bind, setClients, resign, recovery}
+	mutationsV2 = []margitv1.AccountMutation{initialize, bind, setClients, resign, recovery, suspend, reactivate}
+)
 
 func now() time.Time { return time.Unix(1_800_000_000, 0) }
 
 // id returns a fixed ULID.
 func id(n int) string { return fmt.Sprintf("%026d", n) }
 
-// directory returns a valid directory that m produced.
+// directory returns a valid directory that m produced. A suspend or reactivate
+// is valid only with the version and the states that directoryV2 adds.
 func directory(m margitv1.AccountMutation) *margitv1.AccountDirectory {
 	d := &margitv1.AccountDirectory{
 		SchemaVersion: accounts.SchemaVersion,
@@ -62,7 +69,7 @@ func directory(m margitv1.AccountMutation) *margitv1.AccountDirectory {
 		d.Parent = &margitv1.AccountEpochParent{Epoch: id(5), Generation: 4, Sha384: make([]byte, 48)}
 	case margitv1.AccountMutation_ACCOUNT_MUTATION_UNSPECIFIED:
 		panic("fixture needs a mutation")
-	case bind, setClients, resign:
+	case bind, setClients, resign, suspend, reactivate:
 		d.PreviousSha384 = make([]byte, 48)
 	}
 	if m == bind {
@@ -231,6 +238,8 @@ func TestRejectsDirectory(t *testing.T) {
 		"event":                     {resign, func(d *dir) { d.EventId = "" }, accounts.ErrCorrupt},
 		"no mutation":               {resign, func(d *dir) { d.Mutation = 0 }, accounts.ErrCorrupt},
 		"unknown mutation":          {resign, func(d *dir) { d.Mutation = 99 }, accounts.ErrCorrupt},
+		"suspend in version 1":      {suspend, func(*dir) {}, accounts.ErrCorrupt},
+		"reactivate in version 1":   {reactivate, func(*dir) {}, accounts.ErrCorrupt},
 		"initialize generation 2":   {initialize, func(d *dir) { d.Generation = 2 }, accounts.ErrCorrupt},
 		"initialize with previous":  {initialize, func(d *dir) { d.PreviousSha384 = make([]byte, 48) }, accounts.ErrCorrupt},
 		"initialize with parent":    {initialize, func(d *dir) { d.Parent = &margitv1.AccountEpochParent{} }, accounts.ErrCorrupt},

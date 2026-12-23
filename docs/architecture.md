@@ -372,7 +372,9 @@ They look for records only at the two generations after the last one, so evidenc
 No command runs either step yet, and restoring a directory in a new epoch is not built.
 Sign-in does not yet read or write this directory.
 `internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
-Only tests use it.
+It checks that a suspension or a reactivation changes the record of exactly one account, and that no other change touches these records.
+The directory version cannot change within an epoch.
+Only tests use the codec and these checks.
 Pods read and write version 1 and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).
@@ -473,6 +475,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
 - An account directory intent identifies the proposed generation and writer token.
   A bind intent also names the issuer, subject and proposed account ID.
+  An intent to suspend or reactivate an account names that account, and is refused without the administrator's token ID.
   The event alone cannot establish that the binding took effect.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.

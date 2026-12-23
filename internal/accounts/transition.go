@@ -28,16 +28,20 @@ type Signed struct {
 // re-sign after prev in the same epoch. It compares only these two generations,
 // so it can't see a writer token or event ID reused from an older one.
 func VerifySuccessor(ctx context.Context, v Verifier, prev, next Signed) (*margitv1.AccountDirectory, error) {
-	p, err := Decode(ctx, v, prev.Config, prev.Envelope)
+	return verifySuccessorVersion(ctx, v, prev, next, SchemaVersion)
+}
+
+func verifySuccessorVersion(ctx context.Context, v Verifier, prev, next Signed, version uint32) (*margitv1.AccountDirectory, error) {
+	p, err := decodeVersion(ctx, v, prev.Config, prev.Envelope, version)
 	if err != nil {
 		return nil, fmt.Errorf("previous generation: %w", err)
 	}
-	n, err := Decode(ctx, v, next.Config, next.Envelope)
+	n, err := decodeVersion(ctx, v, next.Config, next.Envelope, version)
 	if err != nil {
 		return nil, fmt.Errorf("next generation: %w", err)
 	}
 
-	// Decode matched each directory to its own configuration.
+	// decodeVersion matched each directory to its own configuration.
 	pc, nc := prev.Config, next.Config
 	if nc.DirectoryID != pc.DirectoryID || nc.Epoch != pc.Epoch || nc.StartGeneration != pc.StartGeneration || nc.Issuer != pc.Issuer {
 		return nil, fmt.Errorf("%w: pin or issuer differs", ErrSuccessor)
@@ -54,6 +58,12 @@ func checkSuccessor(p, n *margitv1.AccountDirectory, digest [sha512.Size384]byte
 	m := n.GetMutation()
 	if m == margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE || m == margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER {
 		return fmt.Errorf("%w: %s starts an epoch", ErrSuccessor, m)
+	}
+
+	// The archive checks call this without decoding both directories as one
+	// version first.
+	if n.GetSchemaVersion() != p.GetSchemaVersion() {
+		return fmt.Errorf("%w: schema version %d after %d", ErrSuccessor, n.GetSchemaVersion(), p.GetSchemaVersion())
 	}
 
 	// Every other mutation has a generation above 1, so this can't wrap.
@@ -80,6 +90,15 @@ func checkSuccessor(p, n *margitv1.AccountDirectory, digest [sha512.Size384]byte
 	})
 	if !slices.EqualFunc(kept, p.GetBindings(), func(a, b *margitv1.AccountBinding) bool { return proto.Equal(a, b) }) {
 		return fmt.Errorf("%w: %s changes existing bindings or adds others", ErrSuccessor, m)
+	}
+
+	// The decoder checked that the changed record fits the mutation, so this
+	// also settles which way the account changed.
+	if changesState(m) {
+		return CheckStateTransition(n.GetBindings(), p.GetStates(), n.GetStates(), n.GetEventId())
+	}
+	if !slices.EqualFunc(n.GetStates(), p.GetStates(), func(a, b *margitv1.AccountState) bool { return proto.Equal(a, b) }) {
+		return fmt.Errorf("%w: %s changes state records", ErrSuccessor, m)
 	}
 	return nil
 }

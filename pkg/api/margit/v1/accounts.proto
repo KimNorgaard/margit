@@ -60,6 +60,11 @@ enum AccountMutation {
   ACCOUNT_MUTATION_RESIGN = 4;
   // Starts a new epoch from the last proven generation of the parent epoch.
   ACCOUNT_MUTATION_RECOVER = 5;
+  // Suspends the one account whose state has the directory's event_id. Version 1
+  // has neither this mutation nor the next.
+  ACCOUNT_MUTATION_SUSPEND = 6;
+  // Reactivates the one account whose state has the directory's event_id.
+  ACCOUNT_MUTATION_REACTIVATE = 7;
 }
 
 // AccountClients is the complete set of OIDC clients that an operator

@@ -315,8 +315,9 @@ type AccountDirectoryIntent struct {
 	WriterToken []byte          `protobuf:"bytes,4,opt,name=writer_token,json=writerToken,proto3" json:"writer_token,omitempty"`
 	Mutation    AccountMutation `protobuf:"varint,5,opt,name=mutation,proto3,enum=margit.v1.AccountMutation" json:"mutation,omitempty"`
 	// The proposed binding. Set only for ACCOUNT_MUTATION_BIND.
-	Issuer        string `protobuf:"bytes,6,opt,name=issuer,proto3" json:"issuer,omitempty"`
-	Subject       string `protobuf:"bytes,7,opt,name=subject,proto3" json:"subject,omitempty"`
+	Issuer  string `protobuf:"bytes,6,opt,name=issuer,proto3" json:"issuer,omitempty"`
+	Subject string `protobuf:"bytes,7,opt,name=subject,proto3" json:"subject,omitempty"`
+	// The account to bind, suspend or reactivate. Empty for other mutations.
 	AccountId     string `protobuf:"bytes,8,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
