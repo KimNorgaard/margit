@@ -113,6 +113,10 @@ func TestGolden(t *testing.T) {
 	for body, id := range a.ids {
 		check("get_audit_"+body, http.StatusOK, a.do("GET", "/-/api/v1/audit/"+id, "admin", ""))
 	}
+
+	c := newCallerEnv(t, builtin.New(), &directory{})
+	check("get_caller", http.StatusOK, c.do("GET", callerPath, "alice", ""))
+	check("get_caller_service", http.StatusOK, c.do("GET", callerPath, "ci", ""))
 }
 
 // fractionTokens answers a revocation with a time that has a fraction.

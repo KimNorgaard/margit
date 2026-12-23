@@ -82,6 +82,9 @@ They are carried on the principal and passed to admission for future authorizati
 
 The [account directory](03-bucket-layout.md#44-account-directory) stores permanent bindings independently of credentials.
 The directory operations do not issue tokens or sessions.
+A lookup by principal subject MUST match the issuer key against the directory's issuer before it looks for the `<sub>`, because two issuers can give the same `sub` to different people.
+A human of any other issuer has no account.
+The Storage API returns the caller's own account ID ([Spec 13, Storage API](13-storage-api.md), section 4.1).
 Sign-in does not yet provision accounts.
 
 ## 4. Access tokens
@@ -762,7 +765,7 @@ Every repository grant is bounded to a single organization.
 Authorization knows three kinds of target.
 A repository is `{org, repo}`.
 An organization is `{org}` with no repository name, and only `Admin` applies to it, for creating a repository inside it.
-The host is the empty target, and only `HostAdmin` applies to it.
+The host is the empty target, and only `HostAdmin` and `ReadSelf` apply to it.
 
 When matching a `<org>/<repo>:<action>` scope against a repository or organization target and an action, all three conditions below MUST hold.
 
@@ -784,21 +787,25 @@ Scopes attached to the anonymous principal are ignored.
 
 ### 8.3. Built-in authorizer
 
-Authorization defines four actions, `Read`, `Write`, `Admin` and `HostAdmin`.
+Authorization defines five actions, `Read`, `Write`, `Admin`, `HostAdmin` and `ReadSelf`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
 `Admin` covers changes to a repository's settings and repository creation.
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
+`ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).
+No scope grants `ReadSelf`, because the built-in authorizer allows it for every named principal.
+A server MUST NOT check `ReadSelf` for any other route, because that would open the route to everyone who can sign in.
 
 The built-in authorizer evaluates rules in the exact order below.
 
 1. If the action and target don't fit together, deny.
-   `HostAdmin` fits only the host target.
+   `HostAdmin` and `ReadSelf` fit only the host target.
    `Admin` fits an organization or a repository.
    `Read` and `Write` fit only a repository.
    Any other action fits nothing.
 1. If the target organization or repository name fails name validation, deny.
 1. If the action is `Read` and the repository is public, allow for any caller including anonymous.
 1. If the principal is anonymous, deny.
+1. If the action is `ReadSelf`, allow.
 1. If the action is `HostAdmin`, allow when the principal carries the scope `host:admin`, and deny otherwise.
 1. If any scope on the principal matches the target and action, allow.
 1. Otherwise deny.

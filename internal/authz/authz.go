@@ -21,6 +21,10 @@ const (
 	Admin
 	// HostAdmin acts on the host as a whole, on the zero Resource.
 	HostAdmin
+	// ReadSelf reads the caller's own identity, on the zero Resource. Only the
+	// caller route of the Storage API may ask for it. See
+	// docs/adr/0081-caller-identity.md.
+	ReadSelf
 )
 
 // Resource is a repository. An empty Repo makes it an organization, and the

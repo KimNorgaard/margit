@@ -46,12 +46,16 @@ func send(t *testing.T, e *env, req string) (int, *bufio.Reader) {
 func TestBodyIdle(t *testing.T) {
 	defer storageapi.SetReadIdle(200 * time.Millisecond)()
 	e := newEnv(t, builtin.New())
-	status, br := send(t, e, "POST /-/api/v1/orgs HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer admin\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
-	if status != http.StatusRequestTimeout {
-		t.Fatalf("answer %d, want 408", status)
-	}
-	if _, err := io.Copy(io.Discard, br); err != nil {
-		t.Fatalf("connection not closed: %v", err)
+	for _, route := range []string{"POST /-/api/v1/orgs", "GET /-/api/v1/caller"} {
+		t.Run(route, func(t *testing.T) {
+			status, br := send(t, e, route+" HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer admin\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+			if status != http.StatusRequestTimeout {
+				t.Fatalf("answer %d, want 408", status)
+			}
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				t.Fatalf("connection not closed: %v", err)
+			}
+		})
 	}
 }
 

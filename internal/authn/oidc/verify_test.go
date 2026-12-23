@@ -21,6 +21,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 )
@@ -133,7 +134,7 @@ func (is *issuer) provider(t *testing.T, cfg Config) *Provider {
 
 // alice returns alice's subject at this issuer.
 func (is *issuer) alice() string {
-	return "oidc-" + issuerKey(is.URL) + ":alice"
+	return authn.HumanSubject(is.URL, "alice")
 }
 
 // claimsFor returns valid ID token claims for client cli.
@@ -349,17 +350,6 @@ func TestVerifySubjectCase(t *testing.T) {
 	} {
 		if id, err := p.Verify(t.Context(), signed(members), "cli", ""); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: subject %q, %v, want ErrInvalid", members, id.Claims.Subject, err)
-		}
-	}
-}
-
-func TestIssuerKey(t *testing.T) {
-	for issuer, want := range map[string]string{
-		"https://idp.example.com":  "6e2977ae82314db30124ba2850e1a8d5",
-		"https://idp.example.com/": "d36c3be4d3fed734f7d833ccbe7061d3",
-	} {
-		if got := issuerKey(issuer); got != want {
-			t.Errorf("issuerKey(%q) = %s, want %s", issuer, got, want)
 		}
 	}
 }

@@ -138,6 +138,9 @@ type Config struct {
 	Git *gitexec.Runner
 	// Verifier checks the signatures of WAL entries.
 	Verifier verifier
+	// Accounts finds the caller's account. nil means accounts are disabled,
+	// and every human caller then has a null account ID.
+	Accounts accountLookup
 	// Tokens issues and revokes access tokens.
 	Tokens tokens
 	WAL    *wal.Writer
@@ -204,6 +207,7 @@ func (c *call) actor(r *http.Request) wal.Actor {
 
 // routes is the only place a handler is registered.
 var routes = []route{
+	{"GET /-/api/v1/caller", authz.ReadSelf, host, (*handler).getCaller, signedIn},
 	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg, anyone},
 	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg, anyone},
 	{"POST /-/api/v1/tokens", authz.HostAdmin, host, (*handler).issueToken, anyone},
@@ -240,6 +244,9 @@ type handler struct {
 	// checking is set while verify's git check runs, because each check takes
 	// the disk space of a whole repository.
 	checking atomic.Bool
+
+	// lookups holds one slot for each account lookup that maxLookups allows.
+	lookups chan struct{}
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
@@ -248,7 +255,7 @@ func New(c Config) http.Handler {
 	if cap(c.ReadSlots) < 1 {
 		panic("storageapi: ReadSlots without capacity")
 	}
-	h := &handler{Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now)}
+	h := &handler{Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now), lookups: make(chan struct{}, maxLookups)}
 	for _, rt := range routes {
 		h.mux.Handle(rt.pattern, h.wrap(rt))
 	}

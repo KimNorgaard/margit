@@ -2,9 +2,7 @@ package oidc
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,8 @@ import (
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"github.com/KimNorgaard/margit/internal/authn"
 )
 
 // ErrInvalid means an ID token fails a check.
@@ -24,13 +24,6 @@ var ErrInvalid = errors.New("oidc: invalid ID token")
 // legacyPrefix started human subjects before they named the issuer. A
 // revocation of a legacy subject still refuses the ID tokens it covers.
 const legacyPrefix = "oidc:"
-
-// issuerKey identifies an issuer in a human subject, as 32 lowercase hex
-// characters of the SHA-256 of the exact -oidc-issuer string.
-func issuerKey(issuer string) string {
-	sum := sha256.Sum256([]byte(issuer))
-	return hex.EncodeToString(sum[:16])
-}
 
 const (
 	// maxAge is how old an ID token may be when it is exchanged, so the
@@ -113,7 +106,7 @@ func Discover(ctx context.Context, cfg Config) (*Provider, error) {
 		}
 	}
 	keys := newKeySet(doc.JWKSURI, cfg.HTTPClient, cfg.Algorithms, cfg.Now)
-	return &Provider{cfg: cfg, provider: p, keys: keys, prefix: "oidc-" + issuerKey(cfg.Issuer) + ":"}, nil
+	return &Provider{cfg: cfg, provider: p, keys: keys, prefix: authn.HumanSubject(cfg.Issuer, "")}, nil
 }
 
 func checkHTTPS(name, s string) error {

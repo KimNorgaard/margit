@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-23
 
 ## Abstract
 
@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -114,11 +114,61 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Organization create and get, audit log, tokens, verify, usage |
+| The host | Caller identity, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, refs, browse, write-ahead log |
 
 The repository list checks `Read` on each item instead (section 6.1).
+
+### 4.1. Caller identity
+
+An access token names a subject and no account, and only storage can read the account directory ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.4).
+A client that needs to know whose token it holds, such as the CLI or the forge, asks storage ([ADR 0081](../adr/0081-caller-identity.md)).
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/caller` | Signed in, `ReadSelf` on the host | 200 and a `Caller` |
+
+`Caller` has the fields `kind`, `subject` and `account_id`.
+`subject` is the verified subject of the credential, unchanged, and `kind` follows from its form ([Spec 9, Authentication and authorization](09-auth.md), section 3).
+`account_id` is the ID of the account bound to a human in the current confirmed directory, or null.
+The built-in authorizer allows `ReadSelf` for every signed-in caller, so a token without scopes gets an answer too.
+
+| Caller | Answer |
+| --- | --- |
+| Human with a bound account | 200, `human` and the account ID |
+| Human without a binding, or any human when accounts are disabled | 200, `human` and null |
+| Service account | 200, `service` and null |
+| Anonymous | 401 |
+| Expired, revoked or otherwise invalid credential | 401 |
+| Caller whom the authorizer denies | 403 |
+| Allowed caller who sends a body that section 3.1 refuses | 400, 408, 413 or 415 |
+| Human whose account lookup finds no free slot | 429 |
+| Verified subject of any other form | 500 |
+
+No server can enable accounts yet, so `account_id` is null for every human today.
+
+- A server MUST take the caller from the credential alone and ignore any subject, account ID or name in the query or a header, because a route that accepted one would let a caller look up other users.
+  The route needs no body and defines no body fields.
+  A body follows section 3.1 all the same, so one that names a subject or an account ID has an unknown field and is 400.
+- A server MUST NOT return the caller's groups, scopes, token ID or claims, or anything about another account.
+- A server MUST answer 500, and not a null `account_id`, when it can't read the directory, verify it or confirm it in the recovery archive.
+  A client would otherwise take an outage for a person without an account.
+- A server MUST NOT create an account or a binding for this request.
+- A server MUST NOT read the directory for a service account, which never has an account.
+- A server MUST bound the account lookups that run at once, because each one can read 8 MiB.
+  margit runs 4 per pod.
+  A request that gets no slot within 30 seconds is 429 with `Retry-After: 10` on a closed connection.
+- A server MUST NOT set a time limit of its own on a whole account lookup, because a pod that has confirmed no generation yet replays the complete history of the directory, and a replay that is cut off keeps nothing.
+  With a limit shorter than the replay, every lookup on that pod would fail, however often the client tried again.
+  A lookup ends when it has an answer, when a store request fails, or when the client goes away.
+
+The same happens when the client gives up before the replay is done.
+So a server with accounts enabled has to start the replay itself when it starts, apart from any request, and a client can't be relied on to wait for it (section 17).
+
+A binding made after a response changes the next one, so a client asks again for each action that depends on the account.
+A client MUST NOT treat a `kind` it doesn't know as a human, because later versions can add kinds.
+A pod that runs an older version answers 404, so an operator upgrades every pod before turning on a client that needs the route.
 
 ## 5. Organizations
 
@@ -609,6 +659,7 @@ This table covers the routes under `/-/api/v1/`.
 | A commit is over 8 MiB (section 8.5) | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |
+| A caller request gets no account lookup slot in time (section 4.1) | 429 |
 | A git check already runs on the pod (section 12.1) | 429 |
 | A browse request runs past the server's bound | 503 |
 | A browse request gets no read slot in time (section 8.7) | 429 |
@@ -625,6 +676,7 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 
 Every route under `/-/api/v1/` passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
+The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.
@@ -633,6 +685,9 @@ Its holder also needs an ID token issued to the forge, or the ID and secret of a
 
 ## 17. Not specified yet
 
+- Enabling accounts on a server, with the replay at startup that section 4.1 calls for, is not specified yet.
+- Account suspension is not specified yet.
+  A suspended human will get 401 from every route, the caller route included.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References

@@ -186,6 +186,13 @@ func call[T any](ctx context.Context, c *Client, method, path string, in any) (*
 	return &out, nil
 }
 
+// Caller reads who the client's token belongs to. AccountId is nil for a
+// service account, and for a human without an account or on a server with
+// accounts disabled. A server that doesn't know the route answers 404.
+func (c *Client) Caller(ctx context.Context) (*storageapiv1.Caller, error) {
+	return call[storageapiv1.Caller](ctx, c, http.MethodGet, "/-/api/v1/caller", nil)
+}
+
 // CreateOrg creates an organization.
 func (c *Client) CreateOrg(ctx context.Context, name string) (*storageapiv1.Organization, error) {
 	return call[storageapiv1.Organization](ctx, c, http.MethodPost, "/-/api/v1/orgs", storageapiv1.CreateOrganizationRequest{Name: name})

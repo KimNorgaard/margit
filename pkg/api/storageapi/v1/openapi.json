@@ -147,6 +147,64 @@
         ]
       }
     },
+    "/-/api/v1/caller": {
+      "get": {
+        "operationId": "getCaller",
+        "summary": "Get the identity of the caller. Needs a signed-in caller and ReadSelf, and no scope.",
+        "description": "Only the credential selects the caller. The server ignores query parameters. The route needs no body, and refuses one that has any field. A 404 comes from a server that doesn't know the route.",
+        "responses": {
+          "200": {
+            "description": "The caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Caller"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/orgs": {
       "post": {
         "operationId": "createOrganization",
@@ -1424,6 +1482,36 @@
   },
   "components": {
     "schemas": {
+      "Caller": {
+        "type": "object",
+        "description": "Who sent the request.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "human",
+              "service"
+            ],
+            "description": "human or service. A later server can add kinds, and a client treats an unknown one as not human."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The verified subject of the credential, unchanged."
+          },
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of the account bound to a human. Null for a human without one, when accounts are disabled, and for a service account."
+          }
+        },
+        "required": [
+          "kind",
+          "subject",
+          "account_id"
+        ]
+      },
       "Organization": {
         "type": "object",
         "description": "An organization.",
@@ -2636,7 +2724,7 @@
         }
       },
       "TooManyRequests": {
-        "description": "No read slot came free in time, or too many large responses wait for their clients. The server closes the connection.",
+        "description": "No read slot or account lookup slot came free in time, or too many large responses wait for their clients. The server closes the connection.",
         "headers": {
           "Retry-After": {
             "description": "Seconds to wait before another attempt.",
