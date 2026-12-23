@@ -1744,7 +1744,11 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db
 
 Schema version 2 adds the `profiles` table, which stays empty until you turn on [profiles](#profiles).
 Version 3 adds the `pull_requests` and `pull_request_versions` tables, which stay empty until you turn on the [pull request API](#pull-request-api).
-Without it, the role of `serve` needs no grants on them.
+Version 4 adds `idempotency_keys`, moves the keys of existing pull requests there, and adds `pull_request_comments`, which nothing uses yet.
+Without the API, the role of `serve` needs no grants on these tables.
+With it, add the new [grant on `idempotency_keys`](#pull-request-api) after the migration.
+Without that grant, every attempt to open a pull request is 503, retries included, but listing and reading pull requests and diffs still work.
+Successful reads therefore don't show that the upgrade is complete.
 After the upgrade, a build that knows only an earlier version reports `incompatible collaboration schema`.
 With [profiles](#profiles) on, the profile page returns 503 and sign-ins create no profiles on pods whose build doesn't match the schema.
 The pull request API returns 503 there too.
@@ -2043,12 +2047,13 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open a pull request.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open a pull request is 503.
-- The [forge database](#forge-database) at schema version 3.
+- The [forge database](#forge-database) at schema version 4.
 - These grants besides those for [profiles](#database-role):
 
   ```sql
   GRANT SELECT, INSERT ON margit_collaboration.pull_requests TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
+  GRANT SELECT, INSERT ON margit_collaboration.idempotency_keys TO forge_serve;
   ```
 
 The secret is 32 random bytes in unpadded URL-safe base64, made like the [other secrets](#secrets).

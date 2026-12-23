@@ -26,11 +26,10 @@ type pullRow struct {
 }
 
 type versionRow struct {
-	repo, pull, id, account, subject, sourceRef, targetRef, sourceOID, targetOID, mergeBase, key, digest any
+	repo, pull, id, account, subject, sourceRef, targetRef, sourceOID, targetOID, mergeBase any
 }
 
-// newPull returns a valid pull request and its first version, whose idempotency
-// key is the version ID.
+// newPull returns a valid pull request and its first version.
 func newPull(id, version string) (pullRow, versionRow) {
 	subject := []byte(testIssuer + "alice")
 	return pullRow{testRepo, id, testAccount, subject, "Add caf\u00e9", "open", version},
@@ -38,7 +37,6 @@ func newPull(id, version string) (pullRow, versionRow) {
 			testRepo, id, version, testAccount, subject,
 			[]byte("refs/heads/caf\xe9"), []byte("refs/heads/main"),
 			strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40),
-			version, make([]byte, 48),
 		}
 }
 
@@ -47,9 +45,9 @@ func insertVersion(t *testing.T, tx *sql.Tx, v versionRow) error {
 	_, err := tx.ExecContext(t.Context(), `
 INSERT INTO margit_collaboration.pull_request_versions
 	(repository_id, pull_request_id, id, author_account_id, author_subject,
-	 source_ref, target_ref, source_oid, target_oid, merge_base_oid, idempotency_key, request_digest)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		v.repo, v.pull, v.id, v.account, v.subject, v.sourceRef, v.targetRef, v.sourceOID, v.targetOID, v.mergeBase, v.key, v.digest)
+	 source_ref, target_ref, source_oid, target_oid, merge_base_oid)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		v.repo, v.pull, v.id, v.account, v.subject, v.sourceRef, v.targetRef, v.sourceOID, v.targetOID, v.mergeBase)
 	return err
 }
 
@@ -156,7 +154,7 @@ func TestPullRequestSubjects(t *testing.T) {
 			p, v := newPull(pull, first)
 			p.subject, v.subject = []byte(want), []byte(want)
 			wantErr(t, "open", openPull(t, db, p, v), nil)
-			v.id, v.key = next, next
+			v.id = next
 			wantErr(t, "refresh", Write(t.Context(), db, func(tx *sql.Tx) error { return insertVersion(t, tx, v) }), nil)
 
 			for what, q := range map[string]string{
@@ -231,14 +229,6 @@ func TestPullRequestConstraints(t *testing.T) {
 		"zero target OID":   {func(_ *pullRow, v *versionRow) { v.targetOID = zero }, versions + "target_oid_check"},
 		"zero merge base":   {func(_ *pullRow, v *versionRow) { v.mergeBase = zero }, versions + "merge_base_oid_check"},
 		"null merge base":   {func(_ *pullRow, v *versionRow) { v.mergeBase = nil }, "merge_base_oid"},
-		"taken key":         {func(_ *pullRow, v *versionRow) { v.key = testVersion }, versions + "idempotency_key"},
-		"empty key":         {func(_ *pullRow, v *versionRow) { v.key = "" }, versions + "idempotency_key_check"},
-		"long key":          {func(_ *pullRow, v *versionRow) { v.key = strings.Repeat("k", 256) }, versions + "idempotency_key_check"},
-		"key with space":    {func(_ *pullRow, v *versionRow) { v.key = "a b" }, versions + "idempotency_key_check"},
-		"key newline":       {func(_ *pullRow, v *versionRow) { v.key = "a\n" }, versions + "idempotency_key_check"},
-		"null key":          {func(_ *pullRow, v *versionRow) { v.key = nil }, "idempotency_key"},
-		"short digest":      {func(_ *pullRow, v *versionRow) { v.digest = make([]byte, 47) }, versions + "request_digest_check"},
-		"null digest":       {func(_ *pullRow, v *versionRow) { v.digest = nil }, "request_digest"},
 	} {
 		p, v := newPull(newID, newVersion)
 		tc.change(&p, &v)

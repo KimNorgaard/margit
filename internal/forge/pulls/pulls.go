@@ -1,5 +1,6 @@
-// Package pulls stores pull requests and their immutable versions, and serves
-// the Forge API routes that open and read them (Spec 14).
+// Package pulls stores pull requests, their immutable versions and the comments
+// on them. It serves the Forge API routes that open and read pull requests
+// (Spec 14).
 // See docs/adr/0076-pull-request-versions.md and
 // docs/adr/0078-forge-persistence.md.
 package pulls
@@ -23,7 +24,8 @@ import (
 )
 
 var (
-	// ErrInvalid means the title, a branch or the idempotency key is malformed.
+	// ErrInvalid means the title, a branch, the body of a comment or the
+	// idempotency key is malformed.
 	ErrInvalid = errors.New("pulls: invalid request")
 
 	// ErrConflict means the caller already used the idempotency key in this
@@ -93,10 +95,11 @@ type OpenRequest struct {
 // checks write access and calls Replay. Only if Replay returns ErrNotFound does
 // it compare the branches and call Open.
 //
-// The idempotency key belongs to the opener's account and the repository. A
-// concurrent request can use it after Replay missed. If that was for the same
-// title and refs, Open returns the pull request as it was first opened, even if
-// the OIDs or the login differ now. Otherwise it returns ErrConflict.
+// The idempotency key belongs to the opener's account and the repository, and
+// AddComment uses the same keys. A concurrent request can use it after Replay
+// missed. If that was for the same title and refs, Open returns the pull request
+// as it was first opened, even if the OIDs or the login differ now. Otherwise it
+// returns ErrConflict.
 //
 // After any other error the pull request may exist, because the reply to the
 // commit can be lost. Retrying with the same key is safe. If the schema doesn't
@@ -126,7 +129,7 @@ func Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
 
 // Replay returns what Open returned for the same request, or ErrNotFound if
 // the opener hasn't used the idempotency key in the repository. If the key was
-// used for another title or other refs, it returns ErrConflict.
+// used for another title, other refs or a comment, it returns ErrConflict.
 //
 // The caller has authenticated the opener and checked write access for this
 // request, but hasn't compared the branches. Replay ignores the OIDs of r, so a
@@ -151,15 +154,52 @@ func Replay(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error)
 // byKey returns the pull request that r's idempotency key created, as it was
 // first opened, even if it is closed now.
 func byKey(ctx context.Context, tx *sql.Tx, r OpenRequest) (PullRequest, error) {
-	pr, stored, err := scan(tx.QueryRowContext(ctx, selectByKey, r.RepositoryID, r.Opener.AccountID, r.IdempotencyKey))
+	k := keyUse{r.RepositoryID, r.Opener.AccountID, r.IdempotencyKey, r.digest()}
+	res, err := k.result(ctx, tx)
 	if err != nil {
 		return PullRequest{}, err
 	}
-	if !bytes.Equal(stored, r.digest()) {
-		return PullRequest{}, ErrConflict
+	pr, err := scan(tx.QueryRowContext(ctx, selectVersion, r.RepositoryID, res.pullRequestID, res.versionID))
+	if err != nil {
+		return PullRequest{}, err
 	}
 	pr.State = stateOpen
 	return pr, nil
+}
+
+// keyUse is one request's use of an idempotency key.
+type keyUse struct {
+	repositoryID, accountID, key string
+	digest                       []byte
+}
+
+// keyResult names what the first request with a key created. commentID is null
+// if that was a pull request.
+type keyResult struct {
+	pullRequestID, versionID string
+	commentID                sql.NullString
+}
+
+// result returns what the key created. It returns ErrNotFound if the account
+// hasn't used the key in the repository, and ErrConflict if it used the key for
+// another request.
+func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
+	var (
+		res    keyResult
+		stored []byte
+	)
+	err := tx.QueryRowContext(ctx, selectKey, k.repositoryID, k.accountID, k.key).
+		Scan(&stored, &res.pullRequestID, &res.versionID, &res.commentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return keyResult{}, ErrNotFound
+	}
+	if err != nil {
+		return keyResult{}, fmt.Errorf("pulls: look up idempotency key: %w", err)
+	}
+	if !bytes.Equal(stored, k.digest) {
+		return keyResult{}, ErrConflict
+	}
+	return res, nil
 }
 
 // Get returns a pull request of the repository with its current version, or
@@ -179,7 +219,7 @@ func readOne(ctx context.Context, db *sql.DB, query string, args ...any) (PullRe
 	var pr PullRequest
 	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
 		var err error
-		pr, _, err = scan(tx.QueryRowContext(ctx, query, args...))
+		pr, err = scan(tx.QueryRowContext(ctx, query, args...))
 		return err
 	})
 	if err != nil {
@@ -207,7 +247,7 @@ func List(ctx context.Context, db *sql.DB, repositoryID, before string, limit in
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			pr, _, err := scan(rows)
+			pr, err := scan(rows)
 			if err != nil {
 				return err
 			}
@@ -245,13 +285,13 @@ func newID(t time.Time) string {
 // names are left to storage, which finds both branches in the comparison before
 // Open. The table's constraints refuse malformed values from storage.
 func (r OpenRequest) check() error {
-	switch {
-	case r.Title == "", !utf8.ValidString(r.Title), strings.Contains(r.Title, "\x00"):
-		return fmt.Errorf("%w: the title must be non-empty UTF-8 without NUL", ErrInvalid)
-	case r.IdempotencyKey == "", len(r.IdempotencyKey) > maxKey,
-		strings.ContainsFunc(r.IdempotencyKey, func(c rune) bool { return c < '!' || c > '~' }):
-		return fmt.Errorf("%w: the idempotency key must be 1 to %d visible ASCII characters", ErrInvalid, maxKey)
-	case r.SourceRef == r.TargetRef:
+	if err := checkText("title", r.Title); err != nil {
+		return err
+	}
+	if err := checkKey(r.IdempotencyKey); err != nil {
+		return err
+	}
+	if r.SourceRef == r.TargetRef {
 		return fmt.Errorf("%w: source and target are the same branch", ErrInvalid)
 	}
 	for _, ref := range []string{r.SourceRef, r.TargetRef} {
@@ -263,28 +303,59 @@ func (r OpenRequest) check() error {
 	return nil
 }
 
+func checkText(what, s string) error {
+	if s == "" || !utf8.ValidString(s) || strings.Contains(s, "\x00") {
+		return fmt.Errorf("%w: the %s must be non-empty UTF-8 without NUL", ErrInvalid, what)
+	}
+	return nil
+}
+
+func checkKey(key string) error {
+	if key == "" || len(key) > maxKey || strings.ContainsFunc(key, func(c rune) bool { return c < '!' || c > '~' }) {
+		return fmt.Errorf("%w: the idempotency key must be 1 to %d visible ASCII characters", ErrInvalid, maxKey)
+	}
+	return nil
+}
+
 // digest covers only what the caller sent. The OIDs are left out, because a
-// branch can move between a request and its retry. NUL separates the fields
-// unambiguously, because check refuses it in each of them.
+// branch can move between a request and its retry.
+func (r OpenRequest) digest() []byte {
+	return digestOf("open", r.SourceRef, r.TargetRef, r.Title)
+}
+
+// digestOf hashes an operation and its fields. NUL separates them
+// unambiguously, because no request with NUL in a field is stored.
 //
 // Stored digests are compared with new ones, so a changed encoding turns
 // retries into conflicts.
-func (r OpenRequest) digest() []byte {
-	sum := sha512.Sum384([]byte(strings.Join([]string{"open", r.SourceRef, r.TargetRef, r.Title}, "\x00")))
+func digestOf(fields ...string) []byte {
+	sum := sha512.Sum384([]byte(strings.Join(fields, "\x00")))
 	return sum[:]
 }
 
-// insertPull inserts both rows, or neither if the key is taken. ON CONFLICT
+const selectKey = `
+SELECT request_digest, pull_request_id, version_id, comment_id
+FROM margit_collaboration.idempotency_keys
+WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`
+
+// insertPull inserts all three rows, or none if the key is taken. ON CONFLICT
 // waits for a concurrent insert of the key to end, and a later statement sees
 // its commit because collabdb.Write uses READ COMMITTED. PostgreSQL checks the
-// version's foreign key after the whole statement, when both rows exist.
+// foreign keys after the whole statement, when all rows exist.
 const insertPull = `
-WITH version AS (
+WITH claimed AS (
+	INSERT INTO margit_collaboration.idempotency_keys
+		(repository_id, pull_request_id, version_id, account_id, idempotency_key, request_digest)
+	VALUES ($1, $2, $3, $4, $11, $12)
+	ON CONFLICT (repository_id, account_id, idempotency_key) DO NOTHING
+	RETURNING repository_id, pull_request_id, version_id, account_id
+), version AS (
 	INSERT INTO margit_collaboration.pull_request_versions
 		(repository_id, pull_request_id, id, author_account_id, author_subject,
-		 source_ref, target_ref, source_oid, target_oid, merge_base_oid, idempotency_key, request_digest)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-	ON CONFLICT (repository_id, author_account_id, idempotency_key) DO NOTHING
+		 source_ref, target_ref, source_oid, target_oid, merge_base_oid)
+	SELECT repository_id, pull_request_id, version_id, account_id, $5::bytea,
+		$6::bytea, $7::bytea, $8::text, $9::text, $10::text
+	FROM claimed
 	RETURNING repository_id, pull_request_id, id, author_account_id, author_subject
 )
 INSERT INTO margit_collaboration.pull_requests
@@ -294,34 +365,29 @@ SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::t
 const selectPull = `
 SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.state, p.created_at,
 	v.id, v.author_account_id, v.author_subject, v.source_ref, v.target_ref,
-	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at, v.request_digest
+	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at
 FROM margit_collaboration.pull_requests p
 JOIN margit_collaboration.pull_request_versions v ON v.repository_id = p.repository_id AND v.pull_request_id = p.id
 `
 
 const (
-	selectByKey   = selectPull + `WHERE v.repository_id = $1 AND v.author_account_id = $2 AND v.idempotency_key = $3`
 	selectCurrent = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = p.current_version_id`
 	selectVersion = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = $3`
 	selectPage    = selectPull + `WHERE p.repository_id = $1 AND p.id < $2 AND v.id = p.current_version_id ORDER BY p.id DESC LIMIT $3`
 )
 
-// scan reads a row of selectPull. It also returns the digest of the request
-// that created the version.
-func scan(row interface{ Scan(dest ...any) error }) (PullRequest, []byte, error) {
-	var (
-		pr     PullRequest
-		digest []byte
-	)
+// scan reads a row of selectPull.
+func scan(row interface{ Scan(dest ...any) error }) (PullRequest, error) {
+	var pr PullRequest
 	v := &pr.Version
 	err := row.Scan(&pr.RepositoryID, &pr.ID, &pr.Opener.AccountID, &pr.Opener.Subject, &pr.Title, &pr.State, &pr.CreatedAt,
 		&v.ID, &v.Author.AccountID, &v.Author.Subject, &v.SourceRef, &v.TargetRef,
-		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt, &digest)
+		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return PullRequest{}, nil, ErrNotFound
+		return PullRequest{}, ErrNotFound
 	}
 	if err != nil {
-		return PullRequest{}, nil, fmt.Errorf("pulls: read: %w", err)
+		return PullRequest{}, fmt.Errorf("pulls: read: %w", err)
 	}
-	return pr, digest, nil
+	return pr, nil
 }

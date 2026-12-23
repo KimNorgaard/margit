@@ -1,6 +1,8 @@
 package pulls
 
 import (
+	"bytes"
+	"crypto/sha512"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +32,16 @@ func TestHandlerBusy(t *testing.T) {
 	}
 	if len(h.slots) != maxRequests {
 		t.Errorf("%d slots taken, want %d", len(h.slots), maxRequests)
+	}
+}
+
+// The database holds digests in this encoding, so a retry of an older request
+// must still match.
+func TestOpenDigest(t *testing.T) {
+	want := sha512.Sum384([]byte("open\x00refs/heads/topic\x00refs/heads/main\x00Add search"))
+	got := OpenRequest{Title: "Add search", SourceRef: "refs/heads/topic", TargetRef: "refs/heads/main"}.digest()
+	if !bytes.Equal(got, want[:]) {
+		t.Errorf("got %x, want %x", got, want)
 	}
 }
 
