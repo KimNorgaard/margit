@@ -462,6 +462,22 @@ A missing schema, a pending upgrade and an incompatible history are distinct fai
 The check never creates a replacement database.
 The ledger covers migration history, not manual changes to tables.
 
+Version 2 adds the `profiles` table ([ADR 0082](adr/0082-forge-profiles.md)).
+No code reads or writes it yet.
+
+| Column | Constraint |
+|---|---|
+| `account_id` | Primary key, a [storage account ID](adr/0077-storage-accounts.md) in canonical ULID form |
+| `handle` | Unique, in one of the two forms below |
+| `created_at` | Set by the database |
+
+- A handle made from a claim is 1 to 64 characters of `a-z`, `0-9` and single underscores between them.
+- A default handle is `user-` and 16 lowercase base32 characters.
+  Claim handles have no hyphen, so no claim can take a default handle.
+- Both text columns use the `C` collation, so PostgreSQL compares them byte by byte whatever the database's locale.
+- The table doesn't know the reserved handles or whether a default handle belongs to its account.
+  The code that assigns handles must check both.
+
 The browser and Git paths do not call the migrator.
 Only the [forge database commands](deployment.md#forge-database) open PostgreSQL connections.
 

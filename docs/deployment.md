@@ -991,6 +991,9 @@ margit-forge database migrate -database-dsn-file /run/secrets/forge-db
 margit-forge database check -database-dsn-file /run/secrets/forge-db
 ```
 
+Schema version 2 adds an empty `profiles` table that no command fills yet.
+After the upgrade, a build that knows only version 1 reports `incompatible collaboration schema`.
+
 A failed command can leave earlier migration steps committed.
 After a lost connection, check the ledger before retrying.
 If an existing installation reports a missing schema, stop and investigate the target and backups.
