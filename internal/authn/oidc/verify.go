@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,13 +140,16 @@ type Identity struct {
 // claims are the ID token claims go-oidc doesn't check or expose.
 type claims struct {
 	// Subject comes from exactSubject.
-	Subject string           `json:"-"`
-	AZP     *string          `json:"azp"`
-	NBF     *json.Number     `json:"nbf"`
-	Email   string           `json:"email"`
-	Events  *json.RawMessage `json:"events"`
-	Scope   *json.RawMessage `json:"scope"`
-	SCP     *json.RawMessage `json:"scp"`
+	Subject string `json:"-"`
+	// IssuedAt and IssuedAtCeil come from exactIssuedAt.
+	IssuedAt     time.Time        `json:"-"`
+	IssuedAtCeil time.Time        `json:"-"`
+	AZP          *string          `json:"azp"`
+	NBF          *json.Number     `json:"nbf"`
+	Email        string           `json:"email"`
+	Events       *json.RawMessage `json:"events"`
+	Scope        *json.RawMessage `json:"scope"`
+	SCP          *json.RawMessage `json:"scp"`
 }
 
 // exactSubject returns the claim named exactly sub, or "" if it is missing or
@@ -157,6 +161,70 @@ func exactSubject(all map[string]json.RawMessage) string {
 		return ""
 	}
 	return sub
+}
+
+// exactIssuedAt returns the claim named exactly iat, once without its fraction
+// and once rounded up to a nanosecond. Both are the zero time if the claim is
+// missing or not a number. go-oidc's IssuedAt can hold the value of IAT instead,
+// for the reason exactSubject gives. The accepted forms are go-oidc's, a number
+// or a string that holds one.
+//
+// Revocations compare issued, because rounding up could carry it past one. The
+// skew limit compares ceil, because dropping the fraction would let a token run
+// up to a second further ahead.
+func exactIssuedAt(all map[string]json.RawMessage) (issued, ceil time.Time) {
+	var n json.Number
+	if err := json.Unmarshal(all["iat"], &n); err != nil || n == "" {
+		return time.Time{}, time.Time{}
+	}
+	return parseSeconds(n.String())
+}
+
+// parseSeconds reads the JSON number s as seconds since the Unix epoch, without
+// its fraction and rounded up to a nanosecond. Both results are the zero time
+// from 1e18 seconds in either direction, which no check accepts. A float64 would
+// round 1760000000.999999999 up.
+//
+// The work is linear in the length of s, whatever its exponent.
+func parseSeconds(s string) (issued, ceil time.Time) {
+	mantissa, exponent := s, "0"
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mantissa, exponent = s[:i], s[i+1:]
+	}
+	mantissa, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+
+	// Atoi returns the nearest int for an exponent out of range. Past the
+	// limit, the number is too large or under a nanosecond for any digits.
+	exp, _ := strconv.Atoi(exponent)
+	limit := len(s) + 20
+	point := len(digits) - len(fraction) + min(max(exp, -limit), limit)
+	if digits != "" && point > 18 {
+		return time.Time{}, time.Time{}
+	}
+
+	// digit returns the digit at i, with zeros on both sides of digits.
+	digit := func(i int) int64 {
+		if i < 0 || i >= len(digits) {
+			return 0
+		}
+		return int64(digits[i] - '0')
+	}
+	var sec, nsec int64
+	for i := range point {
+		sec = sec*10 + digit(i)
+	}
+	for i := range 9 {
+		nsec = nsec*10 + digit(point+i)
+	}
+	if negative {
+		return time.Unix(-sec, 0), time.Unix(-sec, -nsec)
+	}
+	if rest := digits[min(max(point+9, 0), len(digits)):]; strings.Trim(rest, "0") != "" {
+		nsec++
+	}
+	return time.Unix(sec, 0), time.Unix(sec, nsec)
 }
 
 // Verify checks raw as an ID token for clientID and maps it to the claims of
@@ -200,6 +268,7 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 		}
 	}
 	c.Subject = exactSubject(all)
+	c.IssuedAt, c.IssuedAtCeil = exactIssuedAt(all)
 	if err := c.check(idt, clientID, nonce, now); err != nil {
 		return Identity{}, err
 	}
@@ -217,7 +286,7 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 
 		// A login after a revocation whose time is still ahead of margit's
 		// clock would yield a token revoked from the start.
-		if ok && (before.After(idt.IssuedAt) || before.After(now)) {
+		if ok && (before.After(c.IssuedAt) || before.After(now)) {
 			return Identity{}, fmt.Errorf("%w: subject %s is revoked", ErrInvalid, s)
 		}
 	}
@@ -263,10 +332,10 @@ func (c claims) check(idt *gooidc.IDToken, clientID, nonce string, now time.Time
 	case c.Subject == "":
 		return fmt.Errorf("%w: no subject", ErrInvalid)
 	// A missing iat reads as the zero time, so it fails here.
-	case idt.IssuedAt.Before(now.Add(-maxAge)):
-		return fmt.Errorf("%w: issued at %v, over %v ago", ErrInvalid, idt.IssuedAt, maxAge)
-	case idt.IssuedAt.After(now.Add(skew)):
-		return fmt.Errorf("%w: issued at %v, in the future", ErrInvalid, idt.IssuedAt)
+	case c.IssuedAt.Before(now.Add(-maxAge)):
+		return fmt.Errorf("%w: issued at %v, over %v ago", ErrInvalid, c.IssuedAt, maxAge)
+	case c.IssuedAtCeil.After(now.Add(skew)):
+		return fmt.Errorf("%w: issued at %v, in the future", ErrInvalid, c.IssuedAtCeil)
 	case nonce != "" && idt.Nonce != nonce:
 		return fmt.Errorf("%w: nonce", ErrInvalid)
 	}

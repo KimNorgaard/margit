@@ -23,6 +23,19 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
       To keep a user locked out, disable access at the identity provider and revoke both subjects.
       Revocation alone allows a fresh sign-in after the cutoff.
       Tokens and sessions issued before the upgrade keep the old subject for up to 8 hours, unless you revoke it.
+- Check how your identity provider writes the `iat` claim of its ID tokens.
+  A whole number of seconds, such as `1760000000`, needs no action unless a second claim differs from `iat` only in case.
+  `margit-store` and `margit-forge` now read the time only from the claim named exactly `iat`, and read it exactly.
+    - If the tokens have no `iat`, but a claim such as `IAT`, sign-in fails after the upgrade.
+      Configure the provider to send `iat` before you upgrade.
+    - If the tokens have both, margit now ignores the time in the other claim, which older builds could use as the issue time.
+      The OIDC library still rejects the token if the other claim isn't a number or a string that holds one, such as a list named `IAT`, even when `iat` is valid.
+      Give such claims a distinct name.
+    - A fraction of a second is dropped for the 10-minute age limit and for revocations.
+      Older builds could round it up to the next second, so a token right at the age limit or at a subject's revocation time can now be refused.
+      The user signs in again to get a new token.
+    - A fraction counts for the limit of 1 minute ahead of margit's clock.
+      Older builds could accept a token up to a second past that limit.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

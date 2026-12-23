@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -350,6 +351,112 @@ func TestVerifySubjectCase(t *testing.T) {
 	} {
 		if id, err := p.Verify(t.Context(), signed(members), "cli", ""); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: subject %q, %v, want ErrInvalid", members, id.Claims.Subject, err)
+		}
+	}
+}
+
+// Only a claim named exactly iat sets the issue time that verification and the
+// revocation lookup use.
+func TestVerifyIssuedAtCase(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	c := is.claimsFor()
+	delete(c, "iat")
+	rest, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(members string, before time.Time) error {
+		p.cfg.RevokedBefore = func(context.Context, string) (time.Time, bool, error) {
+			return before, !before.IsZero(), nil
+		}
+		_, err := p.Verify(t.Context(), sign(t, keys[0], "", json.RawMessage("{"+members+","+string(rest[1:]))), "cli", "")
+		return err
+	}
+
+	issued := now.Add(-time.Minute)
+	iat, fresh, stale := issued.Unix(), now.Unix(), now.Add(-time.Hour).Unix()
+	for _, members := range []string{
+		fmt.Sprintf(`"iat":%d`, iat),
+		fmt.Sprintf(`"iat":"%d"`, iat),
+		fmt.Sprintf(`"iat":%d.9`, iat),
+		fmt.Sprintf(`"iat":%de0`, iat),
+		fmt.Sprintf(`"iat":%d.999999999`, iat),
+		fmt.Sprintf(`"iat":%d.0000000001`, iat),
+		fmt.Sprintf(`"iat":%d.9999999999`, iat),
+		fmt.Sprintf(`"iat":"%d.999999999"`, iat),
+		fmt.Sprintf(`"iat":%d999999999e-9`, iat),
+		fmt.Sprintf(`"iat":%d.%s`, iat, strings.Repeat("0", 118)),
+		fmt.Sprintf(`"iat":"%d.%s"`, iat, strings.Repeat("0", 118)),
+		fmt.Sprintf(`"iat":%d%se-300`, iat, strings.Repeat("0", 300)),
+		fmt.Sprintf(`"iat":0.%s%de310`, strings.Repeat("0", 300), iat),
+		fmt.Sprintf(`"iat":%d,"IAT":%d`, iat, fresh),
+		fmt.Sprintf(`"IAT":%d,"iat":%d`, fresh, iat),
+		fmt.Sprintf(`"iat":"%d","IAT":%d`, iat, fresh),
+		fmt.Sprintf(`"iat":%d.9,"IAT":%d`, iat, fresh),
+		fmt.Sprintf(`"iat":%d,"IAT":%d`, iat, stale),
+		fmt.Sprintf(`"IAT":%d,"iat":%d`, stale, iat),
+	} {
+		// Revocations at the issue time and just after it pin its value.
+		if err := verify(members, issued); err != nil {
+			t.Errorf("%s: revoked at the issue time: %v", members, err)
+		}
+		if err := verify(members, issued.Add(time.Nanosecond)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: revoked after the issue time: %v, want ErrInvalid", members, err)
+		}
+	}
+
+	for _, members := range []string{
+		`"name":"alice"`,
+		fmt.Sprintf(`"IAT":%d`, fresh),
+		fmt.Sprintf(`"Iat":%d`, fresh),
+		fmt.Sprintf(`"iat":null,"IAT":%d`, fresh),
+		fmt.Sprintf(`"IAT":%d,"iat":null`, fresh),
+		fmt.Sprintf(`"iat":%d,"IAT":%d`, stale, fresh),
+		fmt.Sprintf(`"IAT":%d,"iat":%d`, fresh, stale),
+
+		// go-oidc refuses an IAT that isn't a number or a string that holds one.
+		fmt.Sprintf(`"iat":%d,"IAT":[%d]`, fresh, fresh),
+		fmt.Sprintf(`"iat":%d,"IAT":true`, fresh),
+		fmt.Sprintf(`"iat":%d,"IAT":"today"`, fresh),
+	} {
+		if err := verify(members, time.Time{}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", members, err)
+		}
+	}
+}
+
+// Any fraction past the skew limit counts, on margit's clock too.
+func TestVerifyIssuedAtSkew(t *testing.T) {
+	is := newIssuer(t)
+	cfg := is.config(t)
+	var clk testClock
+	cfg.Now = clk.now
+	p := is.provider(t, cfg)
+	newest := now.Add(skew).Unix()
+	for _, tt := range []struct {
+		clock time.Duration
+		iat   string
+		ok    bool
+	}{
+		{0, fmt.Sprintf(`%d`, newest), true},
+		{0, fmt.Sprintf(`%d.9999999999`, newest-1), true},
+		{0, fmt.Sprintf(`%d.0000000001`, newest), false},
+		{0, fmt.Sprintf(`%d.000000001`, newest), false},
+		{0, fmt.Sprintf(`%d.999999999`, newest), false},
+		{0, fmt.Sprintf(`"%d.999999999"`, newest), false},
+		{0, fmt.Sprintf(`%d999999999e-9`, newest), false},
+		{0, fmt.Sprintf(`%d.%s`, newest, strings.Repeat("0", 300)), true},
+		{0, fmt.Sprintf(`%d.%s1`, newest, strings.Repeat("0", 300)), false},
+		{time.Second / 2, fmt.Sprintf(`%d.5`, newest), true},
+		{time.Second / 2, fmt.Sprintf(`%d.5000000001`, newest), false},
+	} {
+		clk.off.Store(int64(tt.clock))
+		c := is.claimsFor()
+		c["iat"] = json.RawMessage(tt.iat)
+		_, err := p.Verify(t.Context(), sign(t, keys[0], "", c), "cli", "")
+		if tt.ok && err != nil || !tt.ok && !errors.Is(err, ErrInvalid) {
+			t.Errorf("iat %s at %v: %v, want ok %v", tt.iat, clk.now(), err, tt.ok)
 		}
 	}
 }
