@@ -38,6 +38,8 @@ type sessionsEnv struct {
 	handler http.Handler
 	log     bytes.Buffer
 	err     error
+	// provider is the handler's, so a test can set its account policy.
+	provider *Provider
 
 	calls   int
 	subject string
@@ -49,8 +51,9 @@ type sessionsEnv struct {
 func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
 	t.Helper()
 	e := &sessionsEnv{is: newIssuer(t)}
+	e.provider = e.is.provider(t, e.is.config(t))
 	cfg := SessionsConfig{
-		Provider: e.is.provider(t, e.is.config(t)),
+		Provider: e.provider,
 		ClientID: "forge",
 		Create: func(_ context.Context, subject string, scopes []string, digest []byte) (string, time.Time, error) {
 			e.calls++

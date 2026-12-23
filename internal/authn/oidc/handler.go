@@ -33,6 +33,7 @@ const (
 
 	invalidRequest = "invalid_request"
 	invalidGrant   = "invalid_grant"
+	accessDenied   = "access_denied"
 )
 
 // Issuer signs a margit token for c, valid for TokenLifetime, and returns
@@ -156,22 +157,18 @@ func (h *handler) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := h.Provider.Verify(r.Context(), form.Get("subject_token"), h.CLIClientID, "")
-	switch {
-	case errors.Is(err, ErrInvalid):
-		h.refuse(w, r, http.StatusBadRequest, invalidGrant, err)
-		return
-	case err != nil:
-		h.refuse(w, r, http.StatusInternalServerError, "server_error", err)
+	id, err := h.Provider.signIn(r.Context(), form.Get("subject_token"), h.CLIClientID, "")
+	if err != nil {
+		h.refuseLogin(w, r, err)
 		return
 	}
 	tok, tokenID, err := h.Issue(r.Context(), id.Claims)
-	switch {
-	case errors.Is(err, ErrInvalid):
-		h.refuse(w, r, http.StatusBadRequest, invalidGrant, err)
+	if err != nil {
+		h.refuseLogin(w, r, err)
 		return
-	case err != nil:
-		h.refuse(w, r, http.StatusInternalServerError, "server_error", err)
+	}
+	if err := h.Provider.confirm(r.Context(), id.Login, tokenID); err != nil {
+		h.refuseLogin(w, r, err)
 		return
 	}
 	h.Log.InfoContext(r.Context(), "issued token", "subject", id.Claims.Subject, "email", id.Email, "token_id", tokenID)
@@ -224,6 +221,18 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("clear read deadline: %w", err)
 	}
 	return b, nil
+}
+
+// refuseLogin answers a failed verification, account check or issuance.
+func (h *handler) refuseLogin(w http.ResponseWriter, r *http.Request, err error) {
+	status, code := loginStatus(err), "server_error"
+	switch status {
+	case http.StatusForbidden:
+		code = accessDenied
+	case http.StatusBadRequest:
+		code = invalidGrant
+	}
+	h.refuse(w, r, status, code, err)
 }
 
 // refuse answers with an OAuth error and no detail. The reason goes to the

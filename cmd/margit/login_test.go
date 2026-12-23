@@ -120,6 +120,8 @@ type fakeAuth struct {
 	noClientID   bool
 	lifetime     time.Duration
 	failExchange bool
+	// denyExchange refuses the person, as storage's account checks do.
+	denyExchange bool
 	// badToken replaces the exchanged token.
 	badToken string
 	// redirect sends /-/auth/config to a copy of itself.
@@ -159,6 +161,11 @@ func (a *fakeAuth) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.failExchange || r.PostForm.Get("subject_token_type") != "urn:ietf:params:oauth:token-type:id_token" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		if a.denyExchange {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"access_denied"}`)
 			return
 		}
 		writeTestJSON(w, map[string]any{"access_token": or(a.badToken, testToken(a.t, "user:alice", time.Now().Add(a.lifetime))), "token_type": "Bearer"})
@@ -299,6 +306,28 @@ func TestLoginRefuses(t *testing.T) {
 				t.Errorf("entry %+v", l.entry())
 			}
 		})
+	}
+}
+
+// TestAccessDenied checks that a login and a refresh of a refused person name
+// the refusal and store no new margit token.
+func TestAccessDenied(t *testing.T) {
+	const want = "token exchange: 403 Forbidden access_denied"
+	l := newLoginEnv(t)
+	l.host.denyExchange = true
+	if code, _, errs := l.run("auth", "login"); code != 1 || !strings.Contains(errs, want) || l.entry() != nil {
+		t.Errorf("login: exit %d, %q, entry %+v", code, errs, l.entry())
+	}
+
+	l = expiring(t)
+	old := l.entry().Token
+	l.host.denyExchange = true
+	code, _, errs := l.run("repo", "list", "acme")
+	if code != 1 || !strings.Contains(errs, want) || len(l.host.apiAuth) != 0 {
+		t.Errorf("refresh: exit %d, %q, API requests %q", code, errs, l.host.apiAuth)
+	}
+	if e := l.entry(); e.Token != old || e.RefreshToken != "r2" {
+		t.Errorf("refresh: entry %+v, want the old token and the rotated refresh token", e)
 	}
 }
 

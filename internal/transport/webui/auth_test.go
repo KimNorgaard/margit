@@ -46,9 +46,11 @@ type sessionStore struct {
 	// calls has the path of every session request.
 	calls []string
 
-	// status, when set, answers every session request. badToken answers an
-	// exchange with an empty token, and tokenRevoked refuses issued tokens.
+	// status, when set, answers every session request, with message if that is
+	// set too. badToken answers an exchange with an empty token, and
+	// tokenRevoked refuses issued tokens.
 	status                 int
+	message                string
 	badToken, tokenRevoked bool
 
 	// exchangeStatus, when set, answers every exchange, and caller answers the
@@ -91,6 +93,10 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Header.Get("Authorization") != "Bearer "+forgeSecret || r.Header.Get("Cookie") != "":
 		s.public.error(w, http.StatusUnauthorized)
+		return
+	case s.status != 0 && s.message != "":
+		w.WriteHeader(s.status)
+		s.public.write(w, storageapiv1.Error{Message: s.message, RequestId: "01R"})
 		return
 	case s.status != 0:
 		s.public.error(w, s.status)
@@ -431,6 +437,39 @@ func TestCallbackRefused(t *testing.T) {
 			}
 			if strings.Contains(body, "storage detail") {
 				t.Errorf("storage's message in:\n%s", body)
+			}
+		})
+	}
+}
+
+// TestCallbackForbidden checks that a person whom storage refuses gets a
+// refusal, and that a fault of the forge's own secret stays an outage.
+func TestCallbackForbidden(t *testing.T) {
+	for name, tt := range map[string]struct {
+		message    string
+		status     int
+		title      string
+		retryAfter string
+	}{
+		"refused person":     {"sign-in refused", http.StatusForbidden, "Access refused", ""},
+		"wrong forge secret": {"invalid client credentials", http.StatusServiceUnavailable, "Sign-in unavailable", "10"},
+		"unknown message":    {"proxy detail", http.StatusServiceUnavailable, "Sign-in unavailable", "10"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAuthEnv(t)
+			b := browser{}
+			q := e.begin(t, b, e.pods[0])
+			e.store.status, e.store.message = http.StatusForbidden, tt.message
+			w, body := b.get(t, e.pods[1], "/-/callback?"+q.Encode())
+			if w.Code != tt.status || w.Header().Get("Retry-After") != tt.retryAfter {
+				t.Errorf("status %d, Retry-After %q, want %d, %q", w.Code, w.Header().Get("Retry-After"), tt.status, tt.retryAfter)
+			}
+			contains(t, body, "<h1>"+tt.title+"</h1>")
+			if len(b) != 0 || w.Header().Get("Location") != "" || len(e.store.calls) != 1 {
+				t.Errorf("cookies %v, Location %q, session requests %v", b, w.Header().Get("Location"), e.store.calls)
+			}
+			if strings.Contains(body, tt.message) || strings.Contains(e.logs.String(), tt.message) {
+				t.Errorf("storage's message in the page or the log:\n%s\n%s", body, e.logs.String())
 			}
 		})
 	}

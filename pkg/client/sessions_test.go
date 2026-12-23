@@ -88,6 +88,44 @@ func TestSessionFailure(t *testing.T) {
 	}
 }
 
+// Only the exact answer to a refused person is ErrSignInRefused, and no error
+// has text from the response.
+func TestSessionSignInRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code int
+		body string
+		want bool
+	}{
+		"refused person":     {403, `{"message":"sign-in refused","request_id":"leak"}`, true},
+		"wrong forge secret": {403, `{"message":"invalid client credentials","request_id":"leak"}`, false},
+		"longer message":     {403, `{"message":"sign-in refused: leak"}`, false},
+		"no message":         {403, `{"request_id":"leak"}`, false},
+		"not JSON":           {403, `sign-in refused leak`, false},
+		"other status":       {401, `{"message":"sign-in refused","request_id":"leak"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			s := NewSessions(srv.URL, "forge", srv.Client())
+			_, _, createErr := s.Create(t.Context(), "identity", "nonce", "digest")
+			_, tokenErr := s.Token(t.Context(), "id", "digest")
+			endErr := s.End(t.Context(), "id", "digest")
+			for call, err := range map[string]error{"create": createErr, "token": tokenErr, "end": endErr} {
+				var e *Error
+				if !errors.As(err, &e) || e.StatusCode != tc.code || strings.Contains(err.Error(), "leak") {
+					t.Errorf("%s: %v, want status %d without the response's text", call, err, tc.code)
+				}
+				if want := tc.want && call == "create"; errors.Is(err, ErrSignInRefused) != want {
+					t.Errorf("%s: %v, want ErrSignInRefused %v", call, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestWithToken(t *testing.T) {
 	c := New("https://example.org", nil, nil)
 	for _, tok := range []string{"a", "b", ""} {

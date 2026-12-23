@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -41,7 +42,18 @@ func (c *Client) WithToken(tok string) *Client {
 	return &copyClient
 }
 
-const digestField = "digest"
+const (
+	createPath  = "/-/sessions"
+	digestField = "digest"
+
+	// refusedMessage is what storage answers a refused person with. A wrong
+	// forge secret is a 403 too, with another message (Spec 13 section 14).
+	refusedMessage = "sign-in refused"
+)
+
+// ErrSignInRefused reports a verified login that storage's account checks
+// refused. Create wraps it together with an *Error.
+var ErrSignInRefused = errors.New("client: sign-in refused")
 
 var (
 	errSession   = errors.New("client: session request failed")
@@ -50,14 +62,15 @@ var (
 )
 
 // Create exchanges a verified login for a session, binding it to the digest
-// of the secret held by the browser.
+// of the secret held by the browser. It returns ErrSignInRefused if storage
+// refuses the person, and not if it refuses the forge's own secret.
 func (s *Sessions) Create(ctx context.Context, idToken, nonce, digest string) (string, time.Time, error) {
 	var result struct {
 		ID      string    `json:"id"`
 		Expires time.Time `json:"expires_at"`
 	}
 	in := map[string]string{"id_token": idToken, "nonce": nonce, digestField: digest}
-	if err := s.post(ctx, "/-/sessions", in, &result); err != nil {
+	if err := s.post(ctx, createPath, in, &result); err != nil {
 		return "", time.Time{}, err
 	}
 	if !ulidForm.MatchString(result.ID) || result.Expires.IsZero() {
@@ -94,7 +107,11 @@ func (s *Sessions) post(ctx context.Context, path string, in map[string]string, 
 		// Discard response text, which could echo credentials.
 		var e *Error
 		if errors.As(err, &e) {
-			return &Error{StatusCode: e.StatusCode, Message: http.StatusText(e.StatusCode)}
+			safe := &Error{StatusCode: e.StatusCode, Message: http.StatusText(e.StatusCode)}
+			if path == createPath && e.StatusCode == http.StatusForbidden && e.Message == refusedMessage {
+				return fmt.Errorf("%w: %w", ErrSignInRefused, safe)
+			}
+			return safe
 		}
 		return errSession
 	}

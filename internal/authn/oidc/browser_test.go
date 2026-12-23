@@ -27,7 +27,12 @@ type browserEnv struct {
 	is      *issuer
 	keys    token.Keys
 	handler http.Handler
+	log     bytes.Buffer
 	at      atomic.Pointer[time.Time]
+	// provider is the handler's, so a test can set its account policy.
+	provider *Provider
+	// issued counts the calls to Issue.
+	issued int
 	// idClaims are the claims of the ID token the IdP returns for a code.
 	idClaims map[string]any
 	// challenge is the PKCE challenge of the last login.
@@ -55,8 +60,9 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 	if scopeMap != nil {
 		cfg.ScopeMap = scopeMap
 	}
+	e.provider = e.is.provider(t, cfg)
 	e.handler = NewHandler(HandlerConfig{
-		Provider:     e.is.provider(t, cfg),
+		Provider:     e.provider,
 		Issuer:       e.is.URL,
 		WebClientID:  "web",
 		ClientSecret: "secret",
@@ -64,6 +70,7 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 		Scopes:       []string{"openid", "groups"},
 		PublicURL:    publicURL,
 		Issue: func(_ context.Context, c Claims) (string, string, error) {
+			e.issued++
 			if e.issueErr != nil {
 				return "", "", e.issueErr
 			}
@@ -81,7 +88,7 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 		},
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(e.keys, s, *e.at.Load()) },
 		Now:       clock,
-		Log:       slog.New(slog.DiscardHandler),
+		Log:       slog.New(slog.NewTextHandler(&e.log, nil)),
 	})
 	return e
 }
