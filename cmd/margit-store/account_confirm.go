@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
@@ -37,33 +36,60 @@ func confirmAccounts(ctx context.Context, args []string, stderr io.Writer) error
 // file must be byte for byte what account init prints for that result, so it
 // must also agree with the issuer and clients in c.
 func readPin(path string, c accounts.Config) (accounts.Config, error) {
+	pin, err := loadPin("-pin-file", path)
+	if err != nil {
+		return accounts.Config{}, err
+	}
+	c.DirectoryID, c.Epoch = pin.DirectoryID, pin.Epoch
+	if pin != c {
+		return accounts.Config{}, errors.New("-pin-file isn't the unchanged output of account init for the issuer and client IDs given")
+	}
+	return pin, nil
+}
+
+// maxPinSize is more than any valid pin takes. The issuer and the client IDs
+// have at most 5 KiB together, and quoting writes at most four bytes for one.
+const maxPinSize = 32 << 10
+
+// loadPin returns the pin in the file at path, which must be byte for byte what
+// formatPin returns for it. name is the flag that gave path.
+func loadPin(name, path string) (accounts.Config, error) {
+	b, err := readSmallFile(name, path, maxPinSize)
+	if err != nil {
+		return accounts.Config{}, err
+	}
+
+	// Sscanf also accepts other spellings, which the comparison refuses.
+	var c accounts.Config
+	_, err = fmt.Sscanf(string(b), pinFormat,
+		&c.DirectoryID, &c.Epoch, &c.StartGeneration, &c.Issuer, &c.BrowserClientID, &c.CLIClientID, &c.ForgeClientID)
+	if err != nil || c.Validate() != nil || formatPin(c) != string(b) {
+		return accounts.Config{}, fmt.Errorf("%s isn't an unchanged pin", name)
+	}
+	return c, nil
+}
+
+// readSmallFile reads the file at path, which can hold at most limit bytes. Its
+// errors name the flag that gave path and leave out the path, which can be a
+// secret given by mistake.
+func readSmallFile(name, path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		var pe *os.PathError
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return accounts.Config{}, fmt.Errorf("read -pin-file: %w", err)
+		return nil, fmt.Errorf("read %s: %w", name, err)
 	}
 	defer func() { _ = f.Close() }()
-
-	// Both IDs are fixed-width ULIDs. One extra byte detects trailing data
-	// without consuming an arbitrarily large file.
-	c.DirectoryID, c.Epoch = "", ""
-	const ulidWidth = 26
-	b, err := io.ReadAll(io.LimitReader(f, int64(len(formatPin(c)))+2*ulidWidth+1))
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
-		return accounts.Config{}, errors.New("cannot read -pin-file")
+		return nil, errors.New("cannot read " + name)
 	}
-	pin := string(b)
-	id, rest, _ := strings.Cut(pin, "\n")
-	epoch, _, _ := strings.Cut(rest, "\n")
-	c.DirectoryID = strings.TrimPrefix(id, "directory_id=")
-	c.Epoch = strings.TrimPrefix(epoch, "epoch=")
-	if c.Validate() != nil || formatPin(c) != pin {
-		return accounts.Config{}, errors.New("-pin-file isn't the unchanged output of account init for the issuer and client IDs given")
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s has over %d bytes", name, limit)
 	}
-	return c, nil
+	return b, nil
 }
 
 // firstGeneration is an archive that refuses every live generation after the

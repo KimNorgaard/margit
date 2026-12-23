@@ -531,6 +531,10 @@ The writer can compare the evidence, but it cannot tell where it came from.
 
 - The operator MUST keep the fence of Section 4.6 until the publication has succeeded and every pod has the new pin.
 - The operator MUST retain the pin of the new epoch outside both buckets before the first attempt, and use the same pin for every later one.
+- The writer MUST take the pins of both epochs and the evidence from the operator, and MUST NOT fill in a missing part from either bucket.
+  A value read from a bucket would always agree with that bucket.
+- In an attempt that can write, the writer MUST read the pin of the new epoch from the copy that the operator saved, and MUST NOT generate one.
+  A separate step that contacts neither bucket can generate it.
 - On every attempt, the writer MUST refuse to publish unless it verifies the live directory and replays the parent epoch with the same epoch and starting generation for the parent.
   Reconciliation checks this too, but an attempt that finds the new epoch live does not reconcile.
 - The writer MUST refuse to publish unless the live directory has the digest in the evidence, and the parent that reconciliation returns has its epoch, generation and digest.
@@ -548,6 +552,8 @@ The writer can compare the evidence, but it cannot tell where it came from.
   Such an epoch was used before, and a create-only export into it could fail after the live write.
 - The writer MUST record the signed intent and read it back before the live write.
 - Before the live write, the writer MUST check the new generation under Section 4.8, and its record under the replay rules of Section 4.6 with the keys the archive trusts.
+- Before the live write, the writer MUST check that the recovery bucket puts a default COMPLIANCE retention on new objects.
+  Without one, the record of a live generation would have no retention, and the replay after the export would refuse it.
 - The writer MUST replace the live directory only with a compare-and-swap against the version it read together with the parent's bytes.
   It never creates a missing directory.
 - After a conflict or an uncertain outcome, the writer MUST NOT export the new generation unless a reread returns exactly the envelope it proposed.
@@ -599,6 +605,9 @@ If the older one wins, the attempt that lost reports a conflict, and the one aft
 
 A record that differs, has no retention, is hidden behind a delete marker or follows the first generation needs an investigation, and another attempt does not repair it.
 After the investigation, the operator runs the recovery in a new process.
+
+After a successful publication, the writer reports the epoch, the generation and the SHA-384 digest of the new signed envelope.
+The operator retains them outside both buckets, because a later recovery needs them as evidence if no other generation follows.
 
 Starting a new epoch when the live directory is missing, old or signed by a compromised key is not specified yet.
 A successful publication does not reopen anything.

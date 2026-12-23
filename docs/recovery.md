@@ -20,6 +20,7 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | Clones of a repository fail with missing or corrupt objects after a push | [Restore the manifest](#restore-a-manifest) from before that push, before GC deletes the packs that compaction replaced ([ADR 0068](adr/0068-compromised-git-during-a-push.md)). `verify` doesn't detect this yet ([#652](https://github.com/KimNorgaard/margit/issues/652)). |
 | A name claim is damaged | [Repair the claim](#repair-a-name-claim) |
 | The bucket is lost | [Restore the bucket](#restore-a-bucket) |
+| The account directory must move to a new epoch or to version 2 | [Recover the account directory](#recover-the-account-directory), which needs an intact live directory |
 
 ## Prepare
 
@@ -287,6 +288,180 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
 
 Pushes after the backup are lost, and their event IDs repeat, as in [Restore a manifest](#restore-a-manifest).
 
+## Recover the account directory
+
+`margit-store account recover` continues an intact [account directory](deployment.md#initialize-the-account-directory) in a new epoch with directory version 2.
+It accepts a version 1 epoch from `account init`, or a version 2 epoch from an earlier `account recover`.
+Every binding, suspension and client ID stays the same.
+
+The live directory never returns to version 1, and pods of this release can't load version 2.
+They don't use the account directory yet, so Git and the web UI keep working during and after the recovery.
+
+The write fence has to stay until every pod has the new pin, and changing the pin on the pods is not built.
+After a recovery with this release, every job that the [fence](#run-the-recovery) covers therefore stays stopped.
+Don't start a recovery if you can't do without those jobs.
+
+### What the command refuses
+
+Stop and keep both buckets as they are in these cases, because the command has no way to handle them:
+
+- `auth/accounts` is missing, damaged or older than your evidence.
+- The directory or one of its archive records is signed by a key that is revoked or no longer trusted.
+- You have no evidence of the last generation from before the recovery.
+  Don't compute it from the buckets now.
+  Two buckets that were rolled back together agree with each other, and the command can't tell where your values came from.
+- The issuer or a client ID has to change.
+- A record in the backup bucket differs, has no COMPLIANCE retention or is hidden by a delete marker.
+- A record in the backup bucket is missing, except in the one case below.
+
+The live directory can be exactly one generation ahead of the last archive record, because a writer can stop between the live write and the export.
+The command accepts this if the live directory matches your evidence, its signatures and audit intent verify, and it directly follows the last record.
+It then exports the missing record before it publishes the new epoch.
+The first record of the epoch and every other record before the live generation must exist.
+If the first record is missing after `account init`, [confirm the initialization](deployment.md#confirm-an-interrupted-initialization) instead.
+
+The command can't tell a record that was never exported from one that was lost.
+If anything shows that the record of the live generation existed, such as a success message or your own notes, its absence is lost evidence.
+Stop and investigate, because the command would write the record again and hide the loss.
+
+### Before you start
+
+You need these items, and the first three must come from a place outside both buckets:
+
+- The pin of the current epoch, here `parent.pin`, as `account init` or `account recover` printed it.
+- The evidence of the last generation, which is its epoch, its number and the SHA-384 of the whole `auth/accounts` object.
+  [Initialize the account directory](deployment.md#initialize-the-account-directory) shows how to record it after an initialization, and `account recover` prints it.
+- The history of client ID changes, if the client IDs changed within the current epoch.
+  No command changes them yet, so there is normally none.
+- The signing private keys, the trust settings and the OIDC flags of the pods.
+- The credentials files and the default COMPLIANCE retention that `account init` needs.
+  The credentials must stay valid for the whole run, which reads every archive record of the current epoch.
+
+The command line holds no secrets.
+The signing keys and the archive credentials are read from files, and the live credentials come from the usual AWS or Google settings.
+
+### Run the recovery
+
+This example moves the directory from `account init` to version 2.
+
+1. Fence every writer of the account directory and its archive, and keep the whole fence until every pod has the new pin:
+
+    - Leave account sign-in and provisioning disabled.
+    - Stop every other `margit-store account` command.
+    - Stop every job that can change `auth/accounts`, the account events under `audit/` or the account archive.
+      A restore, replication or sync job counts if its scope includes any of them.
+      Other jobs can keep running, such as the one that sets [retention on audit events](#versioning).
+      The pods can keep running too, because they don't write the account directory yet.
+    - Revoke archive credentials other than the ones for this run.
+    - Make sure that no delayed request of a stopped command can still land.
+
+1. Set the flags that both steps share, with your evidence in the three `-parent-` values:
+
+    ```sh
+    umask 077
+    set -C
+    set -- -store=s3 -bucket=live \
+      -signing-key-dir=/run/secrets/signing -trusted-key-ids="$TRUSTED_IDS" \
+      -oidc-issuer=https://id.example.org -oidc-client-id=storage \
+      -oidc-cli-client-id=cli -oidc-forge-client-id=forge \
+      -archive-bucket=account-backup -archive-region=eu-north-1 \
+      -archive-endpoint=https://backup.example.org \
+      -archive-credentials-file=/run/secrets/archive \
+      -parent-pin-file=parent.pin -parent-schema-version=1 \
+      -parent-epoch=<epoch> -parent-generation=<number> -parent-sha384=<digest>
+    ```
+
+    Leave out `-archive-endpoint` for AWS, and add `-revoked-key-ids` if the pods have it.
+
+1. Print a new pin:
+
+    ```sh
+    margit-store account recover "$@" > new.pin
+    ```
+
+    This step checks the flags and files, and contacts no bucket.
+    If it fails, delete the empty or incomplete `new.pin` before you run it again.
+
+1. Copy `new.pin` unchanged to a place outside both buckets, and read the copy back.
+   Without the pin, nobody can finish a recovery whose outcome is unknown.
+
+1. Publish the new epoch with the saved pin:
+
+    ```sh
+    margit-store account recover "$@" -new-pin-file=new.pin \
+      -confirm-fenced-writers -confirm-independent-evidence -confirm-new-pin-saved \
+      > new.evidence
+    ```
+
+    The command reports success only once the new directory is live and its archive record is under retention.
+    If it exits with an error, don't use `new.evidence`, and follow [If the recovery fails](#if-the-recovery-fails).
+
+1. Check the retention end date in the message against your recovery requirements.
+1. Save `new.evidence` outside both buckets, next to the pin.
+   It holds the epoch, the generation and the digest that the next recovery needs.
+1. Keep the old pin and its evidence, the client history, and every key that signed a record.
+1. Keep the whole fence from step 1, including the jobs it stopped, until every pod has the new pin.
+   Changing the pin on the pods is not built, so with this release the fence stays in place.
+
+For a later recovery, use `new.pin` as `-parent-pin-file`, the values in `new.evidence` and `-parent-schema-version=2`.
+Print another new pin for it.
+
+If the client IDs changed within the current epoch, pass all changes in order with `-client-changes-file`, except in the case below.
+The OIDC flags must name the last set, and `forge` is an empty string for a set without a forge client:
+
+```json
+[{"generation": 7, "browser": "storage-2", "cli": "cli", "forge": "forge"}]
+```
+
+Each listed change says that its archive record was written, so the command never writes a missing one again.
+Leave out a change by the last generation only if independent evidence positively shows that its record was never exported.
+If you aren't sure, list the change, and the command refuses to continue if the record is missing.
+The OIDC flags must still name the new client IDs exactly, because the command compares them with the verified live directory.
+The first step can't check this, so it warns that the client IDs differ from the last ones in the pin and the file.
+Discard that pin if you didn't expect the warning, and correct the flags or the file.
+Once an attempt has exported the record, you can add the change to the file.
+
+### If the recovery fails
+
+Keep the fence, both pins and the evidence.
+The new directory may be live even if the command fails.
+
+| Result | What to do |
+|---|---|
+| Usage error, or an error about a flag or file | Nothing was written. Correct it and run the step again. |
+| `this attempt wrote nothing` | Correct the signing keys or the backup bucket. Run the same command again only if no earlier attempt got further, and otherwise make the checks below first. |
+| `an archive record existed and is now missing` | Don't run the command again, because it can write the record again and hide the loss. Keep the fence and investigate. |
+| Any other `account recover did not succeed`, or a crash without a message | Make the checks below, and run it again only if they allow it. |
+| `parent generation differs from the independent evidence` in that message | Don't copy the digest from the message into the flags. Find out whether the evidence is old, a bucket was rolled back or another recovery ran. |
+| `the recovery succeeded, but its evidence wasn't printed` | Don't run the command again. Save the epoch, the generation and the digest from the message outside both buckets, and discard the incomplete `new.evidence`. |
+
+No error shows that an archive record never existed, not even a timeout or an unavailable backup bucket.
+The backup bucket can refuse a record because it exists, and if the read after that fails, the message has only the read error.
+If the record is then lost, another attempt writes it again and hides the loss.
+This applies to the last record of the old epoch and to the first one of the new epoch.
+
+Check these before another attempt, and don't delete anything:
+
+1. Read `auth/accounts` and both archive objects that the message names, with their versions and delete markers.
+   After a crash, take the key of the old epoch's record from `parent.pin` and `-parent-generation`, and the other one from `new.pin`.
+   The keys have the form `accounts/<directory_id>/<epoch>/<generation>`, with the generation padded to 20 digits.
+1. Compare them with records kept outside both buckets, such as the pins, the evidence, the output of earlier attempts and the access logs of the backup bucket.
+   A log entry for a successful write of a record, or for one refused with a 412, shows that the record existed.
+   A log without such an entry shows nothing, because stores deliver access logs on a best-effort basis and can drop or delay entries.
+1. If a record is missing, run the command again only if independent evidence positively shows that it never existed.
+   Without that evidence, or if anything shows that the record existed, keep the fence, don't run the command again and investigate.
+1. If a record differs, has no COMPLIANCE retention or is hidden by a delete marker, stop and investigate, because another attempt can't repair it.
+
+When the checks pass and the cause of the error is gone, run the same command with the same `new.pin`, into a new evidence file.
+It completes a generation that landed, and otherwise tries again.
+
+Never print another new pin after a failed publish.
+A generation that landed under the first pin can be completed only with that pin.
+`set -C` keeps the shell from overwriting `new.pin` and `new.evidence`, so give each attempt its own evidence file.
+
+The audit log records each attempt that got as far as its intent, with the actor `operator`.
+It doesn't name the person, so record who ran the command elsewhere.
+
 ## Forge database
 
 This section applies only if you created the optional [forge database](deployment.md#forge-database).
@@ -464,6 +639,9 @@ If the history has a gap, or you can't tell whether it has one, keep assignment 
 `TestRestoredManifest` in `internal/eventbridge` shows that deleting the cursor brings webhook events back.
 It also shows that margit refuses a backup in the wrong order and a manifest that is too old.
 `TestCorruptBucket` covers the repair of every kind of object, and `TestCrash` a pod that dies during a push.
+
+The `TestAccountRecover` tests in `cmd/margit-store` run account recoveries from version 1 and version 2, with lost replies and failed exports, against in-memory buckets.
+The example in [Recover the account directory](#recover-the-account-directory) was not run against a real store.
 
 The AWS CLI commands were run against RustFS 1.0.7 with versioning on.
 They were not run against AWS S3.

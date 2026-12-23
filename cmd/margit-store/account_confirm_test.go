@@ -116,6 +116,12 @@ func TestAccountConfirmInit(t *testing.T) {
 // advance binds a subject, so generation 2 is live. Its export fails once.
 func advance(t *testing.T, b accountBootstrap, archive *fake.Store) {
 	t.Helper()
+	advanceWith(t, b, archive, accounts.Change{Mutation: margitv1.AccountMutation_ACCOUNT_MUTATION_BIND, Subject: "alice"})
+}
+
+// advanceWith is advance for any change.
+func advanceWith(t *testing.T, b accountBootstrap, archive *fake.Store, ch accounts.Change) {
+	t.Helper()
 	store, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
 	if err != nil {
 		t.Fatal(err)
@@ -129,8 +135,7 @@ func advance(t *testing.T, b accountBootstrap, archive *fake.Store) {
 		t.Fatal(err)
 	}
 	archive.Add(fake.Rule{Op: fake.OpPut, Key: "accounts/*/*/00000000000000000002", Times: 1, Fault: fake.Fail(errors.New("store down"))})
-	_, err = repo.Replace(t.Context(), wal.Actor{Subject: operator}, cur,
-		accounts.Change{Mutation: margitv1.AccountMutation_ACCOUNT_MUTATION_BIND, Subject: "alice"})
+	_, err = repo.Replace(t.Context(), wal.Actor{Subject: operator}, cur, ch)
 	if !errors.Is(err, accounts.ErrArchive) {
 		t.Fatalf("Replace = %v, want ErrArchive", err)
 	}
