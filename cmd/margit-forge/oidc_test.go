@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -92,6 +95,12 @@ func checkVerdict(t *testing.T, name string, err error, ok bool) {
 	}
 }
 
+// verifyErr returns the error of verifying raw with the nonce of idToken.
+func verifyErr(ctx context.Context, v *idTokenVerifier, raw string) error {
+	_, err := v.verify(ctx, raw, "n")
+	return err
+}
+
 func TestVerifyClaims(t *testing.T) {
 	p := newIdP(t)
 	c := newTestClock()
@@ -138,13 +147,59 @@ func TestVerifyClaims(t *testing.T) {
 		{"null scope", map[string]any{"scope": nil}, false},
 		{"null scp", map[string]any{"scp": nil}, false},
 	} {
-		err := v.verify(t.Context(), p.idToken(t, now, rs256Header, tt.change), "n")
+		err := verifyErr(t.Context(), v, p.idToken(t, now, rs256Header, tt.change))
 		checkVerdict(t, tt.name, err, tt.ok)
 	}
 
 	// Without an expected nonce, even a token without one is refused.
-	err := v.verify(t.Context(), p.idToken(t, now, rs256Header, map[string]any{"nonce": absent{}}), "")
+	_, err := v.verify(t.Context(), p.idToken(t, now, rs256Header, map[string]any{"nonce": absent{}}), "")
 	checkVerdict(t, "no expected nonce", err, false)
+}
+
+// TestVerifySubject checks that only a claim named exactly sub names the
+// subject. It fixes the order of the members, because encoding/json keeps the
+// last one whose name matches a struct field in any case.
+func TestVerifySubject(t *testing.T) {
+	p := newIdP(t)
+	c := newTestClock()
+	v := testVerifier(t, p, c.now)
+	now := c.now().Unix()
+	for _, tt := range []struct {
+		members, want string // An empty want means refused.
+	}{
+		{`"sub":"alice"`, "alice"},
+		{`"SUB":"mallory","sub":"alice"`, "alice"},
+		{`"sub":"alice","SUB":"mallory"`, "alice"},
+		{`"ſub":"mallory","sub":"alice"`, "alice"},
+		{`"sub":"alice","ſub":"mallory"`, "alice"},
+		{`"SUB":"alice","sub":"alice"`, "alice"},
+		{`"sub":"alice","SUB":"alice"`, "alice"},
+		{`"SUB":"","sub":"alice"`, "alice"},
+		{`"sub":"alice","SUB":""`, "alice"},
+		{`"SUB":null,"sub":"alice"`, "alice"},
+		{`"sub":"alice","SUB":null`, "alice"},
+		{`"name":"mallory"`, ""},
+		{`"SUB":"mallory"`, ""},
+		{`"Sub":"mallory"`, ""},
+		{`"ſub":"mallory"`, ""},
+		{`"SUB":"mallory","sub":""`, ""},
+		{`"sub":"","SUB":"mallory"`, ""},
+		{`"SUB":"mallory","sub":null`, ""},
+		{`"sub":null,"SUB":"mallory"`, ""},
+		{`"SUB":"mallory","sub":1`, ""},
+		{`"sub":1,"SUB":"mallory"`, ""},
+	} {
+		claims := fmt.Sprintf(`{"iss":%q,"aud":"forge","iat":%d,"exp":%d,"nonce":"n",%s}`, p.URL, now, now+3600, tt.members)
+		raw, err := p.sign(rs256Header, jsontext.Value(claims))
+		if err != nil {
+			t.Fatal(err)
+		}
+		subject, err := v.verify(t.Context(), raw, "n")
+		checkVerdict(t, tt.members, err, tt.want != "")
+		if subject != tt.want {
+			t.Errorf("%s: subject %q, want %q", tt.members, subject, tt.want)
+		}
+	}
 }
 
 func TestVerifyHeader(t *testing.T) {
@@ -167,7 +222,7 @@ func TestVerifyHeader(t *testing.T) {
 		{`{"alg":"HS256","kid":"k1"}`, false},
 		{`{"alg":"none"}`, false},
 	} {
-		checkVerdict(t, tt.header, v.verify(t.Context(), p.idToken(t, c.now(), tt.header, nil), "n"), tt.ok)
+		checkVerdict(t, tt.header, verifyErr(t.Context(), v, p.idToken(t, c.now(), tt.header, nil)), tt.ok)
 	}
 
 	// A valid signature with an algorithm the operator left out.
@@ -177,7 +232,7 @@ func TestVerifyHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkVerdict(t, "unlisted algorithm", v.verify(t.Context(), p.idToken(t, c.now(), rs256Header, nil), "n"), false)
+	checkVerdict(t, "unlisted algorithm", verifyErr(t.Context(), v, p.idToken(t, c.now(), rs256Header, nil)), false)
 }
 
 func TestVerifyKeyMatch(t *testing.T) {
@@ -203,7 +258,7 @@ func TestVerifyKeyMatch(t *testing.T) {
 	} {
 		key := with(p.jwk(), tt.change)
 		p.serveJWKS(func(w http.ResponseWriter) { writeJSON(w, map[string]any{"keys": []any{key}}) })
-		err := testVerifier(t, p, c.now).verify(t.Context(), p.idToken(t, c.now(), rs256Header, nil), "n")
+		err := verifyErr(t.Context(), testVerifier(t, p, c.now), p.idToken(t, c.now(), rs256Header, nil))
 		checkVerdict(t, tt.name, err, tt.ok)
 	}
 }
@@ -261,20 +316,20 @@ func TestVerifyUnavailable(t *testing.T) {
 		{"over the limit", answer(http.StatusOK, strings.Repeat(" ", maxIdPResponse+1-len(good))+string(good))},
 	} {
 		p.serveJWKS(tt.jwks)
-		err := testVerifier(t, p, c.now).verify(t.Context(), p.idToken(t, c.now(), rs256Header, nil), "n")
+		err := verifyErr(t.Context(), testVerifier(t, p, c.now), p.idToken(t, c.now(), rs256Header, nil))
 		if !errors.Is(err, errUnavailable) || errors.Is(err, webui.ErrSignInRefused) {
 			t.Errorf("%s: %v, want errUnavailable", tt.name, err)
 		}
 	}
 
 	p.serveJWKS(answer(http.StatusOK, strings.Repeat(" ", maxIdPResponse-len(good))+string(good)))
-	err = testVerifier(t, p, c.now).verify(t.Context(), p.idToken(t, c.now(), rs256Header, nil), "n")
+	err = verifyErr(t.Context(), testVerifier(t, p, c.now), p.idToken(t, c.now(), rs256Header, nil))
 	checkVerdict(t, "at the limit", err, true)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	v := testVerifier(t, p, c.now)
-	if err := v.verify(ctx, p.idToken(t, c.now(), rs256Header, nil), "n"); err == nil || errors.Is(err, webui.ErrSignInRefused) {
+	if err := verifyErr(ctx, v, p.idToken(t, c.now(), rs256Header, nil)); err == nil || errors.Is(err, webui.ErrSignInRefused) {
 		t.Errorf("canceled request: %v, want an error that isn't a refusal", err)
 	}
 }
@@ -286,7 +341,7 @@ func TestVerifyKeyAge(t *testing.T) {
 	c := newTestClock()
 	v := testVerifier(t, p, c.now)
 	verify := func() error {
-		return v.verify(t.Context(), p.idToken(t, c.now(), rs256Header, nil), "n")
+		return verifyErr(t.Context(), v, p.idToken(t, c.now(), rs256Header, nil))
 	}
 	if err := verify(); err != nil {
 		t.Fatal(err)
@@ -321,7 +376,7 @@ func TestVerifyFetchLimit(t *testing.T) {
 	p := newIdP(t)
 	c := newTestClock()
 	v := testVerifier(t, p, c.now)
-	if err := v.verify(t.Context(), p.idToken(t, c.now(), rs256Header, nil), "n"); err != nil {
+	if err := verifyErr(t.Context(), v, p.idToken(t, c.now(), rs256Header, nil)); err != nil {
 		t.Fatal(err)
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -333,7 +388,7 @@ func TestVerifyFetchLimit(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 20 {
 			wg.Go(func() {
-				checkVerdict(t, "forged signature", v.verify(t.Context(), forged, "n"), false)
+				checkVerdict(t, "forged signature", verifyErr(t.Context(), v, forged), false)
 			})
 		}
 		wg.Wait()
@@ -377,6 +432,40 @@ func TestCheckAlgorithms(t *testing.T) {
 			t.Errorf("%q is accepted", algs)
 		}
 	}
+}
+
+// FuzzExactSubject checks that the subject is the string named exactly sub, or
+// empty, whatever other members the claims hold.
+func FuzzExactSubject(f *testing.F) {
+	for _, s := range []string{
+		`{"sub":"alice"}`,
+		`{"sub":"alice","SUB":"mallory"}`,
+		`{"SUB":"mallory","sub":"alice"}`,
+		`{"sub":"alice","\u017fub":"mallory"}`,
+		`{"SUB":"mallory"}`,
+		`{"sub":"","SUB":"mallory"}`,
+		`{"sub":null}`,
+		`{"sub":1}`,
+		`{"sub":"alice","sub":"bob"}`,
+		`{}`,
+		`null`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		var all map[string]jsonv1.RawMessage
+		var values map[string]any
+		if jsonv1.Unmarshal(b, &all) != nil || jsonv1.Unmarshal(b, &values) != nil {
+			return
+		}
+		want, ok := values["sub"].(string)
+		if !ok {
+			want = ""
+		}
+		if got := exactSubject(all); got != want {
+			t.Fatalf("subject %q, want %q", got, want)
+		}
+	})
 }
 
 func FuzzParseJWKS(f *testing.F) {

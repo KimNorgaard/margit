@@ -145,13 +145,25 @@ type Identity struct {
 
 // claims are the ID token claims go-oidc doesn't check or expose.
 type claims struct {
-	Subject string           `json:"sub"`
+	// Subject comes from exactSubject.
+	Subject string           `json:"-"`
 	AZP     *string          `json:"azp"`
 	NBF     *json.Number     `json:"nbf"`
 	Email   string           `json:"email"`
 	Events  *json.RawMessage `json:"events"`
 	Scope   *json.RawMessage `json:"scope"`
 	SCP     *json.RawMessage `json:"scp"`
+}
+
+// exactSubject returns the claim named exactly sub, or "" if it is missing or
+// not a string. encoding/json matches struct fields in any case, so a struct,
+// go-oidc's IDToken included, can hold the value of SUB instead.
+func exactSubject(all map[string]json.RawMessage) string {
+	var sub string
+	if err := json.Unmarshal(all["sub"], &sub); err != nil {
+		return ""
+	}
+	return sub
 }
 
 // Verify checks raw as an ID token for clientID and maps it to the claims of
@@ -194,6 +206,7 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 			return Identity{}, fmt.Errorf("%w: %s is null", ErrInvalid, k)
 		}
 	}
+	c.Subject = exactSubject(all)
 	if err := c.check(idt, clientID, nonce, now); err != nil {
 		return Identity{}, err
 	}

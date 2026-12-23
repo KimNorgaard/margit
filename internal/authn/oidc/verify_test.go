@@ -145,7 +145,9 @@ func (is *issuer) claimsFor() map[string]any {
 	}
 }
 
-func sign(t *testing.T, k key, typ string, c map[string]any) string {
+// sign returns a token with claims c, a map or a json.RawMessage, which keeps
+// the order of its members.
+func sign(t *testing.T, k key, typ string, c any) string {
 	t.Helper()
 	opts := (&jose.SignerOptions{}).WithHeader("kid", k.id)
 	if typ != "" {
@@ -295,6 +297,58 @@ func TestVerifyRefused(t *testing.T) {
 	} {
 		if _, err := p.Verify(t.Context(), tc.raw, "cli", tc.nonce); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// Only a claim named exactly sub names the subject.
+func TestVerifySubjectCase(t *testing.T) {
+	is := newIssuer(t)
+	p := is.provider(t, is.config(t))
+	c := is.claimsFor()
+	delete(c, "sub")
+	rest, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := func(members string) string {
+		return sign(t, keys[0], "", json.RawMessage("{"+members+","+string(rest[1:])))
+	}
+
+	// U+017F, the long s, folds to s in encoding/json.
+	for _, members := range []string{
+		`"sub":"alice"`,
+		`"SUB":"mallory","sub":"alice"`,
+		`"sub":"alice","SUB":"mallory"`,
+		`"\u017fub":"mallory","sub":"alice"`,
+		`"sub":"alice","\u017fub":"mallory"`,
+		`"SUB":"alice","sub":"alice"`,
+		`"sub":"alice","SUB":"alice"`,
+		`"SUB":"","sub":"alice"`,
+		`"sub":"alice","SUB":""`,
+		`"SUB":null,"sub":"alice"`,
+		`"sub":"alice","SUB":null`,
+	} {
+		id, err := p.Verify(t.Context(), signed(members), "cli", "")
+		if err != nil || id.Claims.Subject != is.alice() {
+			t.Errorf("%s: subject %q, %v, want %s", members, id.Claims.Subject, err, is.alice())
+		}
+	}
+
+	for _, members := range []string{
+		`"name":"mallory"`,
+		`"SUB":"mallory"`,
+		`"Sub":"mallory"`,
+		`"\u017fub":"mallory"`,
+		`"SUB":"mallory","sub":""`,
+		`"sub":"","SUB":"mallory"`,
+		`"SUB":"mallory","sub":null`,
+		`"sub":null,"SUB":"mallory"`,
+		`"SUB":"mallory","sub":1`,
+		`"sub":1,"SUB":"mallory"`,
+	} {
+		if id, err := p.Verify(t.Context(), signed(members), "cli", ""); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: subject %q, %v, want ErrInvalid", members, id.Claims.Subject, err)
 		}
 	}
 }
