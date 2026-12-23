@@ -1,10 +1,18 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/profiles"
@@ -80,6 +88,195 @@ func TestOpenProfilesWithoutDatabase(t *testing.T) {
 	if n := on.db.Stats().MaxOpenConnections; n != profileMaxConns {
 		t.Errorf("the pool allows %d connections, want %d", n, profileMaxConns)
 	}
+}
+
+func TestProfileFlags(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+
+	// Nothing listens at the issuer, so an error about a profile flag also shows
+	// that the flags are checked before discovery.
+	signIn := flags(authArgs(t, "https://127.0.0.1:1"))
+	dsn := "-database-dsn-file=" + writeFile(t, "postgres://sentinel:sentinel@127.0.0.1:1/sentinel?sslmode=disable")
+	for name, tt := range map[string]struct {
+		args  []string
+		usage bool
+		want  string
+	}{
+		"without sign-in":      {[]string{dsn}, true, "-database-dsn-file needs sign-in"},
+		"unknown format":       {append(slices.Clone(signIn), dsn, "-profile-handle-claim=email", "-profile-handle-format=Full"), true, "must be full or local-part"},
+		"empty format":         {append(slices.Clone(signIn), dsn, "-profile-handle-claim=email", "-profile-handle-format="), true, "must be full or local-part"},
+		"empty claim":          {append(slices.Clone(signIn), dsn, "-profile-handle-claim="), true, "must be a claim name"},
+		"claim with space":     {append(slices.Clone(signIn), dsn, "-profile-handle-claim=email ", "-profile-handle-format=full"), true, "must be a claim name"},
+		"bad switch":           {append(slices.Clone(signIn), dsn, "-profile-assign-handles=maybe"), true, "invalid boolean value"},
+		"assign without DSN":   {append(slices.Clone(signIn), "-profile-assign-handles"), false, "need a database DSN file"},
+		"claim without format": {append(slices.Clone(signIn), dsn, "-profile-handle-claim=email"), false, "unknown handle format"},
+		"format without claim": {append(slices.Clone(signIn), dsn, "-profile-handle-format=full"), false, "need a handle claim"},
+		"empty reserved name":  {append(slices.Clone(signIn), dsn, "-profile-handle-claim=email", "-profile-handle-format=full", "-profile-reserved-handles=ops,"), false, "can't be a handle"},
+		"missing DSN file":     {append(slices.Clone(signIn), "-database-dsn-file="+filepath.Join(t.TempDir(), "missing")), false, "no such file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			err := run(t.Context(), append([]string{"serve", "-storage-url=https://git.example.com"}, tt.args...), io.Discard, &out)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			text := out.String() + err.Error()
+			if errors.Is(err, errUsage) != tt.usage || !strings.Contains(text, tt.want) || strings.Contains(text, "sentinel") {
+				t.Errorf("got %q, want usage error %v, %q and no sentinel", text, tt.usage, tt.want)
+			}
+		})
+	}
+}
+
+// profileStorage is a storage server that accepts every session, and binds the
+// subjects of p to accounts.
+func profileStorage(t *testing.T, p *fakeIdP, accounts map[string]string) *httptest.Server {
+	t.Helper()
+	issuer := sha256.Sum256([]byte(p.URL))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") + " " + r.URL.Path {
+		case "Bearer " + keyText(1) + " /-/sessions":
+			writeJSON(w, map[string]any{"id": "01J00000000000000000000000", "expires_at": time.Now().Add(8 * time.Hour)})
+		case "Bearer " + keyText(1) + " /-/sessions/token":
+			writeJSON(w, map[string]string{"token": "mgt_session"})
+		case "Bearer mgt_session /-/api/v1/caller":
+			p.mu.Lock()
+			sub := fmt.Sprint(p.claims["sub"])
+			p.mu.Unlock()
+			writeJSON(w, map[string]any{"kind": "human", "subject": fmt.Sprintf("oidc-%x:%s", issuer[:16], sub), "account_id": accounts[sub]})
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// wantSignIn signs in at base as sub and checks that the browser gets a session.
+func wantSignIn(t *testing.T, p *fakeIdP, base, sub, email string) {
+	t.Helper()
+	p.mu.Lock()
+	p.claims = map[string]any{"sub": sub, "email": email, "email_verified": true}
+	p.mu.Unlock()
+
+	hc := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	var cookies []*http.Cookie
+	get := func(target string) (status int, location string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cookies {
+			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		cookies = resp.Cookies()
+		return resp.StatusCode, resp.Header.Get("Location")
+	}
+
+	_, authURL := get("/-/login")
+	code, q := p.approve(t, authURL)
+	status, _ := get("/-/callback?" + url.Values{"code": {code}, "state": {q.Get("state")}}.Encode())
+	hasSession := slices.ContainsFunc(cookies, func(c *http.Cookie) bool {
+		return c.Name == "__Host-margit-forge-session" && c.MaxAge > 0
+	})
+	if status != http.StatusSeeOther || !hasSession {
+		t.Errorf("sign-in of %s: status %d, session cookie %v", sub, status, hasSession)
+	}
+}
+
+// wantCleanLog checks that a forge's log names nobody and shows no DSN.
+func wantCleanLog(t *testing.T, log string) {
+	t.Helper()
+	for _, s := range []string{"login-", "netic", "example.com", testAccount, otherAccount, "user-", "sentinel", "mgt_"} {
+		if strings.Contains(log, s) {
+			t.Errorf("%q in the log:\n%s", s, log)
+		}
+	}
+}
+
+// Nothing listens on the DSN's port, so the forge starts and signs people in
+// without its database.
+func TestServeProfilesWithoutDatabase(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	p := newIdP(t)
+	storage := profileStorage(t, p, map[string]string{"login-1": testAccount})
+	dsn := writeFile(t, "postgres://sentinel:sentinel@127.0.0.1:1/sentinel?sslmode=disable")
+	base, stop := startForge(t, append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL,
+		"-database-dsn-file="+dsn, "-profile-assign-handles"))
+
+	wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	log := stop()
+	if !strings.Contains(log, "signed in without a profile") {
+		t.Errorf("the outage isn't in the log:\n%s", log)
+	}
+	wantCleanLog(t, log)
+}
+
+func TestServeProfiles(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	db, file := newTestDatabase(t)
+	if out, err := runDatabase(t, "bootstrap", "-database-dsn-file="+file); err != nil {
+		t.Fatal(out)
+	}
+	p := newIdP(t)
+	storage := profileStorage(t, p, map[string]string{"login-1": testAccount, "login-2": testAccount, "login-3": otherAccount})
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL, "-oidc-scopes=openid,email",
+		"-database-dsn-file="+file, "-profile-handle-claim=email", "-profile-handle-format=full")
+	wantHandle := func(account, want string) {
+		t.Helper()
+		if got, err := profiles.Lookup(t.Context(), db, account); err != nil || got != want {
+			t.Errorf("handle %q, %v, want %q", got, err, want)
+		}
+	}
+
+	// Assignment is off by default, which is the mode for a restored database.
+	base, stop := startForge(t, args)
+	wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	if got, err := profiles.Lookup(t.Context(), db, testAccount); !errors.Is(err, profiles.ErrNotFound) {
+		t.Errorf("assignment off: got %q, %v, want ErrNotFound", got, err)
+	}
+	wantCleanLog(t, stop())
+
+	base, stop = startForge(t, append(slices.Clone(args), "-profile-assign-handles"))
+	wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	wantHandle(testAccount, "kn_netic_dk")
+	wantSignIn(t, p, base, "login-1", "new@example.com")
+	wantHandle(testAccount, "kn_netic_dk")
+	wantSignIn(t, p, base, "login-2", "other@example.com")
+	wantHandle(testAccount, "kn_netic_dk")
+
+	// A stalled database delays the sign-in by at most the profile step's limit.
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(t.Context(), `LOCK TABLE margit_collaboration.profiles IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	wantSignIn(t, p, base, "login-3", "kn@netic.dk")
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next sign-in tries again. The handle of its claim is taken.
+	wantSignIn(t, p, base, "login-3", "kn@netic.dk")
+	wantHandle(otherAccount, profiles.DefaultHandle(otherAccount))
+
+	log := stop()
+	if !strings.Contains(log, "timed out") {
+		t.Errorf("the stalled database isn't in the log:\n%s", log)
+	}
+	wantCleanLog(t, log)
 }
 
 func TestProfileSettings(t *testing.T) {

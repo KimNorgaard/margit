@@ -80,7 +80,7 @@ They fill lookup tables, register types and set default values.
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |
 | `google.golang.org/protobuf` | WAL, manifest and API formats | Both | BSD-3-Clause | None published | Keep |
 | `spf13/cobra` | Commands and flags of the CLI | `margit` | Apache-2.0 | 5.4 | Watch |
-| `jackc/pgx/v5` | PostgreSQL migration commands and tests | `margit-forge` | MIT | 5.3 | Watch |
+| `jackc/pgx/v5` | PostgreSQL migration commands, forge profiles and tests | `margit-forge` | MIT | 5.3 | Watch |
 | `anishathalye/porcupine` | Linearizability checker | Tests only | MIT | 2.9 | Watch |
 
 ### AWS SDK for Go v2
@@ -163,7 +163,7 @@ They fill lookup tables, register types and set default values.
 
 Vetted 2026-12-23.
 
-- **Need:** `database/sql` needs a driver to exercise migrations, locks and rollback against PostgreSQL.
+- **Need:** `database/sql` needs a driver for the migration commands and for the profiles that `margit-forge serve` assigns at sign-in.
 - **Footprint:** six modules including pgx.
   The selected packages have no cgo, `unsafe`, `os/exec` or startup network access.
   Initializers register the SQL driver and prepare buffer pools and text tables.
@@ -269,7 +269,7 @@ The image build also runs Alpine's `abuild` in a stage that doesn't ship, to col
 
 | Image | Purpose |
 |---|---|
-| `postgres` | Disposable database server for the forge migration tests in CI |
+| `postgres` | Disposable database server for the forge database tests in CI |
 | `versity/versitygw` | S3 store for `just e2e` |
 | `fsouza/fake-gcs-server` | GCS store for `just e2e` |
 | `chrislusf/seaweedfs`, `rustfs/rustfs` | S3 stores in the [backend matrix](adr/0006-backend-matrix.md) |

@@ -991,7 +991,7 @@ margit-forge database migrate -database-dsn-file /run/secrets/forge-db
 margit-forge database check -database-dsn-file /run/secrets/forge-db
 ```
 
-Schema version 2 adds an empty `profiles` table that no command fills yet.
+Schema version 2 adds the `profiles` table, which stays empty until you turn on [profiles](#profiles).
 After the upgrade, a build that knows only version 1 reports `incompatible collaboration schema`.
 
 A failed command can leave earlier migration steps committed.
@@ -1014,7 +1014,7 @@ Releases don't include it, so build it with `just build`.
 | `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
 
 - Give it a host name of its own, apart from the one of `margit-store`, and terminate TLS at the ingress.
-- It keeps no state and needs no bucket access, signing keys, token keys or database.
+- It needs no bucket access, signing keys or token keys, and a database only for [profiles](#profiles).
 - It calls the Storage API anonymously for visitors who aren't signed in, and with a short-lived read token for those who are.
   It never forwards the browser's cookies or headers.
 - Set request rate and connection limits per address at its ingress.
@@ -1172,6 +1172,86 @@ A slower pod can reject a newly created session or read token if the issuing pod
   It never falls back to anonymous access.
 - GC deletes the objects under `sessions/` once the session has expired and they are older than 7 days.
   Don't delete the `ended` objects by hand, because that can bring a signed-out session back until it expires.
+
+### Profiles
+
+A profile gives a person a readable handle, without a registration form ([ADR 0082](adr/0082-forge-profiles.md)).
+Profiles are off by default.
+They need [sign-in](#sign-in) and the [forge database](#forge-database).
+Storage can't enable accounts yet, so for now a sign-in creates no profile even with profiles on.
+
+| Flag of `margit-forge serve` | Default | Meaning |
+|---|---|---|
+| `-database-dsn-file` | empty | File with the PostgreSQL URL, which turns profiles on |
+| `-profile-assign-handles` | `false` | Create profiles for people who have none |
+| `-profile-handle-claim` | none | ID token claim that new handles are made from |
+| `-profile-handle-format` | none | `full` for the whole claim or `local-part` for the text before the `@`, required with a claim |
+| `-profile-reserved-handles` | none | Comma-separated handles that no claim can take, besides `admin` and `margit` |
+
+The forge refuses to start when these flags contradict each other or the DSN file is unusable.
+It doesn't connect to PostgreSQL at startup, so run `margit-forge database check` before a rollout.
+
+#### Handles
+
+Without a claim, a handle is `user-` and 16 characters derived from the account ID, so it reveals nothing about the person.
+With a claim, the forge lowercases the text, replaces each run of characters other than `a-z` and `0-9` with `_`, and trims `_` from both ends.
+A person still gets the `user-` handle when the claim is missing, isn't a string or ASCII, or gives a handle that is empty, over 64 characters, reserved or taken.
+The `email` claim also needs `email_verified` to be `true`.
+
+This example makes `kn_netic_dk` from the verified address `kn@netic.dk`:
+
+```sh
+margit-forge serve ... \
+  -oidc-scopes=openid,email \
+  -database-dsn-file=/run/secrets/forge-serve-db \
+  -profile-assign-handles \
+  -profile-handle-claim=email \
+  -profile-handle-format=full \
+  -profile-reserved-handles=root,support
+```
+
+- The example exposes the address through the handle, so use it only where people may see each other's addresses.
+- **A handle is permanent.**
+  A changed address, another login of the same account and new flags don't change it, and no command renames it.
+  Check that the ID tokens hold the claim before you turn on assignment, because a missing claim gives people permanent `user-` handles.
+  Roll out the required scopes on every forge pod with assignment disabled.
+  Wait ten minutes after the last old pod stops so its login cookies expire before you enable assignment.
+- Select a claim that users can't edit, because the first person with a name keeps it.
+- A handle proves no identity and grants no access.
+- No page shows a handle yet.
+  Later, others will see it only beside a collaboration record in a repository they can read.
+
+#### Sign-in with profiles
+
+- Every sign-in makes two more Storage API calls, and refuses the user when storage refuses the session or names another subject.
+  Give the forge the same `-oidc-issuer` as storage, character by character, or every sign-in fails.
+- Upgrade every storage pod to a build with `GET /-/api/v1/caller` first.
+- The forge spends at most two seconds on the profile.
+  If storage or PostgreSQL doesn't answer in time, the user is signed in without a profile, and the next sign-in tries again.
+  The log then has a `signed in without a profile` line, without the user's identity.
+
+#### Database role
+
+Give `serve` a role of its own that can't change the schema or existing profiles:
+
+```sql
+GRANT USAGE ON SCHEMA margit_collaboration TO forge_serve;
+GRANT SELECT ON margit_collaboration.schema_migrations TO forge_serve;
+GRANT SELECT, INSERT ON margit_collaboration.profiles TO forge_serve;
+```
+
+Each forge pod opens at most 10 connections.
+
+#### Restore safety
+
+A database restore can lose handles that people already have, and the forge can't detect that.
+A new person could then take somebody else's handle.
+
+- Before you set `-profile-assign-handles`, set up the [history of the `profiles` table](recovery.md#restore-missing-handles).
+- Before any pod uses a restored database, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
+  Existing profiles are kept, and sign-in works without creating new ones.
+- Set the flag again only after you have restored the missing handles and every forge pod uses the restored database.
+  If you can't restore them, leave it off.
 
 ## Webhooks
 

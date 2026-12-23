@@ -75,6 +75,17 @@ type Auth struct {
 
 	Sessions *client.Sessions
 
+	// Issuer is the exact issuer URL that storage is configured with. Only
+	// profiles use it.
+	Issuer string
+
+	// AssignProfile gives the account a profile unless it has one or assignment
+	// is off. It is nil when profiles are off. The account is the one storage
+	// names for the session, and the claims are those of Redeem. Its errors never
+	// hold an account ID, a claim, a handle or text from the database, because
+	// they are logged. They don't stop the sign-in.
+	AssignProfile func(ctx context.Context, accountID string, claims map[string]any) error
+
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
 
@@ -158,6 +169,18 @@ func (h *handler) authenticate(ctx context.Context, r *http.Request) (*handler, 
 	if s == nil {
 		return h, nil
 	}
+	c, err := h.sessionClient(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	signedIn := *h
+	signedIn.client = c
+	return &signedIn, nil
+}
+
+// sessionClient exchanges s for a read token and returns a client that uses it.
+// It returns errSession if storage refuses the session.
+func (h *handler) sessionClient(ctx context.Context, s *session) (*client.Client, error) {
 	tok, err := h.auth.Sessions.Token(ctx, s.id, s.digest)
 	if statusCode(err) == http.StatusUnauthorized {
 		return nil, errSession
@@ -165,9 +188,7 @@ func (h *handler) authenticate(ctx context.Context, r *http.Request) (*handler, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnavailable, err)
 	}
-	signedIn := *h
-	signedIn.client = h.client.WithToken(tok)
-	return &signedIn, nil
+	return h.client.WithToken(tok), nil
 }
 
 // csrfToken returns the form token of a session.
@@ -280,10 +301,10 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 	redirect(w, "/")
 }
 
-// createSession redeems code and starts a session. It returns the session and
-// its remaining lifetime in seconds.
+// createSession redeems code, starts a session and assigns the user's profile.
+// It returns the session and its remaining lifetime in seconds.
 func (h *handler) createSession(ctx context.Context, code string, ls loginState) (*session, int, error) {
-	idToken, _, err := h.auth.Redeem(ctx, code, ls.Nonce, ls.Verifier)
+	idToken, identity, err := h.auth.Redeem(ctx, code, ls.Nonce, ls.Verifier)
 	if errors.Is(err, ErrSignInRefused) {
 		return nil, 0, err
 	}
@@ -305,9 +326,19 @@ func (h *handler) createSession(ctx context.Context, code string, ls loginState)
 		return nil, 0, fmt.Errorf("%w: create session: %w", errUnavailable, err)
 	}
 	s, err := newSession(id, secret)
-	maxAge := int(expires.Sub(h.auth.Now()).Seconds())
-	if err != nil || maxAge <= 0 {
+	if err != nil {
 		return nil, 0, fmt.Errorf("%w: storage answered with an unusable session", errUnavailable)
+	}
+
+	// After a refusal the session is unusable, because its secret is dropped here.
+	if err := h.signInProfile(ctx, s, identity); err != nil {
+		return nil, 0, err
+	}
+
+	// The profile step takes time, so the lifetime is measured after it.
+	maxAge := int(expires.Sub(h.auth.Now()).Seconds())
+	if maxAge <= 0 {
+		return nil, 0, fmt.Errorf("%w: the new session has expired", errUnavailable)
 	}
 	return s, maxAge, nil
 }

@@ -187,10 +187,11 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
-- The forge stores profiles, pull requests, immutable versions, comments and operation records in PostgreSQL.
+- Besides the [profiles](architecture.md#forge-profiles) it has today, the forge stores pull requests, immutable versions, comments and operation records in PostgreSQL.
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.
+- `GET /-/profile` shows a signed-in user their own handle ([ADR 0082](adr/0082-forge-profiles.md)).
 - The projector reads verified WAL entries through the Storage API.
   It updates derived indexes and cursors in a separate schema.
   Replaying an entry twice has the same effect as replaying it once.
