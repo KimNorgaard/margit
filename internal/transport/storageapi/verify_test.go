@@ -317,6 +317,15 @@ func (v *verifyEnv) putEntry(t *testing.T, e *margitv1.Entry) *margitv1.ObjectRe
 	return &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
 }
 
+func stateHash(t *testing.T, m *margitv1.Manifest) []byte {
+	t.Helper()
+	h, err := wal.StateHash(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 // TestVerifyReplay changes the state of newVerifyEnv's repository, at seq 8,
 // in ways that no signed entry records, and checks what verify reports.
 func TestVerifyReplay(t *testing.T) {
@@ -350,7 +359,7 @@ func TestVerifyReplay(t *testing.T) {
 					r.Oid = other
 				}
 			}
-			d := v.putEntry(t, &margitv1.Entry{Seq: 7, StateSha384: wal.StateHash(lost), Body: &margitv1.Entry_Push{Push: &margitv1.Push{
+			d := v.putEntry(t, &margitv1.Entry{Seq: 7, StateSha384: stateHash(t, lost), Body: &margitv1.Entry_Push{Push: &margitv1.Push{
 				Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/p1"), NewOid: other}},
 			}}})
 			m.GetEntries()[len(m.GetEntries())-2] = d
@@ -359,14 +368,14 @@ func TestVerifyReplay(t *testing.T) {
 		"unknown type": {change: func(t *testing.T, v *verifyEnv, m *margitv1.Manifest) string {
 			t.Helper()
 			m.Seq = 9
-			m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{Seq: 9, StateSha384: wal.StateHash(m)}))
+			m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{Seq: 9, StateSha384: stateHash(t, m)}))
 			return ""
 		}},
 		"unknown type that changes the state": {stoppedAt: 9, change: func(t *testing.T, v *verifyEnv, m *margitv1.Manifest) string {
 			t.Helper()
 			m.Seq = 9
 			m.Refs = append(m.GetRefs(), &margitv1.Ref{Name: []byte("refs/heads/zz"), Oid: other})
-			m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{Seq: 9, StateSha384: wal.StateHash(m)}))
+			m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{Seq: 9, StateSha384: stateHash(t, m)}))
 			return ""
 		}},
 	} {

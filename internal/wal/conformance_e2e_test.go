@@ -192,7 +192,7 @@ func newConformance(t *testing.T, oneRef bool, packs int, pushes ...string) *con
 		m.Packs, h.firstPacks = append(m.Packs, p), append(h.firstPacks, id)
 	}
 	h.firstEntry = fmt.Sprintf("repos/%s/wal/%020d-01JF0000000000000000000000", repo, 1)
-	h.states[h.firstEntry] = wal.StateHash(m)
+	h.states[h.firstEntry] = stateHash(t, m)
 	b, err := wal.Encode(&margitv1.Entry{
 		Seq: 1, RepoId: repo, StateSha384: h.states[h.firstEntry],
 		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{DefaultBranch: mainBranch}},
@@ -470,7 +470,11 @@ func (h *conformance) convertManifest(m *margitv1.Manifest) *histManifest {
 		entries, next = h.checkpoints[next].entries, h.checkpoints[next].previous
 	}
 	if n := len(entries); n > 0 {
-		out.signed = bytes.Equal(h.states[entries[n-1]], wal.StateHash(m))
+		state, err := wal.StateHash(m)
+		if err != nil {
+			h.Error(err)
+		}
+		out.signed = err == nil && bytes.Equal(h.states[entries[n-1]], state)
 	}
 	return out
 }

@@ -36,7 +36,7 @@ func newReplay(m *margitv1.Manifest) replay {
 }
 
 // ponytail: rebuilds and hashes the state per hashed entry, O(entries × refs); keep a running sorted state if verify of long histories gets slow.
-func (r *replay) hash() []byte {
+func (r *replay) hash() ([]byte, error) {
 	refs := make([]*margitv1.Ref, 0, len(r.refs))
 	for name, oid := range r.refs {
 		refs = append(refs, &margitv1.Ref{Name: []byte(name), Oid: oid})
@@ -62,8 +62,14 @@ func (r *replay) undo(e *margitv1.Entry) string {
 		}
 		r.unknown = 0
 	}
-	if len(h) > 0 && !bytes.Equal(h, r.hash()) {
-		return r.fail("the state differs from the one the entry signs")
+	if len(h) > 0 {
+		state, err := r.hash()
+		if err != nil {
+			return r.fail("the entry signs a state that has no hash: %v", err)
+		}
+		if !bytes.Equal(h, state) {
+			return r.fail("the state differs from the one the entry signs")
+		}
 	}
 	switch b := e.GetBody().(type) {
 	case *margitv1.Entry_Push:

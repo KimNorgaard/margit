@@ -221,7 +221,15 @@ func TestRepack(t *testing.T) {
 	if n := len(got.Manifest.GetPacks()); n != 1 {
 		t.Fatalf("%d packs after repack, want 1", n)
 	}
-	if got.Manifest.GetSeq() != before.Manifest.GetSeq() || !bytes.Equal(wal.StateHash(got.Manifest), wal.StateHash(before.Manifest)) {
+	gotState, err := wal.StateHash(got.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeState, err := wal.StateHash(before.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Manifest.GetSeq() != before.Manifest.GetSeq() || !bytes.Equal(gotState, beforeState) {
 		t.Fatalf("repack changed seq or state: %v", got.Manifest)
 	}
 	c, err := checkpoint.Read(t.Context(), e.s, repoID, got.Manifest.GetCheckpoint())

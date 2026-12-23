@@ -314,7 +314,9 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId = a.Subject, a.TokenID, a.RequestID
-	e.StateSha384 = StateHash(next)
+	if e.StateSha384, err = StateHash(next); err != nil {
+		return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+	}
 	eb, err := Encode(e, w.signer)
 	if err != nil {
 		return manifest.Snapshot{}, manifest.Snapshot{}, err

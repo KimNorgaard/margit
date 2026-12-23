@@ -314,6 +314,8 @@ The hash is SHA-384 over these bytes, in order:
 1. The default branch, as a 4-byte big-endian length followed by its bytes.
 1. Each ref in ascending byte order of its name, as a 4-byte big-endian length, the name, and the 40 ASCII bytes of its hexadecimal OID.
 
+A length that doesn't fit in four bytes is never truncated, because two states could then share a hash.
+A state with such a name has no hash, so a writer can't commit it, and it differs from every state an entry signs.
 The prefix keeps a state hash from matching any other SHA-384 digest margit computes.
 Visibility hashes the way readers treat it, so an unset value and `VISIBILITY_PRIVATE` give the same state.
 Packs, entries, the checkpoint, `seq`, and `writer_token` stay out of the hash.

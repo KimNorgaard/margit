@@ -18,6 +18,15 @@ const (
 	twoRefs      = "e5f61cde0a6b09c8d8f9b34baf8097a38014b0fa51c04eff155eab6a515b33a2846ec1c511835c4e3b614a15a45bdbc3"
 )
 
+func stateHash(t *testing.T, m *margitv1.Manifest) []byte {
+	t.Helper()
+	h, err := wal.StateHash(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 func TestStateHash(t *testing.T) {
 	// refs/heads/a-1 sorts before refs/heads/a/b, because '-' is below '/'.
 	aSlashB := &margitv1.Ref{Name: []byte("refs/heads/a/b"), Oid: oidA}
@@ -41,7 +50,7 @@ func TestStateHash(t *testing.T) {
 		}, twoRefs},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := hex.EncodeToString(wal.StateHash(tc.m)); got != tc.want {
+			if got := hex.EncodeToString(stateHash(t, tc.m)); got != tc.want {
 				t.Errorf("StateHash = %s, want %s", got, tc.want)
 			}
 		})
@@ -56,8 +65,8 @@ func TestEntryStateHash(t *testing.T) {
 	check := func(op string) {
 		t.Helper()
 		m, e := entryAt(t, s)
-		if !bytes.Equal(e.GetStateSha384(), wal.StateHash(m)) {
-			t.Fatalf("%s: entry state hash %x, manifest state hash %x", op, e.GetStateSha384(), wal.StateHash(m))
+		if want := stateHash(t, m); !bytes.Equal(e.GetStateSha384(), want) {
+			t.Fatalf("%s: entry state hash %x, manifest state hash %x", op, e.GetStateSha384(), want)
 		}
 	}
 

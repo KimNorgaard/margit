@@ -127,7 +127,16 @@ func (g *Guard) check(ctx context.Context, repoID string, m *margitv1.Manifest) 
 	if err != nil {
 		return err
 	}
-	if h := e.GetStateSha384(); len(h) > 0 && !bytes.Equal(h, StateHash(m)) {
+	signed := e.GetStateSha384()
+	if len(signed) == 0 {
+		return nil
+	}
+	state, err := StateHash(m)
+	if err != nil {
+		// No entry can sign a state without a hash.
+		return fmt.Errorf("%w: %w", errForged, err)
+	}
+	if !bytes.Equal(signed, state) {
 		return fmt.Errorf("%w: entry %s signs another state", errForged, ref.GetKey())
 	}
 	return nil

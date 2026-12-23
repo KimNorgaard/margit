@@ -45,7 +45,7 @@ func setup(t *testing.T, s *fake.Store) manifest.Snapshot {
 		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: oidA}},
 	}
 	b, err := wal.Encode(&margitv1.Entry{
-		Seq: 1, RepoId: repo, StateSha384: wal.StateHash(m),
+		Seq: 1, RepoId: repo, StateSha384: stateHash(t, m),
 		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{DefaultBranch: m.GetDefaultBranch()}},
 	}, signingtest.Signer())
 	if err != nil {
@@ -594,7 +594,7 @@ func TestPushFoldedEntry(t *testing.T) {
 	m := proto.CloneOf(snap.Manifest)
 	m.Seq = 5
 	m.WriterToken = []byte("checkpoint")
-	b, err := wal.Encode(&margitv1.Entry{Seq: 5, RepoId: repo, StateSha384: wal.StateHash(m)}, signingtest.Signer())
+	b, err := wal.Encode(&margitv1.Entry{Seq: 5, RepoId: repo, StateSha384: stateHash(t, m)}, signingtest.Signer())
 	if err != nil {
 		t.Fatal(err)
 	}
