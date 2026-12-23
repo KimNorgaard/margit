@@ -29,6 +29,18 @@ func VerifySuccessorV2(ctx context.Context, v Verifier, prev, next Signed) (*mar
 	return verifySuccessorVersion(ctx, v, prev, next, schemaVersion2)
 }
 
+// EncodeRecordV2 is EncodeRecord for a version 2 directory. Nothing may write
+// its result to the archive yet.
+func EncodeRecordV2(g Generation) ([]byte, error) {
+	return encodeRecordVersion(g, schemaVersion2)
+}
+
+// NewReplayV2 is NewReplay for an epoch of version 2 directories. The Replay it
+// returns refuses version 1 records.
+func NewReplayV2(ctx context.Context, v replayVerifier, c Config, b []byte) (*Replay, error) {
+	return newReplayVersion(ctx, v, c, b, schemaVersion2)
+}
+
 // changesState reports whether m changes one state record. Only version 2 has
 // such mutations.
 func changesState(m margitv1.AccountMutation) bool {

@@ -190,14 +190,18 @@ func canonical(d *margitv1.AccountDirectory) []byte {
 		b = appendBytes(b, 13, appendBytes(eb, 3, []byte(e.GetEventId())))
 	}
 	for _, s := range d.GetStates() {
-		sb := appendBytes(nil, 1, []byte(s.GetAccountId()))
-		if s.GetSuspended() {
-			sb = appendUint(sb, 2, 1)
-		}
-		sb = appendBytes(sb, 3, appendUint(nil, 1, uint64(s.GetNotBefore().GetSeconds())))
-		b = appendBytes(b, 14, appendBytes(sb, 4, []byte(s.GetEventId())))
+		b = appendBytes(b, 14, canonicalState(s))
 	}
 	return b
+}
+
+func canonicalState(s *margitv1.AccountState) []byte {
+	b := appendBytes(nil, 1, []byte(s.GetAccountId()))
+	if s.GetSuspended() {
+		b = appendUint(b, 2, 1)
+	}
+	b = appendBytes(b, 3, appendUint(nil, 1, uint64(s.GetNotBefore().GetSeconds())))
+	return appendBytes(b, 4, []byte(s.GetEventId()))
 }
 
 // Archive replay must reproduce these bytes in every release, so an upgrade of

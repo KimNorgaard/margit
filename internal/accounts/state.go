@@ -73,13 +73,19 @@ func ValidateStates(bindings []*margitv1.AccountBinding, states []*margitv1.Acco
 // accepted. It returns nil for an account that was never suspended, so the
 // caller takes accountID from a binding of the same directory.
 func FindState(states []*margitv1.AccountState, accountID string) *margitv1.AccountState {
-	i, found := slices.BinarySearchFunc(states, accountID, func(s *margitv1.AccountState, id string) int {
-		return strings.Compare(s.GetAccountId(), id)
-	})
+	i, found := searchStates(states, accountID)
 	if !found {
 		return nil
 	}
 	return states[i]
+}
+
+// searchStates returns the index of the record of accountID in states, or the
+// index where it belongs.
+func searchStates(states []*margitv1.AccountState, accountID string) (int, bool) {
+	return slices.BinarySearchFunc(states, accountID, func(s *margitv1.AccountState, id string) int {
+		return strings.Compare(s.GetAccountId(), id)
+	})
 }
 
 // CheckStateTransition returns ErrSuccessor unless next is prev after the write

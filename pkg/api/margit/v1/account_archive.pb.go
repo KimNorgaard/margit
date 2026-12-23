@@ -27,7 +27,8 @@ const (
 // set. See docs/adr/0079-storage-account-directory.md.
 type AccountArchiveRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 in this release. A reader refuses versions it doesn't know.
+	// The schema version of the directory in this record. No pod reads or writes
+	// version 2 yet. A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// The exact SignedAccountDirectory object. Set for an initialization or a
 	// recovery, which start an epoch.
@@ -103,15 +104,19 @@ func (x *AccountArchiveRecord) GetIntent() []byte {
 // the previous generation.
 type AccountArchiveDelta struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Every field of the directory except bindings, which is empty here.
-	// previous_sha384 is the digest of the previous object.
+	// Every field of the directory except bindings and states, which are empty
+	// here. previous_sha384 is the digest of the previous object.
 	Header *AccountDirectory `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
 	// The binding this generation added. Set only for ACCOUNT_MUTATION_BIND.
 	Inserted *AccountBinding `protobuf:"bytes,2,opt,name=inserted,proto3" json:"inserted,omitempty"`
 	// The signatures of the rebuilt object, in its order.
 	Signatures []*Signature `protobuf:"bytes,3,rep,name=signatures,proto3" json:"signatures,omitempty"`
 	// SHA-384 of the whole rebuilt SignedAccountDirectory object.
-	Sha384        []byte `protobuf:"bytes,4,opt,name=sha384,proto3" json:"sha384,omitempty"`
+	Sha384 []byte `protobuf:"bytes,4,opt,name=sha384,proto3" json:"sha384,omitempty"`
+	// The state record this generation added or replaced. Set only for
+	// ACCOUNT_MUTATION_SUSPEND and ACCOUNT_MUTATION_REACTIVATE. Version 1 doesn't
+	// have this field, so a reader refuses a version 1 record that sets it.
+	Changed       *AccountState `protobuf:"bytes,5,opt,name=changed,proto3" json:"changed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -174,6 +179,13 @@ func (x *AccountArchiveDelta) GetSha384() []byte {
 	return nil
 }
 
+func (x *AccountArchiveDelta) GetChanged() *AccountState {
+	if x != nil {
+		return x.Changed
+	}
+	return nil
+}
+
 var File_margit_v1_account_archive_proto protoreflect.FileDescriptor
 
 const file_margit_v1_account_archive_proto_rawDesc = "" +
@@ -183,14 +195,15 @@ const file_margit_v1_account_archive_proto_rawDesc = "" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x1a\n" +
 	"\bsnapshot\x18\x02 \x01(\fR\bsnapshot\x12\x14\n" +
 	"\x05delta\x18\x03 \x01(\fR\x05delta\x12\x16\n" +
-	"\x06intent\x18\x04 \x01(\fR\x06intent\"\xcf\x01\n" +
+	"\x06intent\x18\x04 \x01(\fR\x06intent\"\x82\x02\n" +
 	"\x13AccountArchiveDelta\x123\n" +
 	"\x06header\x18\x01 \x01(\v2\x1b.margit.v1.AccountDirectoryR\x06header\x125\n" +
 	"\binserted\x18\x02 \x01(\v2\x19.margit.v1.AccountBindingR\binserted\x124\n" +
 	"\n" +
 	"signatures\x18\x03 \x03(\v2\x14.margit.v1.SignatureR\n" +
 	"signatures\x12\x16\n" +
-	"\x06sha384\x18\x04 \x01(\fR\x06sha384B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x06sha384\x18\x04 \x01(\fR\x06sha384\x121\n" +
+	"\achanged\x18\x05 \x01(\v2\x17.margit.v1.AccountStateR\achangedB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_account_archive_proto_rawDescOnce sync.Once
@@ -211,16 +224,18 @@ var file_margit_v1_account_archive_proto_goTypes = []any{
 	(*AccountDirectory)(nil),     // 2: margit.v1.AccountDirectory
 	(*AccountBinding)(nil),       // 3: margit.v1.AccountBinding
 	(*Signature)(nil),            // 4: margit.v1.Signature
+	(*AccountState)(nil),         // 5: margit.v1.AccountState
 }
 var file_margit_v1_account_archive_proto_depIdxs = []int32{
 	2, // 0: margit.v1.AccountArchiveDelta.header:type_name -> margit.v1.AccountDirectory
 	3, // 1: margit.v1.AccountArchiveDelta.inserted:type_name -> margit.v1.AccountBinding
 	4, // 2: margit.v1.AccountArchiveDelta.signatures:type_name -> margit.v1.Signature
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	5, // 3: margit.v1.AccountArchiveDelta.changed:type_name -> margit.v1.AccountState
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_account_archive_proto_init() }

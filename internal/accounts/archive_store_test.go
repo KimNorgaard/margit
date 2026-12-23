@@ -23,15 +23,15 @@ import (
 var errArchiveDown = errors.New("archive down")
 
 // archiveGeneration signs d and its intent with s.
-func archiveGeneration(t *testing.T, s accounts.Signer, d *margitv1.AccountDirectory) accounts.Generation {
-	t.Helper()
+func archiveGeneration(tb testing.TB, s accounts.Signer, d *margitv1.AccountDirectory) accounts.Generation {
+	tb.Helper()
 	encode := accounts.Encode
 	if d.GetSchemaVersion() == accounts.SchemaVersion2 {
 		encode = accounts.EncodeV2
 	}
 	env, err := encode(s, config(d), d)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	in := &margitv1.AccountDirectoryIntent{
 		DirectoryId: d.GetDirectoryId(),
@@ -50,18 +50,23 @@ func archiveGeneration(t *testing.T, s accounts.Signer, d *margitv1.AccountDirec
 			in.AccountId = st.GetAccountId()
 		}
 	}
-	event := marshal(t, &margitv1.AuditEvent{
-		Id: d.GetEventId(), Actor: operator.Subject, ActorTokenId: operator.TokenID,
-		Body: &margitv1.AuditEvent_AccountDirectoryIntent{AccountDirectoryIntent: in},
-	})
-	sigs, err := s.Sign(audit.Message(event))
-	if err != nil {
-		t.Fatal(err)
-	}
 	return accounts.Generation{
 		Directory: d, Envelope: env,
-		Intent: &margitv1.SignedAuditEvent{Event: event, Signatures: sigs},
+		Intent: signEvent(tb, s, &margitv1.AuditEvent{
+			Id: d.GetEventId(), Actor: operator.Subject, ActorTokenId: operator.TokenID,
+			Body: &margitv1.AuditEvent_AccountDirectoryIntent{AccountDirectoryIntent: in},
+		}),
 	}
+}
+
+func signEvent(tb testing.TB, s accounts.Signer, e *margitv1.AuditEvent) *margitv1.SignedAuditEvent {
+	tb.Helper()
+	event := marshal(tb, e)
+	sigs, err := s.Sign(audit.Message(event))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return &margitv1.SignedAuditEvent{Event: event, Signatures: sigs}
 }
 
 // storedChain returns generations 1 to 5 of one epoch. old signs the first
