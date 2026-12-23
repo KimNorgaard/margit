@@ -215,7 +215,7 @@ After the steps 1 to 4 of section 4, and before it reads the body, the server ch
 The route takes no subject, handle or search term, and it doesn't say what the accounts may access.
 A caller lookup that gets no slot is 429, as in section 4.1.
 A pod that runs an older version answers 404, so an operator upgrades every pod before turning on the forge routes that need this one.
-No server can configure the secret or the account state yet, so today the route refuses everyone.
+The operator opens the route with a client secret on a server that has accounts on ([Spec 9, Authentication and authorization](09-auth.md), section 7.8).
 
 ### 4.3. Account suspension
 
@@ -840,7 +840,6 @@ Its holder also needs an ID token issued to the forge, or the ID and secret of a
 
 ## 17. Not specified yet
 
-- The settings for the client secret and the account state of the active accounts route are not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References

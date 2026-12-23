@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,26 +29,36 @@ type accountServeConfig struct {
 	pinFile string
 	mode    accounts.Mode
 	archive archiveConfig
+
+	// The active accounts route refuses every request without reviewerSecretFile.
+	reviewerSecretFile     string
+	prevReviewerSecretFile string
 }
 
 func addAccountServeFlags(fs *flag.FlagSet, c *accountServeConfig) {
 	fs.StringVar(&c.pinFile, "account-pin-file", "", "`file` with the unchanged pin that account recover printed; enables accounts")
 	fs.StringVar((*string)(&c.mode), "account-provisioning", string(accounts.DefaultMode), "who may bind a person without an account, `mode` restricted, automatic or disabled")
 	addArchiveFlags(fs, &c.archive, "required with -account-pin-file")
+	fs.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the secret the forge sends to the active accounts route, 32 random bytes in unpadded URL-safe base64; needs -account-pin-file")
+	fs.StringVar(&c.prevReviewerSecretFile, "previous-reviewer-secret-file", "", "`file` with a second accepted secret, for rotating -reviewer-secret-file")
 }
 
 // check returns what is wrong with the account flags in fs without reading a
 // file or the network, or "".
 func (c accountServeConfig) check(fs *flag.FlagSet, liveBucket, issuer string) string {
 	if c.pinFile == "" {
-		set := false
+		var set, reviewer bool
 		fs.Visit(func(f *flag.Flag) {
 			set = set || strings.HasPrefix(f.Name, "account-") || strings.HasPrefix(f.Name, "archive-")
+			reviewer = reviewer || strings.HasSuffix(f.Name, "reviewer-secret-file")
 		})
 
 		// An empty value, as from an unset variable, must not turn the checks off.
 		if set {
 			return "the -account- and -archive- flags need -account-pin-file, which must not be empty"
+		}
+		if reviewer {
+			return "the -reviewer-secret-file flags need -account-pin-file"
 		}
 		return ""
 	}
@@ -57,7 +70,32 @@ func (c accountServeConfig) check(fs *flag.FlagSet, liveBucket, issuer string) s
 	if _, err := accounts.NewResolver(nil, c.mode); err != nil {
 		return "-account-provisioning: " + err.Error()
 	}
+	if c.prevReviewerSecretFile != "" && c.reviewerSecretFile == "" {
+		return "-previous-reviewer-secret-file needs -reviewer-secret-file"
+	}
 	return c.archive.check(fs, liveBucket)
+}
+
+var errReviewerSecretReused = errors.New("the reviewer secrets must differ from the session secrets and the OIDC client secret")
+
+// readReviewerSecrets reads the secrets that the active accounts route accepts.
+// It needs the other secrets in f, because none of them may open this route too.
+func (f *authSetup) readReviewerSecrets(c accountServeConfig) error {
+	secrets, err := readForgeSecrets("reviewer secret", c.reviewerSecretFile, c.prevReviewerSecretFile)
+	if err != nil {
+		return err
+	}
+	for _, s := range secrets {
+		same := func(other []byte) bool { return bytes.Equal(s, other) }
+
+		// The OIDC client secret is free text, so it can hold the bytes themselves or
+		// their encoded form.
+		if slices.ContainsFunc(f.sessionSecrets, same) || string(s) == f.secret || base64.RawURLEncoding.EncodeToString(s) == f.secret {
+			return errReviewerSecretReused
+		}
+	}
+	f.reviewerSecrets = secrets
+	return nil
 }
 
 // errPinMismatch means that the pin and the -oidc- flags don't name the same issuer
@@ -76,6 +114,10 @@ func (closedAccounts) Confirm(context.Context, oidc.Login, time.Time) error { re
 
 func (closedAccounts) Accepts(context.Context, string, time.Time) (bool, error) {
 	return false, errPinMismatch
+}
+
+func (closedAccounts) Active(context.Context, []string) ([]string, error) {
+	return nil, errPinMismatch
 }
 
 func (closedAccounts) LookupHuman(context.Context, string) (string, error) {
