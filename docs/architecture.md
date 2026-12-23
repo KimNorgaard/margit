@@ -359,7 +359,12 @@ A cold start checks the complete history up to the live generation.
 A pod that missed later generations rereads the record of the last one it confirmed, verifies it with the archive's trusted keys and client history, and checks only the history after it.
 It keeps that generation in memory only, so a restart checks the complete history again.
 Keep the historical client configuration for every change in the epoch.
-The operator commands do not call the resolver yet, and no setting selects the mode or turns the resolver on for sign-in.
+`margit-store account add` calls the resolver for an operator request on a version 2 directory, and takes the mode from a required flag.
+It needs the pin of the epoch, and it prints the account ID only after the archive confirmed the binding.
+With the ID it prints the epoch, number and digest of the live generation, which a later recovery needs as evidence.
+The output counts only if the command exits with status 0.
+After any failure once it has begun to read the directory, it tells the operator to check independent evidence before another run, because a new process doesn't know which records this one found.
+No setting of `serve` selects the mode or turns the resolver on for sign-in yet.
 An [offline replay](spec/03-bucket-layout.md#46-offline-replay-of-an-epoch) can rebuild the last archived generation of a fenced epoch from the recovery bucket.
 If the live bucket is lost, replay requires independently retained verification keys and client history.
 It is only the first step of a recovery, because the archive can't show that its last records are missing.

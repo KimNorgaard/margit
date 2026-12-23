@@ -280,6 +280,42 @@ If the subject is still unbound and a later generation is live, the failed write
 If the generation it tried to replace is still live, the write may yet land, and the writer refuses the request.
 A directory without room for another binding refuses new subjects and still resolves the ones it has.
 
+An operator command can bind a subject before its first sign-in, in a version 2 directory ([ADR 0080](../adr/0080-account-provisioning.md)).
+It returns the existing account ID if the subject already has an account, and it follows the same rules as any other writer.
+It has no input for an account ID, a username or an email address.
+With the ID it prints the epoch, the number and the SHA-384 of the live generation, read after the binding was confirmed and only if that generation still binds the `sub` to the ID.
+The output counts only if the command exits with status 0, because it can still fail to write its confirmation after the output.
+
+- The operator MUST check the `sub` at the provider, in the namespace that all clients of the deployment share.
+  A binding is permanent, so a wrong `sub` gives the account to another person.
+- The command MUST refuse to run unless the operator confirms the shared namespace and the check of the `sub`.
+- The command MUST refuse an issuer that differs from the one in the pin of the epoch.
+- The command MUST NOT bind a subject if the operator states that provisioning is disabled.
+  It can still return the ID of an existing account.
+- The audit intent of such a binding MUST name `operator` as its actor.
+- The command MUST leave the `sub` out of its output and its errors.
+- The command MUST take the `sub` as one JSON string and refuse any other input, including invalid UTF-8.
+  The quotes separate a space that belongs to the `sub` from a newline that an editor added to the file.
+- The command MUST accept every `sub` that a directory can hold, and MUST NOT trim or change the decoded string.
+  An issuer can use spaces in a `sub`, or even the form `oidc-<32 hex digits>:<text>` of an issuer-qualified subject.
+  The operator takes the `sub` from the provider's records, because the command cannot tell such a `sub` from an issuer-qualified subject copied by mistake.
+- Before every run of the command, the operator MUST compare both buckets with independently retained evidence.
+  If both buckets went back to the same point, the command accepts them, and the evidence it prints then names a generation of the older history.
+- After any failed attempt that sent a request for the live directory, the operator MUST compare both buckets with independently retained evidence before running the command again.
+  The reported cause does not matter, because a timeout can hide what the attempt had already found.
+  A 412 can prove that a record exists before the read-back times out, and a record of a later generation can prove a rollback before the second read of the live directory times out.
+  Only the failed process knew about that record, so another run could export it again and hide that it was lost, or accept the older directory.
+  An attempt that could not print its result also failed.
+
+A failed attempt can leave its generation live and archived, one past the operator's evidence.
+The operator can extend the evidence to that generation if independent records show that this attempt was the only possible writer since the evidence.
+An attempt writes at most one generation while no other writer runs, so a later one cannot have existed.
+The records up to the evidence have to match independently retained checksums, and the record of the new generation has to exist already.
+If that record is missing, the rule for an unconfirmed initialization above applies to it.
+The command can then run with provisioning stated as disabled.
+It binds nothing in that case, replays the epoch, verifies that the new generation is a valid successor with a matching record, and prints its digest.
+Neither the digest of the live object alone nor a log without later entries extends the evidence.
+
 An epoch of [version 2](04-formats.md#595-version-2) directories follows all of these rules, and adds a check for a live directory that was restored from an old copy.
 Such a copy verifies and matches its own record, but it can lack a later binding or suspension.
 The archive gets a record only after its generation was live, so a record right after the live generation shows that the live directory went back.
@@ -806,3 +842,4 @@ This document uses the terminology and invariants of [Spec 1, Overview and termi
 - [ADR 0010](../adr/0010-wal-write-path.md).
 - [ADR 0013](../adr/0013-orgs-and-repositories.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
+- [ADR 0080](../adr/0080-account-provisioning.md).

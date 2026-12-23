@@ -194,6 +194,13 @@ type Snapshot struct {
 // Directory returns the directory, which the caller must not change.
 func (s Snapshot) Directory() *margitv1.AccountDirectory { return s.gen.Directory }
 
+// Evidence names the generation in the form that Recovery.Parent takes. s must
+// come from a successful call.
+func (s Snapshot) Evidence() *margitv1.AccountEpochParent {
+	sum := sha512.Sum384(s.gen.Envelope)
+	return &margitv1.AccountEpochParent{Epoch: s.gen.Directory.GetEpoch(), Generation: s.gen.Directory.GetGeneration(), Sha384: sum[:]}
+}
+
 // Change is one routine mutation of the directory.
 type Change struct {
 	// Mutation is a bind, a client change or a re-sign, and in version 2 also a

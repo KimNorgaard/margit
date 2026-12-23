@@ -334,7 +334,7 @@ You need these items, and the first three must come from a place outside both bu
 
 - The pin of the current epoch, here `parent.pin`, as `account init` or `account recover` printed it.
 - The evidence of the last generation, which is its epoch, its number and the SHA-384 of the whole `auth/accounts` object.
-  [Initialize the account directory](deployment.md#initialize-the-account-directory) shows how to record it after an initialization, and `account recover` prints it.
+  [Initialize the account directory](deployment.md#initialize-the-account-directory) shows how to record it after an initialization, and `account add` and `account recover` print it.
 - The history of client ID changes, if the client IDs changed within the current epoch.
   No command changes them yet, so there is normally none.
 - The signing private keys, the trust settings and the OIDC flags of the pods.

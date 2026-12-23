@@ -33,17 +33,19 @@ func accountCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 			return confirmAccounts(ctx, args[1:], stderr)
 		case "recover":
 			return recoverAccounts(ctx, args[1:], stdout, stderr)
+		case "add":
+			return addAccount(ctx, args[1:], stdout, stderr)
 		}
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store account init|confirm-init|recover [flags]")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store account init|confirm-init|recover|add [flags]")
 	return errUsage
 }
 
 type accountInitConfig struct {
 	storeConfig
 
-	// keyDir is empty for confirm-init, and only confirm-init sets pinFile and
-	// schemaVersion.
+	// keyDir is empty for confirm-init, and confirm-init and add set pinFile.
+	// Only confirm-init sets schemaVersion.
 	keyDir        string
 	pinFile       string
 	schemaVersion uint
