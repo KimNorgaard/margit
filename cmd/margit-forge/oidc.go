@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -239,6 +240,71 @@ func exactSubject(all map[string]json.RawMessage) string {
 	return sub
 }
 
+// exactIssuedAt returns the claim named exactly iat, once without its fraction
+// and once rounded up to a nanosecond. Both are the zero time if the claim is
+// missing or not a number. go-oidc's IssuedAt can hold the value of IAT instead,
+// for the reason exactSubject gives. The accepted forms are go-oidc's, a number
+// or a string that holds one.
+//
+// The age limit compares issued, as storage does. The skew limit compares ceil,
+// because dropping the fraction would let a token run up to a second further
+// ahead.
+func exactIssuedAt(all map[string]json.RawMessage) (issued, ceil time.Time) {
+	var n json.Number
+	if err := json.Unmarshal(all["iat"], &n); err != nil || n == "" {
+		return time.Time{}, time.Time{}
+	}
+	return parseSeconds(n.String())
+}
+
+// parseSeconds reads the JSON number s as seconds since the Unix epoch, without
+// its fraction and rounded up to a nanosecond. Both results are the zero time
+// from 1e18 seconds in either direction, which no check accepts. It matches
+// storage, which reads iat again. A float64 would round 1760000000.999999999 up,
+// and storage could then refuse a token that the forge accepts.
+//
+// The work is linear in the length of s, whatever its exponent.
+func parseSeconds(s string) (issued, ceil time.Time) {
+	mantissa, exponent := s, "0"
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mantissa, exponent = s[:i], s[i+1:]
+	}
+	mantissa, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+
+	// Atoi returns the nearest int for an exponent out of range. Past the
+	// limit, the number is too large or under a nanosecond for any digits.
+	exp, _ := strconv.Atoi(exponent)
+	limit := len(s) + 20
+	point := len(digits) - len(fraction) + min(max(exp, -limit), limit)
+	if digits != "" && point > 18 {
+		return time.Time{}, time.Time{}
+	}
+
+	// digit returns the digit at i, with zeros on both sides of digits.
+	digit := func(i int) int64 {
+		if i < 0 || i >= len(digits) {
+			return 0
+		}
+		return int64(digits[i] - '0')
+	}
+	var sec, nsec int64
+	for i := range point {
+		sec = sec*10 + digit(i)
+	}
+	for i := range 9 {
+		nsec = nsec*10 + digit(point+i)
+	}
+	if negative {
+		return time.Unix(-sec, 0), time.Unix(-sec, -nsec)
+	}
+	if rest := digits[min(max(point+9, 0), len(digits)):]; strings.Trim(rest, "0") != "" {
+		nsec++
+	}
+	return time.Unix(sec, 0), time.Unix(sec, nsec)
+}
+
 // validClaims checks the claims of t, which all holds by exact name.
 func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, all map[string]json.RawMessage, nonce string, now time.Time) bool {
 	var c idTokenClaims
@@ -252,6 +318,7 @@ func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, all map[string]json.Raw
 			return false
 		}
 	}
+	issued, ceil := exactIssuedAt(all)
 	switch {
 	// go-oidc accepts exp equal to now.
 	case !now.Before(t.Expiry):
@@ -266,7 +333,7 @@ func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, all map[string]json.Raw
 	case exactSubject(all) == "":
 		return false
 	// A missing iat reads as the zero time, so it fails here.
-	case t.IssuedAt.Before(now.Add(-maxTokenAge)) || t.IssuedAt.After(now.Add(maxTokenSkew)):
+	case issued.Before(now.Add(-maxTokenAge)) || ceil.After(now.Add(maxTokenSkew)):
 		return false
 	case nonce == "" || t.Nonce != nonce:
 		return false

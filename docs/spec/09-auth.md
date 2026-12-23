@@ -404,14 +404,19 @@ Where a step returns HTTP 500, session creation returns 503.
 1. Check the JOSE `typ` header.
    It MUST be absent, or equal to `JWT` or `application/jwt` compared case-insensitively, and any other value MUST be rejected.
 1. Check token claims in order.
+   A pod MUST take `sub` and `iat` only from the claims with exactly those names, because a claim such as `IAT` could otherwise replace the time that revocations compare.
+   `iat` is a JSON number or a JSON string containing a valid number, in any notation.
+   The OIDC library decodes the token first and can reject extreme numeric representations before the exact time check.
+   The pod reads it exactly and drops any fraction of a second, because rounding up could carry the time past a revocation.
+   Only the check for a time in the future keeps the fraction, because dropping it there would accept a token from up to a second past the limit.
     1. Reject if `sub`, `azp`, or `email` is present with a non-string value.
     1. Reject if the current time is greater than or equal to `exp` (strict, no leeway).
     1. Reject if `events`, `scope`, or `scp` is present, preventing logout tokens and OAuth access tokens from being accepted as ID tokens.
     1. Reject if `azp` is present and does not equal the expected client ID.
     1. Reject if `aud` has more than one entry and `azp` is absent.
     1. Reject if `sub` is empty.
-    1. Reject if `iat` is absent or strictly less than the current time minus 10 minutes.
-    1. Reject if `iat` is strictly greater than the current time plus 1 minute.
+    1. Reject if `iat` is absent, has any other form, or is strictly less than the current time minus 10 minutes.
+    1. Reject if `iat`, including its fraction, is strictly greater than the current time plus 1 minute.
     1. If the endpoint supplied a nonce, reject if `nonce` does not equal it.
     1. If `nbf` is present, reject it unless it is a JSON number or a JSON string containing a valid number, and reject if the current time is strictly less than `nbf` (strict, no leeway).
 1. Read the configured top-level groups claim.
