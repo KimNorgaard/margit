@@ -692,14 +692,14 @@ A reader checking a transition between version 2 generations MUST also reject it
 
 These checks compare `not_before` with the stored value only.
 They use no clock, so they cannot tell whether a reactivation chose a time late enough to refuse the credentials issued before it.
+[Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) says which time the writer chooses.
 
 No live directory uses version 2 yet.
 Only the fenced recovery of [Spec 3, section 4.9](03-bucket-layout.md#49-publication-of-a-recovered-epoch) can replace a version 1 directory with one, because it verifies the version 1 history that holds the bindings.
 Until pods can load a version 2 epoch, a pod MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
 The offline replay and the reconciliation of [Spec 3](03-bucket-layout.md#46-offline-replay-of-an-epoch) can read a version 2 epoch when the operator states that version, because they never write to the live bucket.
 
-[Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) specifies how a process configured for version 2 reads, initializes and replaces a directory, but no pod can be configured for it yet.
-How a writer publishes a suspension or a reactivation is not specified yet.
+[Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) specifies how a process configured for version 2 reads, initializes and replaces a directory, and how it suspends or reactivates an account, but no pod can be configured for it yet.
 
 ### 5.10. Account archive records
 

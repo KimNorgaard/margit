@@ -109,7 +109,7 @@ Its presence alone proves neither publication nor ownership of an account.
 
 Only a bind sets fields 6 and 7.
 Only a bind, a suspension or a reactivation sets field 8.
-No writer proposes a suspension or a reactivation yet ([Spec 4, Data formats](04-formats.md#595-version-2)).
+No pod proposes a suspension or a reactivation yet, because no pod can be configured for a version 2 directory ([Spec 4, Data formats](04-formats.md#595-version-2)).
 The event ID identifies the proposal, even when two writers propose the same generation.
 A reader matching a verified event to a verified directory MUST check the event ID, a nonempty actor and every intent field against the proposed change.
 For a bind, the binding with that event ID supplies the subject and account ID.

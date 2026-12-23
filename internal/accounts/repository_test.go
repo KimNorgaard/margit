@@ -410,6 +410,7 @@ func TestReplaceRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	live, before := read(t, b.st, accounts.Key), events(t, b.st)
+	account := s.Directory().GetBindings()[0].GetAccountId()
 	for name, tt := range map[string]struct {
 		actor wal.Actor
 		ch    accounts.Change
@@ -424,8 +425,8 @@ func TestReplaceRejects(t *testing.T) {
 		"no mutation":         {operator, accounts.Change{}},
 		"initialize":          {operator, accounts.Change{Mutation: initialize}},
 		"recover":             {operator, accounts.Change{Mutation: recovery}},
-		"suspend":             {operator, accounts.Change{Mutation: suspend}},
-		"reactivate":          {operator, accounts.Change{Mutation: reactivate}},
+		"suspend":             {operator, accounts.Change{Mutation: suspend, AccountID: account}},
+		"reactivate":          {operator, accounts.Change{Mutation: reactivate, AccountID: account, Suspension: id(50)}},
 		"no actor":            {wal.Actor{}, bindTo("bob")},
 	} {
 		if _, err := r.Replace(t.Context(), tt.actor, s, tt.ch); !errors.Is(err, accounts.ErrIntent) {

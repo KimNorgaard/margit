@@ -288,6 +288,24 @@ If both buckets went back to the same point, the archive has no later record to 
 Only a process that confirmed or found a later generation before the restore still refuses the old directory.
 Section 4.6 covers the evidence that this case needs.
 
+A version 2 writer can also suspend or reactivate one account, which it selects by account ID.
+The write follows the protocol above, and the directory it produces follows [Spec 4, section 5.9.4](04-formats.md#594-account-state-records).
+A reader can check that such a change is well formed.
+It cannot see which suspension the administrator meant to lift, or whether the new `not_before` was late enough, so the writer has rules of its own.
+
+- A version 2 writer MUST NOT suspend an account that is already suspended, or reactivate one that is active.
+  The existing record already names the event that put the account in that state.
+- A reactivation MUST name the event ID of the suspension it lifts, and the writer MUST refuse it if the account's state record has another event ID.
+  Otherwise a request that arrives late or twice could lift a newer suspension.
+- A reactivation MUST set `not_before` to the later of the stored value and one minute after the time on the writer's clock, rounded up to a whole second.
+  The clocks of two pods can differ by a minute, and a credential issued before the suspension must stay refused.
+- A writer MUST check the account's state in the same generation that its conditional write replaces, and MUST NOT record an audit intent if the check fails.
+
+These rules cover the write to the directory only.
+The writer records the administrator and does not decide whether they may make the change.
+The requests that suspend or reactivate an account, their authorization and their answers are not specified yet.
+[Spec 9, section 6.4](09-auth.md#64-deciding-from-the-account-directory) covers how pods refuse the credentials of a suspended account.
+
 ### 4.5. Account recovery bucket
 
 The operator supplies a separately administered bucket with independent credentials and retention.

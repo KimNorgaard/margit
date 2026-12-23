@@ -406,8 +406,13 @@ The directory version cannot change within an epoch.
 [Archive records](spec/04-formats.md#510-account-archive-records) have the version of their directory, and a version 2 delta holds only the state record that changed.
 The archive code, including offline replay and reconciliation, handles one version per epoch.
 Its caller selects version 2 explicitly, and it refuses a directory or a record of the other version.
-A separate constructor gives a repository for version 2 directories, which can initialize, load, bind, change clients and re-sign.
-Each of these writes keeps every state record, and none can suspend or reactivate an account.
+A separate constructor gives a repository for version 2 directories, which can initialize, load, bind, change clients, re-sign, and suspend or reactivate an account.
+A suspension or a reactivation changes the state record of one account, and every other write keeps them all.
+A reactivation names the event ID of the suspension it lifts, so a delayed request cannot lift a newer one.
+It moves the account's cutoff to at least one minute from now, so older credentials stay refused.
+The repository checks the change against the generation it replaces, and refuses one that doesn't apply before it writes an audit event.
+It records the administrator and token ID it is given.
+Its caller must resolve the subject to an account, authorize the administrator against the same generation, reject self-reactivation and settle uncertain outcomes, and no such caller exists yet.
 Before that repository uses a generation it has not confirmed, or replaces one, it looks for the next one in the archive ([Spec 3](spec/03-bucket-layout.md#44-account-directory)).
 If the archive holds it and the live directory has not advanced, the live directory was restored from an old copy, and the repository refuses it.
 It also refuses to initialize a directory whose first generation is already archived.
