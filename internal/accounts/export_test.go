@@ -9,6 +9,9 @@ import (
 // SchemaVersion2 is the schema version of EncodeV2 and DecodeV2.
 const SchemaVersion2 = schemaVersion2
 
+// ConfirmSignIn is the decision that Resolver.Confirm makes from a directory.
+var ConfirmSignIn = confirmSignIn
+
 // NewTestCredentialChecker returns a checker that shares r and reads the
 // directories that load returns, because no Repository loads version 2 yet. As
 // Repository.Load does, it refuses a generation below the highest one r had

@@ -2,13 +2,14 @@ package accounts
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // Mode says who may bind a new subject to an account. No mode affects an
@@ -29,12 +30,13 @@ const (
 	DefaultMode = ModeRestricted
 )
 
-// ErrRefused means the subject has no account and the mode doesn't let this
-// caller create one.
-var ErrRefused = errors.New("accounts: provisioning refused")
+// ErrRefused means a confirmed directory refuses the subject. It has no account
+// and the caller can't create one, or its account doesn't accept the sign-in.
+var ErrRefused = errors.New("accounts: refused by account policy")
 
 // Resolver applies the provisioning policy of
-// docs/adr/0080-account-provisioning.md. Every sign-in path and the operator
+// docs/adr/0080-account-provisioning.md and the sign-in check of
+// docs/adr/0083-account-suspension.md. Every sign-in path and the operator
 // command use it, and it is safe for concurrent use.
 //
 // An account ID grants no permissions. After any error the caller must not issue
@@ -68,8 +70,48 @@ func (r *Resolver) SignIn(ctx context.Context, issuer, subject, requestID string
 	if r.mode != ModeAutomatic {
 		return r.existing(ctx, issuer, subject)
 	}
-	a := wal.Actor{Subject: loginSubject(issuer, subject), RequestID: requestID}
+	a := wal.Actor{Subject: authn.HumanSubject(issuer, subject), RequestID: requestID}
 	return r.repo.GetOrBind(ctx, a, issuer, subject)
+}
+
+// Confirm decides whether the credential of a sign-in may be returned. The caller
+// calls it after SignIn, once the credential exists, with the same issuer and
+// subject. idTokenIssued is the ID token's iat, and issued the credential's own
+// issue time.
+//
+// It reads the live directory on every call, so it sees a suspension that
+// committed before the call. It returns ErrRefused for a subject without an
+// account, a suspended account, and an issue time before the account's cutoff.
+// Any other error means there is no decision. It never binds a subject, whatever
+// the mode.
+//
+// Only a version 2 directory can say who is suspended. Repository.Load refuses
+// that version for now, so every call fails.
+func (r *Resolver) Confirm(ctx context.Context, issuer, subject string, idTokenIssued, issued time.Time) error {
+	if err := r.repo.checkIssuer(issuer); err != nil {
+		return err
+	}
+	cur, err := r.repo.Load(ctx)
+	if err != nil {
+		return err
+	}
+	return confirmSignIn(cur.Directory(), subject, idTokenIssued, issued)
+}
+
+// confirmSignIn is the decision of Confirm from the confirmed directory d. Its
+// errors can reach a log, so they don't name the subject or the account.
+func confirmSignIn(d *margitv1.AccountDirectory, subject string, idTokenIssued, issued time.Time) error {
+	if err := checkHoldsStates(d); err != nil {
+		return err
+	}
+	bound, active := accountAccepts(d, subject, idTokenIssued, issued)
+	if !bound {
+		return fmt.Errorf("%w: subject has no account", ErrRefused)
+	}
+	if !active {
+		return fmt.Errorf("%w: account is suspended, or the sign-in is older than its cutoff", ErrRefused)
+	}
+	return nil
 }
 
 // Preprovision returns the account ID of subject for an operator command, and
@@ -89,12 +131,4 @@ func (r *Resolver) existing(ctx context.Context, issuer, subject string) (string
 		return "", fmt.Errorf("%w: subject has no account and the mode is %s", ErrRefused, r.mode)
 	}
 	return id, err
-}
-
-// loginSubject returns the subject of a human principal, as in
-// docs/spec/09-auth.md, section 3. internal/authn/oidc puts the same one in
-// tokens, but this package can't import an authn implementation.
-func loginSubject(issuer, subject string) string {
-	sum := sha256.Sum256([]byte(issuer))
-	return "oidc-" + hex.EncodeToString(sum[:16]) + ":" + subject
 }
