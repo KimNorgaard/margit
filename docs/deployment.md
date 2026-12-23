@@ -764,7 +764,7 @@ The scope map gives each group's members those scopes:
 A scope is `<org>/<repo>:<action>` or `<org>/*:<action>`, where the action is `read`, `write` or `admin`, or `host:admin` for the host.
 `admin` implies `write`, and `write` implies `read`.
 Only an `<org>/*:admin` scope grants admin on the organization, which creating a repository needs.
-`host:admin` grants organization creation, token issue and revoke, the audit log, verify and usage, and no repository access of its own.
+`host:admin` grants organization creation, token issue and revoke, account suspension, the audit log, verify and usage, and no repository access of its own.
 A holder can still issue itself any repository scope, so treat it as full access.
 
 ## Initialize the account directory
@@ -1020,6 +1020,8 @@ Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS
 | `margit repo edit <org>/<repo> [--visibility public\|private] [--default-branch <ref>]` | Admin on the repository |
 | `margit admin token issue --name <name> --scope <scope>... --ttl <duration>` | `host:admin` |
 | `margit admin token revoke --id <token ID> \| --subject <subject>` | `host:admin` |
+| `margit admin account suspend --subject <subject>` | `host:admin` |
+| `margit admin account reactivate --subject <subject> --event-id <event ID>` | `host:admin` |
 | `margit admin verify <org>/<repo>` | `host:admin` |
 | `margit admin usage <org>/<repo>` | `host:admin` |
 
@@ -1039,6 +1041,88 @@ Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS
 
 The audit log has no CLI command yet.
 Read it with `GET /-/api/v1/audit`.
+
+### Identify a human subject
+
+Get the person's exact `sub` for the client from the IdP's administrator.
+Don't take it from the person or from `margit auth status`, which shows what a token says without verifying it.
+Save the value as a single JSON string in `sub.json`, for example `"alice"`.
+Set `ISSUER` to storage's exact `-oidc-issuer` value, including any trailing slash.
+
+The subject is `oidc-<issuer key>:<sub>`.
+The key is the first 16 bytes of the SHA-256 digest of that issuer string in lowercase hex ([ADR 0025](adr/0025-oidc-subject-issuer.md)).
+If you check an audit event, compare the whole subject.
+An old issuer may have assigned the same `sub` to someone else.
+
+```sh
+SUBJECT=$(python3 -I -X utf8 -c '
+import hashlib, json, sys
+
+issuer = sys.argv[1]
+sub = json.loads(sys.stdin.buffer.read().decode())
+if not issuer or not isinstance(sub, str) or not sub:
+    sys.exit("missing issuer or invalid sub")
+if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in sub):
+    sys.exit("use the Storage API for a sub with control characters")
+key = hashlib.sha256(issuer.encode()).hexdigest()[:32]
+sys.stdout.buffer.write(("oidc-" + key + ":" + sub).encode())
+' "$ISSUER" < sub.json)
+```
+
+Stop if the command fails.
+A shell variable can't hold NUL and `$(...)` drops trailing newlines, so a control character could make the command name someone else.
+For such a subject, build the full subject in a JSON tool and call the [suspension](spec/13-storage-api.md#43-account-suspension) or [revocation](spec/13-storage-api.md#11-tokens) route directly, keeping the subject out of shell variables and arguments.
+
+### Suspend an account
+
+The CLI supports [suspension and reactivation](spec/13-storage-api.md#43-account-suspension).
+This build of storage returns 501 for both commands because it has no account administrator configured.
+Always construct the full subject as shown above, even if the raw `sub` already looks like a qualified subject.
+The commands check only its shape.
+
+Suspension doesn't revoke service-account tokens that the person issued or knows, and those tokens keep working.
+Revoke them separately, in this order, because a token issued during the search would be missed:
+
+1. Fence all token issuance on every pod, which covers `POST /-/api/v1/tokens`, sign-ins and `margit-store token issue`.
+   Then wait until every request and command from before the fence has ended, because one that is already authenticated can still issue a token.
+1. Revoke every `host:admin` token that the person issued or knows, and make sure that the person's own credentials are refused.
+   Use a `host:admin` token that the person never knew, or `margit-store token revoke` [in a pod](#commands-in-a-pod).
+1. List every other token that the person issued or knows, and every token issued with one of those `host:admin` tokens, whoever used it.
+   The `token_issued` events in the [audit log](spec/13-storage-api.md#10-audit-log) name the issuer in `actor` and the token it used in `actor_token_id`.
+   The log doesn't show who knows a token, and a token issued in a pod has the actor `operator`, so also check the Secrets and systems that the person could read.
+   If you find another `host:admin` token, go back to step 2.
+   If the person could read the token keys, the log may be incomplete, so replace [those keys](#token-keys) and remove the old ones before you lift the fence.
+1. Revoke each listed token with `margit admin token revoke --id <token ID>`.
+1. Lift the fence only when the revoke command has succeeded for every token from steps 2 and 3, and 10 seconds plus one bucket GET have passed since the last one.
+   A `token_revoked` event is no proof, because it is written before the revocation.
+   Then issue new tokens for the automation that used the revoked ones.
+
+If the error from `suspend` or `reactivate` contains `the outcome is unknown`, follow the steps for an unknown outcome below, whatever else it says.
+Otherwise look up the message:
+
+| Message | What to do |
+|---|---|
+| `too many account changes on this server, try again later` | The request that got this answer changed nothing, but a proxy or a script may have sent the same change before and lost the answer. If you can rule out every earlier delivery, for example because nothing on the path resends a POST, wait at least 10 seconds and run the command again. Otherwise the outcome is unknown. Follow the steps below. |
+| `the change doesn't apply or was superseded, and account holds the confirmed current state` | Don't repeat the command. Decide from the printed `suspended` and `event id`, because your change may have landed before another one replaced it. If the account is active and `event id` is `none`, it was never suspended and there is nothing to lift, so check that you named the right subject. If it is active with an event ID, find out who reactivated it before you suspend it again. If it is suspended, lift that suspension only if you mean to, by its own event ID. |
+| `the server could not establish the outcome, so check the account's current state and event ID` | The outcome is unknown. Follow the steps below. |
+
+After an unknown outcome, the change may have landed or may still land.
+Don't send either command for that account again until you have finished these steps:
+
+1. If the person must lose access now, disable the subject at the identity provider and [revoke its tokens](#operator-tasks) where possible.
+   Then revoke the service-account tokens that the person issued or knows, as [described above](#suspend-an-account).
+1. Fence every possible delivery of the request.
+   Stop the command and anything that retries it, and stop every writer of the account directory, including storage pods that can change accounts.
+   Make sure that no proxy still holds the request and that no delayed write to the live or the backup bucket can land.
+   An exited command or elapsed time doesn't show that.
+1. Restore access to the archive if it was down, and confirm the live generation against its signatures, its audit intent and its archive record.
+1. Compare the account's event ID in that generation with the signed history in the archive.
+   Your change landed only if an archived generation has the event ID of its intent, which names your request.
+   An audit event alone doesn't prove that.
+1. Lift the fence, and send a new command only if the confirmed state still calls for one.
+
+If you can't finish a step, keep the fence and investigate.
+No command prints the confirmed state of an account yet.
 
 ### First steps
 
@@ -1087,7 +1171,7 @@ kubectl exec deploy/margit -- margit-store token issue \
 Pass the same store flags as the pod's `serve`.
 `token issue` prints the token once.
 The token's subject is `serviceaccount:<name>`.
-A revocation reaches every pod within 10 seconds.
+A revocation reaches every pod within 10 seconds plus one bucket GET.
 
 ### Storage API routes
 
@@ -1312,8 +1396,9 @@ A slower pod can reject a newly created session or read token if the issuing pod
   If storage can't confirm it, the forge says so and keeps the cookie, so the user can try again.
 - `margit admin token revoke --id <session ID>` ends one session.
   The ID is in the `session_grant` audit event, and in storage's `created browser session` log line.
-- `margit admin token revoke --subject <subject>` ends all of a user's sessions and access tokens.
-- A revocation reaches every pod within 10 seconds.
+- `margit admin token revoke --subject <subject>` ends the sessions and access tokens of [that exact subject](#identify-a-human-subject).
+  Revoke each subject if the person's clients have different ones.
+- A revocation reaches every pod within 10 seconds plus one bucket GET.
 - When storage can't check a session, the forge answers 503 and keeps the cookie.
   It never falls back to anonymous access.
 - GC deletes the objects under `sessions/` once the session has expired and they are older than 7 days.
