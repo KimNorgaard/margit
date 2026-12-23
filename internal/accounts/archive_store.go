@@ -159,7 +159,7 @@ func (a *ArchiveStore) CheckGap(ctx context.Context, from, g Generation, startGe
 	if err := a.confirmTrusted(ctx, from); err != nil {
 		return err
 	}
-	r := &Replay{v: a.o.Verifier, c: a.configAt(prev), gen: from}
+	r := &Replay{v: a.o.Verifier, c: a.configAt(prev), gen: from, version: RecordSchemaVersion}
 	return archiveOutcome(a.extend(ctx, r, live))
 }
 

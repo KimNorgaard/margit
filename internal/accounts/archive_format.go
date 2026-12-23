@@ -16,9 +16,10 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// RecordSchemaVersion is the only archive record schema version this code reads
-// and writes.
-const RecordSchemaVersion = 1
+// RecordSchemaVersion is the schema version of the records that EncodeRecord
+// writes and NewReplay reads, and so the only one in a live archive. A record
+// has the schema version of the directory it describes.
+const RecordSchemaVersion = SchemaVersion
 
 const (
 	// MaxRecordSize bounds an encoded archive record. The largest one holds a
@@ -28,8 +29,8 @@ const (
 	// maxIntentSize is the limit Spec 11 sets for a signed audit event.
 	maxIntentSize = 64 << 10
 
-	// maxDeltaSize bounds an encoded delta. The issuer, the clients, a binding
-	// and the signatures at their limits take about 16 KiB.
+	// maxDeltaSize bounds an encoded delta. The issuer, the clients, a binding or
+	// a state record and the signatures at their limits take about 16 KiB.
 	maxDeltaSize = 32 << 10
 )
 
@@ -40,8 +41,13 @@ var ErrRecord = errors.New("accounts: invalid archive record")
 // EncodeRecord returns the canonical archive record of g. The first generation
 // of an epoch is a full snapshot, and every other one is a delta. The caller
 // verifies g first. EncodeRecord checks no signatures, and only refuses a g
-// whose parts don't belong together or whose directory version Replay can't read.
+// whose parts don't belong together, whose directory isn't version 1 or whose
+// directory has state records.
 func EncodeRecord(g Generation) ([]byte, error) {
+	return encodeRecordVersion(g, RecordSchemaVersion)
+}
+
+func encodeRecordVersion(g Generation, version uint32) ([]byte, error) {
 	d := g.Directory
 	directory, sigs, err := decodeEnvelope(g.Envelope)
 	if err != nil {
@@ -51,18 +57,19 @@ func EncodeRecord(g Generation) ([]byte, error) {
 		return nil, fmt.Errorf("envelope holds another directory: %w", err)
 	}
 
-	// decodeRecord doesn't look inside a snapshot, so it can't catch this.
-	if v := d.GetSchemaVersion(); v != SchemaVersion {
+	// decodeRecord doesn't look inside a snapshot, and a delta leaves out the
+	// state records, so it can't catch these.
+	if v := d.GetSchemaVersion(); v != version {
 		return nil, fmt.Errorf("%w: %d", ErrSchemaVersion, v)
 	}
-	if len(d.GetStates()) != 0 {
-		return nil, fmt.Errorf("%w: version 1 directory contains state records", ErrRecord)
+	if err := checkStates(d); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRecord, err)
 	}
 	if err := matchSignedIntent(g.Intent, d); err != nil {
 		return nil, err
 	}
 
-	r := &margitv1.AccountArchiveRecord{SchemaVersion: RecordSchemaVersion}
+	r := &margitv1.AccountArchiveRecord{SchemaVersion: version}
 	if r.Intent, err = marshal(g.Intent); err != nil {
 		return nil, err
 	}
@@ -77,7 +84,7 @@ func EncodeRecord(g Generation) ([]byte, error) {
 	}
 
 	// A record that no reader accepts must not reach the archive.
-	if _, err := decodeRecord(b); err != nil {
+	if _, err := decodeRecord(b, version); err != nil {
 		return nil, err
 	}
 	return b, nil
@@ -91,12 +98,18 @@ func startsEpoch(d *margitv1.AccountDirectory) bool {
 func encodeDelta(env []byte, d *margitv1.AccountDirectory, sigs []*margitv1.Signature) ([]byte, error) {
 	sum := sha512.Sum384(env)
 	delta := &margitv1.AccountArchiveDelta{Header: proto.CloneOf(d), Signatures: sigs, Sha384: sum[:]}
-	delta.Header.Bindings = nil
+	delta.Header.Bindings, delta.Header.States = nil, nil
 
-	// Only a bind has a binding with the latest event.
+	// Only a bind has a binding with the latest event, and only a suspension or a
+	// reactivation has a state record with it.
 	for _, b := range d.GetBindings() {
 		if b.GetEventId() == d.GetEventId() {
 			delta.Inserted = b
+		}
+	}
+	for _, s := range d.GetStates() {
+		if s.GetEventId() == d.GetEventId() {
+			delta.Changed = s
 		}
 	}
 	return marshal(delta)
@@ -114,32 +127,39 @@ type Replay struct {
 	v   replayVerifier
 	c   Config
 	gen Generation
+
+	// version is the schema version of every record and directory in the epoch.
+	version uint32
 }
 
 // NewReplay verifies the record of the first generation of the epoch that c
 // pins, which must be a full snapshot. It doesn't check the parent epoch of a
-// recovery.
+// recovery. The Replay it returns refuses version 2 records.
 func NewReplay(ctx context.Context, v replayVerifier, c Config, b []byte) (*Replay, error) {
-	r, err := decodeRecord(b)
+	return newReplayVersion(ctx, v, c, b, RecordSchemaVersion)
+}
+
+func newReplayVersion(ctx context.Context, v replayVerifier, c Config, b []byte, version uint32) (*Replay, error) {
+	r, err := decodeRecord(b, version)
 	if err != nil {
 		return nil, err
 	}
 	if r.delta != nil {
 		return nil, fmt.Errorf("%w: epoch starts with a delta", ErrRecord)
 	}
-	d, err := Decode(ctx, v, c, r.snapshot)
+	d, err := decodeVersion(ctx, v, c, r.snapshot, version)
 	if err != nil {
 		return nil, err
 	}
 
-	// Decode also accepts later generations, which need their predecessors.
+	// decodeVersion also accepts later generations, which need their predecessors.
 	if d.GetGeneration() != c.StartGeneration {
 		return nil, fmt.Errorf("%w: snapshot of generation %d, epoch starts at %d", ErrMismatch, d.GetGeneration(), c.StartGeneration)
 	}
 	if err := verifyIntent(ctx, v, r.intent, d); err != nil {
 		return nil, err
 	}
-	return &Replay{v: v, c: c, gen: Generation{Directory: d, Envelope: r.snapshot, Intent: r.intent}}, nil
+	return &Replay{v: v, c: c, gen: Generation{Directory: d, Envelope: r.snapshot, Intent: r.intent}, version: version}, nil
 }
 
 // Next verifies the record of the generation after the current one and moves to
@@ -147,7 +167,7 @@ func NewReplay(ctx context.Context, v replayVerifier, c Config, b []byte) (*Repl
 // one only in the clients, after a client change. After an error the current
 // generation stays.
 func (r *Replay) Next(ctx context.Context, c Config, b []byte) error {
-	next, err := decodeRecord(b)
+	next, err := decodeRecord(b, r.version)
 	if err != nil {
 		return err
 	}
@@ -166,7 +186,7 @@ func (r *Replay) Next(ctx context.Context, c Config, b []byte) error {
 	if err != nil {
 		return err
 	}
-	d, err := VerifySuccessor(ctx, r.v, Signed{Config: r.c, Envelope: r.gen.Envelope}, Signed{Config: c, Envelope: env})
+	d, err := verifySuccessorVersion(ctx, r.v, Signed{Config: r.c, Envelope: r.gen.Envelope}, Signed{Config: c, Envelope: env}, r.version)
 	if err != nil {
 		return err
 	}
@@ -184,7 +204,7 @@ func (r *Replay) Generation() Generation { return r.gen }
 // digest.
 func rebuild(prev *margitv1.AccountDirectory, delta *margitv1.AccountArchiveDelta) ([]byte, error) {
 	d := proto.CloneOf(delta.GetHeader())
-	d.Bindings = prev.GetBindings()
+	d.Bindings, d.States = prev.GetBindings(), prev.GetStates()
 	if in := delta.GetInserted(); in != nil {
 		i, _ := slices.BinarySearchFunc(d.GetBindings(), in.GetSubject(), func(b *margitv1.AccountBinding, sub string) int {
 			return strings.Compare(b.GetSubject(), sub)
@@ -192,6 +212,14 @@ func rebuild(prev *margitv1.AccountDirectory, delta *margitv1.AccountArchiveDelt
 
 		// Concat leaves the bindings of prev alone, which Insert might not.
 		d.Bindings = slices.Concat(prev.GetBindings()[:i], []*margitv1.AccountBinding{in}, prev.GetBindings()[i:])
+	}
+	if s := delta.GetChanged(); s != nil {
+		i, found := searchStates(prev.GetStates(), s.GetAccountId())
+		rest := prev.GetStates()[i:]
+		if found {
+			rest = rest[1:]
+		}
+		d.States = slices.Concat(prev.GetStates()[:i], []*margitv1.AccountState{s}, rest)
 	}
 	directory, err := marshal(d)
 	if err != nil {
@@ -232,10 +260,11 @@ type record struct {
 	intent   *margitv1.SignedAuditEvent
 }
 
-// decodeRecord decodes a canonical record. Nothing in it is authenticated yet.
-// The nested messages are bytes fields, so their sizes are checked before a
-// decoder allocates anything for them.
-func decodeRecord(b []byte) (record, error) {
+// decodeRecord decodes a canonical record of exactly the given schema version.
+// Nothing in it is authenticated yet, and the version of the directory in it
+// isn't checked. The nested messages are bytes fields, so their sizes are
+// checked before a decoder allocates anything for them.
+func decodeRecord(b []byte, version uint32) (record, error) {
 	if len(b) > MaxRecordSize {
 		return record{}, fmt.Errorf("%w: over %d bytes", ErrRecord, MaxRecordSize)
 	}
@@ -245,7 +274,7 @@ func decodeRecord(b []byte) (record, error) {
 	}
 
 	// A later version may add fields, so its number is checked first.
-	if v := m.GetSchemaVersion(); v != RecordSchemaVersion {
+	if v := m.GetSchemaVersion(); v != version {
 		return record{}, fmt.Errorf("%w: unsupported schema version %d", ErrRecord, v)
 	}
 	if err := checkCanonical(b, m); err != nil {
@@ -269,13 +298,29 @@ func decodeRecord(b []byte) (record, error) {
 	if err := decodeCanonical(m.GetDelta(), r.delta); err != nil {
 		return record{}, fmt.Errorf("%w: delta: %w", ErrRecord, err)
 	}
-
-	// Replay replaces the bindings, so any here would go unnoticed. A version 1
-	// record describes a version 1 directory, which has no state records.
-	if h := r.delta.GetHeader(); h == nil || len(h.GetBindings()) > 0 || len(h.GetStates()) > 0 {
-		return record{}, fmt.Errorf("%w: delta without a header, or with bindings or states in it", ErrRecord)
+	if err := checkDelta(r.delta, version); err != nil {
+		return record{}, err
 	}
 	return r, nil
+}
+
+// checkDelta refuses what a replay of the delta wouldn't notice.
+func checkDelta(delta *margitv1.AccountArchiveDelta, version uint32) error {
+	// Replay replaces the bindings and the states.
+	h, s := delta.GetHeader(), delta.GetChanged()
+	if h == nil || len(h.GetBindings()) > 0 || len(h.GetStates()) > 0 {
+		return fmt.Errorf("%w: delta without a header, or with bindings or states in it", ErrRecord)
+	}
+
+	// A copy of an unchanged state record would rebuild the same directory, so
+	// the generation would have a second valid record.
+	if want := version == schemaVersion2 && changesState(h.GetMutation()); want != (s != nil) {
+		return fmt.Errorf("%w: changed state record doesn't fit %s in version %d", ErrRecord, h.GetMutation(), version)
+	}
+	if s != nil && s.GetEventId() != h.GetEventId() {
+		return fmt.Errorf("%w: changed state record has event %q, want %q", ErrRecord, s.GetEventId(), h.GetEventId())
+	}
+	return nil
 }
 
 func decodeCanonical(b []byte, m proto.Message) error {

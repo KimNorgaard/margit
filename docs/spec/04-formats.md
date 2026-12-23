@@ -696,12 +696,12 @@ No live directory uses version 2 yet.
 A pod that accepted one could not follow it back to the version 1 history that holds its bindings.
 Until the recovery that starts a version 2 epoch is specified, a pod MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
 
-That recovery, how a writer publishes a suspension or a reactivation, and the archive records of version 2 generations are not specified yet.
+That recovery and how a writer publishes a suspension or a reactivation are not specified yet.
 
 ### 5.10. Account archive records
 
 An `AccountArchiveRecord` holds one generation's recovery data and its signed audit intent.
-Version 1 uses the canonical encoding in section 5.9.1 for the record, delta and signed wrappers.
+The record, delta and signed wrappers use the canonical encoding in section 5.9.1.
 Keep the signed audit payload verbatim.
 The whole record fits in 8 MiB plus 65 KiB, including up to 64 KiB for the signed intent.
 Exactly one of the following fields is present.
@@ -709,17 +709,34 @@ Exactly one of the following fields is present.
 - `snapshot` holds the entire signed directory at the pinned start of an epoch.
   Its mutation is initialization or recovery.
 - `delta` holds an encoded `AccountArchiveDelta` of at most 32 KiB.
-  It contains every directory field except the bindings, the inserted binding for a bind, the original signatures and the SHA-384 digest of the resulting signed envelope.
-  The directory header carries the preceding digest.
-  A version 1 record describes a version 1 directory, so a reader rejects a header with bindings or `states` in it.
+  It contains a header with every directory field except the bindings and state records, the original signatures and the SHA-384 digest of the resulting signed envelope.
+  The header carries the preceding digest.
+  A bind adds the inserted binding, and a suspension or a reactivation adds the state record it changed in `changed`.
+
+The record's `schema_version` is that of the directory it describes, so version 2 records hold version 2 directories.
+Version 1 has no `changed` field, although both versions share one protobuf message.
+A record is never rewritten, so one with the wrong version would stay in the archive for as long as the epoch does.
+
+- A writer MUST NOT put a directory in a record of another version.
+- A replay reader MUST reject a record unless the record and its directory both have the version of the epoch.
+- A reader MUST reject a delta with bindings or `states` in its header.
+  Replay fills in both from the previous generation and would not notice them.
+- A reader MUST reject a version 1 delta that has `changed`.
+- A reader MUST reject a version 2 delta unless `changed` is present exactly when the mutation is a suspension or a reactivation.
+  A re-signing that repeated an unchanged state record would rebuild the same directory, and one generation would then have two valid records.
+- A reader MUST reject a delta in which the event ID of `changed` is not the latest event ID in the header.
+
+The archive holds only version 1 records today, because no live directory uses version 2.
 
 A replay reader MUST start at the pinned snapshot, or at a generation the same process already verified back to that snapshot, and verify each consecutive signed directory and its corresponding signed intent before advancing.
 A process that resumes this way holds the generation in memory, and first confirms its record in the archive and verifies it as a replay would ([Spec 3, Bucket layout](03-bucket-layout.md#44-account-directory)).
-For each delta, verify the previous envelope digest and retain every previous binding.
+For each delta, verify the previous envelope digest and retain every previous binding and state record.
 Insert the new binding, if present, in subject order.
+Put the changed state record, if present, in place of the account's previous one, or insert it in account ID order if there is none.
 Encode the directory and its original signatures and compare the resulting envelope digest.
-Check the transition under section 5.9.3 with the confirmed client configuration for each generation.
+Check the transition under section 5.9.3, and for version 2 also under section 5.9.5, with the confirmed client configuration for each generation.
 Verify the intent under [Spec 11](11-audit-log.md#33-bodies).
+For a suspension or a reactivation, that ties the changed account to the administrator and the token in the intent.
 A failed step leaves replay at the last verified generation.
 
 ## 6. Evolution rules
@@ -1385,7 +1402,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 // and a reader refuses unknown fields. Exactly one of snapshot and delta is
 // set. See docs/adr/0079-storage-account-directory.md.
 message AccountArchiveRecord {
-  // 1 in this release. A reader refuses versions it doesn't know.
+  // The schema version of the directory in this record. No pod reads or writes
+  // version 2 yet. A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // The exact SignedAccountDirectory object. Set for an initialization or a
   // recovery, which start an epoch.
@@ -1400,8 +1418,8 @@ message AccountArchiveRecord {
 // AccountArchiveDelta rebuilds a SignedAccountDirectory object from the one of
 // the previous generation.
 message AccountArchiveDelta {
-  // Every field of the directory except bindings, which is empty here.
-  // previous_sha384 is the digest of the previous object.
+  // Every field of the directory except bindings and states, which are empty
+  // here. previous_sha384 is the digest of the previous object.
   AccountDirectory header = 1;
   // The binding this generation added. Set only for ACCOUNT_MUTATION_BIND.
   AccountBinding inserted = 2;
@@ -1409,5 +1427,9 @@ message AccountArchiveDelta {
   repeated Signature signatures = 3;
   // SHA-384 of the whole rebuilt SignedAccountDirectory object.
   bytes sha384 = 4;
+  // The state record this generation added or replaced. Set only for
+  // ACCOUNT_MUTATION_SUSPEND and ACCOUNT_MUTATION_REACTIVATE. Version 1 doesn't
+  // have this field, so a reader refuses a version 1 record that sets it.
+  AccountState changed = 5;
 }
 ```

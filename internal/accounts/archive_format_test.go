@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha512"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,9 +144,9 @@ func TestEncodeRecordCanonical(t *testing.T) {
 		return b
 	}
 	_, h := archiveChain(t, directory(recovery), bind, resign)
-	for i, a := range h {
-		want := appendUint(nil, 1, 1)
-		if i == 0 {
+	for i, a := range slices.Concat(h, stateChain(t)) {
+		want := appendUint(nil, 1, uint64(a.gen.Directory.GetSchemaVersion()))
+		if a.gen.Directory.GetMutation() == recovery {
 			want = appendBytes(want, 2, a.gen.Envelope)
 		} else {
 			se := &margitv1.SignedAccountDirectory{}
@@ -153,7 +154,7 @@ func TestEncodeRecordCanonical(t *testing.T) {
 				t.Fatal(err)
 			}
 			header := proto.CloneOf(a.gen.Directory)
-			header.Bindings = nil
+			header.Bindings, header.States = nil, nil
 			delta := appendBytes(nil, 1, canonical(header))
 			for _, b := range a.gen.Directory.GetBindings() {
 				if b.GetEventId() == header.GetEventId() {
@@ -164,7 +165,13 @@ func TestEncodeRecordCanonical(t *testing.T) {
 			}
 			delta = signatures(delta, 3, se.GetSignatures())
 			sum := sha512.Sum384(a.gen.Envelope)
-			want = appendBytes(want, 3, appendBytes(delta, 4, sum[:]))
+			delta = appendBytes(delta, 4, sum[:])
+			for _, s := range a.gen.Directory.GetStates() {
+				if s.GetEventId() == header.GetEventId() {
+					delta = appendBytes(delta, 5, canonicalState(s))
+				}
+			}
+			want = appendBytes(want, 3, delta)
 		}
 		in := appendBytes(nil, 1, a.gen.Intent.GetEvent())
 		want = appendBytes(want, 4, signatures(in, 2, a.gen.Intent.GetSignatures()))
@@ -329,6 +336,15 @@ func TestReplayNextRejects(t *testing.T) {
 			d.Header.States = n.GetStates()
 			sum := sha512.Sum384(marshal(t, &margitv1.SignedAccountDirectory{Directory: marshal(t, n), Signatures: d.GetSignatures()}))
 			d.Sha384 = sum[:]
+		}, accounts.ErrRecord},
+		"changed state": {func(_ *rec, d *delta, _ *event) {
+			d.Changed = state(10, true, 0, 30)
+			d.Changed.EventId = d.GetHeader().GetEventId()
+		}, accounts.ErrRecord},
+		"suspension": {func(_ *rec, d *delta, _ *event) {
+			d.Header.Mutation = suspend
+			d.Changed = state(10, true, 0, 30)
+			d.Changed.EventId = d.GetHeader().GetEventId()
 		}, accounts.ErrRecord},
 		"no intent": {func(_ *rec, _ *delta, e *event) { proto.Reset(e) }, signing.ErrSignature},
 		"tampered intent": {func(_ *rec, _ *delta, e *event) {
