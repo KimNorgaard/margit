@@ -15,7 +15,8 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | A pod dies during a push | Push again. The push either landed completely or not at all, and git reports `Everything up-to-date` if it landed. |
 | The cache directory is deleted under a running pod | Restart the pod. |
 | A file in the cache is damaged | Nothing. Each pod checks its cache once an hour and downloads damaged files again. |
-| `verify` reports a pack, index, WAL entry or checkpoint | [Restore the object](#restore-a-write-once-object) |
+| `verify` reports a pack, index, WAL entry or checkpoint, except as in the next row | [Restore the object](#restore-a-write-once-object) |
+| `verify` reports `the entry signs review state, and the manifest has none` for a WAL entry | Don't restore the WAL entry, because it is intact. The manifest lacks the review state that the entry signs, and pods refuse it. Keep a copy of the manifest and find out who changed it. This release can't read a manifest with review state, so restoring one doesn't make the repository available ([ADR 0087](adr/0087-review-storage.md)). |
 | A manifest is damaged, or a repository must go back | [Restore the manifest](#restore-a-manifest) |
 | Clones of a repository fail with missing or corrupt objects after a push | [Restore the manifest](#restore-a-manifest) from before that push, before GC deletes the packs that compaction replaced ([ADR 0068](adr/0068-compromised-git-during-a-push.md)). `verify` doesn't detect this yet ([#652](https://github.com/KimNorgaard/margit/issues/652)). |
 | A name claim is damaged | [Repair the claim](#repair-a-name-claim) |

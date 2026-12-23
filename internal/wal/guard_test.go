@@ -138,11 +138,24 @@ func TestGuardRead(t *testing.T) {
 		}},
 		"head entry without a hash": {before: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
 			t.Helper()
-			unhashed(t, s)
+			resign(t, s, func(e *margitv1.Entry) { e.StateSha384 = nil })
 		}, after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
 			t.Helper()
 			forge(t, s, func(m *margitv1.Manifest) { m.Refs[0].Oid = oidC })
 		}},
+		"review hash": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			resign(t, s, signReview)
+		}, refused: true},
+		"review hash with the head entry in a checkpoint": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			resign(t, s, signReview)
+			fold(t, s, checkpointID, 2)
+		}, refused: true},
+		"review hash without a state hash": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			resign(t, s, func(e *margitv1.Entry) { signReview(e); e.StateSha384 = nil })
+		}, refused: true},
 		"lower seq": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
 			t.Helper()
 			forge(t, s, func(m *margitv1.Manifest) { m.Seq = 1; m.Entries = m.GetEntries()[:1]; m.Refs = nil })
@@ -244,9 +257,13 @@ func TestGuardRead(t *testing.T) {
 	}
 }
 
-// unhashed replaces the head entry with one that has no state hash, as a pod
-// from before ADR 0052 wrote.
-func unhashed(t *testing.T, s *fake.Store) {
+// signReview sets a review hash, as the entry of a repository with review
+// enabled has.
+func signReview(e *margitv1.Entry) { e.ReviewSha384 = bytes.Repeat([]byte{8}, 48) }
+
+// resign replaces the head entry with a signed copy that edit changed. The
+// manifest's state stays the same.
+func resign(t *testing.T, s *fake.Store, edit func(e *margitv1.Entry)) {
 	t.Helper()
 	forge(t, s, func(m *margitv1.Manifest) {
 		head := m.GetEntries()[len(m.GetEntries())-1]
@@ -254,7 +271,7 @@ func unhashed(t *testing.T, s *fake.Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.StateSha384 = nil
+		edit(e)
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			t.Fatal(err)

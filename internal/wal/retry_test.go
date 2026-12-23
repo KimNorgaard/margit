@@ -227,35 +227,57 @@ func TestPushRetryBounds(t *testing.T) {
 // TestPushRetryForged checks that a CAS retry onto a forged manifest is
 // refused before it signs an entry, and that the refusal isn't read again.
 func TestPushRetryForged(t *testing.T) {
-	s := fake.New(nil)
-	snap := setup(t, s)
-	forged := func(t *testing.T, s *fake.Store) {
-		t.Helper()
-		forge(t, s, func(m *margitv1.Manifest) { m.Seq = 2; m.Refs[0].Oid = oidC })
-	}
-	r := &rival{writerStore: s, s: s, t: t, times: 1, write: forged}
-	var gets atomic.Int32
-	g := guard(t, getterFunc(func(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
-		if key == manifest.Key(repo) {
-			gets.Add(1)
-		}
-		return s.Get(ctx, key, v)
-	}))
-	_, err := wal.NewWriter(r, g, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, noRecheck)
-	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, wal.ErrStateRefused) {
-		t.Fatalf("got %v, want ErrUnknownOutcome and ErrStateRefused", err)
-	}
-	if gets.Load() != 1 {
-		t.Fatalf("%d manifest reads, want one", gets.Load())
-	}
-	var entries int
-	for _, k := range keys(t, s) {
-		if strings.Contains(k, "/wal/") {
-			entries++
-		}
-	}
-	if entries != 2 {
-		t.Fatalf("%d entries in the bucket, want setup's and the first attempt's", entries)
+	for name, tc := range map[string]struct {
+		forged func(t *testing.T, s *fake.Store)
+		// entries counts setup's, the first attempt's and the forger's.
+		entries int
+	}{
+		"changed ref": {entries: 2, forged: func(t *testing.T, s *fake.Store) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) { m.Seq = 2; m.Refs[0].Oid = oidC })
+		}},
+		"review state removed": {entries: 3, forged: func(t *testing.T, s *fake.Store) {
+			t.Helper()
+			forge(t, s, func(m *margitv1.Manifest) {
+				m.Seq = 2
+				e := &margitv1.Entry{Seq: 2, RepoId: repo, StateSha384: stateHash(t, m)}
+				signReview(e)
+				b, err := wal.Encode(e, signingtest.Signer())
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.Entries = append(m.GetEntries(), putEntry(t, s, 2, b))
+			})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			r := &rival{writerStore: s, s: s, t: t, times: 1, write: tc.forged}
+			var gets atomic.Int32
+			g := guard(t, getterFunc(func(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+				if key == manifest.Key(repo) {
+					gets.Add(1)
+				}
+				return s.Get(ctx, key, v)
+			}))
+			_, err := wal.NewWriter(r, g, signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, noRecheck)
+			if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, wal.ErrStateRefused) {
+				t.Fatalf("got %v, want ErrUnknownOutcome and ErrStateRefused", err)
+			}
+			if gets.Load() != 1 {
+				t.Fatalf("%d manifest reads, want one", gets.Load())
+			}
+			var entries int
+			for _, k := range keys(t, s) {
+				if strings.Contains(k, "/wal/") {
+					entries++
+				}
+			}
+			if entries != tc.entries {
+				t.Fatalf("%d entries in the bucket, want %d", entries, tc.entries)
+			}
+		})
 	}
 }
 

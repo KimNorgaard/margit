@@ -11,12 +11,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
+	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -403,6 +406,73 @@ func TestVerifyReplay(t *testing.T) {
 			}
 			if stopped != tc.stoppedAt {
 				t.Errorf("replay stopped at %d, want %d", stopped, tc.stoppedAt)
+			}
+		})
+	}
+}
+
+// TestVerifyReviewHash puts a review hash in one signed entry of a repository
+// whose manifest has no review state. Verify reports it only in the entry at
+// the manifest's seq, and the replay goes on, so a wrong state hash one entry
+// below is reported too.
+func TestVerifyReviewHash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		below      int // How far below the manifest's seq the entry is.
+		noState    bool
+		fold       bool
+		wrongState bool // The entry below signs another state.
+		want       bool
+	}{
+		"direct":                {want: true},
+		"in a checkpoint":       {fold: true, want: true},
+		"no state hash":         {noState: true, want: true},
+		"below the head":        {below: 1},
+		"wrong state one below": {wrongState: true, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVerifyEnv(t)
+			m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+			resign := func(i int, edit func(e *margitv1.Entry)) string {
+				t.Helper()
+				_, e, err := wal.Read(t.Context(), v.s, signingtest.Verifier(t, fake.New(time.Now)), v.id, m.GetEntries()[i])
+				if err != nil {
+					t.Fatal(err)
+				}
+				edit(e)
+				m.Entries[i] = v.putEntry(t, e)
+				return m.GetEntries()[i].GetKey()
+			}
+			i := len(m.GetEntries()) - 1 - tc.below
+			key := resign(i, func(e *margitv1.Entry) {
+				e.ReviewSha384 = bytes.Repeat([]byte{8}, 48)
+				if tc.noState {
+					e.StateSha384 = nil
+				}
+			})
+			var wrongKey string
+			if tc.wrongState {
+				wrongKey = resign(i-1, func(e *margitv1.Entry) { e.StateSha384 = bytes.Repeat([]byte{9}, 48) })
+			}
+			v.putManifest(t, m)
+			if tc.fold {
+				if _, err := compact.New(v.s, gitexectest.Runner(), t.TempDir(), time.Now).Compact(t.Context(), v.id, m.GetSeq(), true); err != nil {
+					t.Fatal(err)
+				}
+				if n := len(read(t, v.env, v.id).Manifest.GetEntries()); n != 0 {
+					t.Fatalf("%d entries left in the manifest, want none", n)
+				}
+			}
+
+			rep := v.report(t)
+			var want []storageapiv1.Problem
+			if tc.want {
+				want = []storageapiv1.Problem{{Key: key, Message: "the entry signs review state, and the manifest has none"}}
+			}
+			if tc.wrongState {
+				want = append(want, storageapiv1.Problem{Key: wrongKey, Message: "replay: the state differs from the one the entry signs"})
+			}
+			if !slices.Equal(rep.Problems, want) || rep.Entries != m.GetSeq() || rep.ReplayStoppedAt != nil {
+				t.Errorf("report %v, want problems %v", rep, want)
 			}
 		})
 	}

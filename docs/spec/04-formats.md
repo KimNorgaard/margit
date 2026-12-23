@@ -361,8 +361,9 @@ Compaction rewrites all of them except `seq` without changing what a client sees
 Entries written before this field existed leave it empty.
 
 `review_sha384` will tie `Manifest.review` to the signed log in the same way.
-No writer sets it, and readers ignore it.
-The bytes it covers are not specified yet.
+No writer sets it, and the bytes it covers are not specified yet.
+A manifest that this specification recognizes has no `review`, so any non-empty `review_sha384` in the entry at its `seq` is a mismatch, whatever the value.
+A pod refuses such a manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports it ([Spec 13, Storage API](13-storage-api.md), section 12).
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
