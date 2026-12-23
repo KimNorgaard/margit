@@ -100,7 +100,7 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	cfg := storageapi.Config{
 		Store: st, Guard: wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), Names: names.NewCache(st), Audit: aw,
 		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Accounts: f.checker, Now: time.Now}, Authz: builtin.New(),
-		Accounts: f.lookup, Log: o.log, ReadSlots: make(chan struct{}, 1),
+		Accounts: f.lookup, AccountAdmin: f.admin, Log: o.log, ReadSlots: make(chan struct{}, 1),
 	}
 	for _, f := range o.change {
 		f(&cfg)

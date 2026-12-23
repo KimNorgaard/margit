@@ -241,8 +241,8 @@ func TestAccountPolicyBinds(t *testing.T) {
 	}
 }
 
-// cutoffResolver has an active account for alice, with a cutoff that no command
-// can set in a real directory yet.
+// cutoffResolver has an active account for alice, with a cutoff of any time. A
+// reactivation can only set one that is a minute ahead.
 type cutoffResolver struct{ cutoff time.Time }
 
 func (cutoffResolver) SignIn(_ context.Context, _, subject, _ string) (string, error) {

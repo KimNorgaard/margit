@@ -255,7 +255,7 @@ The server answers with its outcome.
 | The suspension to lift is not in effect, or no longer is | 409 with the confirmed current state |
 | Another administrator reactivated the account while the suspension ran | 409 with the confirmed current state |
 | No slot for the change comes free in time | 429, and this request changed nothing |
-| The server can't change accounts | 501 |
+| Accounts are off on the server | 501 |
 | The server can't establish the outcome | 503 |
 | Any other failure, after which this request changed nothing | 500 |
 
@@ -296,7 +296,10 @@ A 409 can report a reactivation that overtook the second request, and the accoun
 margit spends at most 30 seconds on a change once it has a slot.
 A pod that has confirmed no generation yet may need longer to replay the directory's history, and then answers 500 without a change.
 A pod that runs an older version answers 404, as for a subject without an account, so an operator upgrades every pod before anyone relies on these routes.
-No server can change the state of an account yet, even with accounts turned on ([Spec 9, Authentication and authorization](09-auth.md), section 7.8), so today both routes answer an administrator's valid request with 501.
+
+The operator turns the routes on together with accounts ([Spec 9, Authentication and authorization](09-auth.md), section 7.8), and they work in every provisioning mode.
+With accounts off, both routes answer an administrator's valid request with 501.
+A server whose account settings don't match its OIDC settings answers 500 and changes nothing, because accounts are on but it can't tell which directory is right.
 
 ## 5. Organizations
 
@@ -806,7 +809,7 @@ This table covers the routes under `/-/api/v1/`.
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
 | A suspension or reactivation doesn't apply to the account's current state, or another change superseded it (section 4.3) | 409 |
 | An administrator asks to reactivate their own account (section 4.3) | 403 |
-| A suspension or reactivation reaches a server that can't change accounts (section 4.3) | 501 |
+| A suspension or reactivation reaches a server with accounts off (section 4.3) | 501 |
 | A caller or active accounts request gets no account lookup slot in time (section 4.1) | 429 |
 | A suspension or reactivation gets no slot in time (section 4.3) | 429 |
 | A git check already runs on the pod (section 12.1) | 429 |
@@ -838,7 +841,6 @@ Its holder also needs an ID token issued to the forge, or the ID and secret of a
 ## 17. Not specified yet
 
 - The settings for the client secret and the account state of the active accounts route are not specified yet.
-- The setting that turns on the suspension routes is not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References

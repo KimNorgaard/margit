@@ -21,6 +21,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -160,13 +161,17 @@ type authSetup struct {
 	// useAccounts sets these, which all use repo. closeAccounts sets the others and
 	// leaves repo nil. While accounts are off they must be plain nils, because an
 	// interface that holds a nil pointer counts as on.
-	// accounts decides on every sign-in, checker on every human credential, and
-	// lookup names the caller's account.
+	// accounts decides on every sign-in, checker on every human credential, lookup
+	// names the caller's account, and admin suspends and reactivates accounts.
 	repo     *accounts.Repository
 	accounts oidc.AccountPolicy
 	checker  token.AccountChecker
 	lookup   interface {
 		LookupHuman(ctx context.Context, principal string) (string, error)
+	}
+	admin interface {
+		Suspend(ctx context.Context, actor wal.Actor, subject string) (accounts.AccountStatus, error)
+		Reactivate(ctx context.Context, actor wal.Actor, subject, suspension string) (accounts.AccountStatus, error)
 	}
 }
 

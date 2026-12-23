@@ -414,14 +414,16 @@ A new binding's audit intent has the ID that the pod gave the HTTP request.
 
 `serve` turns accounts on with `-account-pin-file` ([Spec 9](spec/09-auth.md#78-turning-accounts-on)).
 
-- One version 2 `accounts.Repository` serves the sign-in policy, the caller route, and the credential checker that tokens and sessions share.
+- One version 2 `accounts.Repository` serves the sign-in policy, the caller route, the suspension routes, and the credential checker that tokens and sessions share.
+  A pod that suspends an account therefore refuses its credentials at once, and the other pods do so within 10 seconds.
 - If the pin doesn't match the issuer and the client IDs of the `-oidc-` flags, there is no repository.
-  `closedAccounts` takes its place in the policy, the caller route and the credential checker, and never reaches a decision about a person.
+  `closedAccounts` takes its place in the policy, the caller route, the suspension routes and the credential checker, and never reaches a decision about a person.
   `oidc.Closed` replaces the discovered provider, so a wrong issuer can't stop startup.
   Only a discovered provider supplies the issuer for `GET /-/auth/config`.
   A closed pod returns 500 there, before the CLI can start a device login with the wrong issuer or client.
   A browser callback still checks the login cookie and clears it on a matching state, but the pod never exchanges the code.
-  Service accounts, anonymous requests and logout need neither discovery nor the directory.
+  The suspension routes return 500 to every host admin.
+  The other requests of service accounts, anonymous requests and logout need neither discovery nor the directory.
 - Opening it sends no request, so an outage of either bucket's account objects can't stop startup.
 - Its live store renews its credentials like the pod's other store client, and refuses the access key of the archive for every request.
   The archive credentials are read once at startup.
@@ -517,7 +519,8 @@ Its log names the kind of failure without the text of the store's error.
 - At most 2 changes run at once per pod, because each attempt can read the whole directory.
   They have slots of their own, so caller lookups can't hold up a suspension.
   A request that gets no slot within 30 seconds is 429.
-- `serve` configures no `accounts.Administrator` yet, so both routes answer 501.
+- With accounts on, `serve` gives the routes an `accounts.Administrator` over the pod's one repository, in every provisioning mode.
+  With accounts off, both routes answer 501.
 
 | Client | Credential |
 |---|---|
@@ -722,7 +725,7 @@ The sign-in callback assigns the profile after storage has created the session a
 - Every request exchanges the session and asks the caller route for the account.
   Nothing else in the request selects an account.
 - A revoked caller can still get their handle until the storage pods see the revocation, which takes up to 10 seconds plus one bucket GET ([Spec 9](spec/09-auth.md#62-pod-cache-and-revalidation)).
-  A suspension takes effect within 10 seconds of its commit, but no command or route creates one yet ([ADR 0083](adr/0083-account-suspension.md)).
+  A suspension takes effect within 10 seconds of its commit ([ADR 0083](adr/0083-account-suspension.md)).
   A request that storage authenticated before then can finish.
 - The page looks up the profile in a read-only transaction and never creates one.
 - The steps share the same limit of two seconds.

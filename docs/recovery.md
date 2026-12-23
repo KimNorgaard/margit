@@ -353,12 +353,13 @@ A recovery needs evidence of the last generation, and every change of the direct
 | Sign-in in `restricted` or `disabled` mode | No change to the directory |
 | Sign-in in `automatic` mode | With every new binding, and the pod doesn't report the new evidence |
 | [`account add`](deployment.md#add-an-account-before-its-first-sign-in) | With every new binding, even in `restricted` mode. Save the evidence it prints only on exit status 0. |
+| [Suspension or reactivation](deployment.md#suspend-an-account) | With every change in any mode, and the answer doesn't hold the new evidence |
 | `account recover` | With the new epoch, and the command prints the new evidence |
 
 An administrator who can't write to either bucket keeps the evidence.
 Store it outside both buckets, where entries can be added but not changed or deleted.
 If `account add` fails, follow its [failure procedure](deployment.md#add-an-account-before-its-first-sign-in) before restarting any pod that can export a record.
-Record a new entry after every switch away from `automatic`, and on a schedule while the mode is `automatic`:
+Record a new entry after every suspension or reactivation, after every switch away from `automatic`, and on a schedule while the mode is `automatic`:
 
 1. Compute the digest of `auth/accounts` with the [commands for generation 1](deployment.md#initialize-the-account-directory), and read-only credentials.
 1. Restart one pod that has accounts on, and wait until it logs `account directory confirmed`.
@@ -374,12 +375,13 @@ These steps were not run against a real store.
 
 An entry is complete only until the next change.
 In `automatic` mode there can be later accounts that no entry shows, however short the schedule is.
+In any mode there can be a later suspension that nobody recorded.
 If the buckets are lost or rolled back in that state, nothing outside them proves which generation was the last.
 Then don't recover and don't allow new accounts, even if a value read from the buckets now would make the command run.
-The comparison with the last entry can also miss a rollback of both buckets if new accounts have since passed the old number.
+The comparison with the last entry can also miss a rollback of both buckets if new accounts or suspensions have since passed the old number.
 
 To keep that period short, use `automatic` only while people enroll, then [switch to `restricted`](deployment.md#change-the-provisioning-mode) and record an entry.
-Before a planned recovery, switch to `disabled` and record an entry while the directory is healthy.
+Before a planned recovery, switch to `disabled`, stop suspending and reactivating accounts, and record an entry while the directory is healthy.
 
 ### Before you start
 
@@ -388,7 +390,7 @@ You need these items, and the first three must come from a place outside both bu
 - The pin of the current epoch, here `parent.pin`, as `account init` or `account recover` printed it.
 - The evidence of the last generation, which is its epoch, its number and the SHA-384 of the whole `auth/accounts` object.
   [Initialize the account directory](deployment.md#initialize-the-account-directory) shows how to record it after an initialization, and `account add` and `account recover` print it.
-  After any use of `automatic` mode you need a [later entry](#keep-the-evidence-current).
+  After any use of `automatic` mode, a suspension or a reactivation you need a [later entry](#keep-the-evidence-current).
 - The history of client ID changes, if the client IDs changed within the current epoch.
   No command changes them yet, so there is normally none.
 - The signing private keys, the trust settings and the OIDC flags of the pods.

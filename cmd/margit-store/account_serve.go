@@ -12,6 +12,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -64,8 +65,9 @@ func (c accountServeConfig) check(fs *flag.FlagSet, liveBucket, issuer string) s
 var errPinMismatch = errors.New("-account-pin-file names another issuer or other client IDs than the -oidc- flags")
 
 // closedAccounts never decides about a person, so no one signs in, and no human
-// credential is used, until the pod restarts with a matching configuration.
-// Service accounts and logout never ask it.
+// credential is used, until the pod restarts with a matching configuration. No one
+// changes an account either. Logout and the other requests of service accounts
+// never ask it.
 type closedAccounts struct{}
 
 func (closedAccounts) Admit(context.Context, oidc.Login) error { return errPinMismatch }
@@ -80,10 +82,18 @@ func (closedAccounts) LookupHuman(context.Context, string) (string, error) {
 	return "", errPinMismatch
 }
 
+func (closedAccounts) Suspend(context.Context, wal.Actor, string) (accounts.AccountStatus, error) {
+	return accounts.AccountStatus{}, errPinMismatch
+}
+
+func (closedAccounts) Reactivate(context.Context, wal.Actor, string, string) (accounts.AccountStatus, error) {
+	return accounts.AccountStatus{}, errPinMismatch
+}
+
 // closeAccounts shuts every person out of the pod. It leaves f.repo nil, so
-// nothing reads or binds with a stale configuration.
+// nothing reads, binds or suspends with a stale configuration.
 func (f *authSetup) closeAccounts() {
-	f.accounts, f.checker, f.lookup = closedAccounts{}, closedAccounts{}, closedAccounts{}
+	f.accounts, f.checker, f.lookup, f.admin = closedAccounts{}, closedAccounts{}, closedAccounts{}, closedAccounts{}
 }
 
 // openAccounts turns accounts on in f if c has a pin. It sends no request to
@@ -141,7 +151,7 @@ func (f *authSetup) useAccounts(ctx context.Context, b accountBootstrap, mode ac
 	if err != nil {
 		return err
 	}
-	f.repo, f.lookup, f.accounts = repo, repo, accountPolicy{resolver}
+	f.repo, f.lookup, f.accounts, f.admin = repo, repo, accountPolicy{resolver}, accounts.NewAdministrator(repo)
 
 	// Requests still run after ctx ends, until the server has shut down.
 	f.checker = accounts.NewCredentialChecker(context.WithoutCancel(ctx), repo)

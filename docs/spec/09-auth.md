@@ -955,12 +955,12 @@ The provisioning mode decides what admission does with a `<sub>` that has no bin
 An operator can also bind a subject before sign-in in `restricted` or `automatic` mode ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.4).
 Admission does not look at suspensions, so confirmation refuses a suspended account in every mode.
 
-- A pod with the pin MUST run the check of Section 6.3, both checks of Section 7.7 and the caller's account lookup ([Spec 13, Storage API](13-storage-api.md), section 4.1) against one shared state of the directory, because a rollback or a loss that one of them finds has to stop the others.
+- A pod with the pin MUST run the check of Section 6.3, both checks of Section 7.7, and the caller's account lookup and the account suspensions and reactivations ([Spec 13, Storage API](13-storage-api.md), sections 4.1 and 4.3) against one shared state of the directory, because a rollback or a loss that one of them finds has to stop the others.
 - A pod MUST refuse to start if the pin is malformed, if any setting is missing or unknown, or if an account setting is given without the pin.
   An ignored setting would leave the checks off without a sign of it.
-- If the pin names another issuer or other client IDs than the pod's OIDC settings, the pod MUST start, MUST answer every sign-in, human credential and account lookup as if there were no decision, and MUST NOT read or write the directory or the recovery bucket.
+- If the pin names another issuer or other client IDs than the pod's OIDC settings, the pod MUST start, MUST answer every sign-in, human credential, account lookup, suspension and reactivation as if there were no decision, and MUST NOT read or write the directory or the recovery bucket.
   A stale configuration could otherwise bind a person under the wrong issuer.
-  Service accounts, anonymous requests and the end of a session work as usual, because they don't depend on the directory.
+  The other requests of service accounts, anonymous requests and the end of a session work as usual, because they don't depend on the directory.
   The pod doesn't contact the identity provider, so its browser login route answers with the 500 error page instead of a redirect.
 - A pod MUST NOT bind a `<sub>` during a sign-in unless the mode is `automatic`.
 - A pod MUST start to load the directory when it starts, apart from any request, and MUST NOT make its readiness or the requests of service accounts wait for it.
