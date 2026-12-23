@@ -1538,7 +1538,10 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db
 ```
 
 Schema version 2 adds the `profiles` table, which stays empty until you turn on [profiles](#profiles).
-After the upgrade, a build that knows only version 1 reports `incompatible collaboration schema`.
+Version 3 adds the `pull_requests` and `pull_request_versions` tables, which stay empty because no command or route uses them yet.
+The role of `serve` needs no grants on them.
+After the upgrade, a build that knows only an earlier version reports `incompatible collaboration schema`.
+With [profiles](#profiles) on, the profile page returns 503 and sign-ins create no profiles on pods whose build doesn't match the schema.
 
 A failed command can leave earlier migration steps committed.
 After a lost connection, check the ledger before retrying.

@@ -1,7 +1,6 @@
 package collabdb
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -292,11 +290,7 @@ WHERE table_schema = 'margit_collaboration' AND table_name = 'profiles' AND coll
 		"default not base32": {bob, "user-abcdefgh234567z1", badHandle},
 		"uppercase default":  {bob, "user-ABCDEFGH234567ZZ", badHandle},
 	} {
-		err := insert(tc.account, tc.handle)
-		e, ok := errors.AsType[*pgconn.PgError](err)
-		if !ok || cmp.Or(e.ConstraintName, e.ColumnName) != tc.want {
-			t.Errorf("%s: got %v, want a violation of %s", name, err, tc.want)
-		}
+		wantViolation(t, name, insert(tc.account, tc.handle), tc.want)
 	}
 	wantErr(t, "valid profile after the refused ones", insert(bob, "bob"), nil)
 }

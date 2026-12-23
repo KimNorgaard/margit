@@ -1,0 +1,437 @@
+package pulls_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
+)
+
+const (
+	repo      = "01JR0000000000000000000000"
+	otherRepo = "01JR0000000000000000000001"
+	alice     = "01JF0000000000000000000000"
+	bob       = "01JF0000000000000000000001"
+	issuer    = "oidc-0123456789abcdef0123456789abcdef:"
+)
+
+// newDatabase creates a database with the collaboration schema on the server
+// that MARGIT_TEST_POSTGRES_DSN names, and drops it after the test. It returns
+// the database and the configuration to open it again.
+func newDatabase(t *testing.T) (*sql.DB, *pgx.ConnConfig) {
+	t.Helper()
+	dsn := os.Getenv("MARGIT_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("MARGIT_TEST_POSTGRES_DSN names no PostgreSQL server")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("invalid MARGIT_TEST_POSTGRES_DSN")
+	}
+	admin := connect(t, cfg)
+	name := "margit_test_" + strings.ToLower(rand.Text())
+	exec(t, admin, "CREATE DATABASE "+name)
+	t.Cleanup(func() {
+		if _, err := admin.ExecContext(context.WithoutCancel(t.Context()), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+	})
+
+	own := cfg.Copy()
+	own.Database = name
+
+	// Open must not depend on the server's default isolation level.
+	own.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	db := connect(t, own)
+	if err := collabdb.Bootstrap(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	return db, own
+}
+
+func connect(t *testing.T, cfg *pgx.ConnConfig) *sql.DB {
+	t.Helper()
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func exec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func request() pulls.OpenRequest {
+	return pulls.OpenRequest{
+		RepositoryID:   repo,
+		Opener:         pulls.Actor{AccountID: alice, Subject: issuer + "alice\x00\\000"},
+		IdempotencyKey: "key-1",
+		Title:          "Add caf\u00e9",
+		SourceRef:      "refs/heads/caf\xe9",
+		TargetRef:      "refs/heads/main",
+		SourceOID:      strings.Repeat("1", 40),
+		TargetOID:      strings.Repeat("2", 40),
+		MergeBaseOID:   strings.Repeat("3", 40),
+	}
+}
+
+// moved returns the retry of r after both branches moved.
+func moved(r pulls.OpenRequest) pulls.OpenRequest {
+	r.SourceOID, r.TargetOID, r.MergeBaseOID = strings.Repeat("4", 40), strings.Repeat("5", 40), strings.Repeat("6", 40)
+	return r
+}
+
+func mustOpen(t *testing.T, db *sql.DB, r pulls.OpenRequest) pulls.PullRequest {
+	t.Helper()
+	pr, err := pulls.Open(t.Context(), db, r)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	return pr
+}
+
+func mustGet(t *testing.T, db *sql.DB, repositoryID, id string) pulls.PullRequest {
+	t.Helper()
+	pr, err := pulls.Get(t.Context(), db, repositoryID, id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	return pr
+}
+
+// wantRows checks the number of pull requests and of versions.
+func wantRows(t *testing.T, db *sql.DB, want int) {
+	t.Helper()
+	var requests, versions int
+	if err := db.QueryRowContext(t.Context(), `
+SELECT (SELECT count(*) FROM margit_collaboration.pull_requests),
+	(SELECT count(*) FROM margit_collaboration.pull_request_versions)`).Scan(&requests, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if requests != want || versions != want {
+		t.Errorf("%d pull requests and %d versions, want %d of each", requests, versions, want)
+	}
+}
+
+func TestOpenAndGet(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := request()
+	got := mustOpen(t, db, r)
+
+	// The table refuses an ID that isn't a ULID.
+	if got.ID == got.Version.ID {
+		t.Errorf("the pull request and its version share the ID %q", got.ID)
+	}
+	if got.CreatedAt.IsZero() || !got.CreatedAt.Equal(got.Version.CreatedAt) {
+		t.Errorf("created at %v and %v, want one time", got.CreatedAt, got.Version.CreatedAt)
+	}
+	want := pulls.PullRequest{
+		RepositoryID: r.RepositoryID, ID: got.ID, Opener: r.Opener, Title: r.Title, State: "open", CreatedAt: got.CreatedAt,
+		Version: pulls.Version{
+			ID: got.Version.ID, Author: r.Opener, SourceRef: r.SourceRef, TargetRef: r.TargetRef,
+			SourceOID: r.SourceOID, TargetOID: r.TargetOID, MergeBaseOID: r.MergeBaseOID, CreatedAt: got.Version.CreatedAt,
+		},
+	}
+	if got != want {
+		t.Errorf("Open: got %+v, want %+v", got, want)
+	}
+	if got := mustGet(t, db, repo, want.ID); got != want {
+		t.Errorf("Get: got %+v, want %+v", got, want)
+	}
+
+	for name, id := range map[string][2]string{
+		"other repository": {otherRepo, want.ID},
+		"unknown ID":       {repo, want.Version.ID},
+		"malformed ID":     {repo, "1"},
+	} {
+		if got, err := pulls.Get(t.Context(), db, id[0], id[1]); !errors.Is(err, pulls.ErrNotFound) {
+			t.Errorf("%s: got %+v, %v, want ErrNotFound", name, got, err)
+		}
+	}
+}
+
+// git branch refuses to create these names, but a push can, so storage can hold
+// them.
+func TestOpenUnusualBranches(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := request()
+	r.SourceRef, r.TargetRef = "refs/heads/-x", "refs/heads/HEAD"
+
+	got := mustOpen(t, db, r)
+	if got.Version.SourceRef != r.SourceRef || got.Version.TargetRef != r.TargetRef {
+		t.Errorf("got refs %q and %q, want %q and %q", got.Version.SourceRef, got.Version.TargetRef, r.SourceRef, r.TargetRef)
+	}
+	if again := mustOpen(t, db, r); again != got {
+		t.Errorf("replay: got %+v, want %+v", again, got)
+	}
+}
+
+func TestOpenReplay(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := request()
+	first := mustOpen(t, db, r)
+
+	otherLogin := moved(r)
+	otherLogin.Opener.Subject = issuer + "alice-cli"
+	for name, retry := range map[string]pulls.OpenRequest{"same": r, "branches moved": moved(r), "other login": otherLogin} {
+		if got := mustOpen(t, db, retry); got != first {
+			t.Errorf("%s: got %+v, want %+v", name, got, first)
+		}
+	}
+	wantRows(t, db, 1)
+
+	// Once a branch is deleted, an authorized retry has no OIDs to send.
+	deleted := r
+	deleted.SourceOID, deleted.TargetOID, deleted.MergeBaseOID = "", "", ""
+	if got, err := pulls.Replay(t.Context(), db, deleted); err != nil || got != first {
+		t.Errorf("Replay after deletion: got %+v, %v, want %+v", got, err, first)
+	}
+	deleted.Title = "Other"
+	if got, err := pulls.Replay(t.Context(), db, deleted); !errors.Is(err, pulls.ErrConflict) {
+		t.Errorf("Replay of another request: got %+v, %v, want ErrConflict", got, err)
+	}
+
+	for name, change := range map[string]func(*pulls.OpenRequest){
+		"title":    func(r *pulls.OpenRequest) { r.Title = "Other" },
+		"source":   func(r *pulls.OpenRequest) { r.SourceRef = "refs/heads/other" },
+		"target":   func(r *pulls.OpenRequest) { r.TargetRef = "refs/heads/other" },
+		"reversed": func(r *pulls.OpenRequest) { r.SourceRef, r.TargetRef = r.TargetRef, r.SourceRef },
+	} {
+		other := r
+		change(&other)
+		if got, err := pulls.Open(t.Context(), db, other); !errors.Is(err, pulls.ErrConflict) {
+			t.Errorf("other %s: got %+v, %v, want ErrConflict", name, got, err)
+		}
+	}
+	wantRows(t, db, 1)
+}
+
+// A replay returns the first version, whatever happened to the pull request
+// since.
+func TestOpenReplayAfterRefreshAndClose(t *testing.T) {
+	db, _ := newDatabase(t)
+	first := mustOpen(t, db, request())
+
+	const next = "01JV0000000000000000000000"
+	exec(t, db, `
+INSERT INTO margit_collaboration.pull_request_versions
+	(repository_id, pull_request_id, id, author_account_id, author_subject,
+	 source_ref, target_ref, source_oid, target_oid, merge_base_oid, idempotency_key, request_digest)
+SELECT repository_id, pull_request_id, $1, author_account_id, author_subject,
+	source_ref, target_ref, repeat('4', 40), target_oid, merge_base_oid, 'refresh', request_digest
+FROM margit_collaboration.pull_request_versions`, next)
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET current_version_id = $1, state = 'closed'`, next)
+
+	if got := mustOpen(t, db, moved(request())); got != first {
+		t.Errorf("Open: got %+v, want %+v", got, first)
+	}
+	if got := mustGet(t, db, repo, first.ID); got.Version.ID != next || got.State != "closed" {
+		t.Errorf("Get: got version %s, %s, want %s, closed", got.Version.ID, got.State, next)
+	}
+}
+
+func TestKeyScope(t *testing.T) {
+	db, _ := newDatabase(t)
+	otherCaller, elsewhere, otherKey := request(), request(), request()
+	otherCaller.Opener = pulls.Actor{AccountID: bob, Subject: issuer + "bob"}
+	elsewhere.RepositoryID = otherRepo
+	elsewhere.Title = "Other"
+	otherKey.IdempotencyKey = "key-2"
+
+	seen := map[string]bool{}
+	for _, r := range []pulls.OpenRequest{request(), otherCaller, elsewhere, otherKey} {
+		pr := mustOpen(t, db, r)
+		if seen[pr.ID] || pr.RepositoryID != r.RepositoryID || pr.Opener != r.Opener || pr.Title != r.Title {
+			t.Errorf("%+v got the pull request of another key: %+v", r, pr)
+		}
+		seen[pr.ID] = true
+		if again := mustOpen(t, db, r); again != pr {
+			t.Errorf("replay: got %+v, want %+v", again, pr)
+		}
+	}
+	wantRows(t, db, len(seen))
+}
+
+// Open refuses these before it uses the database.
+func TestOpenInvalid(t *testing.T) {
+	for name, change := range map[string]func(*pulls.OpenRequest){
+		"empty title":     func(r *pulls.OpenRequest) { r.Title = "" },
+		"NUL in title":    func(r *pulls.OpenRequest) { r.Title = "a\x00b" },
+		"title not UTF-8": func(r *pulls.OpenRequest) { r.Title = "caf\xe9" },
+		"empty key":       func(r *pulls.OpenRequest) { r.IdempotencyKey = "" },
+		"long key":        func(r *pulls.OpenRequest) { r.IdempotencyKey = strings.Repeat("k", 256) },
+		"key with space":  func(r *pulls.OpenRequest) { r.IdempotencyKey = "a b" },
+		"key not ASCII":   func(r *pulls.OpenRequest) { r.IdempotencyKey = "caf\u00e9" },
+		"key not UTF-8":   func(r *pulls.OpenRequest) { r.IdempotencyKey = "\xff" },
+		"empty source":    func(r *pulls.OpenRequest) { r.SourceRef = "" },
+		"short source":    func(r *pulls.OpenRequest) { r.SourceRef = "topic" },
+		"unnamed source":  func(r *pulls.OpenRequest) { r.SourceRef = "refs/heads/" },
+		"NUL in source":   func(r *pulls.OpenRequest) { r.SourceRef = "refs/heads/a\x00b" },
+		"target is a tag": func(r *pulls.OpenRequest) { r.TargetRef = "refs/tags/v1" },
+		"unnamed target":  func(r *pulls.OpenRequest) { r.TargetRef = "refs/heads/" },
+		"NUL in target":   func(r *pulls.OpenRequest) { r.TargetRef = "refs/heads/a\x00b" },
+		"same branch":     func(r *pulls.OpenRequest) { r.SourceRef = r.TargetRef },
+	} {
+		r := request()
+		change(&r)
+		if got, err := pulls.Open(t.Context(), nil, r); !errors.Is(err, pulls.ErrInvalid) {
+			t.Errorf("%s: got %+v, %v, want ErrInvalid", name, got, err)
+		}
+	}
+}
+
+func TestOpenRefusesBadStorageValues(t *testing.T) {
+	db, _ := newDatabase(t)
+	for name, change := range map[string]func(*pulls.OpenRequest){
+		"repository": func(r *pulls.OpenRequest) { r.RepositoryID = "acme/widgets" },
+		"no account": func(r *pulls.OpenRequest) { r.Opener.AccountID = "" },
+		"service":    func(r *pulls.OpenRequest) { r.Opener.Subject = "serviceaccount:ci" },
+		"merge base": func(r *pulls.OpenRequest) { r.MergeBaseOID = "" },
+	} {
+		r := request()
+		change(&r)
+		if got, err := pulls.Open(t.Context(), db, r); err == nil || errors.Is(err, pulls.ErrInvalid) {
+			t.Errorf("%s: got %+v, %v, want an error other than ErrInvalid", name, got, err)
+		}
+	}
+	wantRows(t, db, 0)
+}
+
+func TestRefusesOtherSchema(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpen(t, db, request())
+	exec(t, db, `UPDATE margit_collaboration.schema_migrations SET checksum = 'x'`)
+
+	if _, err := pulls.Open(t.Context(), db, request()); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("Open: got %v, want ErrIncompatible", err)
+	}
+	if _, err := pulls.Get(t.Context(), db, repo, pr.ID); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("Get: got %v, want ErrIncompatible", err)
+	}
+}
+
+// An outage must not look like a missing pull request.
+func TestUnavailableIsNotMissing(t *testing.T) {
+	cfg, err := pgx.ParseConfig("host=127.0.0.1 user=margit dbname=margit sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := stdlib.OpenDB(*cfg)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pulls.Get(t.Context(), db, repo, alice); err == nil || errors.Is(err, pulls.ErrNotFound) {
+		t.Errorf("got %v, want an error other than ErrNotFound", err)
+	}
+}
+
+func TestConcurrentOpen(t *testing.T) {
+	db, _ := newDatabase(t)
+	type result struct {
+		pr  pulls.PullRequest
+		err error
+	}
+	const n = 8
+	start, results := make(chan struct{}), make(chan result, n)
+	for i := range n {
+		r := request()
+		if i%2 == 1 {
+			r = moved(r)
+		}
+		go func() {
+			<-start
+			pr, err := pulls.Open(t.Context(), db, r)
+			results <- result{pr, err}
+		}()
+	}
+	close(start)
+
+	first := <-results
+	if first.err != nil {
+		t.Errorf("Open: %v", first.err)
+	}
+	for range n - 1 {
+		if r := <-results; r.err != nil || r.pr != first.pr {
+			t.Errorf("got %+v, %v, want %+v", r.pr, r.err, first.pr)
+		}
+	}
+	wantRows(t, db, 1)
+}
+
+// lostCommit drops the connection when the reply to a commit arrives, so the
+// commit is durable and the client can't know. It reads the wire protocol, so
+// it works only without TLS.
+type lostCommit struct {
+	net.Conn
+	sent atomic.Bool
+	lost *atomic.Bool
+}
+
+func (c *lostCommit) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("commit\x00")) {
+		c.sent.Store(true)
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *lostCommit) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && c.sent.Load() {
+		c.lost.Store(true)
+		_ = c.Close()
+		return 0, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+func TestOpenLostReply(t *testing.T) {
+	db, cfg := newDatabase(t)
+	if cfg.TLSConfig != nil {
+		t.Skip("the fault needs a DSN with sslmode=disable")
+	}
+
+	var lost atomic.Bool
+	faulty := cfg.Copy()
+	dial := faulty.DialFunc
+	faulty.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &lostCommit{Conn: conn, lost: &lost}, nil
+	}
+
+	r := request()
+	if got, err := pulls.Open(t.Context(), connect(t, faulty), r); err == nil {
+		t.Errorf("got %+v without a reply to the commit", got)
+	}
+	if !lost.Load() {
+		t.Fatal("no reply to a commit was dropped")
+	}
+	wantRows(t, db, 1)
+
+	// The retry returns the committed pull request with its original OIDs.
+	got := mustOpen(t, db, moved(r))
+	if got.Version.SourceOID != r.SourceOID || got.Version.TargetOID != r.TargetOID || got.Version.MergeBaseOID != r.MergeBaseOID {
+		t.Errorf("retry recorded other commits: %+v", got.Version)
+	}
+	if stored := mustGet(t, db, repo, got.ID); stored != got {
+		t.Errorf("Get: got %+v, want %+v", stored, got)
+	}
+	wantRows(t, db, 1)
+}
