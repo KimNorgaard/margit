@@ -780,6 +780,15 @@ It calls the Storage API through `pkg/client` and links no server code.
 - `margit auth login` stores a token for both API calls and git's credential helper.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo` and `margit admin` map to the Storage API.
+- `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.
+  They wait up to 2 minutes for the response headers, because storage can take 30 seconds to find a slot and 30 more for the change.
+  The client checks the status and body together ([Spec 13](spec/13-storage-api.md#43-account-suspension)).
+  A 429 from storage means the request changed nothing.
+  A 409 confirms the current state, even if another change superseded this one.
+  The CLI prints that state and exits 1.
+  A lost reply, redirect, malformed answer or 503 leaves the outcome unknown.
+  So does every 500, because a proxy can turn a 503 into one.
+  If the 503 message survives a change of status, the client still reports an unknown outcome with the status and request ID it received.
 
 ## Prior art
 

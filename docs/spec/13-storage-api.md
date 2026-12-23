@@ -260,6 +260,8 @@ The server answers with its outcome.
 | Any other failure, after which this request changed nothing | 500 |
 
 A 409 has an `AccountConflict` as its body, which is the error body of section 3.2 with the `AccountStatus` in `account`.
+The event ID is therefore at `account.event_id` on a 409 and at `event_id` on a 200.
+A 409 confirms the current state and leaves open whether this request changed it earlier.
 
 - A server MUST record the caller's subject and token ID and the request ID in the signed intent of the change, so the audit log names the administrator who made it.
 - A server MUST refuse with 422 a `subject` that isn't the full subject of a human, because a bare `sub` can name different people at two issuers.
@@ -278,6 +280,9 @@ A 409 has an `AccountConflict` as its body, which is the error body of section 3
 
 A 503 doesn't say that a write was sent.
 The server can fail before the write, and then fail to read the directory that would settle the outcome.
+Its message is `the server could not establish the outcome, so check the account's current state and event ID`.
+If a proxy changes the status to 429 and leaves that message intact, the outcome is still unknown.
+Storage's own 429 says `too many account changes on this server, try again later` and comes before any write.
 
 After a 503, sending a reactivation again is safe, because it names the one suspension it lifts.
 The second request can be 409 whether or not the first one took effect, and the account in it can be active or suspended.
@@ -589,7 +594,7 @@ A server MUST include `account_id` in the intent of a bind, a suspension or a re
 
 ## 11. Tokens
 
-A host admin issues and revokes service-account tokens here, as the offline tool does ([Spec 9, Authentication and authorization](09-auth.md)).
+A host admin issues service-account tokens and revokes tokens by ID or subject here, as the offline tool does ([Spec 9, Authentication and authorization](09-auth.md)).
 Both routes check `HostAdmin` on the host.
 
 | Method and path | Body | Success |
@@ -617,7 +622,12 @@ A request with both is malformed, and is 400.
 A request with neither, an invalid `token_id` or an invalid `subject` is 422.
 A subject revocation revokes every token of the subject issued before `before`, which the `Revocation` returns, and which lies a little in the future to cover clock skew ([Spec 9, Authentication and authorization](09-auth.md), section 6).
 For a single token, `before` is null.
-Each pod refuses a revoked token once it next revalidates its copy of the revocations, within 10 seconds.
+Each pod refuses a revoked token once it next revalidates its copy of the revocations, within 10 seconds plus one bucket GET.
+
+The server checks the shape of the subject, so a valid issuer key from another deployment can pass that check.
+A human subject includes the key of the exact configured issuer and the `sub` for one client ([Spec 9, Authentication and authorization](09-auth.md), section 3).
+The cutoff also applies to an ID token issued before `before` that the person has yet to exchange (section 7.2 of that spec).
+Such a token leaves no issuance event in storage's audit log until the exchange.
 
 The audit events of both routes name the caller's subject, token ID and request ID as the actor.
 

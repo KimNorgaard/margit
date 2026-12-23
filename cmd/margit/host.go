@@ -162,7 +162,8 @@ func newHTTPClient(headerTimeout time.Duration) *http.Client {
 	}}
 }
 
-// headerTimeout is the response header timeout of every request but verify.
+// headerTimeout is the response header timeout of every request but verify and
+// the account changes.
 const headerTimeout = 60 * time.Second
 
 // client returns a Storage API client for the chosen host.

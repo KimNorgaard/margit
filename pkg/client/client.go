@@ -35,22 +35,35 @@ var ErrLink = errors.New("client: invalid next link")
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller it can also be a 2xx response other than 200.
+// VerifiedCaller it can also be a 2xx response other than 200. From
+// SuspendAccount and ReactivateAccount it can be any response, together with
+// ErrOutcomeUnknown when the response doesn't settle the outcome.
 type Error struct {
 	StatusCode int
-	Message    string
-	RequestID  string
+
+	// Message is the server's message or the HTTP status text. It is empty for a
+	// status that has no text.
+	Message   string
+	RequestID string
 
 	// Code tells apart errors with the same status, such as
 	// CodeInvalidReviewerClient. It is empty for most errors.
 	Code string
+
+	// Account is the confirmed state of the account in a 409 from
+	// SuspendAccount or ReactivateAccount, and nil otherwise.
+	Account *storageapiv1.AccountStatus
 }
 
 func (e *Error) Error() string {
-	if e.RequestID == "" {
-		return e.Message
+	msg := e.Message
+	if msg == "" {
+		msg = fmt.Sprintf("status %d", e.StatusCode)
 	}
-	return fmt.Sprintf("%s (request %s)", e.Message, e.RequestID)
+	if e.RequestID == "" {
+		return msg
+	}
+	return fmt.Sprintf("%s (request %s)", msg, e.RequestID)
 }
 
 // Client calls one margit server.

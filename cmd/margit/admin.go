@@ -25,7 +25,7 @@ func adminCmd(g *globals) *cobra.Command {
 	token := group("token", "Issue and revoke service-account tokens")
 	token.AddCommand(adminIssueCmd(g), adminRevokeCmd(g))
 	cmd := group("admin", "Host administration, with a host:admin token")
-	cmd.AddCommand(token, adminVerifyCmd(g), adminUsageCmd(g))
+	cmd.AddCommand(token, adminAccountCmd(g), adminVerifyCmd(g), adminUsageCmd(g))
 	return cmd
 }
 
