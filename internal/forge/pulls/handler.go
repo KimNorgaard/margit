@@ -12,8 +12,11 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,11 +44,17 @@ const (
 
 	// maxRef is the longest ref name that a push can create (Spec 8).
 	maxRef = 1000
+
+	// The page sizes of a list, as in the Storage API.
+	defaultLimit = 30
+	maxLimit     = 100
 )
 
 var (
 	bearerToken = regexp.MustCompile(`^(?i:bearer) ([A-Za-z0-9._~+/-]+=*)$`)
 	ulid        = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+	errTwoRepositories = errors.New("pulls: the repository's name led to two repositories")
 )
 
 type handler struct {
@@ -67,7 +76,9 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, log *slog
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
 	}
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.openPull))
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.listPulls))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
 	return h
 }
 
@@ -98,10 +109,12 @@ func (r *refusal) Error() string { return r.message }
 type call struct {
 	client    *client.Client
 	org, repo string
+	header    http.Header // of the response
 }
 
-// route adapts fn, which returns the body of a response with status.
-func (h *handler) route(fn func(*http.Request, call) (status int, b pullBody, err error)) http.HandlerFunc {
+// route adapts fn, which returns the body of a response with status. A []byte
+// is sent as plain text, and any other body as JSON.
+func (h *handler) route(fn func(*http.Request, call) (status int, body any, err error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := bearer(r)
 		if tok == "" {
@@ -118,13 +131,13 @@ func (h *handler) route(fn func(*http.Request, call) (status int, b pullBody, er
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
 
-		status, b, err := fn(r.WithContext(ctx), call{h.storage.WithToken(tok), r.PathValue("org"), r.PathValue("repo")})
+		status, v, err := fn(r.WithContext(ctx), call{h.storage.WithToken(tok), r.PathValue("org"), r.PathValue("repo"), w.Header()})
 		switch {
 		case r.Context().Err() != nil: // The client is gone.
 		case err != nil:
 			h.fail(w, r, err)
 		default:
-			h.write(w, r, status, b)
+			h.write(w, r, status, v)
 		}
 	}
 }
@@ -143,24 +156,24 @@ func bearer(r *http.Request) string {
 	return m[1]
 }
 
-func (h *handler) openPull(r *http.Request, c call) (int, pullBody, error) {
+func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 	// The body comes first, because the server's read timeout can pass while
 	// storage answers.
 	req, err := readOpen(r)
 	if err != nil {
-		return 0, pullBody{}, err
+		return 0, nil, err
 	}
 
 	ctx := r.Context()
 	caller, repo, err := c.access(ctx)
 	if err != nil {
-		return 0, pullBody{}, err
+		return 0, nil, err
 	}
 	if caller.Kind != "human" || caller.AccountId == nil {
-		return 0, pullBody{}, &refusal{http.StatusForbidden, "only a person with an account can open a pull request"}
+		return 0, nil, &refusal{http.StatusForbidden, "only a person with an account can open a pull request"}
 	}
 	if err := h.checkWrite(ctx, c, repo.Id); err != nil {
-		return 0, pullBody{}, err
+		return 0, nil, err
 	}
 	req.RepositoryID = repo.Id
 	req.Opener = Actor{AccountID: *caller.AccountId, Subject: caller.Subject}
@@ -176,20 +189,20 @@ func (h *handler) openPull(r *http.Request, c call) (int, pullBody, error) {
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity
 	if cmpErr != nil && !refused {
-		return 0, pullBody{}, cmpErr
+		return 0, nil, cmpErr
 	}
 
 	// A comparison doesn't say which repository it read, and it can take long
 	// enough for the caller to lose access.
 	if err := h.checkWrite(ctx, c, req.RepositoryID); err != nil {
-		return 0, pullBody{}, err
+		return 0, nil, err
 	}
 	if refused {
 		// Another attempt with the key can have committed since the first
 		// lookup, before a branch was deleted.
 		pr, err = Replay(ctx, h.db, req)
 		if errors.Is(err, ErrNotFound) {
-			return 0, pullBody{}, cmpErr
+			return 0, nil, cmpErr
 		}
 		return http.StatusCreated, body(pr), databaseError(err)
 	}
@@ -197,27 +210,121 @@ func (h *handler) openPull(r *http.Request, c call) (int, pullBody, error) {
 	return http.StatusCreated, body(pr), databaseError(err)
 }
 
-func (h *handler) getPull(r *http.Request, c call) (int, pullBody, error) {
+// listPulls returns what the database records. It leaves outdated out, because
+// that takes a comparison in storage for each pull request.
+func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
+	before, limit, err := readPage(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	_, repo, err := c.access(r.Context())
+	if err != nil {
+		return 0, nil, err
+	}
+	prs, more, err := List(r.Context(), h.db, repo.Id, before, limit)
+	if err != nil {
+		return 0, nil, databaseError(err)
+	}
+	if err := c.checkRead(r.Context(), repo.Id); err != nil {
+		return 0, nil, err
+	}
+	list := listBody{PullRequests: make([]pullBody, len(prs))}
+	for i, pr := range prs {
+		list.PullRequests[i] = body(pr)
+	}
+	if more {
+		q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {prs[limit-1].ID}}
+		c.header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+	}
+	return http.StatusOK, list, nil
+}
+
+func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	ctx := r.Context()
 	_, repo, err := c.access(ctx)
 	if err != nil {
-		return 0, pullBody{}, err
+		return 0, nil, err
 	}
 	id := r.PathValue("id")
 	if !ulid.MatchString(id) {
-		return 0, pullBody{}, databaseError(ErrNotFound)
+		return 0, nil, databaseError(ErrNotFound)
 	}
 	pr, err := Get(ctx, h.db, repo.Id, id)
 	if err != nil {
-		return 0, pullBody{}, databaseError(err)
+		return 0, nil, databaseError(err)
 	}
 	outdated, err := c.outdated(ctx, pr.Version)
 	if err != nil {
-		return 0, pullBody{}, err
+		return 0, nil, err
+	}
+
+	// A comparison doesn't say which repository it read, and outdated takes a
+	// repository that is gone for a deleted branch.
+	if err := c.checkRead(ctx, repo.Id); err != nil {
+		return 0, nil, err
 	}
 	b := body(pr)
 	b.Version.Outdated = &outdated
 	return http.StatusOK, b, nil
+}
+
+// getDiff compares the recorded commits of a version, as JSON or, for Accept:
+// text/plain, as a patch. It doesn't check the repository ID again after the
+// comparison, because storage authorizes that call too, and the commit IDs
+// pin what it compares.
+func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
+	ctx := r.Context()
+	_, repo, err := c.access(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	id, version := r.PathValue("id"), r.PathValue("version")
+	if !ulid.MatchString(id) || !ulid.MatchString(version) {
+		return 0, nil, databaseError(ErrNotFound)
+	}
+	pr, err := GetVersion(ctx, h.db, repo.Id, id, version)
+	if err != nil {
+		return 0, nil, databaseError(err)
+	}
+
+	if acceptsText(r) {
+		// A patch doesn't name its merge base, and the two tips can have several.
+		// The recorded one is an ancestor of the source, so as base it leaves
+		// storage no choice.
+		patch, err := c.client.ComparePatch(ctx, c.org, c.repo, pr.Version.MergeBaseOID, pr.Version.SourceOID)
+		return http.StatusOK, patch, diffError(err)
+	}
+
+	// Compare refuses an answer about other commits than these two.
+	cmp, err := c.client.Compare(ctx, c.org, c.repo, pr.Version.TargetOID, pr.Version.SourceOID)
+	if err != nil {
+		return 0, nil, diffError(err)
+	}
+	if cmp.MergeBase != pr.Version.MergeBaseOID {
+		return 0, nil, errors.New("pulls: storage compared a version from another merge base than the recorded one")
+	}
+	return http.StatusOK, cmp, nil
+}
+
+// diffError maps an error from comparing the recorded commits of a version. It
+// returns nil for nil.
+func diffError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case status(err) == http.StatusNotFound:
+		return &refusal{http.StatusUnprocessableEntity, "storage doesn't have the commits of this version"}
+	case status(err) == http.StatusUnprocessableEntity, errors.Is(err, client.ErrTooLarge):
+		return &refusal{http.StatusUnprocessableEntity, "the commits of this version can't be compared, or the result is too large"}
+	}
+	return storageError("comparison", err)
+}
+
+// acceptsText reports whether the request has one Accept header and it names
+// only text/plain, without parameters.
+func acceptsText(r *http.Request) bool {
+	values := r.Header.Values("Accept")
+	return len(values) == 1 && strings.EqualFold(strings.Trim(values[0], " \t"), "text/plain")
 }
 
 // access returns who the caller is and the repository, which storage lets them
@@ -227,17 +334,39 @@ func (c call) access(ctx context.Context) (*storageapiv1.Caller, *storageapiv1.R
 	if err != nil {
 		return nil, nil, storageError("caller", err)
 	}
-	repo, err := c.client.GetRepo(ctx, c.org, c.repo)
-	if errors.Is(err, client.ErrName) || status(err) == http.StatusNotFound {
-		return nil, nil, &refusal{http.StatusNotFound, "repository not found"}
-	}
+	repo, err := c.repository(ctx)
 	if err != nil {
-		return nil, nil, storageError("repository", err)
-	}
-	if !ulid.MatchString(repo.Id) {
-		return nil, nil, errors.New("pulls: storage sent a missing or malformed repository ID")
+		return nil, nil, err
 	}
 	return caller, repo, nil
+}
+
+func (c call) repository(ctx context.Context) (*storageapiv1.Repository, error) {
+	repo, err := c.client.GetRepo(ctx, c.org, c.repo)
+	if errors.Is(err, client.ErrName) || status(err) == http.StatusNotFound {
+		return nil, &refusal{http.StatusNotFound, "repository not found"}
+	}
+	if err != nil {
+		return nil, storageError("repository", err)
+	}
+	if !ulid.MatchString(repo.Id) {
+		return nil, errors.New("pulls: storage sent a missing or malformed repository ID")
+	}
+	return repo, nil
+}
+
+// checkRead asks storage again whether the caller may read the repository, and
+// that its name still leads to repositoryID. Access can end while the database
+// or a comparison answers, for example when the repository turns private.
+func (c call) checkRead(ctx context.Context, repositoryID string) error {
+	repo, err := c.repository(ctx)
+	if err != nil {
+		return err
+	}
+	if repo.Id != repositoryID {
+		return errTwoRepositories
+	}
+	return nil
 }
 
 // checkWrite asks storage whether the caller may write to the repository, and
@@ -248,7 +377,7 @@ func (h *handler) checkWrite(ctx context.Context, c call, repositoryID string) e
 		return storageError("write access", err)
 	}
 	if active.RepositoryId != repositoryID {
-		return errors.New("pulls: the repository's name led to two repositories")
+		return errTwoRepositories
 	}
 	return nil
 }
@@ -330,6 +459,27 @@ func readOpen(r *http.Request) (OpenRequest, error) {
 	return req, nil
 }
 
+// readPage reads the query of a list. before is "" for the first page.
+func readPage(r *http.Request) (before string, limit int, err error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", 0, &refusal{http.StatusBadRequest, "malformed query string"}
+	}
+	limit = defaultLimit
+
+	// Every value must be valid. The first one counts, so it is read last.
+	for _, v := range slices.Backward(q["limit"]) {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > maxLimit {
+			return "", 0, &refusal{http.StatusUnprocessableEntity, fmt.Sprintf("limit must be an integer from 1 to %d", maxLimit)}
+		}
+	}
+	before = q.Get("cursor")
+	if before != "" && !ulid.MatchString(before) {
+		return "", 0, &refusal{http.StatusUnprocessableEntity, "invalid cursor"}
+	}
+	return before, limit, nil
+}
+
 // status returns the status of an error response from storage, and 0 for any
 // other error.
 func status(err error) int {
@@ -370,7 +520,7 @@ func databaseError(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, ErrNotFound):
-		return &refusal{http.StatusNotFound, "pull request not found"}
+		return &refusal{http.StatusNotFound, "pull request or version not found"}
 	case errors.Is(err, ErrConflict):
 		return &refusal{http.StatusConflict, "the Idempotency-Key was used for another request"}
 	case errors.Is(err, context.DeadlineExceeded):
@@ -382,6 +532,10 @@ func databaseError(err error) error {
 		}
 	}
 	return errors.New("pulls: the database failed")
+}
+
+type listBody struct {
+	PullRequests []pullBody `json:"pull_requests"`
 }
 
 type pullBody struct {
@@ -407,8 +561,8 @@ type versionBody struct {
 	MergeBaseOID string    `json:"merge_base_oid"`
 	CreatedAt    time.Time `json:"created_at"`
 
-	// Outdated is nil in the response to a POST, because a retry repeats the
-	// first response.
+	// Outdated is nil in a list, which compares no branches, and in the response
+	// to a POST, because a retry repeats the first response.
 	Outdated *bool `json:"outdated,omitzero"`
 }
 
@@ -443,13 +597,18 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		// The error can quote the record.
-		h.log.ErrorContext(r.Context(), "forge api: can't encode the response", "route", r.Pattern)
-		status, b = http.StatusInternalServerError, []byte(`{"message":"internal error"}`)
+	contentType := "text/plain; charset=utf-8"
+	b, ok := v.([]byte)
+	if !ok {
+		contentType = "application/json"
+		var err error
+		if b, err = json.Marshal(v); err != nil {
+			// The error can quote the record.
+			h.log.ErrorContext(r.Context(), "forge api: can't encode the response", "route", r.Pattern)
+			status, b = http.StatusInternalServerError, []byte(`{"message":"internal error"}`)
+		}
 	}
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
-	_, _ = w.Write(b) // #nosec G705 -- JSON, with nosniff and CSP sandbox. gosec reports it on some runs only.
+	_, _ = w.Write(b) // #nosec G705 -- JSON or text/plain, with nosniff and CSP sandbox. gosec reports it on some runs only.
 }

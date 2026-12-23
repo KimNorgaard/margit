@@ -478,6 +478,7 @@ The ID of an annotated tag resolves to the commit it tags (section 8.1), so such
 `commits` holds the commits ahead, newest first, at most 250 and at most 8 MiB of them.
 `files` holds the files that differ between the merge base and `head`, in path order, at most 300, with renames found.
 `truncated` is true when either list holds fewer than there are.
+A client SHOULD refuse a comparison with more than 250 commits or 300 files at the first one over, because a small response with many empty objects can take many times its size in memory.
 
 Each `FileChange` has `path`, `path_raw`, `old_path`, `old_path_raw`, `status`, `additions` and `deletions`.
 `status` is `added`, `modified`, `deleted`, `renamed` or `type_changed`.

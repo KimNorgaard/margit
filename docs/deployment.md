@@ -2027,11 +2027,12 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open a pull request and read it back ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list and read pull requests and their diffs ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and the web UI doesn't show pull requests.
 
 These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
-There is no list, diff, comment, approval, close or merge yet, so a client has to keep the ID it gets.
+There is no comment, approval, close or merge yet.
+A diff lists commits and changed files, or is a patch of at most 1 MiB for `Accept: text/plain`.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
@@ -2074,8 +2075,8 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   It returns the pull request if the first attempt created one.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening makes up to five Storage API calls, and reading makes three.
-  Both compare the branches, which takes one of storage's read slots.
+- Opening makes up to five Storage API calls, reading a pull request or a diff makes three, and listing makes two.
+  All but listing include a comparison, which takes one of storage's read slots.
   A pod runs 16 requests at once and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.

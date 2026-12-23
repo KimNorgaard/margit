@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open and read pull requests on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list and read pull requests and their diffs on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request opened through this version of the API never counts for independent review.
 
@@ -33,7 +33,7 @@ Every path starts with `/-/forge/v1/` on the forge's own origin.
 An unknown path or method, and a path that isn't in clean form (with `//`, `.` or `..` segments, or a trailing `/`), is 404.
 A server MUST NOT redirect such a path, because a client could send its token along.
 
-Bodies are JSON objects with `snake_case` fields.
+Bodies are JSON objects with `snake_case` fields, except for a patch (section 6.5).
 A time is RFC 3339 in UTC, ending in `Z`.
 An error body has one field, `message`.
 Only a POST has a request body, and margit ignores the body of a GET.
@@ -53,6 +53,10 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open a pull request in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
+- A server MUST resolve the repository again after the last database read and comparison for a list or a single pull request, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+
+A diff needs no second check of the repository.
+Storage authorizes the comparison that the response consists of, and the recorded commit IDs fix what it compares.
 
 Opening a pull request also needs a person with write access.
 
@@ -86,7 +90,9 @@ A 422 about the branches is therefore final only when no other attempt with the 
 | Method and path | Caller needs | Success |
 | --- | --- | --- |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls` | An account and write access | 201 and a pull request |
+| `GET /-/forge/v1/repos/{org}/{repo}/pulls` | Read access | 200 and a page of pull requests |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}` | Read access | 200 and a pull request |
+| `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/diff` | Read access | 200 and a `Comparison`, or a patch for `Accept: text/plain` |
 
 ### 6.1. Opening
 
@@ -121,12 +127,13 @@ A comparison that is too large for the server also means `outdated`, because the
 
 - A server MUST set `outdated` to true when either branch points at another commit or is gone, or when the branches have no common ancestor anymore, because a reader would otherwise take an old comparison for the current one.
 
-Only the response to a GET has `outdated`.
+Only the response to a GET of one pull request has `outdated`.
+A list leaves it out (section 6.4).
 A retry of a POST repeats the first body, which can't know what happened to the branches since.
 
 ### 6.3. The pull request body
 
-This is the response to a GET.
+This is the response to a GET of one pull request.
 
 ```json
 {
@@ -159,17 +166,63 @@ Registering it later would rest on the forge's word alone.
 - A server MUST NOT put an account ID or a subject in a response.
   A subject identifies a person at the identity provider, and reading a repository gives no right to it.
 
+### 6.4. Listing
+
+The list holds open and closed pull requests, each as in section 6.3 with its current version, but without `outdated`.
+The body has one field, `pull_requests`, which is an empty list when there are none.
+
+The commits in the list are the recorded ones, and the branches can have left them.
+The server doesn't check, because that takes a comparison in storage for each pull request.
+A client that needs to know reads the pull request itself (section 6.2).
+
+The order is descending by ID.
+An ID starts with the time in milliseconds, so the newest pull request comes first, and two from the same millisecond are in either order.
+The list takes `limit` and `cursor` and sends a `Link` header as in [Spec 13, Storage API](13-storage-api.md), section 3.4.
+A pull request that is opened while a client follows the links doesn't repeat or hide an older one.
+
+- A server MUST list only pull requests of the repository ID that storage returned for the path.
+- A server MUST refuse with 422 a `limit` that isn't an integer from 1 to 100, because the limit is what bounds a page.
+
+### 6.5. Diff
+
+The diff of a version shows what its source commit adds to its target commit since their merge base.
+It answers what a reviewer of that version looked at, also after the branches have moved or were deleted.
+
+By default the body is the `Comparison` of [Spec 13, Storage API](13-storage-api.md), section 8.6, with the recorded target commit as `base_oid` and the recorded source commit as `head_oid`.
+It lists commits and changed files with their line counts, and holds no patch.
+Names and emails in it come from the Git commits, which the caller can read in storage too.
+
+A request with exactly one `Accept` header whose whole value is `text/plain` gets storage's patch from the recorded merge base to the recorded source commit instead, as `text/plain; charset=utf-8`.
+The value is compared without regard to case or to spaces and tabs around it.
+Any other `Accept`, such as a list or a media type with parameters, gets the default.
+The patch can hold bytes that aren't UTF-8, and storage can show a large file in it as binary.
+An error is JSON for these requests too.
+
+A patch doesn't name the commits it was made from, so the server can't check them as it does for a `Comparison`.
+Two branches that were merged into each other can have several merge bases, and storage picks one of them.
+The recorded merge base is an ancestor of the source commit, so it is the only merge base of those two, and storage has nothing to pick.
+
+- A server MUST look a version up by the repository ID, the pull request ID and the version ID together, and answer 404 unless all three belong together.
+- A server MUST ask storage to compare the recorded commit IDs and never the branches, because a branch can have moved since.
+- A server MUST ask for a patch with the recorded merge base as `base` and the recorded source commit as `head`, because a patch from another merge base would show another change without saying so.
+- A server MUST answer 503 when the comparison has other tips or another merge base than the version records, because it then shows another change than the one under review.
+- A server MUST pass on `truncated`, which is true when commits or files are missing from the lists, because a reader would otherwise take part of a change for all of it.
+- A server MUST answer 422 when a patch is over its own limit or storage's, and MUST NOT send part of it, because a patch has no field that says it was cut.
+  margit's limit in the forge is 1 MiB, below the 10 MiB of storage.
+
+If storage doesn't have the recorded commits, or can't compare them, the answer is 422.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, or the request doesn't have one `Idempotency-Key` |
+| 400 | The body isn't the JSON that section 3 asks for, a POST doesn't have one `Idempotency-Key`, or the query string of a list is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST is not a person with an account |
-| 404 | Unknown path, repository or pull request |
+| 404 | Unknown path, repository, pull request or version |
 | 409 | The key was used for another request |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5 or 6.1, or the branches can't be compared |
+| 422 | A value breaks a rule of section 5 or 6.1, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -195,7 +248,7 @@ Whoever can write to the forge's database can change who opened one, and for tha
 
 ## 9. Not specified yet
 
-- Lists of pull requests, their diffs, new versions, closing and comments are not specified yet.
+- New versions, closing and comments are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
 - Reviewer listings and assignments are not specified yet.
 

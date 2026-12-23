@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,8 +31,9 @@ var (
 	ErrConflict = errors.New("pulls: idempotency key was used for another request")
 
 	// ErrNotFound means the repository has no pull request with the ID, or none
-	// that the caller opened with the idempotency key.
-	ErrNotFound = errors.New("pulls: no such pull request")
+	// that the caller opened with the idempotency key, or that the pull request
+	// has no version with the ID.
+	ErrNotFound = errors.New("pulls: no such pull request or version")
 )
 
 const (
@@ -164,16 +166,65 @@ func byKey(ctx context.Context, tx *sql.Tx, r OpenRequest) (PullRequest, error) 
 // ErrNotFound. The caller has checked read access to the repository. If the
 // schema doesn't match this build, it returns the errors of collabdb.Check.
 func Get(ctx context.Context, db *sql.DB, repositoryID, id string) (PullRequest, error) {
+	return readOne(ctx, db, selectCurrent, repositoryID, id)
+}
+
+// GetVersion is Get with the version versionID in place of the current one. It
+// returns ErrNotFound for a version of another pull request.
+func GetVersion(ctx context.Context, db *sql.DB, repositoryID, id, versionID string) (PullRequest, error) {
+	return readOne(ctx, db, selectVersion, repositoryID, id, versionID)
+}
+
+func readOne(ctx context.Context, db *sql.DB, query string, args ...any) (PullRequest, error) {
 	var pr PullRequest
 	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
 		var err error
-		pr, _, err = scan(tx.QueryRowContext(ctx, selectCurrent, repositoryID, id))
+		pr, _, err = scan(tx.QueryRowContext(ctx, query, args...))
 		return err
 	})
 	if err != nil {
 		return PullRequest{}, err
 	}
 	return pr, nil
+}
+
+// List returns up to limit pull requests of the repository, open and closed,
+// each with its current version, and whether more follow. They are in
+// descending order of ID, which is newest first to the millisecond. before is
+// the last ID of the previous page, and "" for the first page. The caller has
+// checked read access to the repository and that limit is positive. If the
+// schema doesn't match this build, it returns the errors of collabdb.Check.
+func List(ctx context.Context, db *sql.DB, repositoryID, before string, limit int) (prs []PullRequest, more bool, err error) {
+	if before == "" {
+		before = "8" // A ULID starts with 0 to 7, so every ID sorts before it.
+	}
+	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		// One row past limit tells whether more follow. The cap keeps the sum from
+		// overflowing.
+		rows, err := tx.QueryContext(ctx, selectPage, repositoryID, before, min(limit, math.MaxInt-1)+1)
+		if err != nil {
+			return fmt.Errorf("pulls: list: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			pr, _, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			prs = append(prs, pr)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("pulls: list: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if len(prs) > limit {
+		return prs[:limit], true, nil
+	}
+	return prs, false, nil
 }
 
 var crockford = base32.NewEncoding("0123456789ABCDEFGHJKMNPQRSTVWXYZ").WithPadding(base32.NoPadding)
@@ -251,10 +302,13 @@ JOIN margit_collaboration.pull_request_versions v ON v.repository_id = p.reposit
 const (
 	selectByKey   = selectPull + `WHERE v.repository_id = $1 AND v.author_account_id = $2 AND v.idempotency_key = $3`
 	selectCurrent = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = p.current_version_id`
+	selectVersion = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = $3`
+	selectPage    = selectPull + `WHERE p.repository_id = $1 AND p.id < $2 AND v.id = p.current_version_id ORDER BY p.id DESC LIMIT $3`
 )
 
-// scan also returns the digest of the request that created the version.
-func scan(row *sql.Row) (PullRequest, []byte, error) {
+// scan reads a row of selectPull. It also returns the digest of the request
+// that created the version.
+func scan(row interface{ Scan(dest ...any) error }) (PullRequest, []byte, error) {
 	var (
 		pr     PullRequest
 		digest []byte

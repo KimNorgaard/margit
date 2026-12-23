@@ -7,8 +7,10 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -243,6 +245,24 @@ FROM margit_collaboration.pull_request_versions`, next)
 	if got := mustGet(t, db, first.ID); got.Version.ID != next || got.State != "closed" {
 		t.Errorf("Get: got version %s, %s, want %s, closed", got.Version.ID, got.State, next)
 	}
+
+	// The first version stays readable, and the list has only the current one.
+	if got, err := pulls.GetVersion(t.Context(), db, repo, first.ID, first.Version.ID); err != nil || got.Version != first.Version {
+		t.Errorf("GetVersion: got %+v, %v, want %+v", got.Version, err, first.Version)
+	}
+	if got, more, err := pulls.List(t.Context(), db, repo, "", 1); err != nil || more || len(got) != 1 || got[0].Version.ID != next {
+		t.Errorf("List: got %+v, %v, %v, want only version %s", got, more, err, next)
+	}
+}
+
+func TestListLargestLimit(t *testing.T) {
+	db, _ := newDatabase(t)
+	want := []pulls.PullRequest{mustOpen(t, db, request())}
+	for _, limit := range []int{math.MaxInt - 1, math.MaxInt} {
+		if got, more, err := pulls.List(t.Context(), db, repo, "", limit); err != nil || more || !slices.Equal(got, want) {
+			t.Errorf("limit %d: got %+v, %v, %v, want %+v", limit, got, more, err, want)
+		}
+	}
 }
 
 func TestKeyScope(t *testing.T) {
@@ -322,6 +342,12 @@ func TestRefusesOtherSchema(t *testing.T) {
 	}
 	if _, err := pulls.Get(t.Context(), db, repo, pr.ID); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("Get: got %v, want ErrIncompatible", err)
+	}
+	if _, err := pulls.GetVersion(t.Context(), db, repo, pr.ID, pr.Version.ID); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("GetVersion: got %v, want ErrIncompatible", err)
+	}
+	if _, _, err := pulls.List(t.Context(), db, repo, "", 1); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("List: got %v, want ErrIncompatible", err)
 	}
 }
 

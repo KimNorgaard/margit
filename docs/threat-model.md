@@ -16,7 +16,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Webhooks.
 - The CLI's handling of credentials on the user's machine.
 - Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns and the profile page shows ([ADR 0082](adr/0082-forge-profiles.md)).
-- Opening and reading pull requests through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
+- Opening, listing and reading pull requests and their diffs through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
 
 Out of scope:
 
@@ -168,7 +168,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B9 | Browser to forge | Sign-in, logout and repository pages |
 | B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
-| B12 | API client to forge | Opening and reading pull requests with an access token |
+| B12 | API client to forge | Opening, listing and reading pull requests and their diffs with an access token |
 
 ## The audit plan's questions
 
@@ -409,7 +409,7 @@ Controls without a path are in `internal/forge/pulls/handler.go`, and tests with
 |---|---|---|---|---|---|
 | T12.1 | S, E | Another site makes a visitor's browser open a pull request | `bearer`: only an `Authorization: Bearer` header counts, and no cookie is read. No response allows another origin | `TestHandlerRefusesCredentials` | Controlled |
 | T12.2 | S | A writer opens a pull request in somebody else's name | `call.access`: the opener comes only from storage's caller route. `readOpen` refuses unknown fields | `TestHandlerOpenAndGet`, `TestHandlerRefusesInput` | Controlled |
-| T12.3 | I, E | A caller without access opens, retries or reads a pull request | `openPull`, `getPull`: storage checks read access on every request, and write access before the key is looked up and again before the insert. Records are found by the repository ID that storage returned | `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
+| T12.3 | I, E | A caller without access opens, retries, lists or reads a pull request or its diff | `openPull`, `listPulls`, `getPull`, `getDiff`: storage checks read access on every request, and write access before the key is looked up and again before the insert. `call.checkRead` checks read access and the repository ID again before a list or a pull request is sent. Records are found by the repository ID that storage returned | `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet`, `TestHandlerList`, `TestHandlerReadLosesAccess`, `TestHandlerDiff` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
 | T12.4 | I | A token, the reviewer secret or a person's subject reaches a log, a response or another host | `storageError`, `databaseError` and `body` drop them. `pkg/client` follows no redirect, and `cmd/margit-forge` accepts only an `https` storage URL | `TestHandlerStorageFails`, `TestHandlerWithoutDatabase`, `cmd/margit-forge` `TestCheckURL` | Controlled in margit. An ingress that logs `Authorization` headers records tokens |
 | T12.5 | E | The forge is compromised and uses the tokens of its API callers | None. The forge drops a token after its request | None | Accepted: a compromised forge can act as every caller whose token it sees, until the token expires or is revoked |
 | T12.6 | T | Somebody with write access to the database changes who opened a pull request | None in the forge. Storage takes no evidence from it, and each response says that the pull request isn't eligible for independent review | `TestHandlerOpenAndGet` | Accepted ([ADR 0076](adr/0076-pull-request-versions.md)) |
