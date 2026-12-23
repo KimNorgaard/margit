@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -64,6 +65,61 @@ func TestLookup(t *testing.T) {
 	}
 	if n := events(t, b.st); n != before {
 		t.Errorf("%d events, want %d", n, before)
+	}
+}
+
+func TestLookupHuman(t *testing.T) {
+	const otherIssuer = "https://other.example"
+	b := newBucket(t)
+	for _, iss := range []string{issuer, otherIssuer} {
+		got, err := b.pod(t).LookupHuman(t.Context(), authn.HumanSubject(iss, "alice"))
+		checkRefused(t, "no directory, "+iss, got, err, accounts.ErrMissing)
+	}
+
+	r, _ := b.initialized(t)
+	alice := getOrBind(t, r, "alice")
+	live, before := read(t, b.st, accounts.Key), events(t, b.st)
+	if got, err := b.pod(t).LookupHuman(t.Context(), authn.HumanSubject(issuer, "alice")); err != nil || got != alice {
+		t.Errorf("alice: got %q, %v, want %q", got, err, alice)
+	}
+	for name, tt := range map[string]struct {
+		principal string
+		want      error
+	}{
+		"unbound":                  {authn.HumanSubject(issuer, "bob"), accounts.ErrUnbound},
+		"other case":               {authn.HumanSubject(issuer, "Alice"), accounts.ErrUnbound},
+		"other issuer's alice":     {authn.HumanSubject(otherIssuer, "alice"), accounts.ErrUnbound},
+		"other spelling of issuer": {authn.HumanSubject(issuer+"/", "alice"), accounts.ErrUnbound},
+		"no sub":                   {authn.HumanSubject(issuer, ""), accounts.ErrMismatch},
+		"bare sub":                 {"alice", accounts.ErrMismatch},
+		"legacy subject":           {"oidc:alice", accounts.ErrMismatch},
+		"service account":          {"serviceaccount:alice", accounts.ErrMismatch},
+		"anonymous":                {"", accounts.ErrMismatch},
+	} {
+		got, err := r.LookupHuman(t.Context(), tt.principal)
+		checkRefused(t, name, got, err, tt.want)
+	}
+
+	// A later binding changes the answer.
+	bob := getOrBind(t, b.pod(t), "bob")
+	if got, err := r.LookupHuman(t.Context(), authn.HumanSubject(issuer, "bob")); err != nil || got != bob {
+		t.Errorf("bob after binding: got %q, %v, want %q", got, err, bob)
+	}
+	if bytes.Equal(read(t, b.st, accounts.Key), live) || events(t, b.st) != before+1 {
+		t.Error("want one write, the binding of bob")
+	}
+
+	// Neither an unconfirmed directory nor one of another issuer is "unbound".
+	b.arch.down = true
+	for _, iss := range []string{issuer, otherIssuer} {
+		got, err := b.pod(t).LookupHuman(t.Context(), authn.HumanSubject(iss, "carol"))
+		checkRefused(t, "archive down, "+iss, got, err, accounts.ErrArchiveUnavailable)
+	}
+	b.arch.down = false
+	b.opts.Config.Issuer = otherIssuer
+	for _, iss := range []string{issuer, otherIssuer} {
+		got, err := b.pod(t).LookupHuman(t.Context(), authn.HumanSubject(iss, "alice"))
+		checkRefused(t, "pod of another issuer, "+iss, got, err, accounts.ErrMismatch)
 	}
 }
 

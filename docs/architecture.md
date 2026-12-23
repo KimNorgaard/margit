@@ -369,6 +369,21 @@ Sign-in does not yet read or write this directory.
 Only tests use it.
 Pods read and write version 1 and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
+`GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).
+For a human it looks the account up in the current confirmed directory and never binds one.
+Without an account the ID is null, and a directory that can't be read or confirmed is an error.
+A request with a body gets the same body checks as on every other route, and any field in it is refused.
+`serve` can't enable accounts yet, so the ID is null for every human.
+
+At most 4 lookups run at once per pod, and a lookup has no time limit beyond its request and the limit on each store request.
+A cold start can take longer than 30 seconds, because it reads and verifies one archive record per generation in order.
+The pod keeps nothing from a check that is cut off, so requests that give up early never warm it.
+A change that enables accounts in `serve` therefore has to meet these requirements:
+
+- Load the directory at startup, on a context that lives as long as the process and not on a request's.
+- Try again after a transient failure.
+- Keep Git access for service accounts running meanwhile, so `/readyz` can't wait for the load ([ADR 0079](adr/0079-storage-account-directory.md)).
+
 | Client | Credential |
 |---|---|
 | Human, web UI | OIDC authorization code flow through the forge, which ends in a session cookie. The forge exchanges it for a short-lived read token for each page |
@@ -432,6 +447,7 @@ Storage calls policy at two points:
 The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
 A scope grants `read`, `write` or `admin` on one repository or on all repositories of one organization.
 The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
+Every signed-in caller may read its own identity, whatever its scopes, through an action that only the caller route uses.
 
 - Admission has one step today, which checks write access again on the visibility of the snapshot the push commits on.
   The steps planned after it are in [planned-design.md](planned-design.md#policy).
@@ -463,7 +479,7 @@ The separate scope `host:admin` covers host actions, such as creating an organiz
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, for the forge only and off by default |
 
 All run on the same listener.

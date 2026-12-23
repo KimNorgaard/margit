@@ -3,13 +3,13 @@ package token
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -85,10 +85,6 @@ func record(ctx context.Context, aw *audit.Writer, a wal.Actor, r *margitv1.Toke
 	return nil
 }
 
-// humanSubject matches oidc-<issuer key>:<sub> with a non-empty sub, which
-// may hold any character.
-var humanSubject = regexp.MustCompile(`(?s)^oidc-[0-9a-f]{32}:.`)
-
 // ValidSubject checks only the shape of a subject, so a revocation for a sub
 // or issuer key that matches nothing still goes through. oidc:<sub> stays
 // valid for tokens from pods that run a version before ADR 0025.
@@ -97,5 +93,5 @@ func ValidSubject(s string) bool {
 		return names.CheckOrg(name) == nil
 	}
 	sub, ok := strings.CutPrefix(s, "oidc:")
-	return humanSubject.MatchString(s) || ok && sub != ""
+	return authn.IsHuman(s) || ok && sub != ""
 }

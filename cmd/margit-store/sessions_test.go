@@ -171,6 +171,13 @@ func newForgeIdP(t *testing.T) *forgeIdP {
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
 	})
+	// The code is the nonce of the login, so the IdP keeps no state.
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"access_token": "x", "token_type": "Bearer", "id_token": idp.idToken(t, "web", r.PostFormValue("code")),
+		})
+	})
 	idp.Server = httptest.NewTLSServer(mux)
 	t.Cleanup(idp.Close)
 	return idp

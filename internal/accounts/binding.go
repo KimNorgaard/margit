@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -31,6 +32,31 @@ func (r *Repository) Lookup(ctx context.Context, issuer, subject string) (string
 	cur, err := r.Load(ctx)
 	if err != nil {
 		return "", err
+	}
+	return cur.account(subject)
+}
+
+// LookupHuman returns the ID of the account bound to principal, the verified
+// subject of a human's access token. It returns ErrUnbound for a human that the
+// live directory has no binding for, which every human of another issuer is,
+// whatever their sub. On any other error the account is unknown.
+//
+// The directory is read for another issuer's human too, so ErrUnbound always
+// comes from a confirmed directory.
+//
+// Until a process has confirmed a generation, each call replays the complete
+// history and keeps nothing if ctx ends first.
+func (r *Repository) LookupHuman(ctx context.Context, principal string) (string, error) {
+	if !authn.IsHuman(principal) {
+		return "", fmt.Errorf("%w: not a human subject", ErrMismatch)
+	}
+	cur, err := r.Load(ctx)
+	if err != nil {
+		return "", err
+	}
+	subject, ok := strings.CutPrefix(principal, authn.HumanSubject(r.o.Config.Issuer, ""))
+	if !ok {
+		return "", ErrUnbound
 	}
 	return cur.account(subject)
 }

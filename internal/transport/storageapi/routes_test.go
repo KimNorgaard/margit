@@ -70,6 +70,28 @@ func TestRoutesWrapped(t *testing.T) {
 	}
 }
 
+// TestReadSelfRoute fails for any other route that declares ReadSelf, because
+// the built-in authorizer grants it to every signed-in caller.
+func TestReadSelfRoute(t *testing.T) {
+	found := false
+	for _, rt := range routes {
+		if rt.act != authz.ReadSelf {
+			continue
+		}
+		if rt.pattern != "GET /-/api/v1/caller" {
+			t.Errorf("%q declares ReadSelf", rt.pattern)
+			continue
+		}
+		found = true
+		if rt.kind != host || rt.caller != signedIn {
+			t.Errorf("%q: kind %d and caller %d, want the host and a signed-in caller", rt.pattern, rt.kind, rt.caller)
+		}
+	}
+	if !found {
+		t.Error("the caller route doesn't declare ReadSelf")
+	}
+}
+
 // TestUseCaseErrorConflict covers the rows no request can reach on demand: a
 // manifest that changed between the use case's read and its CAS, an unknown
 // outcome whose read-back failed, and an error the table doesn't list.

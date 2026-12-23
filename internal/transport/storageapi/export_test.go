@@ -17,8 +17,11 @@ func SetReadIdle(d time.Duration) (restore func()) {
 	return func() { readIdle = old }
 }
 
-// SetReadWait changes the wait for a read slot until the returned function
-// runs.
+// MaxLookups is the number of account lookups that run at once.
+const MaxLookups = maxLookups
+
+// SetReadWait changes the wait for a read slot or an account lookup slot until
+// the returned function runs.
 func SetReadWait(d time.Duration) (restore func()) {
 	old := readWait
 	readWait = d

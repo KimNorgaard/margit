@@ -54,6 +54,18 @@ func TestMethods(t *testing.T) {
 		want                           any
 	}{
 		{
+			name: "Caller", method: "GET", path: "/-/api/v1/caller",
+			resp: `{"kind":"human","subject":"oidc-0123456789abcdef0123456789abcdef:alice","account_id":"01J"}`,
+			call: func(c *Client) (any, error) { return c.Caller(ctx) },
+			want: &storageapiv1.Caller{Kind: "human", Subject: "oidc-0123456789abcdef0123456789abcdef:alice", AccountId: ptr("01J")},
+		},
+		{
+			name: "Caller without an account", method: "GET", path: "/-/api/v1/caller",
+			resp: `{"kind":"service","subject":"serviceaccount:ci","account_id":null}`,
+			call: func(c *Client) (any, error) { return c.Caller(ctx) },
+			want: &storageapiv1.Caller{Kind: "service", Subject: "serviceaccount:ci"},
+		},
+		{
 			name: "CreateOrg", method: "POST", path: "/-/api/v1/orgs", body: `{"name":"acme"}`,
 			resp: `{"id":"01J","name":"acme"}`,
 			call: func(c *Client) (any, error) { return c.CreateOrg(ctx, "acme") },

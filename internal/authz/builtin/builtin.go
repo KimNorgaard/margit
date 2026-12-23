@@ -26,9 +26,9 @@ func New() *Authorizer {
 	return &Authorizer{}
 }
 
-// Check allows a read of a public repository, and an action that one of a
-// named principal's scopes grants. It denies everything else and never
-// returns an error.
+// Check allows a read of a public repository, a named principal's read of its
+// own identity, and an action that one of its scopes grants. It denies
+// everything else and never returns an error.
 func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 	if !applies(act, res) {
 		return false, nil
@@ -38,6 +38,9 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	}
 	if p.Anonymous() {
 		return false, nil
+	}
+	if act == authz.ReadSelf {
+		return true, nil
 	}
 	if act == authz.HostAdmin {
 		return slices.Contains(p.Scopes, hostAdmin), nil
@@ -50,12 +53,12 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	return false, nil
 }
 
-// applies reports whether act can be granted on res at all: HostAdmin only on
-// the host, Admin on an organization or a repository, and Read and Write only
-// on a repository.
+// applies reports whether act can be granted on res at all: HostAdmin and
+// ReadSelf only on the host, Admin on an organization or a repository, and Read
+// and Write only on a repository.
 func applies(act authz.Action, res authz.Resource) bool {
 	switch act {
-	case authz.HostAdmin:
+	case authz.HostAdmin, authz.ReadSelf:
 		return res == authz.Resource{}
 	case authz.Admin:
 		return names.CheckOrg(res.Org) == nil && (res.Repo == "" || names.CheckRepo(res.Repo) == nil)

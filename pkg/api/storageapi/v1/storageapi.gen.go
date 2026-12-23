@@ -7,6 +7,24 @@ import (
 	"time"
 )
 
+// Defines values for CallerKind.
+const (
+	Human   CallerKind = "human"
+	Service CallerKind = "service"
+)
+
+// Valid indicates whether the value is a known member of the CallerKind enum.
+func (e CallerKind) Valid() bool {
+	switch e {
+	case Human:
+		return true
+	case Service:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FileChangeStatus.
 const (
 	Added       FileChangeStatus = "added"
@@ -188,6 +206,21 @@ type AuditTokenRevoked struct {
 	Subject string     `json:"subject"`
 	TokenId string     `json:"token_id"`
 }
+
+// Caller Who sent the request.
+type Caller struct {
+	// AccountId The ID of the account bound to a human. Null for a human without one, when accounts are disabled, and for a service account.
+	AccountId *string `json:"account_id"`
+
+	// Kind human or service. A later server can add kinds, and a client treats an unknown one as not human.
+	Kind CallerKind `json:"kind"`
+
+	// Subject The verified subject of the credential, unchanged.
+	Subject string `json:"subject"`
+}
+
+// CallerKind human or service. A later server can add kinds, and a client treats an unknown one as not human.
+type CallerKind string
 
 // Commit A commit.
 type Commit struct {

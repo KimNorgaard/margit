@@ -26,12 +26,12 @@ var (
 	// gitTimeout bounds a request's git work, the cache's reconcile included.
 	gitTimeout = 30 * time.Second
 
-	// readWait bounds the wait for a read slot.
+	// readWait bounds the wait for a read slot or an account lookup slot.
 	readWait = 30 * time.Second
 )
 
-// errBusy means no read slot came free within readWait.
-var errBusy = errors.New("no free read slot")
+// errBusy means no slot came free within readWait.
+var errBusy = errors.New("no free slot")
 
 // statusError is an answer a function running under the cache lock gives the
 // handler, which writes it once the lock is released.
