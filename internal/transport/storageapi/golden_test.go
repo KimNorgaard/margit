@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -121,6 +122,14 @@ func TestGolden(t *testing.T) {
 	active := newActiveEnv(t, nil)
 	check("active_accounts", http.StatusOK, active.post(activePath, "writer", idList(activeID, suspendedID), secret(1)))
 	check("error_reviewer_client", http.StatusForbidden, active.post(activePath, "writer", idList(activeID)))
+
+	admin := &administrator{status: suspendedAlice}
+	accountEnv := newAdminEnv(t, admin)
+	check("suspend_account", http.StatusOK, accountEnv.do("POST", suspendPath, "human", suspendBody(alice)))
+	admin.status = liftedAlice
+	check("reactivate_account", http.StatusOK, accountEnv.do("POST", reactivatePath, "human", reactivateBody(alice, suspensionID)))
+	admin.err = accounts.ErrState
+	check("error_account_conflict", http.StatusConflict, accountEnv.do("POST", reactivatePath, "human", reactivateBody(alice, suspensionID)))
 }
 
 // fractionTokens answers a revocation with a time that has a fraction.

@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, organizations, repositories, refs, browse, compare, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -24,6 +24,221 @@
     }
   ],
   "paths": {
+    "/-/api/v1/accounts/reactivate": {
+      "post": {
+        "operationId": "reactivateAccount",
+        "summary": "Lift one suspension of a human's account. Needs a signed-in caller and HostAdmin.",
+        "description": "The request names the suspension it lifts, so a delayed or repeated request never lifts a newer one. Credentials issued before not_before stay refused.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReactivateAccountRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account after the reactivation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied, or the account is the caller's own.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The subject has no account, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The named suspension is not in effect. The body has the confirmed current state, which can be a newer suspension. This request or an earlier one may have lifted the named suspension before that.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountConflict"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "description": "The server could not establish the outcome. It may not have sent a write. The same request can be sent again. If that is a 409, read suspended and event_id in its body, because the account can have a newer suspension.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/accounts/suspend": {
+      "post": {
+        "operationId": "suspendAccount",
+        "summary": "Suspend a human's account. Needs a signed-in caller and HostAdmin.",
+        "description": "Suspending a suspended account changes nothing and returns the existing suspension.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuspendAccountRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The suspended account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "The subject has no account, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another administrator reactivated the account while the request ran. The body has the confirmed current state. This request may have suspended the account before that.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountConflict"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "description": "The server could not establish the outcome. It may not have sent a write. Sending the request again also suspends an account that another administrator reactivated in the meantime. Only a 200 says that the account was suspended when the server confirmed its state, because a 409 can report a reactivation that overtook the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/audit": {
       "get": {
         "operationId": "listAudit",
@@ -1569,6 +1784,91 @@
   },
   "components": {
     "schemas": {
+      "AccountConflict": {
+        "type": "object",
+        "description": "The error body for a suspension or a reactivation that doesn't apply to the account or was superseded. It has the confirmed current state and doesn't say whether the request changed the account.",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The ID the server assigned to the request, also in X-Request-Id."
+          },
+          "account": {
+            "$ref": "#/components/schemas/AccountStatus"
+          }
+        },
+        "required": [
+          "message",
+          "request_id",
+          "account"
+        ]
+      },
+      "AccountStatus": {
+        "type": "object",
+        "description": "The confirmed state of an account.",
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "The ULID of the account."
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "not_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Credentials issued before it are refused. RFC 3339 in UTC, or null before the first reactivation."
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The ID of the audit event of the last suspension or reactivation. Empty for an account that was never suspended."
+          }
+        },
+        "required": [
+          "account_id",
+          "suspended",
+          "not_before",
+          "event_id"
+        ]
+      },
+      "SuspendAccountRequest": {
+        "type": "object",
+        "description": "The body of a suspension.",
+        "additionalProperties": false,
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The exact subject of the human's access tokens, oidc-<issuer key>:<sub>."
+          }
+        },
+        "required": [
+          "subject"
+        ]
+      },
+      "ReactivateAccountRequest": {
+        "type": "object",
+        "description": "The body of a reactivation.",
+        "additionalProperties": false,
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The exact subject of the human's access tokens, oidc-<issuer key>:<sub>."
+          },
+          "suspension_event_id": {
+            "type": "string",
+            "description": "The event_id of the suspension to lift, a ULID."
+          }
+        },
+        "required": [
+          "subject",
+          "suspension_event_id"
+        ]
+      },
       "ActiveAccounts": {
         "type": "object",
         "description": "The active ones of the accounts in a request.",
@@ -2845,7 +3145,7 @@
         }
       },
       "NotImplemented": {
-        "description": "The server has no token issue key.",
+        "description": "The server has no token issue key, or accounts are not enabled on it.",
         "content": {
           "application/json": {
             "schema": {
@@ -2855,7 +3155,7 @@
         }
       },
       "TooManyRequests": {
-        "description": "No read slot or account lookup slot came free in time, or too many large responses wait for their clients. The server closes the connection.",
+        "description": "No read slot, account lookup slot or account change slot came free in time, or too many large responses wait for their clients. The server closes the connection.",
         "headers": {
           "Retry-After": {
             "description": "Seconds to wait before another attempt.",

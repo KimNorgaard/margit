@@ -91,6 +91,29 @@ func (e TreeEntryType) Valid() bool {
 	}
 }
 
+// AccountConflict The error body for a suspension or a reactivation that doesn't apply to the account or was superseded. It has the confirmed current state and doesn't say whether the request changed the account.
+type AccountConflict struct {
+	// Account The confirmed state of an account.
+	Account AccountStatus `json:"account"`
+	Message string        `json:"message"`
+
+	// RequestId The ID the server assigned to the request, also in X-Request-Id.
+	RequestId string `json:"request_id"`
+}
+
+// AccountStatus The confirmed state of an account.
+type AccountStatus struct {
+	// AccountId The ULID of the account.
+	AccountId string `json:"account_id"`
+
+	// EventId The ID of the audit event of the last suspension or reactivation. Empty for an account that was never suspended.
+	EventId string `json:"event_id"`
+
+	// NotBefore Credentials issued before it are refused. RFC 3339 in UTC, or null before the first reactivation.
+	NotBefore *time.Time `json:"not_before"`
+	Suspended bool       `json:"suspended"`
+}
+
 // ActiveAccounts The active ones of the accounts in a request.
 type ActiveAccounts struct {
 	// AccountIds The active accounts, in the order of the request.
@@ -362,6 +385,15 @@ type Problem struct {
 	Message string `json:"message"`
 }
 
+// ReactivateAccountRequest The body of a reactivation.
+type ReactivateAccountRequest struct {
+	// Subject The exact subject of the human's access tokens, oidc-<issuer key>:<sub>.
+	Subject string `json:"subject"`
+
+	// SuspensionEventId The event_id of the suspension to lift, a ULID.
+	SuspensionEventId string `json:"suspension_event_id"`
+}
+
 // Ref A ref.
 type Ref struct {
 	// Name The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD.
@@ -431,6 +463,12 @@ type Signature struct {
 
 	// TzOffset The offset from UTC the commit was made in, such as +0200.
 	TzOffset string `json:"tz_offset"`
+}
+
+// SuspendAccountRequest The body of a suspension.
+type SuspendAccountRequest struct {
+	// Subject The exact subject of the human's access tokens, oidc-<issuer key>:<sub>.
+	Subject string `json:"subject"`
 }
 
 // Tree A tree's entries, in git's order.
@@ -751,6 +789,12 @@ type ListWALParams struct {
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
+
+// ReactivateAccountJSONRequestBody defines body for ReactivateAccount for application/json ContentType.
+type ReactivateAccountJSONRequestBody = ReactivateAccountRequest
+
+// SuspendAccountJSONRequestBody defines body for SuspendAccount for application/json ContentType.
+type SuspendAccountJSONRequestBody = SuspendAccountRequest
 
 // CreateOrganizationJSONRequestBody defines body for CreateOrganization for application/json ContentType.
 type CreateOrganizationJSONRequestBody = CreateOrganizationRequest
