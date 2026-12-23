@@ -542,7 +542,7 @@ Git and the repository browser run without it.
 
 The database holds the migration ledger, from schema version 2 the `profiles` table, and from version 3 the `pull_requests` and `pull_request_versions` tables.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
-The forge writes only profiles so far, and only with [handle assignment](deployment.md#profiles) on.
+The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and pull requests only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
 
 The commands use three [libpq services](https://www.postgresql.org/docs/17/libpq-pgservice.html) that you manage outside margit:
@@ -658,7 +658,7 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
    The dump omits database privileges and `--no-acl` skips object privileges.
 1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
    After a real restore, run `migrate` if the deployed build is newer.
-   Disable handle assignment on all pods and [restore missing handles](#restore-missing-handles) before cutover.
+   Disable handle assignment and the [pull request API](#reconcile-with-storage) on all pods and [restore missing handles](#restore-missing-handles) before cutover.
    Point the production DSN files, including the one of `margit-forge serve`, and the `forge` service at the new database.
    Restart every forge pod, because `serve` reads its DSN file only at startup, and take a new backup.
    Keep assignment off until the missing handles are restored and every forge pod uses the new database.
@@ -680,12 +680,18 @@ If a step fails, leave production on its current database:
 ### Reconcile with storage
 
 A dump and a [bucket backup](#backup) represent different points in time.
-If you never turned on [handle assignment](deployment.md#profiles), you can restore either one alone, because the forge then has no record that refers to storage.
-With it, a profile names a storage account.
+If you never turned on [handle assignment](deployment.md#profiles) or the [pull request API](deployment.md#pull-request-api), you can restore either one alone, because the forge then has no record that refers to storage.
+With handle assignment, a profile names a storage account.
 A restored database then also needs the steps in [Restore missing handles](#restore-missing-handles).
 Turn assignment off before you restore the bucket too, and leave it off until the storage accounts are reconciled and production uses the restored bucket.
 
-Before the forge accepts collaboration writes, ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
+With the pull request API, a pull request names a repository, an account and three commits.
+Remove `-reviewer-secret-file` from every forge pod before you restore the database, the bucket or one manifest, and wait until the old pods have stopped.
+A restored database lacks the pull requests opened after the dump, and a retry with an old key then opens a new one.
+A restored bucket can lack the commits or the account that a pull request names.
+margit has no tool that compares them, so keep the API off until you have checked those records against storage.
+
+ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
 
 1. Stop the affected collaboration writes and drain operations in flight.
 1. Restore, then start a new operation epoch so that storage rejects delayed requests.

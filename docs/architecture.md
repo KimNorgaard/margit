@@ -652,6 +652,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, for the forge only and off by default |
 
 All run on the same listener.
+The optional forge serves an API of its own for [pull requests](#forge-pull-requests).
 Smart HTTP and the Storage API use the same access tokens and the same authorizer.
 The session routes accept only the forge's client secret, which gives no access to repositories.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
@@ -722,7 +723,7 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 - A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
 
 The browser and Git paths do not call the migrator.
-With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections.
+With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so does the [pull request API](#forge-pull-requests) when it is on.
 Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
 ## Forge profiles
@@ -774,15 +775,27 @@ The sign-in callback assigns the profile after storage has created the session a
 ## Forge pull requests
 
 `internal/forge/pulls` opens a pull request with its first version and reads one by repository ID and pull request ID ([ADR 0076](adr/0076-pull-request-versions.md)).
-No route calls it yet.
-To open a pull request, its caller must follow these steps on every request, including a retry:
+It serves both as JSON under `/-/forge/v1/` in `margit-forge` ([Spec 14](spec/14-forge-api.md)).
+The API is off unless the forge has a database and the reviewer secret that storage's active accounts route accepts.
 
-1. Authenticate the person and check write access to the repository.
-1. Call `Replay`, which looks up the idempotency key and needs no OIDs.
-   A retry after a lost reply therefore works even if a branch was deleted since.
-1. Only if `Replay` finds nothing, compare the branches and call `Open`.
+To open a pull request, the handler makes these calls to storage with the caller's own bearer token:
 
-To read one, the caller must first check read access to the repository.
+1. The caller route names the person, who needs an account.
+1. The repository route checks read access and gives the repository ID.
+1. The active accounts route, with an empty list and the reviewer secret, checks write access and returns the repository ID again.
+1. After a lookup of the idempotency key finds nothing, one comparison gives both tips and the merge base.
+1. The active accounts route checks write access and the repository ID once more, because a comparison names no repository.
+
+- A retry makes the first three calls and returns the recorded result without a comparison, so it works after a branch was deleted.
+- If the branches can't be compared, the handler still makes the last call and then looks the key up again, because another attempt can have committed in the meantime.
+- Reading a pull request makes the first two calls and compares the branches again.
+  The version is outdated if either tip differs from the recorded one, or if storage finds no branch or no merge base.
+- A repository ID that changes between the calls ends the request before anything is stored.
+- Cookies are never read, so a browser session can't use the API.
+- Responses hold no account ID or subject, and they say that the pull request isn't eligible for independent review.
+- The log names the failed step and a status, without text from storage or the database.
+
+The database code keeps these rules:
 
 - One statement inserts the pull request and its version, or neither if the opener's account already used the idempotency key in that repository.
   A concurrent request with the same key waits for the first one to end.
@@ -796,7 +809,7 @@ To read one, the caller must first check read access to the repository.
 
 `margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).
 It runs on its own origin and calls the Storage API through `pkg/client`.
-It keeps no state of its own besides the optional [profiles](#forge-profiles) in PostgreSQL, and links no code that reads the bucket or holds storage's keys.
+It keeps no state of its own besides the optional [profiles](#forge-profiles) and [pull requests](#forge-pull-requests) in PostgreSQL, and links no code that reads the bucket or holds storage's keys.
 
 - A visitor without a session sees public repositories, through anonymous calls to storage.
   A signed-in visitor also sees the private repositories that storage lets them read.

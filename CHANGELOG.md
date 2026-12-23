@@ -10,7 +10,7 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - Before enabling optional browser sign-in, exclude `sessions/*` from bucket backups and restores.
   An older backup can predate a user's logout.
 - If you created the optional forge database with an earlier build of `main`, [back it up](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#back-up-the-database) with that build and then run `margit-forge database migrate`.
-  Schema version 2 adds a `profiles` table, and version 3 adds `pull_requests` and `pull_request_versions`, which nothing uses yet.
+  Schema version 2 adds a `profiles` table, and version 3 adds `pull_requests` and `pull_request_versions`, which only the optional pull request API uses.
   A build refuses a database with another schema version than its own.
   With profiles on, the profile page therefore returns 503 and sign-ins create no profiles on forge pods whose build doesn't match the database.
   Git and the repository browser don't use this database.

@@ -21,6 +21,7 @@ It is step 1 of the [storage audit](../storage-audit.md#documentation-and-tracea
 | [11-audit-log.md](11-audit-log.md) | [Spec 11, Audit log](../spec/11-audit-log.md) | `AUDIT` |
 | [12-operations.md](12-operations.md) | [Spec 12, Operations](../spec/12-operations.md) | `OPS` |
 | [13-storage-api.md](13-storage-api.md) | [Spec 13, Storage API](../spec/13-storage-api.md) | `API` |
+| [14-forge-api.md](14-forge-api.md) | [Spec 14, Forge API](../spec/14-forge-api.md) | `FORGE` |
 
 ## Rows
 

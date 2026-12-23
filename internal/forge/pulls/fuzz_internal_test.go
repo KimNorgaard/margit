@@ -1,0 +1,96 @@
+package pulls
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// FuzzBearer checks that a token is the whole rest of its header, and that a
+// second header always refuses the request.
+func FuzzBearer(f *testing.F) {
+	for _, seed := range []string{
+		"", "Bearer", "Bearer ", "Bearer mgt_x", "bearer a.b-c~d+e/f==", "Bearer  x", "Bearer x ", "Bearer x y",
+		"Bearer x,Bearer y", "Bearer =", "Bearer x\n", "Basic eDp5", "Bearer caf\u00e9", "Bearer \xff",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		r := &http.Request{Header: http.Header{"Authorization": {value}}}
+		if tok := bearer(r); tok != "" {
+			scheme, ok := strings.CutSuffix(value, tok)
+			if !ok || !strings.EqualFold(scheme, "Bearer ") {
+				t.Fatalf("%q: token %q", value, tok)
+			}
+			if strings.ContainsFunc(tok, func(c rune) bool { return c <= ' ' || c > '~' || c == ',' }) {
+				t.Fatalf("%q: malformed token %q", value, tok)
+			}
+		}
+		r.Header.Add("Authorization", "Bearer x")
+		if tok := bearer(r); tok != "" {
+			t.Fatalf("%q and a second header: token %q", value, tok)
+		}
+	})
+}
+
+// FuzzReadOpen checks that a request is either refused with a status of the
+// client's own error, or holds exactly the three fields of the body.
+func FuzzReadOpen(f *testing.F) {
+	const good = `{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}`
+	for _, body := range []string{
+		good, " \n" + good + "\n", good + "{}", "", "null", "[]", "{}", `{"title":null}`, good[:len(good)-1],
+		strings.Replace(good, "{", `{"title":"x",`, 1),
+		strings.Replace(good, "{", `{"opener":"x",`, 1),
+		strings.Replace(good, "topic", "main", 1),
+		strings.Replace(good, "topic", `\u0000`, 1),
+		strings.Replace(good, "topic", "caf\xe9", 1),
+		strings.Replace(good, "search", `\ud83d\ude00`, 1),
+	} {
+		f.Add("key-1", "application/json", []byte(body))
+	}
+	f.Add("key-1", "application/json; charset=utf-8", []byte(good))
+	f.Add("key-1", "text/plain", []byte(good))
+	f.Add("", "application/json", []byte(good))
+	f.Add("a b", "application/json", []byte(good))
+
+	statuses := []int{
+		http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
+	}
+	f.Fuzz(func(t *testing.T, key, contentType string, b []byte) {
+		req, err := readOpen(&http.Request{
+			Header: http.Header{"Idempotency-Key": {key}, "Content-Type": {contentType}},
+			Body:   io.NopCloser(bytes.NewReader(b)),
+		})
+		if err != nil {
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok || !slices.Contains(statuses, ref.status) || !utf8.ValidString(ref.message) {
+				t.Fatalf("error %#v", err)
+			}
+			return
+		}
+		var sent map[string]string
+		if err := json.Unmarshal(b, &sent); err != nil {
+			t.Fatalf("accepted %q: %v", b, err)
+		}
+		if got := map[string]string{"title": req.Title, "source_ref": req.SourceRef, "target_ref": req.TargetRef}; !maps.Equal(got, sent) {
+			t.Fatalf("got %q, want %q", got, sent)
+		}
+		want := OpenRequest{IdempotencyKey: key, Title: req.Title, SourceRef: req.SourceRef, TargetRef: req.TargetRef}
+		if req != want {
+			t.Fatalf("got %+v, want %+v", req, want)
+		}
+		if len(b) > maxBody || utf8.RuneCountInString(req.Title) > maxTitle || max(len(req.SourceRef), len(req.TargetRef)) > maxRef {
+			t.Fatalf("accepted a request over the limits: %+v", req)
+		}
+		if err := req.check(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

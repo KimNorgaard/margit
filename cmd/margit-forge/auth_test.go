@@ -610,7 +610,7 @@ func TestDependencies(t *testing.T) {
 	}
 	allowed := map[string]bool{
 		"cmd/margit-forge": true, "cmd/margit-forge.test": true, "internal/transport/webui": true,
-		"internal/forge/collabdb": true, "internal/forge/profiles": true, "pkg/api/storageapi/v1": true, "pkg/client": true,
+		"internal/forge/collabdb": true, "internal/forge/profiles": true, "internal/forge/pulls": true, "pkg/api/storageapi/v1": true, "pkg/client": true,
 	}
 	linked := map[string]bool{}
 	for pkg := range strings.FieldsSeq(string(out)) {

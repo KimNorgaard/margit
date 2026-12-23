@@ -16,6 +16,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Webhooks.
 - The CLI's handling of credentials on the user's machine.
 - Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns and the profile page shows ([ADR 0082](adr/0082-forge-profiles.md)).
+- Opening and reading pull requests through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
 
 Out of scope:
 
@@ -58,6 +59,7 @@ A mapping marked *(unverified)* was not.
 The mappings for browser sessions (B9, B10, T3.10a and the session parts of other rows) are newer than that commit.
 They were checked by reading the change that built ADR 0075, without removing each control to see its test fail.
 The account recovery mappings (B11) were checked by reading the code and tests for [#715](https://github.com/KimNorgaard/margit/issues/715).
+The pull request API mappings (B12) were checked in the same way for [#50](https://github.com/KimNorgaard/margit/issues/50).
 
 ## Data flow
 
@@ -68,8 +70,10 @@ flowchart LR
         cli[margit CLI]
         helpers[credential helpers]
         browser[browser]
+        api[Forge API client]
     end
-    forge[Web UI, margit-forge]
+    forge[Web UI and pull request API, margit-forge]
+    forgedb[(Forge PostgreSQL)]
     idp[(Identity provider)]
     subgraph pod[Storage pod]
         http[Smart HTTP, Storage API, login]
@@ -88,6 +92,8 @@ flowchart LR
     cli -- B1 --> http
     cli -- B8 --- helpers
     browser -- B9 --> forge
+    api -- B12 --> forge
+    forge --> forgedb
     forge -- B10 --> http
     forge -- B5 --> idp
     http -- B2 --> sub
@@ -124,6 +130,8 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Browser session cookies | Browser | Confidentiality |
 | Browser session records and logout markers | Bucket (`sessions/`) | Integrity, presence of the marker |
 | Forge secrets (login key, form token key, OIDC client secret, client secret for the session routes) | Secrets, forge pod memory. Storage pods hold the last one too | Confidentiality |
+| Reviewer secret | Secrets, forge and storage pod memory | Confidentiality |
+| Pull requests, with the opener's account ID and subject | Forge PostgreSQL | Confidentiality, integrity |
 | Host audit events | Bucket (`audit/`) | Integrity, completeness |
 | Object store credentials | Workload identity or Secret, pod environment | Confidentiality |
 | Webhook secrets | Files named by `-webhooks` | Confidentiality |
@@ -141,7 +149,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Bucket writer | Write and delete every object | Nothing, see [question 1](#is-a-bucket-writer-an-attacker) |
 | Backup administrator | Set recovery bucket permissions and retention, keep independent evidence | Preservation of account history and evidence outside the live deployment |
 | Identity provider | Assert identities and groups | Identities and group membership, as far as the scope map reaches |
-| Forge (`margit-forge`) | See its visitors' cookies and ID tokens, and read as a visitor whose session it serves | Its visitors' read access |
+| Forge (`margit-forge`) | See its visitors' cookies and ID tokens and its API callers' access tokens, and read as a visitor whose session it serves | Its visitors' read access, and everything its API callers' tokens allow |
 | Webhook receiver | Receive push events | Nothing |
 | A compromised `git` process | Whatever its UID can do in the pod | Nothing |
 
@@ -160,6 +168,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B9 | Browser to forge | Sign-in, logout and repository pages |
 | B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
+| B12 | API client to forge | Opening and reading pull requests with an access token |
 
 ## The audit plan's questions
 
@@ -392,10 +401,27 @@ The recovery bucket has its own administrator and retention policy.
 | T11.2 | T, D | An export hides a lost record, or a pod accepts a record whose retention has expired | `internal/accounts/archive_store.go` `ExportMissing` rereads the key after checking the bucket. `cmd/margit-store/account_archive.go` `requireRetention` refuses reported delete markers and requires unexpired COMPLIANCE retention on the version read | `accounts` `TestExportMissing`, `cmd/margit-store` `TestArchiveDeleteMarker`, `TestArchiveVersionRetention` | Controlled for known losses and reported markers. A marker can appear between the last read and the write ([Spec 3](spec/03-bucket-layout.md#44-account-directory)) |
 | T11.3 | I | Renewed live S3 credentials use the archive access key for account requests | `cmd/margit-store/account_archive.go` `openLiveStore` and `separateCredentials.Retrieve` reject the archive access key ID | `cmd/margit-store` `TestOpenAccounts`, `TestServingStoreRenewsCredentials` | Controlled for identical key IDs. Only the deployer can tell whether two keys belong to the same principal |
 
+### B12: API client to forge
+
+Controls without a path are in `internal/forge/pulls/handler.go`, and tests without a package are in `pulls`.
+
+| ID | STRIDE | Threat | Control | Test | Status |
+|---|---|---|---|---|---|
+| T12.1 | S, E | Another site makes a visitor's browser open a pull request | `bearer`: only an `Authorization: Bearer` header counts, and no cookie is read. No response allows another origin | `TestHandlerRefusesCredentials` | Controlled |
+| T12.2 | S | A writer opens a pull request in somebody else's name | `call.access`: the opener comes only from storage's caller route. `readOpen` refuses unknown fields | `TestHandlerOpenAndGet`, `TestHandlerRefusesInput` | Controlled |
+| T12.3 | I, E | A caller without access opens, retries or reads a pull request | `openPull`, `getPull`: storage checks read access on every request, and write access before the key is looked up and again before the insert. Records are found by the repository ID that storage returned | `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
+| T12.4 | I | A token, the reviewer secret or a person's subject reaches a log, a response or another host | `storageError`, `databaseError` and `body` drop them. `pkg/client` follows no redirect, and `cmd/margit-forge` accepts only an `https` storage URL | `TestHandlerStorageFails`, `TestHandlerWithoutDatabase`, `cmd/margit-forge` `TestCheckURL` | Controlled in margit. An ingress that logs `Authorization` headers records tokens |
+| T12.5 | E | The forge is compromised and uses the tokens of its API callers | None. The forge drops a token after its request | None | Accepted: a compromised forge can act as every caller whose token it sees, until the token expires or is revoked |
+| T12.6 | T | Somebody with write access to the database changes who opened a pull request | None in the forge. Storage takes no evidence from it, and each response says that the pull request isn't eligible for independent review | `TestHandlerOpenAndGet` | Accepted ([ADR 0076](adr/0076-pull-request-versions.md)) |
+| T12.7 | D | Request floods, or a writer who fills the database | `route`: 16 requests at once, then 503. `readOpen` bounds the body, the title and the refs. The number of pull requests has no limit | `TestHandlerBusy`, `TestHandlerRefusesInput` | Accepted: per-address limits belong at the ingress, and a limit per person waits for "Quotas and limits" in [features.md](features.md#later) |
+
 ## Accepted risks
 
 | Risk | Reason |
 |---|---|
+| A compromised forge acts with the tokens of its API callers (T12.5) | The forge must present the caller's own token, because storage authorizes only the caller |
+| Whoever can write to the forge database can change its pull requests (T12.6) | Storage never uses them as evidence |
+| A writer can open any number of pull requests (T12.7) | A limit waits for "Quotas and limits" |
 | A compromised storage pod can read account history and create signed recovery records (T11.1) | Every pod can finish a committed generation's export. After suspected compromise, keep account access and provisioning closed until independent evidence establishes the history |
 | A stolen session cookie works until logout, revocation or expiry (T9.2) | It is a bearer credential with read access only, for at most 8 hours |
 | A read token outlives the logout by up to 5 minutes (T10.5) | Pods verify tokens locally. The forge drops the token after the page |
@@ -457,7 +483,8 @@ margit relies on the deployer for:
 - Request rate and connection limits per client address at the ingress.
 - A NetworkPolicy on the admin listener.
 - The signing key, token key, OIDC client secret, webhook secret and store credential Secrets readable only by the pods.
-- The forge's Secrets readable only by the forge pods, except the client secret for the session routes, which the storage pods also read.
+- The forge's Secrets readable only by the forge pods, except the client secret for the session routes and the reviewer secret, which the storage pods also read.
+- `Authorization` headers kept out of the logs of the forge's ingress.
 - The OIDC scope map writable only by administrators, because it decides who gets `host:admin`.
 - An `https` endpoint for an S3-compatible store.
 - Pod and operator clocks synchronized, within 1 minute.

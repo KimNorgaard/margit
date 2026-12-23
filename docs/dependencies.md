@@ -80,7 +80,7 @@ They fill lookup tables, register types and set default values.
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |
 | `google.golang.org/protobuf` | WAL, manifest and API formats | Both | BSD-3-Clause | None published | Keep |
 | `spf13/cobra` | Commands and flags of the CLI | `margit` | Apache-2.0 | 5.4 | Watch |
-| `jackc/pgx/v5` | PostgreSQL migration commands, forge profiles and tests | `margit-forge` | MIT | 5.3 | Watch |
+| `jackc/pgx/v5` | PostgreSQL migration commands, forge profiles, pull requests and tests | `margit-forge` | MIT | 5.3 | Watch |
 | `anishathalye/porcupine` | Linearizability checker | Tests only | MIT | 2.9 | Watch |
 
 ### AWS SDK for Go v2
@@ -163,7 +163,7 @@ They fill lookup tables, register types and set default values.
 
 Vetted 2026-12-23.
 
-- **Need:** `database/sql` needs a driver for the migration commands and for the profiles that `margit-forge serve` assigns at sign-in.
+- **Need:** `database/sql` needs a driver for the migration commands and for the profiles and pull requests that `margit-forge serve` stores.
 - **Footprint:** six modules including pgx.
   The selected packages have no cgo, `unsafe`, `os/exec` or startup network access.
   Initializers register the SQL driver and prepare buffer pools and text tables.

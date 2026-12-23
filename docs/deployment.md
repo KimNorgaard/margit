@@ -1739,10 +1739,11 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db
 ```
 
 Schema version 2 adds the `profiles` table, which stays empty until you turn on [profiles](#profiles).
-Version 3 adds the `pull_requests` and `pull_request_versions` tables, which stay empty because no command or route uses them yet.
-The role of `serve` needs no grants on them.
+Version 3 adds the `pull_requests` and `pull_request_versions` tables, which stay empty until you turn on the [pull request API](#pull-request-api).
+Without it, the role of `serve` needs no grants on them.
 After the upgrade, a build that knows only an earlier version reports `incompatible collaboration schema`.
 With [profiles](#profiles) on, the profile page returns 503 and sign-ins create no profiles on pods whose build doesn't match the schema.
+The pull request API returns 503 there too.
 
 A failed command can leave earlier migration steps committed.
 After a lost connection, check the ledger before retrying.
@@ -1764,9 +1765,10 @@ Releases don't include it, so build it with `just build`.
 | `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
 
 - Give it a host name of its own, apart from the one of `margit-store`, and terminate TLS at the ingress.
-- It needs no bucket access, signing keys or token keys, and a database only for [profiles](#profiles).
+- It needs no bucket access, signing keys or token keys, and a database only for [profiles](#profiles) and the [pull request API](#pull-request-api).
 - It calls the Storage API anonymously for visitors who aren't signed in, and with a short-lived read token for those who are.
   It never forwards the browser's cookies or headers.
+  Only the pull request API forwards a caller's own access token.
 - Set request rate and connection limits per address at its ingress.
   A repository, directory, file, history, branch or tag page makes two Storage API calls.
   A commit page makes one.
@@ -2018,6 +2020,62 @@ A new person could then take somebody else's handle.
   Existing profiles are kept, and sign-in works without creating new ones.
 - Set the flag again only after you have restored the missing handles and every forge pod uses the restored database.
   If you can't restore them, leave it off.
+
+### Pull request API
+
+API clients can open a pull request and read it back ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+The API is off by default, and the web UI doesn't show pull requests.
+
+These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
+There is no list, diff, comment, approval, close or merge yet, so a client has to keep the ID it gets.
+
+| Flag of `margit-forge serve` | Default | Meaning |
+|---|---|---|
+| `-reviewer-secret-file` | empty | File with the reviewer secret, which turns the API on. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
+
+The API needs all of these:
+
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open a pull request.
+- The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
+  While storage has no secret or another one, every attempt to open a pull request is 503.
+- The [forge database](#forge-database) at schema version 3.
+- These grants besides those for [profiles](#database-role):
+
+  ```sql
+  GRANT SELECT, INSERT ON margit_collaboration.pull_requests TO forge_serve;
+  GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
+  ```
+
+The secret is 32 random bytes in unpadded URL-safe base64, made like the [other secrets](#secrets).
+The forge refuses to start if it equals the session secret, the login key or the CSRF key.
+It reads the file only at startup.
+To rotate the secret, let storage accept the old and the new one, roll out the forge with the new one, and then remove the old one from storage.
+
+Generate an idempotency key once for each pull request, and keep it until the request has succeeded:
+
+```sh
+uuidgen > idempotency-key
+```
+
+The example opens a pull request with that key and the caller's access token, which the file `auth-header` holds as `Authorization: Bearer <token>`:
+
+```sh
+curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(cat idempotency-key)" \
+  -d '{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}' \
+  https://forge.example.com/-/forge/v1/repos/acme/app/pulls
+```
+
+- After a 503 or a lost reply, send the same request with the same key again.
+  It returns the pull request if the first attempt created one.
+- The forge sees each caller's token with all of its scopes.
+  Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
+- Opening makes up to five Storage API calls, and reading makes three.
+  Both compare the branches, which takes one of storage's read slots.
+  A pod runs 16 requests at once and answers 503 to more.
+- The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
+  `storage refused the reviewer secret` means that the two sides have different secrets.
+- Remove the flag from every forge pod before you restore the database or the bucket, and see [Reconcile with storage](recovery.md#reconcile-with-storage).
 
 ## Webhooks
 

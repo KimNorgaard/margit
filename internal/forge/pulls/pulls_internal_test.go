@@ -1,10 +1,37 @@
 package pulls
 
 import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"testing"
 	"time"
+
+	"github.com/KimNorgaard/margit/pkg/client"
 )
+
+// Nothing listens at the storage URL, so a request that gets a slot is a 503
+// with another message.
+func TestHandlerBusy(t *testing.T) {
+	h, ok := NewHandler(nil, client.New("https://127.0.0.1:1", nil, nil), "", slog.New(slog.DiscardHandler)).(*handler)
+	if !ok {
+		t.Fatal("NewHandler returned another type")
+	}
+	for range maxRequests {
+		h.slots <- struct{}{}
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, PathPrefix+"repos/acme/app/pulls/x", nil)
+	r.Header.Set("Authorization", "Bearer x")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if want := `{"message":"the server is busy, try again later"}`; w.Code != http.StatusServiceUnavailable || w.Body.String() != want {
+		t.Errorf("status %d, %s, want 503, %s", w.Code, w.Body, want)
+	}
+	if len(h.slots) != maxRequests {
+		t.Errorf("%d slots taken, want %d", len(h.slots), maxRequests)
+	}
+}
 
 func TestNewID(t *testing.T) {
 	// The form that the tables require.
