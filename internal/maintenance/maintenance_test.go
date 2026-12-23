@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,17 @@ func TestDue(t *testing.T) {
 		{&margitv1.Manifest{Seq: 300, Entries: entries(256)}, 300, true},
 		// Entries 45 to 300, of which 45 to 299 are foldable: 255.
 		{&margitv1.Manifest{Seq: 300, Entries: entries(256)}, 299, false},
+		// After a compaction seq - foldTo can be far above the entry count.
+		{&margitv1.Manifest{Seq: 1000}, 0, false},
+		{&margitv1.Manifest{Seq: 1000, Entries: entries(300)}, 0, false},
+		{&margitv1.Manifest{Seq: 1<<32 + 1, Entries: entries(300)}, 1, false},
+		{&margitv1.Manifest{Seq: 1 << 63, Entries: entries(300)}, 0, false},
+		{&margitv1.Manifest{Seq: math.MaxUint64, Entries: entries(255)}, 0, false},
+		{&margitv1.Manifest{Seq: math.MaxUint64, Entries: entries(300)}, 0, false},
+		{&margitv1.Manifest{Seq: math.MaxUint64, Entries: entries(300)}, math.MaxUint64 - 45, false},
+		{&margitv1.Manifest{Seq: math.MaxUint64, Entries: entries(300)}, math.MaxUint64 - 44, true},
+		{&margitv1.Manifest{Seq: math.MaxUint64, Entries: entries(256)}, math.MaxUint64, true},
+		{&margitv1.Manifest{Seq: math.MaxUint64, Entries: entries(255)}, math.MaxUint64, false},
 		{&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt)}, 0, true},
 		{&margitv1.Manifest{Seq: 1, Packs: packs(compact.RepackAt - 1)}, 0, false},
 		// Packs of 1, 2, 4 ... bytes leave nothing to merge.
