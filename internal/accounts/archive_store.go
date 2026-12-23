@@ -66,6 +66,11 @@ type ArchiveStore struct {
 
 	// version is the schema version of every directory and record in the epoch.
 	version uint32
+
+	// final is the client set of the last generation, if its Generation is set. It
+	// comes after every listed change. A replay checks a record there against it,
+	// but unlike a listed change it doesn't show that the record exists.
+	final ClientChange
 }
 
 var _ Archive = (*ArchiveStore)(nil)
@@ -114,6 +119,9 @@ func (a *ArchiveStore) configAt(gen uint64) Config {
 		if ch.Generation > gen {
 			break
 		}
+		c = ch.apply(c)
+	}
+	if ch := a.final; ch.Generation > 0 && ch.Generation <= gen {
 		c = ch.apply(c)
 	}
 	return c
@@ -319,10 +327,18 @@ func (a *ArchiveStore) ReconcileFenced(ctx context.Context, repo *Repository) (G
 	if err != nil {
 		return Generation{}, err
 	}
+	return a.reconcile(ctx, repo, live)
+}
+
+// reconcile is ReconcileFenced for a live directory that the caller has read and
+// verified with the configuration of repo and the version of a. live has no
+// Intent yet.
+func (a *ArchiveStore) reconcile(ctx context.Context, repo *Repository, live Generation) (Generation, error) {
 	c := a.successorConfig(live.Directory.GetGeneration()-1, live.Directory)
 	if err := a.checkPin(c, live.Directory, repo.o.Config.StartGeneration); err != nil {
 		return Generation{}, err
 	}
+	var err error
 	if live.Intent, err = repo.readIntent(ctx, live.Directory); err != nil {
 		return Generation{}, err
 	}
@@ -368,7 +384,7 @@ func (a *ArchiveStore) exportSuccessor(ctx context.Context, r *Replay, c Config,
 		return Generation{}, err
 	}
 
-	exported := &ArchiveStore{o: a.o, version: a.version}
+	exported := *a
 	if c != a.configAt(gen) {
 		exported.o.ClientChanges = append(slices.Clip(a.o.ClientChanges), ClientChange{Generation: gen, Clients: live.Directory.GetClients()})
 	}

@@ -3,6 +3,7 @@ package accounts_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"testing"
@@ -22,10 +23,14 @@ type retainedStore struct {
 	*fake.Store
 	t       *testing.T
 	expired string // The key of a record whose retention has ended.
+	hidden  string // The key of a record behind a delete marker. A Put still succeeds.
 	last    string
 }
 
 func (s *retainedStore) Get(ctx context.Context, key string, version objectstore.Version) (*objectstore.Object, error) {
+	if key == s.hidden {
+		return nil, fmt.Errorf("%w: delete marker", accounts.ErrRetention)
+	}
 	o, err := s.Store.Get(ctx, key, version)
 	if err == nil {
 		s.last = key

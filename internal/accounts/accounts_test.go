@@ -272,6 +272,12 @@ func TestRejectsDirectory(t *testing.T) {
 		"binding by init event":     {resign, func(d *dir) { d.Bindings[1].EventId = d.GetInitEventId() }, accounts.ErrCorrupt},
 		"bind without its binding":  {bind, func(d *dir) { d.EventId = id(4) }, accounts.ErrCorrupt},
 		"resign adds a binding":     {resign, func(d *dir) { d.EventId = id(21) }, accounts.ErrCorrupt},
+		"no issuer":                 {resign, func(d *dir) { d.Issuer = "" }, accounts.ErrCorrupt},
+		"http issuer":               {resign, func(d *dir) { d.Issuer = "http://idp.example" }, accounts.ErrCorrupt},
+		"no clients":                {resign, func(d *dir) { d.Clients = nil }, accounts.ErrCorrupt},
+		"no CLI client":             {resign, func(d *dir) { d.Clients.Cli = "" }, accounts.ErrCorrupt},
+		"browser is forge":          {resign, func(d *dir) { d.Clients.Forge = d.GetClients().GetBrowser() }, accounts.ErrCorrupt},
+		"long client":               {resign, func(d *dir) { d.Clients.Forge = strings.Repeat("a", accounts.MaxClientIDSize+1) }, accounts.ErrCorrupt},
 	}
 	for name, tt := range tests {
 		d := directory(tt.mutation)

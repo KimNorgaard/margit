@@ -131,15 +131,22 @@ func (c Config) match(d *margitv1.AccountDirectory) error {
 		return fmt.Errorf("%w: directory %s, epoch %s", ErrMismatch, d.GetDirectoryId(), d.GetEpoch())
 	}
 
-	// Only the first generation of an epoch is an initialization or recovery.
-	m := d.GetMutation()
-	starts := m == margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE || m == margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER
-	if g := d.GetGeneration(); g < c.StartGeneration || starts != (g == c.StartGeneration) {
-		return fmt.Errorf("%w: %s at generation %d, epoch starts at %d", ErrMismatch, m, g, c.StartGeneration)
+	if err := c.checkStart(d); err != nil {
+		return err
 	}
 	cl := d.GetClients()
 	if d.GetIssuer() != c.Issuer || cl.GetBrowser() != c.BrowserClientID || cl.GetCli() != c.CLIClientID || cl.GetForge() != c.ForgeClientID {
 		return fmt.Errorf("%w: issuer or clients", ErrMismatch)
+	}
+	return nil
+}
+
+// checkStart returns ErrMismatch unless the generation and mutation of d fit an
+// epoch that starts at c.StartGeneration. Only the first generation of an epoch
+// is an initialization or recovery.
+func (c Config) checkStart(d *margitv1.AccountDirectory) error {
+	if g := d.GetGeneration(); g < c.StartGeneration || startsEpoch(d) != (g == c.StartGeneration) {
+		return fmt.Errorf("%w: %s at generation %d, epoch starts at %d", ErrMismatch, d.GetMutation(), g, c.StartGeneration)
 	}
 	return nil
 }
@@ -182,6 +189,16 @@ func Decode(ctx context.Context, v Verifier, c Config, b []byte) (*margitv1.Acco
 }
 
 func decodeVersion(ctx context.Context, v Verifier, c Config, b []byte, version uint32) (*margitv1.AccountDirectory, error) {
+	directory, err := verifyEnvelope(ctx, v, b)
+	if err != nil {
+		return nil, err
+	}
+	return decodeDirectory(c, directory, version)
+}
+
+// verifyEnvelope returns the encoded directory in b once v accepts its
+// signatures.
+func verifyEnvelope(ctx context.Context, v Verifier, b []byte) ([]byte, error) {
 	directory, sigs, err := decodeEnvelope(b)
 	if err != nil {
 		return nil, err
@@ -189,7 +206,7 @@ func decodeVersion(ctx context.Context, v Verifier, c Config, b []byte, version 
 	if err := v.VerifyTrusted(ctx, message(directory), sigs); err != nil {
 		return nil, fmt.Errorf("accounts: verify directory: %w", err)
 	}
-	return decodeDirectory(c, directory, version)
+	return directory, nil
 }
 
 func message(directory []byte) []byte {
@@ -248,11 +265,24 @@ func cutField(b []byte, num protowire.Number) (value, rest []byte, ok bool) {
 }
 
 // decodeDirectory decodes and checks a directory of exactly the given schema
-// version.
+// version, which c must name.
 func decodeDirectory(c Config, b []byte, version uint32) (*margitv1.AccountDirectory, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
+	d, err := decodeUnpinned(b, version)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.match(d); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// decodeUnpinned is decodeDirectory without a Config. It checks everything that
+// the directory alone can show.
+func decodeUnpinned(b []byte, version uint32) (*margitv1.AccountDirectory, error) {
 	d := &margitv1.AccountDirectory{}
 	if err := unmarshal(b, d); err != nil {
 		return nil, err
@@ -275,8 +305,20 @@ func decodeDirectory(c Config, b []byte, version uint32) (*margitv1.AccountDirec
 	if err := checkStates(d); err != nil {
 		return nil, err
 	}
-	if err := c.match(d); err != nil {
-		return nil, err
+
+	// No valid Config names an invalid issuer or client set, so ErrMismatch would
+	// pass a malformed directory off as one of another configuration.
+	own := Config{
+		DirectoryID:     d.GetDirectoryId(),
+		Epoch:           d.GetEpoch(),
+		StartGeneration: d.GetGeneration(),
+		Issuer:          d.GetIssuer(),
+		BrowserClientID: d.GetClients().GetBrowser(),
+		CLIClientID:     d.GetClients().GetCli(),
+		ForgeClientID:   d.GetClients().GetForge(),
+	}
+	if own.Validate() != nil {
+		return nil, fmt.Errorf("%w: invalid issuer or clients", ErrCorrupt)
 	}
 	return d, nil
 }
