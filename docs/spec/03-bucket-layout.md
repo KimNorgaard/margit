@@ -301,9 +301,39 @@ It cannot see which suspension the administrator meant to lift, or whether the n
   The clocks of two pods can differ by a minute, and a credential issued before the suspension must stay refused.
 - A writer MUST check the account's state in the same generation that its conditional write replaces, and MUST NOT record an audit intent if the check fails.
 
-These rules cover the write to the directory only.
-The writer records the administrator and does not decide whether they may make the change.
-The requests that suspend or reactivate an account, their authorization and their answers are not specified yet.
+A suspension or a reactivation comes from an administrator who already holds `host:admin` ([Spec 9, Authentication and authorization](09-auth.md)).
+That check can rest on a copy of the directory that is 10 seconds old, and the administrator may have been suspended since.
+The writer therefore checks the administrator again, and because every write replaces one known generation, a suspension that commits first always stops the other change.
+
+- On every attempt, the writer MUST check the administrator's credential against the same generation that its conditional write replaces.
+- It MUST refuse a human of another issuer, a suspended administrator, and a credential issued before the `not_before` of the administrator's account.
+- It MUST refuse an administrator whose subject names neither a human nor a service account.
+  A service account and a human of the directory's issuer without a binding have no account that could be suspended, so the writer accepts them.
+- It MUST refuse a reactivation of the administrator's own account.
+
+An administrator names the account by the exact subject of its access tokens, issuer key included.
+A suspension of an account that is already suspended succeeds without a write and returns the event ID of the existing suspension.
+A reactivation that names any other suspension than the current one fails, and the failure carries the confirmed current state and its event ID.
+An administrator who lost a reply can compare the two.
+
+A write can also fail without showing whether it landed.
+The writer then reads the directory again and compares the event ID of the account's state record with the one it saw before the write.
+Every change sets a new event ID, so an unchanged one in a later generation shows that the write did not land and never will.
+
+- After a failed write, the writer MUST NOT write again until it has confirmed a later generation in which the account's state record has the same event ID as before the write.
+  Otherwise it could suspend an account that another administrator has reactivated in the meantime.
+- If that event ID changed, the writer MUST NOT report the change as its own unless the new event ID is that of the signed intent it recorded for that write.
+  That intent names its administrator, token and request, and a later change to another account keeps the event ID in the state record.
+  The writer does not read an intent again to decide this.
+  The audit log or a recovery record can return another signed intent with the same event ID, and the writer would then claim a change that another administrator made.
+- If the new event ID is another one, a reactivation fails with the confirmed current state, because the suspension it names is no longer in effect.
+  A suspension fails the same way if the account is active, and succeeds with the existing event ID if it is suspended.
+  If the administrator's credential is no longer accepted either, the outcome is unknown.
+- If the writer can't read and confirm the directory after a failed write, it MUST report the outcome as unknown.
+  An attempt that stopped before its conditional write, for example because the archive record had changed, is not a failed write, even if it recorded an intent.
+  It changed nothing, so if the next read of the directory fails too, the writer reports the error that stopped the attempt.
+
+The requests that carry a suspension or a reactivation and their answers are not specified yet.
 [Spec 9, section 6.4](09-auth.md#64-deciding-from-the-account-directory) covers how pods refuse the credentials of a suspended account.
 
 ### 4.5. Account recovery bucket
