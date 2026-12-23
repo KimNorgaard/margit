@@ -23,13 +23,20 @@ import (
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
+	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 )
 
-// errObjectRetention leaves out the values in the reply, which the store
-// controls.
-var errObjectRetention = errors.New("the reply shows no valid retention, want COMPLIANCE until a future date (S3 shows it only with s3:GetObjectRetention)")
+var (
+	// errObjectRetention leaves out the values in the reply, which the store
+	// controls.
+	errObjectRetention = fmt.Errorf("%w: the reply shows no valid retention, want COMPLIANCE until a future date (S3 shows it only with s3:GetObjectRetention)", accounts.ErrRetention)
+
+	// errRetentionLookup proves nothing about the object, so it doesn't wrap
+	// accounts.ErrRetention.
+	errRetentionLookup = errors.New("cannot read the retention of the object (S3 needs s3:GetObjectRetention)")
+)
 
 // s3Archive is the backup bucket for the account directory, on AWS S3 or the
 // S3-compatible store at an explicit endpoint. The store can put the session
@@ -196,9 +203,17 @@ func (a *s3Archive) versionRetention(ctx context.Context, key, version *string) 
 	}
 	out, err := a.client.GetObjectRetention(ctx, &awss3.GetObjectRetentionInput{Bucket: &a.bucket, Key: key, VersionId: version})
 	if err != nil {
+		reason := errRetentionLookup
+
+		// S3 answers with this code for a version that has no retention.
+		var ae smithy.APIError
+		if errors.As(err, &ae) && ae.ErrorCode() == "NoSuchObjectLockConfiguration" {
+			reason = errObjectRetention
+		}
+
 		// hideError also drops the error code. With a NoSuchKey in it, Get would
 		// report an object that exists as missing.
-		return "", time.Time{}, fmt.Errorf("%w: %w", errObjectRetention, hideError(err))
+		return "", time.Time{}, fmt.Errorf("%w: %w", reason, hideError(err))
 	}
 	if out.Retention == nil {
 		return "", time.Time{}, errObjectRetention
@@ -311,7 +326,7 @@ func hideError(err error) error {
 	for _, target := range []error{
 		objectstore.ErrNotFound, objectstore.ErrNotModified, objectstore.ErrPreconditionFailed, objectstore.ErrUnknownOutcome,
 		objectstore.ErrInvalidCondition, objectstore.ErrInvalidKey, context.Canceled, context.DeadlineExceeded, errStalled,
-		io.ErrUnexpectedEOF, errObjectRetention,
+		io.ErrUnexpectedEOF, errObjectRetention, errRetentionLookup,
 	} {
 		if errors.Is(err, target) {
 			hidden = fmt.Errorf("%w: %w", target, hidden)
