@@ -6,9 +6,13 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -178,6 +182,89 @@ func TestResolverRejects(t *testing.T) {
 	}
 	if !bytes.Equal(read(t, b.st, accounts.Key), live) || events(t, b.st) != before {
 		t.Error("wrote something")
+	}
+}
+
+// In the directory alice is suspended, bob has a cutoff and carol has no record.
+func TestConfirmSignIn(t *testing.T) {
+	d := suspensions(t, 5, true)
+	before := proto.CloneOf(d)
+	cutoff := time.Unix(100, 0)
+	early := cutoff.Add(-time.Millisecond)
+	for name, tt := range map[string]struct {
+		subject         string
+		idToken, issued time.Time
+		want            error
+	}{
+		"no state record":             {"carol", now(), now(), nil},
+		"both at the cutoff":          {"bob", cutoff, cutoff, nil},
+		"both after the cutoff":       {"bob", now(), now(), nil},
+		"ID token before the cutoff":  {"bob", early, now(), accounts.ErrRefused},
+		"credential before cutoff":    {"bob", now(), early, accounts.ErrRefused},
+		"both before the cutoff":      {"bob", early, early, accounts.ErrRefused},
+		"suspended":                   {"alice", now(), now(), accounts.ErrRefused},
+		"unbound":                     {"dave", now(), now(), accounts.ErrRefused},
+		"no subject":                  {"", now(), now(), accounts.ErrRefused},
+		"other case":                  {"Carol", now(), now(), accounts.ErrRefused},
+		"account ID":                  {id(12), now(), now(), accounts.ErrRefused},
+		"no ID token time":            {"carol", time.Time{}, now(), accounts.ErrRefused},
+		"no credential time":          {"carol", now(), time.Time{}, accounts.ErrRefused},
+		"principal instead of a sub":  {authn.HumanSubject(issuer, "carol"), now(), now(), accounts.ErrRefused},
+		"service account's principal": {"serviceaccount:carol", now(), now(), accounts.ErrRefused},
+	} {
+		if err := accounts.ConfirmSignIn(d, tt.subject, tt.idToken, tt.issued); !errors.Is(err, tt.want) {
+			t.Errorf("%s: got %v, want %v", name, err, tt.want)
+		}
+	}
+	if !proto.Equal(d, before) {
+		t.Error("changed the directory")
+	}
+
+	// A directory without account state is no decision, even for an unbound subject.
+	for _, sub := range []string{"alice", "dave"} {
+		for name, d := range map[string]*margitv1.AccountDirectory{"version 1": directory(resign), "no directory": nil} {
+			err := accounts.ConfirmSignIn(d, sub, now(), now())
+			if !errors.Is(err, accounts.ErrSchemaVersion) || errors.Is(err, accounts.ErrRefused) {
+				t.Errorf("%s, %s: got %v, want ErrSchemaVersion", name, sub, err)
+			}
+		}
+	}
+}
+
+// With a real Repository no sign-in is confirmed yet. Each call reads the live
+// directory, and none binds a subject.
+func TestResolverConfirm(t *testing.T) {
+	boom := errors.New("boom")
+	for _, m := range modes {
+		b := newBucket(t)
+		check := func(name string, r *accounts.Repository, iss string, want error) {
+			t.Helper()
+			for _, sub := range []string{"alice", "bob"} {
+				err := resolver(t, r, m).Confirm(t.Context(), iss, sub, now(), now())
+				if !errors.Is(err, want) || errors.Is(err, accounts.ErrRefused) {
+					t.Errorf("%s, %s, %s: got %v, want %v", m, name, sub, err, want)
+				}
+			}
+		}
+		check("no directory", b.pod(t), issuer, accounts.ErrMissing)
+
+		warm, _ := b.initialized(t)
+		getOrBind(t, warm, "alice")
+		live, before := read(t, b.st, accounts.Key), events(t, b.st)
+		check("version 1", warm, issuer, accounts.ErrSchemaVersion)
+		check("other issuer", warm, "https://other.example", accounts.ErrMismatch)
+		check("other spelling of issuer", warm, issuer+"/", accounts.ErrMismatch)
+		b.arch.down = true
+		check("archive down", b.pod(t), issuer, accounts.ErrArchiveUnavailable)
+		b.arch.down = false
+		if !bytes.Equal(read(t, b.st, accounts.Key), live) || events(t, b.st) != before {
+			t.Errorf("%s: wrote something", m)
+		}
+
+		// A pod that has just loaded the directory still depends on the next read.
+		load(t, warm)
+		b.st.Add(fake.Rule{Op: fake.OpGet, Key: accounts.Key, Fault: fake.Fail(boom)})
+		check("store down", warm, issuer, boom)
 	}
 }
 

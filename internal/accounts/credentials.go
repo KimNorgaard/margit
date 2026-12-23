@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -81,17 +82,34 @@ func (c *CredentialChecker) Accepts(ctx context.Context, subject string, issued 
 	if !ok {
 		return false, nil
 	}
+	bound, active := accountAccepts(d, sub, issued)
+	return active || !bound, nil
+}
+
+// accountAccepts reports whether d binds sub to an account, and whether that
+// account is active with every time in issued at or after its cutoff. d must have
+// passed checkHoldsStates.
+func accountAccepts(d *margitv1.AccountDirectory, sub string, issued ...time.Time) (bound, active bool) {
 	i, bound := findBinding(d.GetBindings(), sub)
 	if !bound {
-		return true, nil
+		return false, false
 	}
 	s := FindState(d.GetStates(), d.GetBindings()[i].GetAccountId())
-	if s == nil {
-		return true, nil
-	}
 
-	// An unset not_before is the Unix epoch, before every credential.
-	return !s.GetSuspended() && !issued.Before(s.GetNotBefore().AsTime()), nil
+	// Without a record or a not_before the cutoff is the Unix epoch, which only an
+	// unset time is before.
+	cutoff := s.GetNotBefore().AsTime()
+	early := slices.ContainsFunc(issued, func(t time.Time) bool { return t.Before(cutoff) })
+	return true, !s.GetSuspended() && !early
+}
+
+// checkHoldsStates returns ErrSchemaVersion unless d can record a suspension.
+// Version 1 can't, so deciding from it would accept everyone.
+func checkHoldsStates(d *margitv1.AccountDirectory) error {
+	if v := d.GetSchemaVersion(); v != schemaVersion2 {
+		return fmt.Errorf("%w: %d has no account state", ErrSchemaVersion, v)
+	}
+	return nil
 }
 
 // directory returns a directory whose read began less than maxDirectoryAge ago,
@@ -202,10 +220,8 @@ func (c *CredentialChecker) run(r *directoryRead) {
 		return
 	}
 	d := s.Directory()
-
-	// Version 1 has no suspension records, so it would accept everyone.
-	if v := d.GetSchemaVersion(); v != schemaVersion2 {
-		r.err = fmt.Errorf("%w: %d has no account state", ErrSchemaVersion, v)
+	if err := checkHoldsStates(d); err != nil {
+		r.err = err
 		return
 	}
 	r.directory = d

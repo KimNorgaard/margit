@@ -383,6 +383,35 @@ Each store request in a read has a time limit of its own ([Spec 3, Bucket layout
 
 No pod accepts a version 2 directory from the bucket yet, so today the check could only fail.
 
+### 6.5. Confirming a sign-in
+
+An administrator can suspend a person while a pod is creating a credential for them.
+The account check would refuse that credential within 10 seconds, but the person should not get it at all ([ADR 0083](../adr/0083-account-suspension.md)).
+A sign-in therefore ends with a confirmation, which the pod runs once the credential exists and before it returns the credential.
+No sign-in runs it yet (Section 12).
+
+The confirmation gets the configured issuer, the `sub` claim verbatim, the ID token's `iat` and the credential's issue time.
+It needs both times.
+A credential created after a reactivation can come from an ID token issued before it.
+
+| Sign-in | Decision |
+| --- | --- |
+| The `<sub>` has no binding | Refused |
+| The account is suspended | Refused |
+| The `iat` or the credential's issue time is before the account's `not_before` | Refused |
+| Any other sign-in of a bound account | Confirmed |
+| The issuer is not exactly the directory's issuer | No decision |
+| The directory is missing, unverified, unconfirmed or of version 1 | No decision |
+
+- A confirmation MUST read the directory from the bucket and MUST NOT decide from the copy that the account checks share, because that copy can be older than a suspension.
+- A confirmation MUST refuse a `<sub>` without a binding and MUST NOT create one, because only the step before the credential may provision an account.
+  The account check accepts such a subject (Section 6.4), so nothing later would stop the credential.
+- A confirmation MUST refuse a suspended account, and a sign-in whose `iat` or credential issue time is before the account's `not_before`.
+- A confirmation MUST NOT decide from a version 1 directory, or from one that the pod could not verify and confirm in the recovery archive.
+
+A suspension that commits after the read began can be missed.
+The account check then refuses the credential within 10 seconds.
+
 ## 7. OIDC
 
 OpenID Connect Core 1.0 authentication lets human users obtain short-lived (8-hour) access tokens without sharing long-lived credentials.
@@ -1090,7 +1119,7 @@ A compromised forge can read whatever its visitors can read while they use it.
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- The operations that suspend and reactivate an account, the setting that turns the account check on and the check at sign-in are not specified yet.
+- The operations that suspend and reactivate an account and the setting that turns on credential checks are not specified yet.
 - A search of the recovery archive for a generation after the live one, which would reveal a restored directory to a pod that has read no other, is not specified yet.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.

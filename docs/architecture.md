@@ -438,8 +438,12 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
 - The reads for the check run on a context that lives as long as the process, so a request that gives up doesn't stop a long replay.
   Every store request in them has its own time limit, so a hung one can't block the check for good.
 - The check doesn't look for a later generation in the archive yet, so a cold pod can't tell that the live directory was restored to an older state.
-- `serve` wires no checker yet, so no account can be suspended.
-  Loading a version 2 directory comes first, because until then the checker refuses every human.
+- `accounts.Resolver.Confirm` is the last step of a sign-in, between creating the credential and returning it ([Spec 9](spec/09-auth.md#65-confirming-a-sign-in)).
+  It reads the directory again without the shared copy, and never binds a subject in any mode.
+  It refuses a subject without an account, a suspended account, and an ID token or credential issued before the account's cutoff.
+  Any failure to decide is an error of its own, and the caller returns no credential after either.
+- `serve` wires no checker and no confirmation yet, so no account can be suspended.
+  Loading a version 2 directory comes first, because until then both fail for every human.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 
