@@ -28,6 +28,8 @@ To review whole packages line by line, use [docs/review-checklist.md](../../../d
 1. Check every finding against the code or a test.
    Fix the real ones.
    Note why you reject the others.
+   For each real one, search the repository for the same pattern.
+   Fix the occurrences this change adds or touches, and report the rest.
 1. Put one line in the pull request description:
    `Review: <class>, <tier> model, <n> fixed, <n> rejected`.
 
@@ -38,7 +40,7 @@ To review whole packages line by line, use [docs/review-checklist.md](../../../d
 | Critical | `internal/{wal,manifest,checkpoint,compact,maintenance,objectstore,cache,eventbridge,gc,authn,authz,admission,signing}/`, `internal/transport/hook/`, `pkg/api/`, `.github/`, `.golangci.yaml`, `go.mod`, `go.sum` |
 | Design | `docs/adr/`, `docs/architecture.md`, `docs/planned-design.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` |
 | Standard | Everything else |
-| Trivial | Only typos, formatting or comments, outside the paths above |
+| Trivial | Only typos, formatting or comments, outside the paths above. A linter or scanner suppression is never trivial |
 
 A standard change above 300 changed lines gets a large model.
 A trivial change gets no review.
@@ -77,6 +79,21 @@ Then add the checklists for the class.
 - No new interface outside the seams in `docs/principles.md`.
 - A breaking change, or one that needs an operator to act on upgrade, has an entry under Unreleased in `CHANGELOG.md`.
 
+### Security
+
+Add this checklist to any class when the diff touches code, scripts, workflows or linter configuration.
+Input means anything from a client, the bucket, `git`, the identity provider or a pull request.
+
+- Secrets, tokens and signed URLs never reach a log line or an error a client sees.
+- Input is logged only as a structured `slog` value, never as part of the message.
+- A path built from input can't leave its directory or follow a symlink.
+- Commands get input as separate arguments, never through a shell string, and input can't be read as an option.
+  Workflows pass it to `run` steps through `env`, never as `${{ }}` in the script.
+- Sizes, counts and offsets from input are bounded before they are added, multiplied, converted or used to allocate.
+- New `unsafe` outside generated code has a comment that says why no safe API works and why the access is valid.
+- A new or changed suppression, such as `//nolint` or an exclusion in `.golangci.yaml`, is as narrow as possible and gives a reason that holds for every input.
+  Check the reason against the code, and fix the code if it doesn't hold.
+
 ### Critical
 
 From `docs/architecture.md` and `docs/prior-art.md`:
@@ -96,7 +113,6 @@ From `docs/architecture.md` and `docs/prior-art.md`:
   An error or an unknown value means deny.
 - Every signature carries an algorithm and a key ID.
 - A change to the WAL write path, the manifest CAS, leases or GC is covered by the linearizability and crash tests in `docs/principles.md`.
-- Secrets and tokens are never logged.
 - A schema version newer than the code knows is refused.
 - A new feature adds `margit.v1` message types or `Entry.body` cases and doesn't redefine existing ones.
 - A format change that an older reader can't handle safely by preserving unknown fields raises `schema_version`.
