@@ -112,16 +112,21 @@ func (refuseSigning) Sign([]byte) ([]*margitv1.Signature, error) {
 
 // confirm verifies the live first generation, exports it if its archive record
 // is missing, and reads the record back with its retention. It never writes to
-// the live bucket.
+// the live bucket, and refuses a directory of another version than
+// b.schemaVersion.
 func (b accountBootstrap) confirm(ctx context.Context, stderr io.Writer) error {
 	if err := b.checkArchive(ctx); err != nil {
 		return err
 	}
-	archive, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
+	openArchive, openRepository := accounts.NewArchiveStoreV2, accounts.NewV2
+	if b.schemaVersion == 1 {
+		openArchive, openRepository = accounts.NewArchiveStore, accounts.New
+	}
+	archive, err := openArchive(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
 	if err != nil {
 		return err
 	}
-	repo, err := accounts.New(accounts.Options{
+	repo, err := openRepository(accounts.Options{
 		Store: b.live, Signer: refuseSigning{}, Verifier: b.verifier, Archive: firstGeneration{archive}, Config: b.config, Now: time.Now,
 	})
 	if err != nil {
@@ -130,12 +135,21 @@ func (b accountBootstrap) confirm(ctx context.Context, stderr io.Writer) error {
 
 	record := archiveRecordKey(b.config)
 	if _, err := repo.Load(ctx); err != nil {
-		return fmt.Errorf("account confirm-init did not succeed; keep the pin, don't run account init again, and inspect %s and archive object %s: %w", accounts.Key, record, err)
+		if errors.Is(err, accounts.ErrSchemaVersion) {
+			err = fmt.Errorf("%w, and -schema-version is %d", err, b.schemaVersion)
+		}
+
+		// The export can land even if its reply is lost, and the next process can't
+		// know that.
+		return fmt.Errorf("account confirm-init did not succeed; keep the writers fenced, keep the pin, don't run account init again, and inspect %s and archive object %s; this run may have written that object, so if it is missing, don't run account confirm-init again unless evidence kept outside both buckets proves that no run ever wrote it, this one included, because another run can write a lost record again and hide the loss: %w", accounts.Key, record, err)
 	}
 
 	// The last archive read of Load compared the record byte for byte, so this is
 	// the retention of those bytes.
 	until := b.archive.RetainedUntil()
 	_, err = fmt.Fprintf(stderr, "confirmed the account directory, archive object %s is under COMPLIANCE retention until %s\n", record, until.UTC().Format(time.RFC3339))
+	if err == nil && b.schemaVersion == 1 {
+		_, err = fmt.Fprintln(stderr, "the directory has version 1, which only account recover can use; run it with -parent-schema-version=1 to move the directory to version 2")
+	}
 	return err
 }

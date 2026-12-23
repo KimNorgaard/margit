@@ -19,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 var testRetainedUntil = time.Date(2099, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -55,7 +56,18 @@ func newBootstrap(t *testing.T, live *fake.Store) (b accountBootstrap, archive *
 			DirectoryID: ulid.New(time.Now()), Epoch: ulid.New(time.Now()), StartGeneration: 1,
 			Issuer: "https://idp.example.com", BrowserClientID: "browser", CLIClientID: "cli", ForgeClientID: "forge",
 		},
+
+		schemaVersion: 2,
 	}, archive
+}
+
+// initV1 creates the version 1 directory that account init of older builds
+// created, and makes b use that version. The pin is formatPin(b.config).
+func initV1(t *testing.T, b *accountBootstrap) error {
+	t.Helper()
+	b.schemaVersion = 1
+	_, err := pinnedRepository(t, *b).Initialize(t.Context(), wal.Actor{Subject: operator})
+	return err
 }
 
 // stored returns the object at key, or nil if it is missing.
@@ -98,14 +110,19 @@ func loadPinned(t *testing.T, b accountBootstrap) accounts.Snapshot {
 	return s
 }
 
-// pinnedRepository returns the repository of a new pod with the pin of b.
+// pinnedRepository returns the repository of a new pod with the pin and the
+// schema version of b.
 func pinnedRepository(t *testing.T, b accountBootstrap) *accounts.Repository {
 	t.Helper()
-	archive, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
+	openArchive, openRepository := accounts.NewArchiveStoreV2, accounts.NewV2
+	if b.schemaVersion == 1 {
+		openArchive, openRepository = accounts.NewArchiveStore, accounts.New
+	}
+	archive, err := openArchive(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := accounts.New(accounts.Options{Store: b.live, Signer: b.signer, Verifier: b.verifier, Archive: archive, Config: b.config, Now: time.Now})
+	repo, err := openRepository(accounts.Options{Store: b.live, Signer: b.signer, Verifier: b.verifier, Archive: archive, Config: b.config, Now: time.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +163,28 @@ func TestAccountInit(t *testing.T) {
 		t.Errorf("%d audit events, want 1", n)
 	}
 	d := loadPinned(t, b).Directory()
-	if d.GetGeneration() != 1 || len(d.GetBindings()) != 0 {
-		t.Errorf("generation %d with %d bindings, want an empty generation 1", d.GetGeneration(), len(d.GetBindings()))
+	if d.GetSchemaVersion() != 2 || d.GetGeneration() != 1 || len(d.GetBindings()) != 0 || len(d.GetStates()) != 0 {
+		t.Errorf("got %v, want an empty version 2 directory at generation 1", d)
+	}
+}
+
+// A recovery accepts the printed pin and the first generation as its version 2
+// parent.
+func TestAccountInitThenRecover(t *testing.T) {
+	live := fake.New(nil)
+	b, _ := newBootstrap(t, live)
+	var pin strings.Builder
+	if err := b.run(t.Context(), &pin, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	args := recoverArgs(t, pin.String(), "2", liveEvidence(t, live, b.config.Epoch, 1))
+	c := loadRecover(t, publishArgs(t, args, printNewPin(t, args)))
+	b.config = c.accounts
+	if err := b.publishRecovery(t.Context(), c.parent, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadPinned(t, b).Directory().GetGeneration(); got != 2 {
+		t.Errorf("generation %d, want 2", got)
 	}
 }
 
@@ -273,6 +310,9 @@ func TestAccountInitUncertain(t *testing.T) {
 		live, archive []fake.Rule
 		want          error
 		landed        bool
+
+		// archived is set if the record exists when run fails.
+		archived bool
 	}{
 		"live reply and read-back lost": {
 			live: []fake.Rule{
@@ -290,13 +330,19 @@ func TestAccountInitUncertain(t *testing.T) {
 			live: []fake.Rule{{Op: fake.OpPut, Key: "audit/*", Fault: fake.Fail(down)}},
 			want: down,
 		},
+		"archive lookup fails": {
+			archive: []fake.Rule{{Op: fake.OpGet, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)}},
+			want:    accounts.ErrArchive,
+		},
 		"export fails": {
 			archive: []fake.Rule{{Op: fake.OpPut, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)}},
 			want:    accounts.ErrArchive, landed: true,
 		},
 		"archive read-back fails": {
-			archive: []fake.Rule{{Op: fake.OpGet, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)}},
-			want:    accounts.ErrArchive, landed: true,
+			// Initialize looks for the first two generations before the live write, and
+			// for a delete marker before the export.
+			archive: []fake.Rule{{Op: fake.OpGet, Key: "accounts/*/*/*", Skip: 3, Times: 1, Fault: fake.Fail(down)}},
+			want:    accounts.ErrArchive, landed: true, archived: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -317,6 +363,9 @@ func TestAccountInitUncertain(t *testing.T) {
 				t.Errorf("reported success: %q", stderr.String())
 			}
 			checkPin(t, stdout.String(), b.config)
+			if got := stored(t, archive, recordKey(b.config)) != nil; got != tc.archived {
+				t.Fatalf("record archived: %t, want %t", got, tc.archived)
+			}
 			if !tc.landed {
 				if stored(t, live, accounts.Key) != nil {
 					t.Error("a directory is live")
@@ -473,6 +522,7 @@ func TestAccountInitUsage(t *testing.T) {
 		"no fresh install":     accountInitArgs(t, "-confirm-fresh-install=false"),
 		"no namespace":         accountInitArgs(t, "-confirm-common-namespace=false"),
 		"no client set":        accountInitArgs(t, "-confirm-complete-client-set=false"),
+		"schema version":       accountInitArgs(t, "-schema-version=1"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout strings.Builder

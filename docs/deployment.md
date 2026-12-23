@@ -769,9 +769,10 @@ A holder can still issue itself any repository scope, so treat it as full access
 
 ## Initialize the account directory
 
-`margit-store account init` creates the first signed [account directory](adr/0079-storage-account-directory.md).
+`margit-store account init` creates the first signed [account directory](adr/0079-storage-account-directory.md), in [version 2](spec/04-formats.md#595-version-2).
 It does not enable account sign-in.
 Run it only for a deployment that has never had a directory.
+If an older build of `account init` created one, [move it to version 2](#move-a-version-1-directory-to-version-2) instead.
 A missing object in an existing installation calls for recovery, which [`account recover`](recovery.md#what-the-command-refuses) doesn't support yet.
 Initializing a second directory would break the link to earlier accounts.
 
@@ -850,11 +851,38 @@ Use it only for a fresh installation whose directory is still at generation 1.
 Use the copy saved outside both buckets.
 The command checks consistency with the signed directory but cannot establish where the pin came from.
 
-1. Fence every writer of the live directory.
-   Stop the interrupted `account init`, and make sure that none of its delayed requests can still land.
+1. Fence every writer of the live directory and the archive.
+   Stop the interrupted `account init`, and make sure that none of its delayed requests to either bucket can still land.
    Keep account sign-in and provisioning disabled.
+1. Before every list of the archive, stop every earlier run of `confirm-init` too, and make sure that none of its archive requests can still land.
+   A run that timed out can leave a write in flight, which would land after the list and make its result wrong.
+   Neither the end of the command nor the time since then shows that the write is gone.
+   For example, let the backup administrator revoke the credentials of the earlier runs and confirm that the store and any proxy in front of it hold no request made with them.
+   If you can't establish this, keep the pin and the fence, leave accounts disabled, and don't run `confirm-init`.
+
+   Then list the archive of the epoch with its versions and delete markers.
+   Take the directory ID and the epoch from the pin, and use the endpoint and the credentials of the backup bucket:
+
+   ```sh
+   aws s3api list-object-versions --bucket account-backup \
+     --prefix 'accounts/<directory_id>/<epoch>/'
+   ```
+
+    - If the list has only the key that ends in `/00000000000000000001`, with one version and no delete marker, go on.
+    - If the list is empty, `confirm-init` would write the record.
+      An empty list doesn't show that the record was never exported, because a record that was exported and then lost looks the same.
+      Go on only if evidence kept outside both buckets positively shows that the record was never written.
+      The evidence must cover every attempt that could have exported it, from the start of `account init` until this list, including every earlier run of `confirm-init`.
+      An example is the backup administrator's own record that no credentials could write to the archive at any time in that period.
+      The administrator then allows writes only after this list.
+      Evidence that ends at the fence in step 1 is enough only if `confirm-init` has never run, because each run can export the record even if it fails or its reply is lost.
+      A failed or lost reply, an error message about a timeout and a log without an entry for the record are no such evidence.
+      Without it, keep the pin and the fence, leave accounts disabled, and don't run `confirm-init`.
+    - With any other result, keep the fence and investigate.
+
 1. Run the command with the unchanged pin file and the same bucket, trust and OIDC flags as `account init`.
    It takes no signing private keys.
+   If an older build ran the interrupted `account init`, add `-schema-version=1`.
 
    ```sh
    margit-store account confirm-init -store=s3 -bucket=live \
@@ -872,7 +900,9 @@ The command checks consistency with the signed directory but cannot establish wh
 
 The command verifies the live directory and its signed audit intent against the pin before it writes to the archive.
 It exports the archive record if it is missing, then checks its bytes and its COMPLIANCE retention.
-It never writes to the live bucket, and running it again is safe.
+It can't tell a record that was never exported from one that was lost, so repeat all of step 2 before every run, starting with the fence for the earlier runs.
+Evidence that allowed one run doesn't allow the next, because it doesn't cover the export of the run in between.
+The command never writes to the live bucket.
 
 The command refuses these states.
 Keep the pin, leave accounts disabled and inspect both buckets and the audit intent.
@@ -881,7 +911,101 @@ Keep the pin, leave accounts disabled and inspect both buckets and the audit int
 - The live directory is missing.
   An audit intent alone doesn't prove that the directory was written.
 - The live directory is past generation 1.
+- The live directory has another version than `-schema-version`, which is 2 by default.
+  The error names both versions.
+- The archive of a version 2 directory holds a record of generation 2 or 3, which shows that the live directory was restored from an old copy.
+  The command looks for no later record, and with `-schema-version=1` it doesn't look for any record after generation 1.
+  Success therefore doesn't prove that the directory never advanced.
 - The archive holds a different record, or the record has no valid COMPLIANCE retention.
+
+### Move a version 1 directory to version 2
+
+Builds of `main` from before `account init` wrote version 2 created version 1 directories, which cannot record a suspension.
+Only `confirm-init` and `account recover` accept them ([ADR 0083](adr/0083-account-suspension.md)).
+Do not delete the directory or run `account init` again.
+
+Version 2 reserves room for a suspension record of every account, so a large version 1 directory may not fit.
+The encoded bindings with their framing, plus 68 bytes for each binding, must take at most 7340032 bytes (7 MiB).
+`account recover -check-capacity-file` checks that for a downloaded copy, with the epoch, generation and digest from your evidence:
+
+```sh
+umask 077
+dir=$(mktemp -d) &&
+  aws s3 cp s3://live/auth/accounts "$dir/accounts" >&2 &&
+  margit-store account recover -check-capacity-file="$dir/accounts" \
+    -store=s3 -bucket=live -trusted-key-ids="$TRUSTED_IDS" \
+    -parent-schema-version=1 -parent-epoch=<epoch> \
+    -parent-generation=<number> -parent-sha384=<digest> &&
+  rm -r "$dir"
+```
+
+Use the store and trust settings of the pods, and add `-revoked-key-ids` if they have it.
+
+This is a capacity check only.
+The command compares the digest, then verifies both signatures against the currently trusted keys, and only then decodes the directory.
+It reads the public keys from `auth/signing-keys` in the live bucket, so its credentials need only read access to that object.
+It takes no private keys, writes and signs nothing, and doesn't contact the backup bucket.
+It doesn't check the pin, the audit intent or the archive, so success doesn't show that a recovery will work.
+
+- Exit status 0 and `capacity check only` mean that the file is the generation in your evidence, that trusted keys signed it and that it fits.
+- `signing: signature not valid` means that a signature is wrong, or that its key is revoked, not trusted or missing from `auth/signing-keys`.
+  Check that the key IDs are those of the pods.
+  If they are, stop, because `account recover` refuses that directory too, even if its digest matches your evidence.
+  Never move a revoked key back to the trusted ones to get past this.
+- `accounts: directory full` means that it doesn't fit.
+  The directory stays on version 1, and suspension has to wait for a larger format.
+  Never drop bindings to make room.
+- `parent generation differs from the independent evidence` means that the live object isn't the one you recorded.
+  Fence every writer and investigate, and don't copy the digest from the message into the flags.
+- With any other error, the check has no result.
+
+After a failure the copy stays in the temporary directory.
+It holds every bound `sub`, so delete it when you no longer need it.
+The download was not run against a real store.
+
+Follow these steps in order.
+An interrupted `account init` is one that never reported success and that `confirm-init` has not confirmed since.
+
+1. Read [What the command refuses](recovery.md#what-the-command-refuses), and stop if one of the cases applies.
+1. Unless `account init` was interrupted, take the epoch, the generation and the SHA-384 digest of the last `auth/accounts` object from records kept outside both buckets.
+   Stop if you have no such records.
+   Do not compute the digest from the live object now, because the bucket could have been restored to an older state ([Spec 3](spec/03-bucket-layout.md#49-publication-of-a-recovered-epoch)).
+   Then run the capacity check before you fence anything, and go on only if it succeeds.
+
+   After an interrupted `account init` there is no digest to compare yet, so skip this check.
+   The directory is still the empty generation 1, which always fits, and `confirm-init` refuses any later one.
+1. Keep account sign-in and provisioning disabled, and set up the whole fence in step 1 of [Run the recovery](recovery.md#run-the-recovery).
+1. Only if `account init` was interrupted, finish it under this fence and create the evidence:
+
+    1. Check your records for anything that wrote the directory after the interrupted `account init`, or that names a later generation or a digest.
+       If they name a later write, keep the fence and investigate.
+    1. List the archive and decide by the result, as in step 2 of [Confirm an interrupted initialization](#confirm-an-interrupted-initialization).
+       Don't skip this, because `confirm-init` doesn't look for later records of a version 1 directory.
+       If the list is empty, go on only with the independent evidence that step 2 requires.
+    1. Run [`confirm-init`](#confirm-an-interrupted-initialization) with `-schema-version=1`.
+       If it fails, stop and keep the fence.
+    1. Record the digest of generation 1 with the commands in [Initialize the account directory](#initialize-the-account-directory).
+       Save it outside both buckets with the epoch from the pin and the generation number 1.
+       This is your evidence.
+       A digest from the live object is acceptable only here, because `confirm-init` has just verified that object against the pin and nothing has written since.
+1. Collect everything in [Before you start](recovery.md#before-you-start), and stop if an item is missing.
+1. Run the capacity check again under the fence, with a new download and the same evidence.
+   Do this after an interrupted `account init` too.
+   If it fails, don't start the recovery, and keep the fence until you know why.
+   After `accounts: directory full` you can lift the fence, because the recovery has not started.
+1. Run `margit-store account recover` with that evidence, the old pin as `-parent-pin-file` and `-parent-schema-version=1`.
+   Without `-new-pin-file` it contacts no bucket and only prints a new pin.
+   Save that pin outside both buckets.
+1. Run the same command again with the new pin as `-new-pin-file` and the confirmation flags that `-h` lists.
+   It continues the directory in a new version 2 epoch and keeps every binding.
+   If it fails, keep the fence, both pins and the evidence, and follow [If the recovery fails](recovery.md#if-the-recovery-fails) before you run it again.
+   Another attempt can hide the loss of an archive record.
+1. If it succeeds, save the evidence that it prints outside both buckets, next to the new pin.
+   Keep the fence until every pod has the new pin.
+   Changing the pin on the pods is not built, so with this release the fence stays in place.
+
+Builds that created version 1 directories refuse a version 2 directory, so do not go back to one of them afterwards.
+For a directory that `account init` created in version 2, a later recovery takes `-parent-schema-version=2`.
 
 ## Operator tasks
 

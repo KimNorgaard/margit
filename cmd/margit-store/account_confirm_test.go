@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -50,13 +54,19 @@ func TestAccountConfirmInit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		live, archive []fake.Rule
 		initOK        bool
+
+		// archived is set if the record exists before confirm-init runs.
+		archived bool
 	}{
-		"init succeeded": {initOK: true},
+		"init succeeded": {initOK: true, archived: true},
 		"export failed": {
 			archive: []fake.Rule{{Op: fake.OpPut, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)}},
 		},
 		"archive read-back failed": {
-			archive: []fake.Rule{{Op: fake.OpGet, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)}},
+			// Initialize looks for the first two generations before the live write, and
+			// for a delete marker before the export.
+			archive:  []fake.Rule{{Op: fake.OpGet, Key: "accounts/*/*/*", Skip: 3, Times: 1, Fault: fake.Fail(down)}},
+			archived: true,
 		},
 		"live outcome ambiguous": {
 			live: []fake.Rule{
@@ -78,6 +88,9 @@ func TestAccountConfirmInit(t *testing.T) {
 			var stdout strings.Builder
 			if err := b.run(t.Context(), &stdout, io.Discard); (err == nil) != tc.initOK {
 				t.Fatalf("run = %v, want success %t", err, tc.initOK)
+			}
+			if got := stored(t, archive, recordKey(b.config)) != nil; got != tc.archived {
+				t.Fatalf("record archived: %t, want %t", got, tc.archived)
 			}
 			before, objects := stored(t, live, accounts.Key), countKeys(t, live, "")
 
@@ -113,6 +126,228 @@ func TestAccountConfirmInit(t *testing.T) {
 	}
 }
 
+// A failed confirm-init can have exported the record. If the record is then lost,
+// the next run can't tell and writes it again, so the error of the failed run must
+// tell the operator to rule that out first.
+func TestAccountConfirmInitLostExport(t *testing.T) {
+	down := errors.New("store down")
+	for _, version := range []uint{1, 2} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			b, archive := newBootstrap(t, fake.New(nil))
+			archive.Add(fake.Rule{Op: fake.OpPut, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)})
+			var err error
+			if version == 1 {
+				err = initV1(t, &b)
+			} else {
+				err = b.run(t.Context(), io.Discard, io.Discard)
+			}
+			if !errors.Is(err, down) {
+				t.Fatalf("init = %v, want %v", err, down)
+			}
+			record := recordKey(b.config)
+			if stored(t, archive, record) != nil {
+				t.Fatal("init exported the record")
+			}
+			b.signer = nil
+
+			archive.Add(fake.Rule{Op: fake.OpPut, Key: record, Times: 1, Fault: fake.FailAfter(down)})
+			var stderr strings.Builder
+			err = b.confirm(t.Context(), &stderr)
+			if !errors.Is(err, down) {
+				t.Fatalf("confirm = %v, want %v", err, down)
+			}
+			for _, want := range []string{
+				"keep the writers fenced", "keep the pin", record, "this run may have written that object",
+				"don't run account confirm-init again unless evidence kept outside both buckets proves that no run ever wrote it, this one included",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("confirm = %v, want %q", err, want)
+				}
+			}
+			if stderr.String() != "" {
+				t.Errorf("reported success: %q", stderr.String())
+			}
+			exported := stored(t, archive, record)
+			if exported == nil {
+				t.Fatal("the failed run didn't export the record")
+			}
+
+			if err := archive.Delete(t.Context(), record); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.confirm(t.Context(), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(stored(t, archive, record), exported) {
+				t.Error("the next run didn't write the same record again")
+			}
+		})
+	}
+}
+
+// retainedBucket is a backup bucket that puts a COMPLIANCE retention on every
+// record. s3Archive talks to it through do.
+type retainedBucket struct {
+	// records has the URL path of each record as its key.
+	records map[string]*retainedRecord
+
+	// versionOnly leaves the retention out of the replies to GetObject, as RustFS
+	// does.
+	versionOnly bool
+
+	// These are the statuses of failing requests, or 0 for none. A failing put
+	// stores nothing.
+	put, get, retention int
+}
+
+type retainedRecord struct{ body, until string }
+
+func (s *retainedBucket) do(r *http.Request) (*http.Response, error) {
+	const failure = "<Error><Code>Failed</Code></Error>"
+	q := r.URL.Query()
+	if q.Has("object-lock") {
+		return archiveReply(r, http.StatusOK, nil, lockConfig("COMPLIANCE")), nil
+	}
+	record, found := s.records[r.URL.Path]
+	if r.Method == http.MethodPut {
+		switch {
+		case s.put != 0:
+			return archiveReply(r, s.put, nil, failure), nil
+		case found:
+			return archiveReply(r, http.StatusPreconditionFailed, nil, "<Error><Code>PreconditionFailed</Code></Error>"), nil
+		}
+		body, err := io.ReadAll(r.Body)
+		s.records[r.URL.Path] = &retainedRecord{body: string(body), until: testRetainedUntil.Format(time.RFC3339)}
+		return archiveReply(r, http.StatusOK, nil, ""), err
+	}
+
+	switch {
+	case !found:
+		return archiveReply(r, http.StatusNotFound, nil, "<Error><Code>NoSuchKey</Code></Error>"), nil
+	case q.Has("retention") && s.retention != 0:
+		return archiveReply(r, s.retention, nil, failure), nil
+	case q.Has("retention"):
+		return archiveReply(r, http.StatusOK, nil,
+			"<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>"+record.until+"</RetainUntilDate></Retention>"), nil
+	case s.get != 0:
+		return archiveReply(r, s.get, nil, failure), nil
+	case s.versionOnly:
+		return archiveReply(r, http.StatusOK, http.Header{"X-Amz-Version-Id": {"v1"}}, record.body), nil
+	}
+	return archiveReply(r, http.StatusOK, lockHeader("COMPLIANCE", record.until), record.body), nil
+}
+
+// An init of either version that stopped after its live write is finished by
+// confirm-init. Each run reports the retention that the record has at that time.
+func TestAccountConfirmInitRetained(t *testing.T) {
+	for name, tc := range map[string]struct {
+		put, get, retention int
+		versionOnly         bool
+		archived            bool
+	}{
+		"export refused":               {put: http.StatusForbidden},
+		"export refused, version only": {put: http.StatusForbidden, versionOnly: true},
+		"read-back refused":            {get: http.StatusForbidden, archived: true},
+		"retention lookup refused":     {retention: http.StatusForbidden, versionOnly: true, archived: true},
+	} {
+		for _, version := range []uint{1, 2} {
+			t.Run(fmt.Sprintf("%s/version %d", name, version), func(t *testing.T) {
+				live := fake.New(nil)
+				b, _ := newBootstrap(t, live)
+				bucket := &retainedBucket{
+					records: map[string]*retainedRecord{}, versionOnly: tc.versionOnly,
+					put: tc.put, get: tc.get, retention: tc.retention,
+				}
+				b.archive = newArchive(archiveConfig{bucket: "backup", region: "eu-north-1", endpoint: "https://s3.airgap.example"},
+					aws.Credentials{AccessKeyID: "ARCHIVE", SecretAccessKey: archiveSecret}, bucket.do)
+
+				var err error
+				if version == 1 {
+					err = initV1(t, &b)
+				} else {
+					err = b.run(t.Context(), io.Discard, io.Discard)
+				}
+				if !errors.Is(err, accounts.ErrArchive) {
+					t.Fatalf("init = %v, want ErrArchive", err)
+				}
+				path := "/backup/" + recordKey(b.config)
+				if _, ok := bucket.records[path]; ok != tc.archived {
+					t.Fatalf("record archived: %t, want %t", ok, tc.archived)
+				}
+				before, objects := stored(t, live, accounts.Key), countKeys(t, live, "")
+				bucket.put, bucket.get, bucket.retention = 0, 0, 0
+				b.signer = nil
+
+				// The operator extends the retention between two runs.
+				for _, until := range []string{testRetainedUntil.Format(time.RFC3339), "2100-01-02T03:04:05Z"} {
+					if r := bucket.records[path]; r != nil {
+						r.until = until
+					}
+					var stderr strings.Builder
+					if err := b.confirm(t.Context(), &stderr); err != nil {
+						t.Fatal(err)
+					}
+					if want := recordKey(b.config) + " is under COMPLIANCE retention until " + until + "\n"; !strings.Contains(stderr.String(), want) {
+						t.Errorf("stderr %q lacks %q", stderr.String(), want)
+					}
+					if got := strings.Contains(stderr.String(), "account recover"); got != (version == 1) {
+						t.Errorf("stderr %q asks for a recovery: %t", stderr.String(), got)
+					}
+				}
+
+				bucket.records[path].until = "2001-01-02T03:04:05Z"
+				var stderr strings.Builder
+				if err := b.confirm(t.Context(), &stderr); !errors.Is(err, errObjectRetention) || stderr.String() != "" {
+					t.Errorf("expired retention: confirm = %v, stderr %q, want only errObjectRetention", err, stderr.String())
+				}
+				if len(bucket.records) != 1 {
+					t.Errorf("%d archive records, want 1", len(bucket.records))
+				}
+				if !bytes.Equal(stored(t, live, accounts.Key), before) || countKeys(t, live, "") != objects {
+					t.Error("the live bucket changed")
+				}
+			})
+		}
+	}
+}
+
+// The operator states the version, so confirm-init refuses the other one and
+// exports nothing. The error names both versions.
+func TestAccountConfirmInitVersion(t *testing.T) {
+	down := errors.New("store down")
+	for _, version := range []uint{1, 2} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			b, archive := newBootstrap(t, fake.New(nil))
+			archive.Add(fake.Rule{Op: fake.OpPut, Key: "accounts/*/*/*", Times: 1, Fault: fake.Fail(down)})
+			var err error
+			if version == 1 {
+				err = initV1(t, &b)
+			} else {
+				err = b.run(t.Context(), io.Discard, io.Discard)
+			}
+			if !errors.Is(err, down) {
+				t.Fatalf("init = %v, want %v", err, down)
+			}
+
+			b.schemaVersion = 3 - version
+			var stderr strings.Builder
+			err = b.confirm(t.Context(), &stderr)
+			want := fmt.Sprintf("schema version: %d, and -schema-version is %d", version, 3-version)
+			if !errors.Is(err, accounts.ErrSchemaVersion) || !strings.Contains(err.Error(), want) {
+				t.Errorf("confirm = %v, want %q", err, want)
+			}
+			if stderr.String() != "" || countKeys(t, archive, "") != 0 {
+				t.Errorf("reported %q with %d archive objects, want nothing", stderr.String(), countKeys(t, archive, ""))
+			}
+
+			b.schemaVersion = version
+			if err := b.confirm(t.Context(), io.Discard); err != nil {
+				t.Errorf("with the right version: %v", err)
+			}
+		})
+	}
+}
+
 // advance binds a subject, so generation 2 is live. Its export fails once.
 func advance(t *testing.T, b accountBootstrap, archive *fake.Store) {
 	t.Helper()
@@ -122,14 +357,7 @@ func advance(t *testing.T, b accountBootstrap, archive *fake.Store) {
 // advanceWith is advance for any change.
 func advanceWith(t *testing.T, b accountBootstrap, archive *fake.Store, ch accounts.Change) {
 	t.Helper()
-	store, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, err := accounts.New(accounts.Options{Store: b.live, Signer: b.signer, Verifier: b.verifier, Archive: store, Config: b.config, Now: time.Now})
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo := pinnedRepository(t, b)
 	cur, err := repo.Load(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -198,9 +426,17 @@ func TestAccountConfirmInitRefuses(t *testing.T) {
 		"archive record without retention": {func(t *testing.T, b *accountBootstrap, _, archive *fake.Store) *fake.Store {
 			t.Helper()
 			loadPinned(t, *b)
-			archive.Add(fake.Rule{Op: fake.OpGet, Key: "accounts/*/*/*", Fault: fake.Fail(errObjectRetention)})
+			archive.Add(fake.Rule{Op: fake.OpGet, Key: recordKey(b.config), Fault: fake.Fail(errObjectRetention)})
 			return archive
 		}, errObjectRetention.Error()},
+		"later archive record": {func(t *testing.T, b *accountBootstrap, _, archive *fake.Store) *fake.Store {
+			t.Helper()
+			next := strings.TrimSuffix(recordKey(b.config), "1") + "2"
+			if _, err := archive.Put(t.Context(), next, strings.NewReader("next"), 4, objectstore.CreateOnly()); err != nil {
+				t.Fatal(err)
+			}
+			return archive
+		}, accounts.ErrRollback.Error()},
 		"no default retention": {func(_ *testing.T, b *accountBootstrap, _, archive *fake.Store) *fake.Store {
 			b.archive = fakeArchive{Store: archive, unprotected: errors.New("no default retention")}
 			return archive
@@ -291,12 +527,20 @@ func TestAccountConfirmInitUsage(t *testing.T) {
 		"no trusted":       "-trusted-key-ids=",
 		"same bucket":      "-archive-bucket=live",
 		"signing keys":     "-signing-key-dir=" + keyDir,
+		"schema version 0": "-schema-version=0",
+		"schema version 3": "-schema-version=3",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := run(t.Context(), args(extra), io.Discard, io.Discard); !errors.Is(err, errUsage) {
 				t.Errorf("run = %v, want errUsage", err)
 			}
 		})
+	}
+
+	for extra, want := range map[string]uint{"-schema-version=1": 1, "-schema-version=2": 2, "-revoked-key-ids=": 2} {
+		if c, err := parseAccountFlags(args(extra)[2:], io.Discard, true); err != nil || c.schemaVersion != want {
+			t.Errorf("%s: schema version %d, %v, want %d", extra, c.schemaVersion, err, want)
+		}
 	}
 
 	// The pin is checked against the flags before the credentials are read.

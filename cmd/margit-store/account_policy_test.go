@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -85,7 +84,7 @@ func credentialEvents(t *testing.T, st *fake.Store) int {
 	return n
 }
 
-// newDirectory initializes a directory for issuer and the clients of
+// newDirectory initializes a version 1 directory for issuer and the clients of
 // policyPod. Its events have the signer that auditEvents trusts.
 func newDirectory(t *testing.T, issuer string) (b accountBootstrap, live, archive *fake.Store) {
 	t.Helper()
@@ -93,7 +92,7 @@ func newDirectory(t *testing.T, issuer string) (b accountBootstrap, live, archiv
 	b, archive = newBootstrap(t, live)
 	b.signer, b.verifier = signingtest.Signer(), signingtest.Verifier(t, fake.New(nil))
 	b.config.Issuer, b.config.BrowserClientID = issuer, "web"
-	if err := b.run(t.Context(), io.Discard, io.Discard); err != nil {
+	if err := initV1(t, &b); err != nil {
 		t.Fatal(err)
 	}
 	return b, live, archive

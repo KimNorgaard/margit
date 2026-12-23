@@ -181,6 +181,23 @@ The probe MUST NOT delete its `probe/<hex>` objects after it finishes.
 ### 4.4. Account directory
 
 Only explicit initialization creates `auth/accounts`.
+Initialization MUST write a version 2 directory, because version 1 cannot record a suspension.
+It enables nothing, and the operator pins the result before any pod uses it.
+Older builds initialized version 1 directories.
+Such a directory needs a recovery (Section 4.9) before normal operation.
+
+An initialization can stop after its live write and before its export.
+The operator then confirms it, with every writer fenced.
+The confirmation follows the rules of a read below, accepts only the first generation, and never writes to the live bucket.
+The operator states the version with the pin, so an interrupted version 1 initialization can still be confirmed.
+
+If the archive has no record of the first generation, the confirmation writes one.
+An absent record may never have been exported, or it may have been exported and lost, and the archive looks the same in both cases.
+The operator therefore confirms such an initialization only with independently retained evidence that positively shows that the record was never written.
+The evidence has to cover every attempt that could have exported the record until the operator last found it absent, including earlier confirmations.
+A confirmation can export the record and lose the reply, so evidence that covers only the time before it does not permit another one.
+A log without an entry for the record is no such evidence.
+
 A missing directory blocks reads and routine writes.
 A reader verifies the [signed directory](04-formats.md#59-account-directory) against its configured pin and OIDC clients.
 It verifies the corresponding [audit intent](11-audit-log.md#33-bodies), exports the committed generation and confirms an exact match in the independent archive.

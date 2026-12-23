@@ -42,9 +42,11 @@ func accountCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 type accountInitConfig struct {
 	storeConfig
 
-	// keyDir is empty for confirm-init, and only confirm-init sets pinFile.
-	keyDir  string
-	pinFile string
+	// keyDir is empty for confirm-init, and only confirm-init sets pinFile and
+	// schemaVersion.
+	keyDir        string
+	pinFile       string
+	schemaVersion uint
 
 	trusted  []string
 	revoked  []string
@@ -74,6 +76,7 @@ func parseAccountFlags(args []string, stderr io.Writer, confirm bool) (accountIn
 	check := addAccountFlags(fs, &c)
 	if confirm {
 		fs.StringVar(&c.pinFile, "pin-file", "", "`file` with the unchanged standard output of account init (required)")
+		fs.UintVar(&c.schemaVersion, "schema-version", 2, "schema version of the directory, 1 only if an older build ran the interrupted account init")
 		fs.BoolVar(&fenced, "confirm-fenced-writers", false, "confirm that nothing can write the account directory, including delayed writes of account init (required)")
 	} else {
 		fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
@@ -95,6 +98,9 @@ func parseAccountFlags(args []string, stderr io.Writer, confirm bool) (accountIn
 	}
 	if confirm && (c.pinFile == "" || !fenced) {
 		return fail("-pin-file and -confirm-fenced-writers are required")
+	}
+	if confirm && c.schemaVersion != 1 && c.schemaVersion != 2 {
+		return fail("-schema-version must be 1 or 2")
 	}
 	if !confirm && c.keyDir == "" {
 		return fail("-signing-key-dir is required")
@@ -129,20 +135,8 @@ func addAccountFlags(fs *flag.FlagSet, c *accountInitConfig) (check func() strin
 		if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
 			return msg
 		}
-		if trusted == "" {
-			return "-trusted-key-ids is required"
-		}
-		var err error
-		if c.trusted, err = keyIDs(trusted); err != nil {
-			return "-trusted-key-ids: " + err.Error()
-		}
-		if c.revoked, err = keyIDs(revoked); err != nil {
-			return "-revoked-key-ids: " + err.Error()
-		}
-		for _, id := range c.revoked {
-			if slices.Contains(c.trusted, id) {
-				return "key ID " + id + " is in both -trusted-key-ids and -revoked-key-ids"
-			}
+		if msg := c.setKeyIDs(trusted, revoked); msg != "" {
+			return msg
 		}
 		if err := c.accounts.Validate(); err != nil {
 			return err.Error()
@@ -151,8 +145,31 @@ func addAccountFlags(fs *flag.FlagSet, c *accountInitConfig) (check func() strin
 	}
 }
 
-// initAccounts creates the empty account directory of a fresh deployment. See
-// docs/adr/0079-storage-account-directory.md.
+// setKeyIDs sets c.trusted and c.revoked from the values of -trusted-key-ids and
+// -revoked-key-ids, and returns what is wrong with them, or "".
+func (c *accountInitConfig) setKeyIDs(trusted, revoked string) string {
+	if trusted == "" {
+		return "-trusted-key-ids is required"
+	}
+	var err error
+	if c.trusted, err = keyIDs(trusted); err != nil {
+		return "-trusted-key-ids: " + err.Error()
+	}
+	if c.revoked, err = keyIDs(revoked); err != nil {
+		return "-revoked-key-ids: " + err.Error()
+	}
+	for _, id := range c.revoked {
+		if slices.Contains(c.trusted, id) {
+			return "key ID " + id + " is in both -trusted-key-ids and -revoked-key-ids"
+		}
+	}
+	return ""
+}
+
+// initAccounts creates the empty version 2 account directory of a fresh
+// deployment. It doesn't enable accounts. See
+// docs/adr/0079-storage-account-directory.md and
+// docs/adr/0083-account-suspension.md.
 func initAccounts(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	c, err := parseAccountInit(args, stderr)
 	if err != nil {
@@ -203,6 +220,8 @@ func newAccountBootstrap(ctx context.Context, c accountInitConfig) (accountBoots
 		archive:  newArchive(c.archive, creds, archiveHTTPClient().Do),
 		verifier: signing.NewVerifier(live, c.trusted, c.revoked),
 		config:   c.accounts,
+
+		schemaVersion: c.schemaVersion,
 	}, nil
 }
 
@@ -237,19 +256,24 @@ type accountBootstrap struct {
 	signer   *signing.Signer
 	verifier *signing.Verifier
 	config   accounts.Config
+
+	// schemaVersion is the directory version that confirm accepts, 1 or 2. run
+	// ignores it, because no new directory may have version 1.
+	schemaVersion uint
 }
 
-// run prints the pin to stdout before it writes anything. Only a nil error means
-// that the directory is live and its archive record is under retention.
+// run creates a version 2 directory. It prints the pin to stdout before it writes
+// anything. Only a nil error means that the directory is live and its archive
+// record is under retention.
 func (b accountBootstrap) run(ctx context.Context, stdout, stderr io.Writer) error {
 	if err := b.preflight(ctx); err != nil {
 		return err
 	}
-	archive, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
+	archive, err := accounts.NewArchiveStoreV2(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
 	if err != nil {
 		return err
 	}
-	repo, err := accounts.New(accounts.Options{
+	repo, err := accounts.NewV2(accounts.Options{
 		Store: b.live, Signer: b.signer, Verifier: b.verifier, Archive: archive, Config: b.config, Now: time.Now,
 	})
 	if err != nil {

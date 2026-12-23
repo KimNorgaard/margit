@@ -291,7 +291,7 @@ Pushes after the backup are lost, and their event IDs repeat, as in [Restore a m
 ## Recover the account directory
 
 `margit-store account recover` continues an intact [account directory](deployment.md#initialize-the-account-directory) in a new epoch with directory version 2.
-It accepts a version 1 epoch from `account init`, or a version 2 epoch from an earlier `account recover`.
+It accepts a version 2 epoch from `account init` or an earlier `account recover`, or a version 1 epoch from the `account init` of an older build.
 Every binding, suspension and client ID stays the same.
 
 The live directory never returns to version 1, and pods of this release can't load version 2.
@@ -310,6 +310,8 @@ Stop and keep both buckets as they are in these cases, because the command has n
 - You have no evidence of the last generation from before the recovery.
   Don't compute it from the buckets now.
   Two buckets that were rolled back together agree with each other, and the command can't tell where your values came from.
+  An interrupted `account init` has no evidence yet, so [confirm it](deployment.md#confirm-an-interrupted-initialization) under the fence and record the evidence of generation 1 before you continue.
+  For version 1, follow the order in [Move a version 1 directory to version 2](deployment.md#move-a-version-1-directory-to-version-2).
 - The issuer or a client ID has to change.
 - A record in the backup bucket differs, has no COMPLIANCE retention or is hidden by a delete marker.
 - A record in the backup bucket is missing, except in the one case below.
@@ -318,11 +320,13 @@ The live directory can be exactly one generation ahead of the last archive recor
 The command accepts this if the live directory matches your evidence, its signatures and audit intent verify, and it directly follows the last record.
 It then exports the missing record before it publishes the new epoch.
 The first record of the epoch and every other record before the live generation must exist.
-If the first record is missing after `account init`, [confirm the initialization](deployment.md#confirm-an-interrupted-initialization) instead.
+If the first record is missing after `account init`, follow [Confirm an interrupted initialization](deployment.md#confirm-an-interrupted-initialization) instead, which has the same condition for writing the record.
 
 The command can't tell a record that was never exported from one that was lost.
-If anything shows that the record of the live generation existed, such as a success message or your own notes, its absence is lost evidence.
-Stop and investigate, because the command would write the record again and hide the loss.
+If the record of the live generation is missing, run the command only if evidence kept outside both buckets positively shows that the record never existed.
+The evidence must cover every attempt that could have exported the record until you last checked the archive, including earlier runs of `account recover`.
+An empty archive listing or a log without an entry for the record doesn't show that.
+Without such evidence, stop and investigate, because the command would write the record again and hide a loss.
 
 ### Before you start
 
@@ -342,7 +346,9 @@ The signing keys and the archive credentials are read from files, and the live c
 
 ### Run the recovery
 
-This example moves the directory from `account init` to version 2.
+This example continues a version 2 directory that `account init` created.
+For a [version 1 directory](deployment.md#move-a-version-1-directory-to-version-2) from an older build, use `-parent-schema-version=1` in step 2.
+That section also has the capacity checks to run before the fence and again under it.
 
 1. Fence every writer of the account directory and its archive, and keep the whole fence until every pod has the new pin:
 
@@ -367,7 +373,7 @@ This example moves the directory from `account init` to version 2.
       -archive-bucket=account-backup -archive-region=eu-north-1 \
       -archive-endpoint=https://backup.example.org \
       -archive-credentials-file=/run/secrets/archive \
-      -parent-pin-file=parent.pin -parent-schema-version=1 \
+      -parent-pin-file=parent.pin -parent-schema-version=2 \
       -parent-epoch=<epoch> -parent-generation=<number> -parent-sha384=<digest>
     ```
 
@@ -449,6 +455,7 @@ Check these before another attempt, and don't delete anything:
    A log entry for a successful write of a record, or for one refused with a 412, shows that the record existed.
    A log without such an entry shows nothing, because stores deliver access logs on a best-effort basis and can drop or delay entries.
 1. If a record is missing, run the command again only if independent evidence positively shows that it never existed.
+   The evidence must cover every attempt until this check, including the one that failed last.
    Without that evidence, or if anything shows that the record existed, keep the fence, don't run the command again and investigate.
 1. If a record differs, has no COMPLIANCE retention or is hidden by a delete marker, stop and investigate, because another attempt can't repair it.
 

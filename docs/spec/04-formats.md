@@ -694,7 +694,7 @@ These checks compare `not_before` with the stored value only.
 They use no clock, so they cannot tell whether a reactivation chose a time late enough to refuse the credentials issued before it.
 [Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) says which time the writer chooses.
 
-No live directory uses version 2 yet.
+A new directory starts in version 2 ([Spec 3, section 4.4](03-bucket-layout.md#44-account-directory)).
 Only the fenced recovery of [Spec 3, section 4.9](03-bucket-layout.md#49-publication-of-a-recovered-epoch) can replace a version 1 directory with one, because it verifies the version 1 history that holds the bindings.
 Until pods can load a version 2 epoch, a pod MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
 The offline replay and the reconciliation of [Spec 3](03-bucket-layout.md#46-offline-replay-of-an-epoch) can read a version 2 epoch when the operator states that version, because they never write to the live bucket.
@@ -729,7 +729,7 @@ A record is never rewritten, so one with the wrong version would stay in the arc
   A re-signing that repeated an unchanged state record would rebuild the same directory, and one generation would then have two valid records.
 - A reader MUST reject a delta in which the event ID of `changed` is not the latest event ID in the header.
 
-The archive holds only version 1 records today, because no live directory uses version 2.
+An epoch that an older build initialized has version 1 records, and every newer epoch has version 2 records.
 
 A replay reader MUST start at the pinned snapshot, or at a generation the same process already verified back to that snapshot, and verify each consecutive signed directory and its corresponding signed intent before advancing.
 A process that resumes this way holds the generation in memory, and first confirms its record in the archive and verifies it as a replay would ([Spec 3, Bucket layout](03-bucket-layout.md#44-account-directory)).
@@ -1296,7 +1296,7 @@ message SignedAccountDirectory {
 // AccountDirectory binds external subjects to storage accounts. Its encoding
 // is canonical, and a reader refuses unknown fields.
 message AccountDirectory {
-  // 1 in this release. Version 2 adds states, and no pod reads or writes it yet.
+  // 2 in a new directory. Version 1, which older builds created, has no states.
   // A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so versions never repeat.
