@@ -120,7 +120,7 @@ func (c *Cache) checkPack(p *pacer, id string, r *repo, name string, pack *margi
 		if err := r.RLock(p.ctx); err != nil {
 			return err
 		}
-		f, err := os.Open(path)
+		f, err := os.Open(path) //nolint:gosec // G304: acquire and packNames allow only ULIDs in the path, and the bytes are only hashed.
 		cached := r.snap != nil && r.packs[name] != nil
 		r.RUnlock()
 		if errors.Is(err, fs.ErrNotExist) && !cached {
@@ -161,7 +161,7 @@ func (c *Cache) drop(id string, r *repo, name, path string, f *os.File) (bool, e
 		if !sameFile(path, f) {
 			return false, nil
 		}
-	} else if g, err := os.Open(path); err == nil {
+	} else if g, err := os.Open(path); err == nil { //nolint:gosec // G304: checkPack built the path from ULIDs, and nothing is read.
 		_ = g.Close()
 		return false, nil
 	} else if exhausted(err) {

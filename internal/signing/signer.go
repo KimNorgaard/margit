@@ -71,7 +71,7 @@ func LoadSigner(dir string) (*Signer, error) {
 }
 
 func readPKCS8(path string) (any, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: LoadSigner joins the operator's key directory and a constant file name.
 	if err != nil {
 		return nil, fmt.Errorf("signing: read key: %w", err)
 	}

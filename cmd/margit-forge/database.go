@@ -51,7 +51,7 @@ func database(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return errUsage
 	}
 
-	file, err := databaseFlags(name, args[1:], stderr)
+	file, err := databaseFlags(name, args[1:], stderr) //nolint:gosec // G602: Without arguments, name is empty and the switch has returned.
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func databaseFlags(name string, args []string, stderr io.Writer) (file string, e
 }
 
 func readDSN(file string) (*pgx.ConnConfig, error) {
-	b, err := os.ReadFile(file)
+	b, err := os.ReadFile(file) //nolint:gosec // G304: The path comes only from the operator's -database-dsn-file flag.
 	if err != nil {
 		// The path is left out, because it is the DSN when an operator passes
 		// that in place of a file.

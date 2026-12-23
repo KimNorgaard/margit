@@ -207,7 +207,7 @@ func authSetupGitCmd(g *globals) *cobra.Command {
 				{"config", "--global", "--replace-all", key, ""},
 				{"config", "--global", "--add", key, "!" + shellQuote(exe) + " auth git-credential"},
 			} {
-				if out, err := exec.CommandContext(cmd.Context(), "git", args...).CombinedOutput(); err != nil {
+				if out, err := exec.CommandContext(cmd.Context(), "git", args...).CombinedOutput(); err != nil { //nolint:gosec // G204: No shell runs here, normalizeHost checked the host in key, and shellQuote quotes exe for git.
 					return fmt.Errorf("git %s: %w: %s", strings.Join(args[:3], " "), err, bytes.TrimSpace(out))
 				}
 			}

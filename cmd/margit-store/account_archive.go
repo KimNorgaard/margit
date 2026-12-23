@@ -270,7 +270,7 @@ func (a *s3Archive) versionRetention(ctx context.Context, key, version *string) 
 // errors leave out the SDK's, which can quote the file.
 func readArchiveCredentials(ctx context.Context, path string) (aws.Credentials, error) {
 	// The SDK takes an unreadable file for an empty one.
-	if _, err := os.ReadFile(path); err != nil {
+	if _, err := os.ReadFile(path); err != nil { //nolint:gosec // G304: The path comes only from the operator's -archive-credentials-file flag.
 		return aws.Credentials{}, errors.New("cannot read -archive-credentials-file")
 	}
 	sc, err := awsconfig.LoadSharedConfigProfile(ctx, "default", func(o *awsconfig.LoadSharedConfigOptions) {
