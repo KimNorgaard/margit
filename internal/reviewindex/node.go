@@ -1,0 +1,236 @@
+package reviewindex
+
+import (
+	"bytes"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"strings"
+
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// ErrNode means a node is invalid, or isn't the one its parent or repository
+// names. Errors give positions and limits, never values from the node.
+var ErrNode = errors.New("reviewindex: invalid node")
+
+const (
+	nodeSchemaVersion = 1
+
+	maxNodeSize   = 16 << 10
+	maxRecordSize = 4 << 10
+	maxLevel      = 8
+
+	// Splitting leaves at least this many children in a branch below the root.
+	minChildren = 30
+)
+
+// Node is a node whose structure is valid. A leaf has level 0 and Records, and
+// a branch has Children.
+type Node struct {
+	Level    uint64
+	Records  []Record
+	Children []*margitv1.ReviewChild
+
+	repoID string
+
+	// The first key after the node's range, nil if the range has no end.
+	end []byte
+}
+
+// Record is one record of a leaf. Its key is valid.
+type Record struct {
+	Key []byte
+	Seq uint64
+
+	// UncheckedValue is only known to be present or absent as the kind of
+	// record requires. Decode and check it before any use.
+	UncheckedValue []byte
+}
+
+// DecodeRoot decodes the root node of a repository's index, which can have any
+// level. The caller has checked b against the ObjectRef of the root.
+func DecodeRoot(b []byte, repoID string) (*Node, error) {
+	return decode(b, repoID, nil)
+}
+
+// DecodeChild decodes the node that n.Children[i] names, and checks its level
+// and keys against n. The caller has checked b against the child's ObjectRef.
+func (n *Node) DecodeChild(i int, b []byte) (*Node, error) {
+	if i < 0 || i >= len(n.Children) {
+		return nil, fmt.Errorf("%w: parent has no child %d", ErrNode, i)
+	}
+	end := n.end
+	if i+1 < len(n.Children) {
+		end = n.Children[i+1].GetFirstKey()
+	}
+	c, err := decode(b, n.repoID, end)
+	if err != nil {
+		return nil, err
+	}
+	if c.Level+1 != n.Level {
+		return nil, fmt.Errorf("%w: level isn't one below the parent's", ErrNode)
+	}
+	if c.Level > 0 && len(c.Children) < minChildren {
+		return nil, fmt.Errorf("%w: branch below the root with fewer than %d children", ErrNode, minChildren)
+	}
+	if !bytes.Equal(c.firstKey(), n.Children[i].GetFirstKey()) {
+		return nil, fmt.Errorf("%w: first key isn't the one in the parent", ErrNode)
+	}
+	return c, nil
+}
+
+// firstKey returns nil for an empty leaf.
+func (n *Node) firstKey() []byte {
+	switch {
+	case len(n.Records) > 0:
+		return n.Records[0].Key
+	case len(n.Children) > 0:
+		return n.Children[0].GetFirstKey()
+	default:
+		return nil
+	}
+}
+
+func decode(b []byte, repoID string, end []byte) (*Node, error) {
+	// The size also bounds what decoding allocates.
+	if len(b) > maxNodeSize {
+		return nil, fmt.Errorf("%w: over the limit of %d bytes", ErrNode, maxNodeSize)
+	}
+	if err := checkRecordSizes(b); err != nil {
+		return nil, err
+	}
+	m := &margitv1.ReviewNode{}
+	if err := proto.Unmarshal(b, m); err != nil {
+		return nil, fmt.Errorf("%w: not a ReviewNode", ErrNode)
+	}
+	if m.GetSchemaVersion() != nodeSchemaVersion {
+		return nil, fmt.Errorf("%w: unsupported schema version", ErrNode)
+	}
+	if hasUnknown(m) {
+		return nil, fmt.Errorf("%w: unknown field", ErrNode)
+	}
+	if !ulid.Valid(repoID) || m.GetRepoId() != repoID {
+		return nil, fmt.Errorf("%w: wrong repository ID", ErrNode)
+	}
+
+	n := &Node{Level: m.GetLevel(), Children: m.GetChildren(), repoID: repoID, end: end}
+	switch {
+	case n.Level > maxLevel:
+		return nil, fmt.Errorf("%w: over the highest level of %d", ErrNode, maxLevel)
+	case n.Level == 0 && len(n.Children) > 0:
+		return nil, fmt.Errorf("%w: leaf with children", ErrNode)
+	case n.Level > 0 && len(m.GetRecords()) > 0:
+		return nil, fmt.Errorf("%w: branch with records", ErrNode)
+	case n.Level > 0 && len(n.Children) == 0:
+		return nil, fmt.Errorf("%w: branch without children", ErrNode)
+	}
+
+	var prev []byte
+	for i, r := range m.GetRecords() {
+		if err := checkRecord(r); err != nil {
+			return nil, fmt.Errorf("%w: record %d: %w", ErrNode, i, err)
+		}
+		if err := checkOrder(prev, r.GetKey(), end); err != nil {
+			return nil, fmt.Errorf("%w: record %d: %w", ErrNode, i, err)
+		}
+		prev = r.GetKey()
+		n.Records = append(n.Records, Record{Key: r.GetKey(), Seq: r.GetSeq(), UncheckedValue: r.GetValue()})
+	}
+	for i, c := range n.Children {
+		if err := checkChild(c, repoID); err != nil {
+			return nil, fmt.Errorf("%w: child %d: %w", ErrNode, i, err)
+		}
+		if err := checkOrder(prev, c.GetFirstKey(), end); err != nil {
+			return nil, fmt.Errorf("%w: child %d: %w", ErrNode, i, err)
+		}
+		prev = c.GetFirstKey()
+	}
+	return n, nil
+}
+
+// checkRecordSizes checks the records as encoded in b. A decoded record can be
+// smaller, because decoding keeps only the last value of a field that occurs
+// twice.
+func checkRecordSizes(b []byte) error {
+	const recordsField = 4
+
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeField(b)
+		if n < 0 {
+			return fmt.Errorf("%w: not a ReviewNode", ErrNode)
+		}
+		if num == recordsField && typ == protowire.BytesType {
+			_, _, tag := protowire.ConsumeTag(b)
+			if r, _ := protowire.ConsumeBytes(b[tag:]); len(r) > maxRecordSize {
+				return fmt.Errorf("%w: record over the limit of %d bytes", ErrNode, maxRecordSize)
+			}
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+// hasUnknown also finds known fields with the wrong wire type, which decode as
+// unknown ones.
+func hasUnknown(m *margitv1.ReviewNode) bool {
+	unknown := len(m.ProtoReflect().GetUnknown())
+	for _, r := range m.GetRecords() {
+		unknown += len(r.ProtoReflect().GetUnknown())
+	}
+	for _, c := range m.GetChildren() {
+		unknown += len(c.ProtoReflect().GetUnknown()) + len(c.GetNode().ProtoReflect().GetUnknown())
+	}
+	return unknown > 0
+}
+
+// The errors of the checks below leave out the error of CheckKey, which holds
+// the first byte of the key.
+
+func checkRecord(r *margitv1.ReviewRecord) error {
+	key := r.GetKey()
+	if CheckKey(key) != nil {
+		return errors.New("invalid key")
+	}
+	if (r.GetSeq() == 0) != (key[0] == kindPullRequest) {
+		return errors.New("sequence missing or not allowed for its kind")
+	}
+	if (len(r.GetValue()) == 0) != (key[0] == kindIntroducer || key[0] == kindRef) {
+		return errors.New("value missing or not allowed for its kind")
+	}
+	return nil
+}
+
+func checkChild(c *margitv1.ReviewChild, repoID string) error {
+	if CheckKey(c.GetFirstKey()) != nil {
+		return errors.New("invalid first key")
+	}
+	ref := c.GetNode()
+	id, ok := strings.CutPrefix(ref.GetKey(), "repos/"+repoID+"/review/")
+	if !ok || !ulid.Valid(id) {
+		return errors.New("object key isn't a review node of the repository")
+	}
+	if ref.GetSize() == 0 || ref.GetSize() > maxNodeSize {
+		return fmt.Errorf("size isn't 1 to %d bytes", maxNodeSize)
+	}
+	if len(ref.GetSha384()) != sha512.Size384 {
+		return fmt.Errorf("digest isn't %d bytes", sha512.Size384)
+	}
+	return nil
+}
+
+// checkOrder checks that key is after prev and before end. A nil prev or end
+// sets no bound.
+func checkOrder(prev, key, end []byte) error {
+	if bytes.Compare(key, prev) <= 0 {
+		return errors.New("key isn't after the one before it")
+	}
+	if end != nil && bytes.Compare(key, end) >= 0 {
+		return errors.New("key is past the range of the node")
+	}
+	return nil
+}

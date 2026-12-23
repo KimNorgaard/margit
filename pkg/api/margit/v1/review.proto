@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/manifest.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// ReviewNode is one node of a repository's review index, at most 16 KiB
+// encoded. Nodes are written once and never change. Readers refuse unknown
+// fields anywhere in a node. See docs/adr/0089-review-index.md.
+message ReviewNode {
+  // 1 in this release. Readers refuse versions they don't know. It and level
+  // are uint64 because decoders truncate a larger varint to fit a uint32.
+  uint64 schema_version = 1;
+  // The repository's ID, a ULID.
+  string repo_id = 2;
+  // Distance from the leaves, 0 for a leaf and at most 8.
+  uint64 level = 3;
+  // Sorted by key, no duplicates. Only in a leaf.
+  repeated ReviewRecord records = 4;
+  // Sorted by first key, no duplicates. Only in a branch, and at least 30
+  // unless it is the root.
+  repeated ReviewChild children = 5;
+}
+
+// ReviewRecord is one record of the review index, at most 4 KiB encoded.
+message ReviewRecord {
+  // The first byte is the kind of record.
+  bytes key = 1;
+  // The WAL sequence that the kind of record defines. Unset for a pull
+  // request, which has none.
+  uint64 seq = 2;
+  // The encoded message for the kind of record. Empty for an introducer and a
+  // ref, which have only a sequence.
+  bytes value = 3;
+}
+
+// ReviewChild names a node one level below the branch that holds it.
+message ReviewChild {
+  // The first key in the child.
+  bytes first_key = 1;
+  ObjectRef node = 2;
+}

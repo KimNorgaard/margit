@@ -21,7 +21,7 @@ The link after it is the rule, threat or past bug that the question comes from.
 | Area | Packages |
 |---|---|
 | [Object store backends](#object-store-backends) | `internal/objectstore`, `objectstore/s3`, `objectstore/gcs`, `createonly` |
-| [Commit](#commit) | `internal/wal`, `manifest`, `usecases/push`, `usecases/createrepo`, `usecases/setdefaultbranch`, `usecases/setvisibility` |
+| [Commit](#commit) | `internal/wal`, `manifest`, `reviewindex`, `usecases/push`, `usecases/createrepo`, `usecases/setdefaultbranch`, `usecases/setvisibility` |
 | [Leases](#leases) | `internal/lease` |
 | [Cache](#cache) | `internal/cache` |
 | [Compaction and GC](#compaction-and-gc) | `internal/compact`, `checkpoint`, `gc`, `maintenance` |
@@ -70,6 +70,7 @@ Input and bounds:
 - Does a reader skip WAL entry types it doesn't know?
 - Does a reader take an empty `actor_account_id` as unknown, without looking up the subject? ([Spec 4, section 4.2](spec/04-formats.md#42-entry))
 - Does a decoder refuse a schema version of 0 or above the one it knows, and keep unknown fields on a rewrite? ([Spec 4, section 2.1](spec/04-formats.md#21-schema-version))
+- Does every consumer of a review index record decode `UncheckedValue` as the message type for the record's kind, and validate it, before any use? ([FMT-103](traceability/04-formats.md), [Spec 4, section 3.5.2](spec/04-formats.md#352-index-nodes))
 
 Logging:
 
