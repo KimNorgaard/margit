@@ -360,6 +360,10 @@ A pod that missed later generations rereads the record of the last one it confir
 It keeps that generation in memory only, so a restart checks the complete history again.
 Keep the historical client configuration for every change in the epoch.
 Sign-in and the operator commands do not call the resolver yet, and no setting selects the mode.
+An [offline replay](spec/03-bucket-layout.md#46-offline-replay-of-an-epoch) can rebuild the last archived generation of a fenced epoch from the recovery bucket.
+If the live bucket is lost, replay requires independently retained verification keys and client history.
+It is only the first step of a recovery, because the archive can't show that its last records are missing.
+No command runs it yet, and reconciling its result with the live directory is not built.
 Sign-in does not yet read or write this directory.
 `internal/accounts` can also check [suspension records](spec/04-formats.md#594-account-state-records) and changes to them, but no directory holds them yet, so accounts cannot be suspended ([ADR 0083](adr/0083-account-suspension.md)).
 

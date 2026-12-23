@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 
@@ -19,6 +20,11 @@ import (
 // ErrArchiveConflict means the archive holds other bytes at the key of a
 // generation.
 var ErrArchiveConflict = errors.New("accounts: archive holds another record")
+
+// ErrRetention means the archive returned a record without showing an unexpired
+// COMPLIANCE retention for it. A Store wraps it when its Get refuses such a
+// record, but not when it failed to look up the retention.
+var ErrRetention = errors.New("accounts: archive record not under retention")
 
 // ClientChange is a past change of the client set within the pinned epoch.
 type ClientChange struct {
@@ -208,6 +214,103 @@ func (a *ArchiveStore) extend(ctx context.Context, r *Replay, live *margitv1.Acc
 	return nil
 }
 
+// retentionReporter is a Store whose Get refuses an object without an unexpired
+// COMPLIANCE retention.
+type retentionReporter interface {
+	// RetainedUntil returns the end of the retention of the object that the last
+	// successful Get returned.
+	RetainedUntil() time.Time
+}
+
+// currentKeys refuses an intent signed by a revoked key even if an endorsement
+// lists it, which Verify accepts.
+type currentKeys struct{ Verifier }
+
+// Verify implements audit.Verifier.
+func (v currentKeys) Verify(ctx context.Context, _ string, msg []byte, sigs []*margitv1.Signature) error {
+	return v.VerifyTrusted(ctx, msg, sigs)
+}
+
+// ReplayFenced replays the pinned epoch offline, from its start through the
+// first generation without a record, and returns the last one before that. It
+// only reads the archive. After any error it returns no generation.
+//
+// The caller must fence every writer of the directory and the archive first,
+// and make no other call on the archive's Store meanwhile. The Store's Get must
+// refuse an object without an unexpired COMPLIANCE retention. A Store without a
+// RetainedUntil() time.Time method, which reports that retention, is ErrConfig.
+// Every signature must be by a key that the Verifier trusts now.
+//
+// The result alone never permits a restore or new bindings. A lost or hidden
+// last record looks like the end of the epoch, a live generation can be missing
+// its export, and the parent of a recovered epoch isn't checked. The caller
+// must still reconcile the result with the live directory and independently
+// retained evidence, as ADR 0079 requires.
+func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
+	g, err := a.replayEpoch(ctx)
+	if err != nil {
+		return Generation{}, archiveOutcome(err)
+	}
+	return g, nil
+}
+
+func (a *ArchiveStore) replayEpoch(ctx context.Context) (Generation, error) {
+	start := a.o.Config.StartGeneration
+	b, err := a.readRetained(ctx, start)
+	if err != nil {
+		return Generation{}, err
+	}
+	r, err := NewReplay(ctx, currentKeys{a.o.Verifier}, a.o.Config, b)
+	if err != nil {
+		return Generation{}, fmt.Errorf("archive record of generation %d: %w", start, err)
+	}
+	for n := start + 1; ; n++ {
+		b, err := a.readRetained(ctx, n)
+		if errors.Is(err, objectstore.ErrNotFound) {
+			return r.Generation(), a.checkEnd(ctx, n)
+		}
+		if err != nil {
+			return Generation{}, err
+		}
+		if err := r.Next(ctx, a.configAt(n), b); err != nil {
+			return Generation{}, fmt.Errorf("archive record of generation %d: %w", n, err)
+		}
+	}
+}
+
+// checkEnd refuses an epoch that ends before generation gen, which has no
+// record, if there is evidence of a later one. It finds a gap of one record. A
+// longer gap or a lost tail needs evidence from outside the archive.
+func (a *ArchiveStore) checkEnd(ctx context.Context, gen uint64) error {
+	if ch := a.o.ClientChanges; len(ch) > 0 && ch[len(ch)-1].Generation >= gen {
+		return fmt.Errorf("%w: archive ends before generation %d, but the clients changed at %d", ErrMismatch, gen, ch[len(ch)-1].Generation)
+	}
+	_, err := a.readRetained(ctx, gen+1)
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: archive record of generation %d, but %d exists", objectstore.ErrNotFound, gen, gen+1)
+}
+
+// readRetained is read for a record that must still be under retention.
+func (a *ArchiveStore) readRetained(ctx context.Context, gen uint64) ([]byte, error) {
+	st, ok := a.o.Store.(retentionReporter)
+	if !ok {
+		return nil, fmt.Errorf("%w: archive store doesn't report retention", ErrConfig)
+	}
+	b, err := a.read(ctx, gen)
+	if err != nil {
+		return nil, err
+	}
+	if until := st.RetainedUntil(); !until.After(time.Now()) {
+		return nil, fmt.Errorf("%w: generation %d, retained until %s", ErrRetention, gen, until.UTC().Format(time.RFC3339))
+	}
+	return b, nil
+}
+
 // Export implements Archive.
 func (a *ArchiveStore) Export(ctx context.Context, g Generation) error {
 	want, err := a.encode(g)
@@ -305,7 +408,7 @@ func archiveOutcome(err error) error {
 	}
 	for _, target := range []error{
 		objectstore.ErrNotFound, signing.ErrSignature, ErrConfig, ErrMismatch,
-		ErrRecord, ErrCorrupt, ErrSchemaVersion, ErrFull, ErrSuccessor, ErrIntentMismatch,
+		ErrRecord, ErrCorrupt, ErrSchemaVersion, ErrFull, ErrSuccessor, ErrIntentMismatch, ErrRetention,
 	} {
 		if errors.Is(err, target) {
 			return err

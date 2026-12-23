@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 )
@@ -164,7 +165,7 @@ func TestHiddenStoreKeepsClassification(t *testing.T) {
 	kept := []error{
 		objectstore.ErrNotFound, objectstore.ErrNotModified, objectstore.ErrPreconditionFailed, objectstore.ErrUnknownOutcome,
 		objectstore.ErrInvalidCondition, objectstore.ErrInvalidKey, context.Canceled, context.DeadlineExceeded, errStalled,
-		io.ErrUnexpectedEOF, errObjectRetention,
+		io.ErrUnexpectedEOF, errObjectRetention, errRetentionLookup,
 	}
 	for _, cause := range append([]error{errors.New("other")}, kept...) {
 		t.Run(cause.Error(), func(t *testing.T) {
@@ -643,8 +644,14 @@ func TestArchiveVersionRetention(t *testing.T) {
 			if errors.Is(err, objectstore.ErrNotFound) {
 				t.Error("an object that exists is reported as missing")
 			}
-			if tc.lookups > 0 && !errors.Is(err, errObjectRetention) {
-				t.Error("the error isn't errObjectRetention")
+			if tc.lookups > 0 {
+				want, other := errObjectRetention, errRetentionLookup
+				if slices.Contains([]string{"malformed date", "malformed reply", "denied", "no such key", "no such version"}, name) {
+					want, other = other, want
+				}
+				if !errors.Is(err, want) || errors.Is(err, other) {
+					t.Errorf("got %v, want only %v", err, want)
+				}
 			}
 			if tc.status != http.StatusOK && httpStatus(err) != tc.status {
 				t.Errorf("HTTPStatusCode = %d, want %d", httpStatus(err), tc.status)
@@ -654,6 +661,58 @@ func TestArchiveVersionRetention(t *testing.T) {
 			}
 			if !a.RetainedUntil().IsZero() {
 				t.Error("a refused object set RetainedUntil")
+			}
+		})
+	}
+}
+
+// A record without a valid retention is evidence of a problem, and a store that
+// can't answer is an outage. The replay refuses both, with different errors.
+func TestArchiveReplayRetention(t *testing.T) {
+	const future = "2099-01-02T03:04:05Z"
+	versioned := http.Header{"X-Amz-Version-Id": {"v1"}}
+	failure := func(code string) string { return "<Error><Code>" + code + "</Code></Error>" }
+	for name, tc := range map[string]struct {
+		getStatus    int
+		header       http.Header
+		lookupStatus int
+		lookup       string
+		refused      bool
+	}{
+		"governance":           {http.StatusOK, lockHeader("GOVERNANCE", future), 0, "", true},
+		"expired":              {http.StatusOK, lockHeader("COMPLIANCE", "2001-01-02T03:04:05Z"), 0, "", true},
+		"no retention":         {http.StatusOK, nil, 0, "", true},
+		"lookup, expired":      {http.StatusOK, versioned, http.StatusOK, "<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>2001-01-02T03:04:05Z</RetainUntilDate></Retention>", true},
+		"lookup, no retention": {http.StatusOK, versioned, http.StatusNotFound, failure("NoSuchObjectLockConfiguration"), true},
+		"lookup, denied":       {http.StatusOK, versioned, http.StatusForbidden, failure("AccessDenied"), false},
+
+		// The SDK would retry a 503 with a backoff.
+		"lookup, server error": {http.StatusOK, versioned, http.StatusNotImplemented, failure("NotImplemented"), false},
+		"get, denied":          {http.StatusForbidden, nil, 0, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := newBootstrap(t, fake.New(nil))
+			st := newArchive(archiveConfig{bucket: "backup", region: "eu-north-1", endpoint: "https://s3.airgap.example"},
+				aws.Credentials{AccessKeyID: "ARCHIVE", SecretAccessKey: archiveSecret},
+				func(r *http.Request) (*http.Response, error) {
+					if r.URL.Query().Has("retention") {
+						return archiveReply(r, tc.lookupStatus, nil, tc.lookup), nil
+					}
+					return archiveReply(r, tc.getStatus, tc.header, "record"), nil
+				})
+			a, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: st, Verifier: b.verifier, Config: b.config})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g, err := a.ReplayFenced(t.Context())
+			if err == nil || g.Directory != nil {
+				t.Fatalf("ReplayFenced = %v, %v, want only an error", g.Directory, err)
+			}
+			if got := errors.Is(err, accounts.ErrRetention); got != tc.refused {
+				t.Errorf("errors.Is(%v, ErrRetention) = %t, want %t", err, got, tc.refused)
+			}
+			if got := errors.Is(err, accounts.ErrArchiveUnavailable); got == tc.refused {
+				t.Errorf("errors.Is(%v, ErrArchiveUnavailable) = %t, want %t", err, got, !tc.refused)
 			}
 		})
 	}

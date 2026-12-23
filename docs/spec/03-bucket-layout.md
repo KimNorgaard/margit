@@ -244,6 +244,34 @@ Check that the verified live directory is the immediate successor of the last re
 Online replay requires trusted signatures throughout.
 It cannot authorize a retired key for recovery.
 
+### 4.6. Offline replay of an epoch
+
+A recovery starts from what the archive can prove, because the live directory may be lost or restored from an old copy.
+Offline replay reads one epoch from the recovery bucket and writes nothing.
+The operator first fences every writer of the live directory and the recovery bucket, including requests still in flight.
+Without the fence, a record can land after the reader has decided where the epoch ends.
+
+The reader starts at the pinned generation and replays each record under [Spec 4, section 5.10](04-formats.md#510-account-archive-records), with the client set in effect at that generation.
+The last record before the first confirmed absence is the result.
+
+- An offline reader MUST accept only signatures by keys it trusts now, on the directory and on the intent.
+  An endorsement of a revoked key does not count.
+  Accepting history signed by a retired key outside that trust set needs independent evidence, and is not specified yet.
+- It MUST refuse a record without an unexpired COMPLIANCE retention.
+  Someone could have deleted such a record and written another in its place.
+- It MUST treat a generation as absent only when the store says that the key does not exist.
+  A timeout, a denied request or a missing bucket says nothing about the record.
+- It MUST refuse an epoch without its first record, one with a record right after the first absent generation, and one that ends before a client change the operator listed.
+  Each of these shows that a record is missing.
+- It MUST NOT return a partial history after a failure.
+
+A successful replay does not show that the history is complete.
+Object Lock protects a version of an object, but a delete can still hide it behind a delete marker, and the store then answers that the key does not exist.
+If the last records are hidden or lost, the replay ends early and nothing in the archive shows it.
+A live generation may also have been committed without its export.
+An operator MUST reconcile the result with the live directory and independently retained evidence before restoring a directory or allowing new bindings.
+That reconciliation, and the check of a recovered epoch against its parent, are not specified yet.
+
 ## 5. Discovery
 
 A reader finds every byte of a repository by following a chain of direct `GET` requests from the repository's name to its manifest and then to the exact keys the manifest lists.
