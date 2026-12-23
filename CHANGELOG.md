@@ -19,7 +19,7 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Follow the order of those steps, which check the size of the directory before you stop its writers.
   If the old `account init` was interrupted, they first check its archive record, and then finish it with `account confirm-init` and the new flag `-schema-version=1`.
   Earlier builds refuse a version 2 directory.
-  Git and existing sign-ins don't use the directory.
+  Accounts stay off until you configure `-account-pin-file` on the storage server.
 - Check whether your identity provider's ID tokens hold a claim whose name differs from `sub` only in case, such as `SUB`.
   Older builds of `margit-store` and `margit-forge` could read the subject from that claim.
   Both now read only `sub`.

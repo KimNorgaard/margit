@@ -241,8 +241,8 @@ func TestAccountPolicyBinds(t *testing.T) {
 	}
 }
 
-// cutoffResolver has an active account for alice, with a cutoff. It stands in
-// for a version 2 directory, which no accounts.Repository loads yet.
+// cutoffResolver has an active account for alice, with a cutoff that no command
+// can set in a real directory yet.
 type cutoffResolver struct{ cutoff time.Time }
 
 func (cutoffResolver) SignIn(_ context.Context, _, subject, _ string) (string, error) {

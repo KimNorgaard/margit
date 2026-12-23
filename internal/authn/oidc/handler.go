@@ -44,7 +44,6 @@ type Issuer func(ctx context.Context, c Claims) (tok, id string, err error)
 // HandlerConfig configures the OIDC endpoints.
 type HandlerConfig struct {
 	Provider *Provider
-	Issuer   string
 	// WebClientID and ClientSecret are the confidential client of the
 	// browser flow, and CLIClientID the public client of the device flow.
 	WebClientID  string
@@ -128,7 +127,12 @@ func (i *idleReader) Read(p []byte) (int, error) {
 
 // config tells the CLI which issuer and client to run the device flow with.
 func (h *handler) config(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"issuer": h.Issuer, "client_id": h.CLIClientID, "scopes": h.Scopes})
+	// The CLI contacts the issuer before storage can refuse the exchange.
+	if h.Provider.closed != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"issuer": h.Provider.cfg.Issuer, "client_id": h.CLIClientID, "scopes": h.Scopes})
 }
 
 // exchange is the RFC 8693 token exchange of an ID token for a margit token.

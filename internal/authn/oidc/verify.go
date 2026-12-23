@@ -81,7 +81,14 @@ type Provider struct {
 	keys     *keySet
 	// prefix starts the subject of every human token from this issuer.
 	prefix string
+	// closed is why no login is accepted. The other fields are then empty.
+	closed error
 }
+
+// Closed returns a Provider that contacts no issuer and refuses every login with
+// err, which means that there is no decision. The endpoints that need no login,
+// such as the end of a session, keep working. err is logged.
+func Closed(err error) *Provider { return &Provider{closed: err} }
 
 // Discover fetches the issuer's discovery document. It refuses an issuer, or
 // an authorization, token or JWKS endpoint, that isn't https.
@@ -238,6 +245,9 @@ func parseSeconds(s string) (issued, ceil time.Time) {
 // wraps ErrInvalid. An unreachable IdP wraps ErrUnavailable, and an
 // unreadable revocations object returns its own error.
 func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Identity, error) {
+	if p.closed != nil {
+		return Identity{}, p.closed
+	}
 	now := p.cfg.Now()
 	var unavailable error
 	idt, err := gooidc.NewVerifier(p.cfg.Issuer, p.keys, &gooidc.Config{

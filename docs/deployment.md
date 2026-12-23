@@ -31,6 +31,7 @@ A pod needs:
 | Cache volume | An `emptyDir` or a per-pod volume at `-cache-dir` |
 | OIDC client secret and scope map | A Secret and a ConfigMap, only with `-oidc-issuer` |
 | Session secret of the web UI | A Secret, only with `-oidc-forge-client-id` ([Web UI sign-in](#sign-in)) |
+| Account pin and archive credentials | Two files from a Secret, only with `-account-pin-file` ([Enable accounts](#enable-accounts)) |
 | Webhook file and secrets | A Secret, only with `-webhooks` |
 
 ## Image
@@ -577,6 +578,7 @@ It opens before startup and closes after the Git listener has drained.
 
 - Startup checks the keys, empties the cache, probes the store, publishes the signing keys and creates the token revocations.
   With `-oidc-issuer`, it first fetches the issuer's discovery document, so a pod can't start while the IdP is unreachable.
+  A pod with [closed accounts](#close-accounts) skips that step.
   A pod that fails any step exits, so it never turns ready.
 - No probe reads the store.
   A store outage leaves pods ready, and requests fail with errors that the store metrics explain, instead of every endpoint leaving the Service at once.
@@ -770,7 +772,7 @@ A holder can still issue itself any repository scope, so treat it as full access
 ## Initialize the account directory
 
 `margit-store account init` creates the first signed [account directory](adr/0079-storage-account-directory.md), in [version 2](spec/04-formats.md#595-version-2).
-It does not enable account sign-in.
+It does not enable account sign-in, which needs [more steps](#enable-accounts).
 Run it only for a deployment that has never had a directory.
 If an older build of `account init` created one, [move it to version 2](#move-a-version-1-directory-to-version-2) instead.
 A missing object in an existing installation calls for recovery, which [`account recover`](recovery.md#what-the-command-refuses) doesn't support yet.
@@ -785,7 +787,8 @@ Before running the command, check these conditions.
 - A separate administrator controls a dedicated backup bucket and its retention.
   This command supports the S3 API with Object Lock in COMPLIANCE mode, including when the live bucket uses GCS.
   Set a default period that covers the recovery horizon.
-  Preserve every generation and its verification keys as long as the directory is in use, including after individual locks expire.
+  Preserve every generation and its verification keys as long as the directory is in use.
+  [Keep the locks current](#keep-archive-records-under-retention) for the whole active epoch.
   Record object checksums, timestamps and historical verification keys independently outside the live trust domain.
   Offline recovery needs this evidence to establish which generations predate a key compromise.
 - Mount a private shared credentials file whose default profile contains static credentials for the backup bucket.
@@ -1001,8 +1004,8 @@ An interrupted `account init` is one that never reported success and that `confi
    If it fails, keep the fence, both pins and the evidence, and follow [If the recovery fails](recovery.md#if-the-recovery-fails) before you run it again.
    Another attempt can hide the loss of an archive record.
 1. If it succeeds, save the evidence that it prints outside both buckets, next to the new pin.
-   Keep the fence until every pod has the new pin.
-   Changing the pin on the pods is not built, so with this release the fence stays in place.
+   Follow the last steps of [Run the recovery](recovery.md#run-the-recovery), starting with the retention check.
+   Keep the fence until every new pod has confirmed the generation in that evidence under the new pin.
 
 Builds that created version 1 directories refuse a version 2 directory, so do not go back to one of them afterwards.
 For a directory that `account init` created in version 2, a later recovery takes `-parent-schema-version=2`.
@@ -1013,7 +1016,7 @@ For a directory that `account init` created in version 2, a later recovery takes
 It prints the account ID and the evidence of the live generation, which the next [recovery](recovery.md#recover-the-account-directory) needs.
 If the person already has an account, it prints that ID and binds nothing.
 It works only on a version 2 directory and refuses a version 1 directory.
-Pods don't use the account directory for sign-in yet, so the account has no effect until they do.
+With [accounts enabled](#enable-accounts) in the default `restricted` mode, a person needs this binding to sign in.
 
 A binding is permanent, and no command removes one.
 Before running the command, check these conditions.
@@ -1031,7 +1034,10 @@ Before running the command, check these conditions.
   The fence of a recovery covers this command too.
 - You have the evidence of the last generation, saved outside both buckets.
 
-1. Before every run, stop every other writer of the account directory and compare both buckets with your evidence:
+1. Before every run, stop every other writer of the account directory and its archive.
+   If pods already use the directory, [close accounts](#close-accounts) or stop those pods.
+   Even a pod in `restricted` or `disabled` mode can export a missing record.
+   Compare both buckets with your evidence.
 
     - The digest of the live `auth/accounts` must be the one in your last evidence.
       Get it with the digest commands in [Initialize the account directory](#initialize-the-account-directory).
@@ -1042,7 +1048,7 @@ Before running the command, check these conditions.
    The command can't detect that, and the evidence it prints would then continue the older history.
    If anything differs or you have no evidence, don't run the command, and investigate as described below.
    If a failed run left the directory one generation past your evidence, first [establish new evidence](#establish-evidence-after-a-failed-run).
-   Keep the other writers stopped until the command has finished.
+   Keep the other writers stopped until you have saved the new evidence or settled a failure.
 
 1. Create a private file and open it in an editor.
 
@@ -1064,7 +1070,8 @@ Before running the command, check these conditions.
    A space inside the quotes is part of the `sub`, and a newline after the closing quote is not.
    Don't pass the `sub` to a command such as `echo`, because it would end up in the shell history.
 
-1. Run the command with the same bucket, trust and OIDC flags as the pods, and the archive flags of `account init`.
+1. Run the command with the same bucket and trust flags as the pods, the real OIDC settings from the pin and the archive flags of `account init`.
+   Use the deployment's provisioning mode, shown here as `restricted`.
 
    ```sh
    margit-store account add -store=s3 -bucket=live \
@@ -1100,8 +1107,10 @@ Before running the command, check these conditions.
    rm -- "${SUBJECT_FILE:?}" && unset SUBJECT_FILE
    ```
 
-`-account-provisioning` states the provisioning mode of the deployment.
-Storage has no such setting yet, so pass `restricted`.
+1. If you stopped or closed pods for this command, restart them with the same pin, the real OIDC client IDs and the deployment's provisioning mode.
+   Wait for each pod to log `account directory confirmed` with the generation you saved before sending it traffic.
+
+`account add` requires `-account-provisioning` even when the pods use the default mode.
 `restricted` and `automatic` both let an operator add an account.
 With `disabled`, the command only prints the ID of an existing account and refuses anyone else.
 
@@ -1182,6 +1191,138 @@ If the run with `disabled` fails, it bound nobody, but start these steps again b
 
 The messages leave the `sub` out.
 The signed audit event and the directory hold it, so anyone who can read the live or the backup bucket can see it.
+
+### Enable accounts
+
+With accounts on, a person needs an account to sign in, and a suspended account loses access within 10 seconds ([ADR 0080](adr/0080-account-provisioning.md), [ADR 0083](adr/0083-account-suspension.md)).
+Accounts are off by default.
+
+No command or route suspends or reactivates an account yet, and no command changes the directory's client IDs.
+
+Pods use only version 2.
+If you have a version 1 directory, [move it to version 2](#move-a-version-1-directory-to-version-2) instead of initializing another one.
+That procedure ends with the pods running on the new pin.
+
+For a fresh deployment, use the pin from `account init` directly.
+
+1. Upgrade every storage pod and operator tool and [configure OIDC](#human-login).
+1. [Initialize the account directory](#initialize-the-account-directory) and save the pin and evidence of generation 1.
+1. In the default `restricted` mode, [add each person](#add-an-account-before-its-first-sign-in) who needs to sign in.
+   A new directory has no bindings.
+1. Drain sign-ins and [close accounts](#close-accounts) or stop all old pods.
+   Don't enable accounts with a rolling update, because a pod without the pin still accepts a suspended person and signs in anyone the identity provider accepts.
+1. Start new pods with the same pin, archive settings and provisioning mode on every pod.
+   Use the real OIDC client IDs from the pin and keep traffic off the new pods.
+1. Wait until each new pod logs `account directory confirmed` with the generation in your latest evidence.
+   Send traffic to the new pods, stop any closed pods and prevent old pods from returning.
+1. [Keep the evidence](recovery.md#keep-the-evidence-current) of the last generation current, or the directory can't be recovered.
+
+Before a downgrade or turning accounts off, follow [Roll back account enforcement](#roll-back-account-enforcement).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-account-pin-file` | empty | File with the unchanged pin from `account init` or the latest `account recover`, which turns accounts on |
+| `-account-provisioning` | `restricted` | What happens to a person without an account at sign-in, as below |
+| `-archive-bucket` | empty | Backup bucket of the account directory, required with the pin |
+| `-archive-region` | empty | Its region, required with the pin |
+| `-archive-credentials-file` | empty | AWS shared credentials file for it, required with the pin |
+| `-archive-endpoint` | AWS | HTTPS origin of a private store |
+
+| Mode | Sign-in without a binding | `account add` without a binding |
+|---|---|---|
+| `restricted` | Refused | Creates an account |
+| `automatic` | Creates an account | Creates an account |
+| `disabled` | Refused | Refused |
+
+The mode controls new bindings only.
+A person with an account can still sign in subject to suspension and credential checks, even in `disabled` mode.
+The pod refuses to start if a required flag is missing, the mode is unknown, the pin is malformed or any account or archive flag is given without a pin.
+If the pin doesn't have exactly the pod's `-oidc-issuer`, `-oidc-client-id`, `-oidc-cli-client-id` and `-oidc-forge-client-id`, the pod starts with [closed accounts](#close-accounts).
+
+Archive credentials:
+
+- They need the permissions that `account init` needs, with `s3:ListBucket`, `s3:GetObjectRetention` and `s3:GetBucketObjectLockConfiguration` among them.
+- They must have another access key than the live bucket's, and should belong to another principal.
+- The pod reads the file once, at startup.
+  Use static keys that don't expire, and restart the pods after you rotate them.
+- The live bucket's credentials are renewed as usual.
+
+During an outage of the live directory or the backup bucket:
+
+- Startup, `/readyz` and service accounts don't depend on the account directory.
+- People can lose access until the pod can check them again.
+  Their requests and sign-ins get 500, or 503 on the forge's session routes.
+- The pod tries again by itself, and logs `account directory not confirmed, trying again` with a reason while its first load fails.
+- After `account directory refused until a restart`, an archive record is missing or wrong.
+  Investigate and repair the archive first, then restart the pods.
+
+The `margit_store_request_duration_seconds` metric leaves out the requests for accounts.
+
+### Keep archive records under retention
+
+The backup bucket's default COMPLIANCE retention covers new records.
+In `automatic` mode a missing default stops new bindings, even while people with accounts can still sign in.
+Changing the default does nothing for existing versions.
+
+A cold pod, `account add` and `account recover` read every record of the current epoch, starting with its snapshot.
+They refuse even one expired lock, so a restart can stop all human access while a warm pod still uses a confirmed generation.
+Have the archive administrator track the retention end date of each object version.
+Before the earliest lock expires, extend the COMPLIANCE retention on the existing versions and verify their new dates, or [recover into a fresh epoch](recovery.md#run-the-recovery) while the entire history is still under retention.
+Keep the old records and independent evidence in either case.
+
+### Close accounts
+
+A pod whose pin has another issuer or other client IDs than its flags closes accounts ([ADR 0077](adr/0077-storage-accounts.md)):
+
+- It logs `account directory closed, nobody can sign in`.
+- Every sign-in and every human token gets 500, or 503 on the forge's session routes.
+  Logout works.
+- It creates no account in any mode, and doesn't read or write the directory or its archive.
+- It doesn't contact the identity provider.
+  `GET /-/auth/config` returns 500 without the issuer, client ID or scopes, so the CLI can't start a device login with the wrong settings.
+- Service accounts and anonymous reads work as before.
+
+If you didn't expect this, correct the flags or the pin and restart the pod.
+
+Close accounts on purpose to drain sign-ins and fence the pods, before a recovery or a change of the provisioning mode:
+
+1. Stop every `margit-store account` command.
+1. Restart every pod, including those without accounts, with the pin, the archive flags, `-account-provisioning=disabled` and an `-oidc-client-id` that isn't in the pin, such as `closed`.
+   Keep every other flag.
+1. Check that every new pod logs `account directory closed, nobody can sign in`.
+1. Wait until every old pod has exited.
+   Until then it can still finish a sign-in, create an account or return a credential.
+1. Make sure that no delayed store request of an old pod can still land.
+
+### Roll back account enforcement
+
+An older release or a pod without the account pin can accept credentials that the directory refuses ([ADR 0083](adr/0083-account-suspension.md)).
+Before either change, take these steps.
+
+1. [Close accounts](#close-accounts) and keep sign-ins and human traffic fenced throughout the downgrade.
+   Keep the fence outside the pods when the older release can't close accounts.
+1. Disable every still-suspended subject at its identity provider.
+   A subject revocation alone allows a later sign-in.
+1. Carry forward the revocation cutoffs for every affected subject, including reactivated accounts and all linked identities.
+   Run [`margit-store token revoke`](#commands-in-a-pod) with `-subject <issuer-qualified-subject>` for each one.
+   Check that the reported cutoff is at least the account's `not_before`.
+1. Verify that the target release enforces the cutoffs on every token and session, including session exchanges.
+   If it can't, keep traffic fenced until all affected credentials expire.
+
+### Change the provisioning mode
+
+A pod reads the mode at startup.
+In a rolling update, an old pod in `automatic` mode could still create an account after the switch to `restricted`.
+So drain the sign-ins and fence every old pod first, for a switch in either direction:
+
+1. [Close accounts](#close-accounts) on every pod.
+1. Start new pods with the new mode, the same pin and the real `-oidc-client-id`.
+   Give all of them the same flags, and send them no traffic yet.
+1. Wait until every new pod logs `account directory confirmed`.
+1. Send the traffic to the new pods, and stop the closed ones.
+   Make sure that no pod with the old mode is left or can come back, such as from an old ReplicaSet.
+1. [Record the evidence](recovery.md#keep-the-evidence-current) of the last generation.
+   In `automatic` mode, repeat that on a schedule.
 
 ## Operator tasks
 
@@ -1499,8 +1640,8 @@ A slower pod can reject a newly created session or read token if the issuing pod
 
 A profile gives a person a readable handle, without a registration form ([ADR 0082](adr/0082-forge-profiles.md)).
 Profiles are off by default.
-They need [sign-in](#sign-in) and the [forge database](#forge-database).
-Storage can't enable accounts yet, so for now a sign-in creates no profile even with profiles on.
+They need [sign-in](#sign-in), the [forge database](#forge-database) and [accounts](#enable-accounts) on the storage pods.
+Without accounts a sign-in creates no profile.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|

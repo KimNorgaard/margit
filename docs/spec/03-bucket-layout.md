@@ -200,7 +200,8 @@ A log without an entry for the record is no such evidence.
 
 A missing directory blocks reads and routine writes.
 A reader verifies the [signed directory](04-formats.md#59-account-directory) against its configured pin and OIDC clients.
-It verifies the corresponding [audit intent](11-audit-log.md#33-bodies), exports the committed generation and confirms an exact match in the independent archive.
+It verifies the corresponding [audit intent](11-audit-log.md#33-bodies) and confirms an exact match in the independent archive.
+A pod exports the committed generation only if its record is absent and the pod has no evidence that the record ever existed.
 Before exporting a later generation, establish a continuous chain from the pinned epoch start through the preceding envelope digest.
 If this process has already confirmed an earlier generation and checked its preceding records, it may extend the chain from there, because replaying a long epoch may not fit in a request deadline.
 It first reads that generation's record again and requires an exact match.
@@ -251,6 +252,7 @@ A record is written once and never replaced, so one that is gone or has other by
 Every request for the live directory, its audit intent, an archive record or a verification key has a time limit of its own.
 A replay of a long epoch therefore has no fixed limit, but no single request can hang it.
 
+If a record disappears after a successful read, the process can still use the exact generation it confirmed until the next archive check.
 A missing record on read-back or a mismatch blocks further use of that repository instance, including cached reads.
 After repairing the archive, restart affected pods to verify the evidence again.
 
@@ -422,6 +424,21 @@ A different record is a conflict, even if its generation and directory ID agree.
 A missing record on confirmation or corrupt evidence blocks use.
 A transient failure cannot establish a new confirmation.
 
+A pod can run for months, and someone can change the bucket meanwhile.
+A record that arrives without retention is refused on read-back, when its generation is already live.
+The default retention applies only to new versions.
+Before the first lock expires, the operator extends the locks of the current epoch's records or publishes a new epoch under Section 4.9.
+
+- A pod MUST refuse an archive record unless the version it reads has unexpired COMPLIANCE retention.
+- Before a pod replaces a generation, or exports one without a record, it MUST check that the recovery bucket puts a default COMPLIANCE retention on new objects and holds no `auth/signing-keys`, which only a live bucket has.
+- A failure of that check MUST stop the operation before it writes anything, and is a transient failure, because the operator can repair the bucket while the pod runs.
+  Generations that already have a record stay usable meanwhile.
+- After the bucket check succeeds, a pod about to export a generation MUST read its record key again and apply the rules of Section 4.4.
+  Another request on the same pod can confirm the record during the check.
+  If the record has since disappeared, a new export would hide the loss.
+- A pod that finds the record of a generation MUST compare its bytes and MUST NOT write it again, because the record can be lost right after the read and the write would hide that.
+- When the live bucket is on S3, a pod MUST NOT send it an account request signed with the access key of the recovery bucket, also after its live credentials are renewed.
+
 To check a gap, replay from the pinned epoch start, or from the generation this process confirmed under Section 4.4, with the operator-confirmed client sets in effect at each generation.
 A client change right after the generation this process confirmed can supply its own client set, but only if the operator's list has no change at that generation or later.
 Otherwise the change must match the list.
@@ -467,7 +484,9 @@ An operator MUST reconcile the result with the live directory and independently 
 Section 4.7 specifies the comparison with the live directory.
 Section 4.8 specifies the check of a recovered epoch against its parent, and Section 4.9 its publication.
 Section 4.9 also says what the evidence has to name.
-How an operator retains that evidence is not specified yet.
+Evidence of one generation says nothing about the ones after it, so the operator records new evidence after every change of the directory.
+A pod that binds people at sign-in changes the directory without telling the operator.
+Evidence recorded on a schedule can then miss the last generations, and an operator who can't rule that out has no complete evidence.
 
 ### 4.7. Reconciliation with the live directory
 
@@ -664,7 +683,8 @@ The operator retains them outside both buckets, because a later recovery needs t
 
 Starting a new epoch when the live directory is missing, old or signed by a compromised key is not specified yet.
 A successful publication does not reopen anything.
-Pods still refuse the new directory under [Spec 4, section 5.9.5](04-formats.md#595-version-2), and how they change to the new pin is not specified yet.
+A pod reads its pin only when it starts, so the operator restarts every pod that has accounts on with the new pin ([Spec 9, section 7.8](09-auth.md#78-turning-accounts-on)).
+A pod with the old pin refuses the new directory, and with it every human.
 
 ## 5. Discovery
 

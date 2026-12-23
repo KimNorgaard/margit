@@ -109,7 +109,7 @@ Its presence alone proves neither publication nor ownership of an account.
 
 Only a bind sets fields 6 and 7.
 Only a bind, a suspension or a reactivation sets field 8.
-No pod proposes a suspension or a reactivation yet, because no pod can be configured for a version 2 directory ([Spec 4, Data formats](04-formats.md#595-version-2)).
+A suspension or reactivation requires a version 2 directory ([Spec 4, Data formats](04-formats.md#595-version-2)).
 The event ID identifies the proposal, even when two writers propose the same generation.
 A reader matching a verified event to a verified directory MUST check the event ID, a nonempty actor and every intent field against the proposed change.
 For a bind, the binding with that event ID supplies the subject and account ID.
@@ -232,6 +232,7 @@ Key publication is the exception, because its event is signed with the key it re
 | Revoking a token ID or a subject with the operator tool | `TokenRevoked` | `operator` | Before `auth/revocations` changes. |
 | Revoking a token ID or a subject through the Storage API | `TokenRevoked` | The caller | Before `auth/revocations` changes. |
 | Binding a subject to a new account with the operator tool | `AccountDirectoryIntent` | `operator` | Before the conditional write of `auth/accounts`. A retry after a lost race writes another event. |
+| Binding a subject to a new account at sign-in, in `automatic` mode ([Spec 9, Authentication and authorization](09-auth.md), section 7.8) | `AccountDirectoryIntent` | The login's subject, with `request_id` | Before the conditional write of `auth/accounts`, and before the token or session is created. A retry after a lost race writes another event. |
 | Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
 | A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
 | Revoking signing keys with the operator tool | `SigningKeyRevoked` | `operator` | Before the first endorsement is written. A rerun after a failure writes a second event. |

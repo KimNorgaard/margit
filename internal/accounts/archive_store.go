@@ -720,6 +720,29 @@ func (a *ArchiveStore) Export(ctx context.Context, g Generation) error {
 	return nil
 }
 
+// ExportMissing is Export for a caller that must check the bucket before it adds a
+// record. If the record exists, it compares it as Confirm does, and neither calls
+// check nor writes. A write there could replace a record that is lost right after
+// the read.
+func (a *ArchiveStore) ExportMissing(ctx context.Context, g Generation, check func(context.Context) error) error {
+	if err := a.Confirm(ctx, g); !absent(err) {
+		return err
+	}
+	if err := check(ctx); err != nil {
+		return err
+	}
+	// Another load can confirm the record while the bucket check runs.
+	if err := a.Confirm(ctx, g); !absent(err) {
+		return err
+	}
+	// If that load overtook the read itself, only a fresh read can tell
+	// whether the record was lost.
+	if isKnown(ctx, g.Directory.GetGeneration()) {
+		return a.Confirm(ctx, g)
+	}
+	return a.Export(ctx, g)
+}
+
 // Confirm implements Archive.
 func (a *ArchiveStore) Confirm(ctx context.Context, g Generation) error {
 	want, err := a.encode(g)

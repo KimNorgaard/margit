@@ -80,6 +80,7 @@ type config struct {
 	sweepWorkers int
 	compactions  int
 	oidc         oidcConfig
+	accounts     accountServeConfig
 	webhooks     []eventbridge.Webhook
 }
 
@@ -110,6 +111,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
+	addAccountServeFlags(fs, &c.accounts)
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
@@ -156,10 +158,8 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 			return fail("key ID %s is in both -trusted-key-ids and -revoked-key-ids", id)
 		}
 	}
-	if msg := checkOIDCFlags(fs, &c.oidc); msg != "" {
-		return fail("%s", msg)
-	}
-	if msg := checkPublicURL(fs, &c.oidc.publicURL, c.oidc.issuer != "" || webhooks != ""); msg != "" {
+	needsURL := c.oidc.issuer != "" || webhooks != ""
+	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer)); msg != "" {
 		return fail("%s", msg)
 	}
 
@@ -244,10 +244,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
-	st, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds",
-		"Duration of object store HTTP requests up to the response headers, by method and status code.",
-		metrics.DefBuckets, "method", "code"))
+	st, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds", "Duration of object store HTTP requests up to the response headers, by method and status code.", metrics.DefBuckets, "method", "code"))
 	if err != nil {
+		return err
+	}
+	if err := setup.openAccounts(ctx, c, signer, log); err != nil {
 		return err
 	}
 	revs := token.NewRevocationCache(st, time.Now)
@@ -259,6 +260,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := prepareStore(ctx, st, signer, aw); err != nil {
 		return err
 	}
+	defer startWarmUp(ctx, setup.repo, log)()
 
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.listen)
 	if err != nil {
@@ -273,7 +275,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
-	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Accounts: nil, Now: time.Now}
+	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Accounts: setup.checker, Now: time.Now}
 	guard, walWriter := newWAL(st, signer, c, reg, log)
 	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
 		func() float64 { return float64(dirSize(cacheDir)) })
@@ -301,11 +303,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	// serve can't enable accounts yet. Accounts must be a plain nil then, because
-	// an interface that holds a nil *accounts.Repository counts as enabled.
-	// Enabling them also needs a load at startup that no request's context can
-	// cut off. See "Authentication" in docs/architecture.md.
-	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: nil, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads, RunDir: run})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads, RunDir: run})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withSessions(withAuth(h, auth), sessions), api)), writeIdle))
 }
 

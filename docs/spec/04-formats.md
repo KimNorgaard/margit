@@ -695,11 +695,12 @@ They use no clock, so they cannot tell whether a reactivation chose a time late 
 [Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) says which time the writer chooses.
 
 A new directory starts in version 2 ([Spec 3, section 4.4](03-bucket-layout.md#44-account-directory)).
-Only the fenced recovery of [Spec 3, section 4.9](03-bucket-layout.md#49-publication-of-a-recovered-epoch) can replace a version 1 directory with one, because it verifies the version 1 history that holds the bindings.
-Until pods can load a version 2 epoch, a pod MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
+Pods with accounts enabled use only version 2 ([Spec 9, section 7.8](09-auth.md#78-turning-accounts-on)).
+Only the fenced recovery of [Spec 3, section 4.9](03-bucket-layout.md#49-publication-of-a-recovered-epoch) can upgrade a version 1 directory to version 2, because it verifies the version 1 history that holds the bindings.
+A process configured for version 1 MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
 The offline replay and the reconciliation of [Spec 3](03-bucket-layout.md#46-offline-replay-of-an-epoch) can read a version 2 epoch when the operator states that version, because they never write to the live bucket.
 
-[Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) specifies how a process configured for version 2 reads, initializes and replaces a directory, and how it suspends or reactivates an account, but no pod can be configured for it yet.
+[Spec 3, section 4.4](03-bucket-layout.md#44-account-directory) specifies how a process configured for version 2 reads, initializes and replaces a directory, and how it suspends or reactivates an account.
 
 ### 5.10. Account archive records
 
@@ -1296,7 +1297,7 @@ message SignedAccountDirectory {
 // AccountDirectory binds external subjects to storage accounts. Its encoding
 // is canonical, and a reader refuses unknown fields.
 message AccountDirectory {
-  // 2 in a new directory. Version 1, which older builds created, has no states.
+  // New directories and serving pods use version 2. Version 1 has no states.
   // A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so versions never repeat.
@@ -1405,8 +1406,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 // and a reader refuses unknown fields. Exactly one of snapshot and delta is
 // set. See docs/adr/0079-storage-account-directory.md.
 message AccountArchiveRecord {
-  // The schema version of the directory in this record. No pod reads or writes
-  // version 2 yet. A reader refuses versions it doesn't know.
+  // The schema version of the directory in this record. Every record of
+  // an epoch has the same one. A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // The exact SignedAccountDirectory object. Set for an initialization or a
   // recovery, which start an epoch.

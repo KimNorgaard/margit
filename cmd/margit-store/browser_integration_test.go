@@ -64,6 +64,9 @@ type podOptions struct {
 	accounts oidc.AccountPolicy
 	log      *slog.Logger
 	change   []func(*storageapi.Config)
+
+	// setup, if set, edits the setup that every route uses.
+	setup func(*authSetup)
 }
 
 // policyPod is storagePod with options. All routes share one revocation cache,
@@ -85,6 +88,9 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 		t.Fatal(err)
 	}
 	f.accounts = o.accounts
+	if o.setup != nil {
+		o.setup(&f)
+	}
 	revs := token.NewRevocationCache(st, time.Now)
 	p, err := f.provider(t.Context(), revs, idp.Client())
 	if err != nil {
@@ -93,8 +99,8 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
 	cfg := storageapi.Config{
 		Store: st, Guard: wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), Names: names.NewCache(st), Audit: aw,
-		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Now: time.Now}, Authz: builtin.New(),
-		Log: o.log, ReadSlots: make(chan struct{}, 1),
+		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Accounts: f.checker, Now: time.Now}, Authz: builtin.New(),
+		Accounts: f.lookup, Log: o.log, ReadSlots: make(chan struct{}, 1),
 	}
 	for _, f := range o.change {
 		f(&cfg)

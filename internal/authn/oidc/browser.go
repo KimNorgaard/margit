@@ -46,6 +46,10 @@ func (h *handler) oauth2() *oauth2.Config {
 // login starts the authorization code flow with PKCE. The state, nonce and
 // verifier live in a MACed cookie, so any pod can serve the callback.
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
+	if err := h.Provider.closed; err != nil {
+		h.refusePage(w, r, http.StatusInternalServerError, err)
+		return
+	}
 	state, nonce, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
 	ls := &margitv1.LoginState{
 		SchemaVersion: loginSchema,
@@ -98,6 +102,11 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		h.page(w, http.StatusBadRequest, "")
 		return
 	}
+	// A login begun on another pod still consumes its matching cookie.
+	if err := h.Provider.closed; err != nil {
+		h.refusePage(w, r, http.StatusInternalServerError, err)
+		return
+	}
 
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, h.Provider.cfg.HTTPClient)
 	t, err := h.oauth2().Exchange(ctx, q.Get("code"), oauth2.VerifierOption(ls.GetCodeVerifier()))
@@ -129,7 +138,7 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 // refusePage logs why a login failed and shows the error page. Only a
-// revocations, JWKS, audit or account policy error gives 500.
+// revocations, JWKS, audit or account policy error, or a closed Provider, gives 500.
 func (h *handler) refusePage(w http.ResponseWriter, r *http.Request, status int, err error) {
 	h.Log.InfoContext(r.Context(), "browser login refused", "reason", err)
 	h.page(w, status, "")

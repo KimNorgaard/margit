@@ -57,6 +57,7 @@ Every mapping was checked by reading the code and the test at the commit above.
 A mapping marked *(unverified)* was not.
 The mappings for browser sessions (B9, B10, T3.10a and the session parts of other rows) are newer than that commit.
 They were checked by reading the change that built ADR 0075, without removing each control to see its test fail.
+The account recovery mappings (B11) were checked by reading the code and tests for [#715](https://github.com/KimNorgaard/margit/issues/715).
 
 ## Data flow
 
@@ -79,6 +80,7 @@ flowchart LR
         admin[admin listener]
     end
     store[(Object store)]
+    archive[(Account recovery bucket)]
     recv[Webhook receivers]
     op[Operator]
 
@@ -91,6 +93,7 @@ flowchart LR
     http -- B2 --> sub
     sub --- cache
     http -- B3 --> store
+    http -- B11 --> archive
     bridge -- B3 --> store
     http -- B4 --- keys
     http -- B5 --> idp
@@ -116,6 +119,8 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Token HMAC keys | Secret at `-token-key-dir`, pod memory | Confidentiality |
 | Access tokens | Client host, CLI `hosts.json` or a Docker credential helper, Flux and Tekton Secrets | Confidentiality |
 | Token revocations | Bucket (`auth/revocations`) | Integrity, freshness |
+| Account bindings and suspensions | Live bucket (`auth/accounts`), recovery bucket (`accounts/`) | Confidentiality, integrity, completeness and freshness |
+| Account pin and recovery bucket credentials | Files on storage pods with accounts enabled, pod memory | Integrity of the pin, confidentiality of the static credentials |
 | Browser session cookies | Browser | Confidentiality |
 | Browser session records and logout markers | Bucket (`sessions/`) | Integrity, presence of the marker |
 | Forge secrets (login key, form token key, OIDC client secret, client secret for the session routes) | Secrets, forge pod memory. Storage pods hold the last one too | Confidentiality |
@@ -134,6 +139,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Operator | Configure pods, run `margit-store` in a pod, hold keys | Everything |
 | Bucket reader | Read every object | Nothing |
 | Bucket writer | Write and delete every object | Nothing, see [question 1](#is-a-bucket-writer-an-attacker) |
+| Backup administrator | Set recovery bucket permissions and retention, keep independent evidence | Preservation of account history and evidence outside the live deployment |
 | Identity provider | Assert identities and groups | Identities and group membership, as far as the scope map reaches |
 | Forge (`margit-forge`) | See its visitors' cookies and ID tokens, and read as a visitor whose session it serves | Its visitors' read access |
 | Webhook receiver | Receive push events | Nothing |
@@ -145,7 +151,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 |---|---|---|
 | B1 | Client to pod | Smart HTTP, Storage API and OIDC login requests |
 | B2 | Pod to `git` subprocess | `git upload-pack`, `receive-pack` and Storage API reads, the `pre-receive` hook socket |
-| B3 | Pod to object store | Every GET, PUT, LIST and DELETE |
+| B3 | Pod to live object store | Every GET, PUT, LIST and DELETE |
 | B4 | Pod to its keys | Signing and token keys loaded from Secrets |
 | B5 | Pod, forge and CLI to identity provider | Discovery, JWKS, the device and authorization-code flows |
 | B6 | Pod to webhook receivers | Push event delivery |
@@ -153,6 +159,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B8 | CLI on the client host | Token storage and git credential helpers |
 | B9 | Browser to forge | Sign-in, logout and repository pages |
 | B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
+| B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
 
 ## The audit plan's questions
 
@@ -371,12 +378,25 @@ Controls without a path are in `internal/authn/token/session.go`, and tests with
 | T10.5 | S | A session is used after logout or revocation | `Exchange` checks revocations and then reads the marker by an uncached GET, and any error but "not found" refuses. `End` succeeds only when the marker is confirmed | `TestSessionEnd`, `TestSessionEndRace`, `TestSessionEndFaults`, `TestSessionEndSkew`, `TestSessionRevoked`, `TestSessionExchangeStoreFails`, `cmd/margit-store` `TestBrowserLogoutAcrossPods` | Controlled. An exchange that overlaps the logout can finish, a read token issued earlier works for up to 5 minutes, and a revocation takes up to 10 seconds plus one GET. A deleted or rolled back marker restores the session until it expires (T3.8) |
 | T10.6 | S, I | The forge or its client secret is compromised | A session gives read access only, and the secret alone opens no session, because each call also needs a session's digest or an ID token for the forge | `cmd/margit-store` `TestBrowserForgeSecret` | Accepted: a compromised forge reads as every visitor it serves while their sessions last. The secret together with bucket read access opens every live session. The operator rotates the secret and revokes the affected subjects |
 | T10.7 | D | A user signs in many times and fills the bucket | None. Each session adds a record and an audit event, and a logout adds a marker and another event. GC deletes session objects after about 7 days, and lists all of `sessions/` once an hour. Audit events stay | None | Accepted until "Quotas and limits" in [features.md](features.md#later) |
-| T10.8 | I | A caller uses the active accounts route to find out who has an account or is suspended | `internal/transport/storageapi/active.go` `getActiveAccounts`: needs a writer's Bearer token and the forge's reviewer secret, compared in constant time before the body is read. Unknown and suspended accounts are left out alike. `pkg/client/active.go` `ActiveAccounts` needs `https`, follows no redirect and drops the text of upstream and transport errors | `storageapi` `TestActiveAccountsClientCredential`, `TestActiveAccountsOrder`, `TestActiveAccountsNoLeaks`, `client` `TestActiveAccountsNotSent`, `TestActiveAccountsErrors`, `TestActiveAccountsMalformedLocation`, `TestActiveAccountsTransportErrors` | Controlled. Accepted: a compromised forge with a writer's token can check any account ID ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)). `serve` can't configure the route yet, so it refuses everyone |
+| T10.8 | I | A caller uses the active accounts route to find out who has an account or is suspended | `internal/transport/storageapi/active.go` `getActiveAccounts`: needs a writer's Bearer token and the forge's reviewer secret, compared in constant time before the body is read. Unknown and suspended accounts are left out alike. `pkg/client/active.go` `ActiveAccounts` needs `https`, follows no redirect and drops the text of upstream and transport errors | `storageapi` `TestActiveAccountsClientCredential`, `TestActiveAccountsOrder`, `TestActiveAccountsNoLeaks`, `client` `TestActiveAccountsNotSent`, `TestActiveAccountsErrors`, `TestActiveAccountsMalformedLocation`, `TestActiveAccountsTransportErrors` | Controlled. Accepted: a compromised forge with a writer's token can check any account ID ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)). `serve` can't configure the route's client secret yet, so it refuses everyone |
+
+### B11: pod to account recovery bucket
+
+With `-account-pin-file`, a serving pod needs to finish the export of a live generation even when another pod wrote it.
+It loads the static credentials from `-archive-credentials-file` at startup ([deployment](deployment.md#enable-accounts)).
+The recovery bucket has its own administrator and retention policy.
+
+| ID | STRIDE | Threat | Control | Test | Status |
+|---|---|---|---|---|---|
+| T11.1 | I, T, D | A compromised pod reads the archive or creates records that block recovery or falsely attest to a binding or suspension | `internal/accounts/recovery_publish.go` `Recovery.checkParent` compares the epoch, generation and directory digest with the operator's independent evidence | `accounts` `TestPublishRecoveryRefuses` | Accepted. The pod also holds signing keys. Its signatures alone cannot establish which records predate a compromise ([ADR 0079](adr/0079-storage-account-directory.md)) |
+| T11.2 | T, D | An export hides a lost record, or a pod accepts a record whose retention has expired | `internal/accounts/archive_store.go` `ExportMissing` rereads the key after checking the bucket. `cmd/margit-store/account_archive.go` `requireRetention` refuses reported delete markers and requires unexpired COMPLIANCE retention on the version read | `accounts` `TestExportMissing`, `cmd/margit-store` `TestArchiveDeleteMarker`, `TestArchiveVersionRetention` | Controlled for known losses and reported markers. A marker can appear between the last read and the write ([Spec 3](spec/03-bucket-layout.md#44-account-directory)) |
+| T11.3 | I | Renewed live S3 credentials use the archive access key for account requests | `cmd/margit-store/account_archive.go` `openLiveStore` and `separateCredentials.Retrieve` reject the archive access key ID | `cmd/margit-store` `TestOpenAccounts`, `TestServingStoreRenewsCredentials` | Controlled for identical key IDs. Only the deployer can tell whether two keys belong to the same principal |
 
 ## Accepted risks
 
 | Risk | Reason |
 |---|---|
+| A compromised storage pod can read account history and create signed recovery records (T11.1) | Every pod can finish a committed generation's export. After suspected compromise, keep account access and provisioning closed until independent evidence establishes the history |
 | A stolen session cookie works until logout, revocation or expiry (T9.2) | It is a bearer credential with read access only, for at most 8 hours |
 | A read token outlives the logout by up to 5 minutes (T10.5) | Pods verify tokens locally. The forge drops the token after the page |
 | A deleted or rolled back logout marker restores a session (T3.8, T10.5) | A bucket writer can already remove revocations, and the session still expires after 8 hours |
@@ -423,7 +443,11 @@ Every threat above is controlled or accepted.
 
 margit relies on the deployer for:
 
-- Bucket write and delete access limited to the pods and named administrators.
+- Live bucket write and delete access limited to the pods and named administrators.
+- For accounts, a separate backup administrator and principal, with the pod limited to reads, retention inspection and conditional creates in the recovery bucket.
+  Deny the pod permission to delete records or change retention.
+  Keep the [COMPLIANCE locks current](deployment.md#keep-archive-records-under-retention) and retain checksums, timestamps and historical verification keys outside the live trust domain.
+  Fence old archive credentials before [recovery](recovery.md#recover-the-account-directory).
 - Store-side encryption and IAM for bucket read access.
 - `audit/` under versioning or S3 Object Lock, and the store's access logs, where deletions must be detectable.
   Not every store supports this safely, and Object Lock needs a retention set on each object, not a default one ([recovery.md](recovery.md#versioning)).

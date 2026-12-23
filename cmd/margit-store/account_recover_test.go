@@ -102,7 +102,7 @@ func TestAccountRecover(t *testing.T) {
 			t.Error("two runs printed the same new pin")
 		}
 		c := loadRecover(t, publishArgs(t, args, newPin))
-		parent := b.config.Epoch
+		previous := b
 		b.config = c.accounts
 
 		var stdout, stderr strings.Builder
@@ -124,8 +124,15 @@ func TestAccountRecover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d.GetGeneration() != gen || d.GetParent().GetEpoch() != parent || len(d.GetBindings()) != 1 || d.GetBindings()[0].GetSubject() != "alice" {
-			t.Errorf("generation %d with parent %v and bindings %v", d.GetGeneration(), d.GetParent(), d.GetBindings())
+		if d.GetGeneration() != gen || d.GetParent().GetEpoch() != previous.config.Epoch || len(d.GetBindings()) != 1 || d.GetBindings()[0].GetSubject() != "alice" {
+			t.Fatalf("generation %d with parent %v and bindings %v", d.GetGeneration(), d.GetParent(), d.GetBindings())
+		}
+		// After a restore only a pod with the new pin can reopen accounts.
+		if _, err := served(t, previous).Load(t.Context()); !errors.Is(err, accounts.ErrMismatch) {
+			t.Errorf("previous pin: %v, want ErrMismatch", err)
+		}
+		if got, err := served(t, b).Lookup(t.Context(), b.config.Issuer, "alice"); err != nil || got != d.GetBindings()[0].GetAccountId() {
+			t.Errorf("new pin: account %q, %v, want the recovered binding", got, err)
 		}
 		_, e, err := audit.Read(t.Context(), live, b.verifier, audit.Prefix+d.GetEventId())
 		if err != nil {

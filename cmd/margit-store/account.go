@@ -128,10 +128,7 @@ func addAccountFlags(fs *flag.FlagSet, c *accountInitConfig) (check func() strin
 	fs.StringVar(&c.accounts.BrowserClientID, "oidc-client-id", "", "the pods' -oidc-client-id (required)")
 	fs.StringVar(&c.accounts.CLIClientID, "oidc-cli-client-id", "", "the pods' -oidc-cli-client-id (required)")
 	fs.StringVar(&c.accounts.ForgeClientID, "oidc-forge-client-id", "", "the pods' -oidc-forge-client-id, if they set it")
-	fs.StringVar(&c.archive.bucket, "archive-bucket", "", "S3 `bucket` for the recovery copy, with a default Object Lock retention in COMPLIANCE mode (required)")
-	fs.StringVar(&c.archive.region, "archive-region", "", "`region` of -archive-bucket, which requests are signed for (required)")
-	fs.StringVar(&c.archive.endpoint, archiveEndpointFlag, "", "https `origin` of an S3-compatible store that holds -archive-bucket, addressed path-style, instead of AWS")
-	fs.StringVar(&c.archive.credentialsFile, "archive-credentials-file", "", "AWS shared credentials `file` whose default profile holds the static keys for -archive-bucket (required)")
+	addArchiveFlags(fs, &c.archive, "required")
 
 	return func() string {
 		if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
@@ -381,6 +378,15 @@ type archiveConfig struct {
 
 	// endpoint is the origin of an S3-compatible store, or "" for AWS.
 	endpoint string
+}
+
+// addArchiveFlags adds the archive flags to fs. required says in the usage text
+// when they are.
+func addArchiveFlags(fs *flag.FlagSet, c *archiveConfig, required string) {
+	fs.StringVar(&c.bucket, "archive-bucket", "", "S3 `bucket` for the recovery copy, with a default Object Lock retention in COMPLIANCE mode ("+required+")")
+	fs.StringVar(&c.region, "archive-region", "", "`region` of -archive-bucket, which requests are signed for ("+required+")")
+	fs.StringVar(&c.endpoint, archiveEndpointFlag, "", "https `origin` of an S3-compatible store that holds -archive-bucket, addressed path-style, instead of AWS")
+	fs.StringVar(&c.credentialsFile, "archive-credentials-file", "", "AWS shared credentials `file` whose default profile holds the static keys for -archive-bucket ("+required+")")
 }
 
 // check returns what is wrong with the archive flags in fs, or "".

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -156,9 +157,17 @@ type authSetup struct {
 	// sessionSecrets are the forge's accepted secrets.
 	sessionSecrets [][]byte
 
-	// accounts decides on every sign-in. Nil turns the account checks off, and no
-	// flag sets it yet.
+	// useAccounts sets these, which all use repo. closeAccounts sets the others and
+	// leaves repo nil. While accounts are off they must be plain nils, because an
+	// interface that holds a nil pointer counts as on.
+	// accounts decides on every sign-in, checker on every human credential, and
+	// lookup names the caller's account.
+	repo     *accounts.Repository
 	accounts oidc.AccountPolicy
+	checker  token.AccountChecker
+	lookup   interface {
+		LookupHuman(ctx context.Context, principal string) (string, error)
+	}
 }
 
 // readOIDCFiles reads the secrets and the scope map and finds the issuing
@@ -201,8 +210,8 @@ func readOIDCFiles(c oidcConfig, keys token.Keys) (authSetup, error) {
 	return f, nil
 }
 
-// handlers discovers the issuer and returns the /-/auth/ and the /-/sessions
-// endpoints, each nil when it is off.
+// handlers discovers the issuer, unless accounts are closed, and returns the
+// /-/auth/ and the /-/sessions endpoints, each nil when it is off.
 func (f authSetup) handlers(ctx context.Context, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) (auth, sessions http.Handler, err error) {
 	if f.issuer == "" {
 		return nil, nil, nil
@@ -219,6 +228,10 @@ func (f authSetup) handlers(ctx context.Context, st store, revs *token.Revocatio
 }
 
 func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, client *http.Client) (*oidc.Provider, error) {
+	// The issuer can be the wrong flag, so its discovery must not stop the pod.
+	if _, ok := f.accounts.(closedAccounts); ok {
+		return oidc.Closed(errPinMismatch), nil
+	}
 	return oidc.Discover(ctx, oidc.Config{
 		Issuer:        f.issuer,
 		Algorithms:    strings.Split(f.algorithms, ","),
@@ -233,7 +246,7 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 
 // sessionsHandler returns the /-/sessions endpoints.
 func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) http.Handler {
-	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Accounts: nil, Audit: aw, Now: time.Now}
+	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Accounts: f.checker, Audit: aw, Now: time.Now}
 	return oidc.NewSessionsHandler(oidc.SessionsConfig{
 		Provider: p,
 		ClientID: f.forgeClientID,
@@ -267,7 +280,6 @@ func (f authSetup) authHandler(p *oidc.Provider, aw *audit.Writer, log *slog.Log
 	c, keys := f.oidcConfig, f.keys
 	return oidc.NewHandler(oidc.HandlerConfig{
 		Provider:     p,
-		Issuer:       c.issuer,
 		WebClientID:  c.clientID,
 		ClientSecret: f.secret,
 		CLIClientID:  c.cliClientID,

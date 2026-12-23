@@ -19,7 +19,7 @@ message SignedAccountDirectory {
 // AccountDirectory binds external subjects to storage accounts. Its encoding
 // is canonical, and a reader refuses unknown fields.
 message AccountDirectory {
-  // 2 in a new directory. Version 1, which older builds created, has no states.
+  // New directories and serving pods use version 2. Version 1 has no states.
   // A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so versions never repeat.

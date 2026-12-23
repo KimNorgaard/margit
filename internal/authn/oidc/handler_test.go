@@ -53,7 +53,6 @@ func newExchange(t *testing.T, scopeMap ScopeMap) *exchangeEnv {
 	e := &exchangeEnv{is: is, keys: token.Keys{k.ID: k}, revs: revs, log: &bytes.Buffer{}, provider: is.provider(t, cfg)}
 	e.handler = NewHandler(HandlerConfig{
 		Provider:    e.provider,
-		Issuer:      is.URL,
 		CLIClientID: "cli",
 		Scopes:      []string{"openid", "groups"},
 		Issue: func(_ context.Context, c Claims) (string, string, error) {
