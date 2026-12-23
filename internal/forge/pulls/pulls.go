@@ -1,5 +1,6 @@
-// Package pulls stores pull requests, their immutable versions and the comments
-// on them. It serves the Forge API routes for them (Spec 14).
+// Package pulls stores and closes pull requests, and stores their immutable
+// versions and the comments on them. It serves the Forge API routes for them
+// (Spec 14).
 // See docs/adr/0076-pull-request-versions.md and
 // docs/adr/0078-forge-persistence.md.
 package pulls
@@ -95,10 +96,10 @@ type OpenRequest struct {
 // it compare the branches and call Open.
 //
 // The idempotency key belongs to the opener's account and the repository, and
-// AddComment uses the same keys. A concurrent request can use it after Replay
-// missed. If that was for the same title and refs, Open returns the pull request
-// as it was first opened, even if the OIDs or the login differ now. Otherwise it
-// returns ErrConflict.
+// AddComment and Close use the same keys. A concurrent request can use it after
+// Replay missed. If that was for the same title and refs, Open returns the pull
+// request as it was first opened, even if the OIDs or the login differ now.
+// Otherwise it returns ErrConflict.
 //
 // After any other error the pull request may exist, because the reply to the
 // commit can be lost. Retrying with the same key is safe. If the schema doesn't
@@ -128,7 +129,8 @@ func Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
 
 // Replay returns what Open returned for the same request, or ErrNotFound if
 // the opener hasn't used the idempotency key in the repository. If the key was
-// used for another title, other refs or a comment, it returns ErrConflict.
+// used for another title, other refs or another operation, it returns
+// ErrConflict.
 //
 // The caller has authenticated the opener and checked write access for this
 // request, but hasn't compared the branches. Replay ignores the OIDs of r, so a
@@ -172,16 +174,16 @@ type keyUse struct {
 	digest                       []byte
 }
 
-// keyResult names what the first request with a key created. commentID is null
-// if that was a pull request.
+// keyResult names what the first request with a key created or closed. commentID
+// is null unless that was a comment.
 type keyResult struct {
 	pullRequestID, versionID string
 	commentID                sql.NullString
 }
 
-// result returns what the key created. It returns ErrNotFound if the account
-// hasn't used the key in the repository, and ErrConflict if it used the key for
-// another request.
+// result returns what the key was used for. It returns ErrNotFound if the
+// account hasn't used the key in the repository, and ErrConflict if it used the
+// key for another request.
 func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
 	var (
 		res    keyResult
