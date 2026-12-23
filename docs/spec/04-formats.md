@@ -605,6 +605,7 @@ A reader checking a transition MUST verify both signed envelopes against their r
   Only a bind can add a binding.
 
 Initialization and recovery start epochs, so neither can follow another generation within the same epoch.
+[Spec 3, section 4.8](03-bucket-layout.md#48-the-first-generation-of-a-recovered-epoch) specifies how a recovery follows the last generation of its parent epoch.
 Checking a pair of envelopes cannot establish that either generation was published or archived.
 
 #### 5.9.4. Account state records
