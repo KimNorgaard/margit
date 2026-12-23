@@ -97,6 +97,37 @@ The diff shows what changed, so the message only adds what the diff can't.
 - The pull request description says what changes and why in one to three sentences, links the ADR if there is one, and says how it was tested.
   Don't list every file or repeat the diff.
 
+### Before merging
+
+A pull request merges only after a successful CodeQL analysis of the reviewed head commit.
+Read the results and the code scanning alerts even when every check is green.
+Enter the pull request number at the `read` prompt.
+
+```sh
+read -r pr
+head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+echo "$head"
+gh api --paginate "repos/{owner}/{repo}/commits/$head/check-runs" \
+  --jq '.check_runs[] | select(.name | test("CodeQL|Analyze")) | [.name, .status, .conclusion, .output.title] | @tsv'
+gh api --paginate "repos/{owner}/{repo}/code-scanning/alerts?pr=$pr&per_page=100" \
+  --jq '.[] | [.state, .tool.name, .rule.id, .html_url] | @tsv'
+```
+
+1. Check that the printed commit is the one that was reviewed.
+   If it isn't, review the new commit first.
+1. Check that the `CodeQL` run and every `Analyze` run are listed as `completed` and `success`.
+   Don't merge if one is missing, skipped, cancelled or failed, or if a request fails.
+1. The only exception is when default setup gives no result at all, for example on a pull request from a fork.
+   A maintainer then runs an equivalent CodeQL scan of the reviewed commit before merging.
+   Use trusted configuration from `main` in an isolated environment without secrets or credentials.
+   Never push the contributor's workflows to this repository to get a scan.
+   The scan must succeed, and its commit and result go in the pull request.
+   Handle its findings like the alerts below.
+1. Read every alert that isn't also open on `main`, whatever its severity, including dismissed ones.
+1. Fix each real alert, and search for the same pattern elsewhere.
+   Dismiss a false positive on GitHub with the reason.
+1. Merge with `gh pr merge "$pr" --squash --match-head-commit "$head"`, and repeat these steps after a new push.
+
 ## Sign-off
 
 Every commit carries a `Signed-off-by` line that matches its author.
