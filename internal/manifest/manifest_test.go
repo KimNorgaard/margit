@@ -91,6 +91,38 @@ func TestSchemaVersion(t *testing.T) {
 	}
 }
 
+// Review state needs schema version 3, which this code refuses. A version 1 or
+// 2 manifest with it is corrupt, and Encode never drops it or its version.
+func TestReview(t *testing.T) {
+	full := &margitv1.ReviewState{
+		Marker:     "initial-01JF0000000000000000000000",
+		ThroughSeq: 3,
+		Root:       &margitv1.ObjectRef{Key: "repos/r/review/a", Size: 8, Sha384: []byte{5}},
+	}
+	for name, review := range map[string]*margitv1.ReviewState{"full": full, "empty": {}} {
+		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion} {
+			m := valid()
+			m.SchemaVersion, m.Review = v, review
+			before := proto.CloneOf(m)
+			if b, err := manifest.Encode(m); !errors.Is(err, want) || b != nil {
+				t.Errorf("%s, version %d: Encode = %x, %v, want %v", name, v, b, err, want)
+			}
+			if !proto.Equal(m, before) {
+				t.Errorf("%s, version %d: Encode changed the manifest to %v", name, v, m)
+			}
+
+			// Version 1 has no checksum, so only review can refuse it.
+			b := encode(t, m)
+			if v == 1 {
+				b = b[:len(b)-50]
+			}
+			if _, err := manifest.Decode(b); !errors.Is(err, want) {
+				t.Errorf("%s, version %d: Decode: got %v, want %v", name, v, err, want)
+			}
+		}
+	}
+}
+
 const oid = "1111111111111111111111111111111111111111"
 
 func refs(pairs ...string) []*margitv1.Ref {

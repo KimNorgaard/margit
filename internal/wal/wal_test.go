@@ -33,6 +33,7 @@ func field(n protowire.Number) []byte {
 
 func TestRoundTrip(t *testing.T) {
 	e := push()
+	e.ReviewSha384 = bytes.Repeat([]byte{8}, 48)
 	b, err := wal.Encode(e, signingtest.Signer())
 	if err != nil {
 		t.Fatalf("Encode: %v", err)

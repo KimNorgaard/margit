@@ -261,6 +261,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
+  Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3 ([ADR 0087](adr/0087-review-storage.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
