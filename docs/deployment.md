@@ -772,7 +772,7 @@ A holder can still issue itself any repository scope, so treat it as full access
 `margit-store account init` creates the first signed [account directory](adr/0079-storage-account-directory.md).
 It does not enable account sign-in.
 Run it only for a deployment that has never had a directory.
-A missing object in an existing installation calls for recovery.
+A missing object in an existing installation calls for recovery, which [`account recover`](recovery.md#what-the-command-refuses) doesn't support yet.
 Initializing a second directory would break the link to earlier accounts.
 
 Before running the command, check these conditions.
@@ -821,6 +821,27 @@ The command prints the directory ID, epoch, starting generation and issuer confi
 Keep the pin even on failure.
 A lost reply can leave a live directory without a confirmed archive.
 Do not rerun initialization with a new pin to repair a failed export.
+
+Once `account init` or `account confirm-init` has succeeded, record the evidence of generation 1 before anything else can write the directory:
+
+```sh
+umask 077
+dir=$(mktemp -d) &&
+  aws s3 cp s3://live/auth/accounts "$dir/accounts" >&2 &&
+  test -s "$dir/accounts" &&
+  sum=$(openssl dgst -sha384 -r "$dir/accounts") &&
+  digest=${sum%% *} &&
+  test "${#digest}" -eq 96 &&
+  rm -r "$dir" &&
+  printf 'sha384=%s\n' "$digest"
+```
+
+Each step runs only if the one before it succeeded, so a failed or empty download gives no digest and a nonzero exit status.
+If no `sha384=` line appears, delete the temporary directory and run the commands again.
+
+Save the digest outside both buckets, with the epoch from the pin and the generation number 1.
+[Recover the account directory](recovery.md#recover-the-account-directory) needs all three, and a digest computed at the time of the recovery can't replace them.
+These commands were not run against a real store.
 
 ### Confirm an interrupted initialization
 

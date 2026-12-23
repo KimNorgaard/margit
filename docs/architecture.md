@@ -384,7 +384,9 @@ An outage doesn't have that effect.
 The repository still remembers a record that it exported or found before the outage, and refuses every later run if that record is gone.
 Once it has confirmed the first record of the new epoch, it also refuses every later run if the live directory or its intent was replaced, even if the archive holds a matching record.
 It refuses a missing or an old live directory.
-No command runs any of these steps yet, and changing the pin on the pods is not built.
+[`margit-store account recover`](recovery.md#recover-the-account-directory) runs these steps.
+It takes both pins and the evidence from the operator, never from a bucket, and generates a new pin only in a separate step that contacts no bucket.
+Changing the pin on the pods is not built.
 Sign-in in `serve` does not yet read or write this directory.
 
 The three sign-in flows (storage login, CLI exchange and browser session) share one optional account policy, `oidc.AccountPolicy`.
@@ -441,8 +443,8 @@ Loads and reconciliation check what they already know before the next request, s
 During a load, reconciliation or recovery, replay compares the predecessor's envelope digest with the one in the verified directory before it reads a key to verify the record.
 Reconciliation checks the first missing record against the list of client changes before it tries to verify a live successor for export.
 The repository does not enforce suspensions itself.
-Only tests select version 2.
-Only such a repository or a published recovery writes a live version 2 directory.
+Only `margit-store account recover` selects version 2, for the new epoch and for a parent that the operator says has it.
+Only a published recovery writes a live version 2 directory.
 Pods read and write version 1, in the live and the recovery bucket, and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).

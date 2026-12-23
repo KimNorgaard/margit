@@ -31,16 +31,18 @@ func accountCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 			return initAccounts(ctx, args[1:], stdout, stderr)
 		case "confirm-init":
 			return confirmAccounts(ctx, args[1:], stderr)
+		case "recover":
+			return recoverAccounts(ctx, args[1:], stdout, stderr)
 		}
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store account init|confirm-init [flags]")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store account init|confirm-init|recover [flags]")
 	return errUsage
 }
 
 type accountInitConfig struct {
 	storeConfig
 
-	// keyDir is only set for account init, and pinFile only for confirm-init.
+	// keyDir is empty for confirm-init, and only confirm-init sets pinFile.
 	keyDir  string
 	pinFile string
 
@@ -62,7 +64,6 @@ func parseAccountInit(args []string, stderr io.Writer) (accountInitConfig, error
 func parseAccountFlags(args []string, stderr io.Writer, confirm bool) (accountInitConfig, error) {
 	now := time.Now()
 	c := accountInitConfig{accounts: accounts.Config{DirectoryID: ulid.New(now), Epoch: ulid.New(now), StartGeneration: 1}}
-	var trusted, revoked string
 	var fresh, namespace, clients, fenced bool
 	name := "margit-store account init"
 	if confirm {
@@ -70,23 +71,13 @@ func parseAccountFlags(args []string, stderr io.Writer, confirm bool) (accountIn
 	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addStoreFlags(fs, &c.storeConfig)
+	check := addAccountFlags(fs, &c)
 	if confirm {
 		fs.StringVar(&c.pinFile, "pin-file", "", "`file` with the unchanged standard output of account init (required)")
 		fs.BoolVar(&fenced, "confirm-fenced-writers", false, "confirm that nothing can write the account directory, including delayed writes of account init (required)")
 	} else {
 		fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	}
-	fs.StringVar(&trusted, "trusted-key-ids", "", "the pods' -trusted-key-ids (required)")
-	fs.StringVar(&revoked, "revoked-key-ids", "", "the pods' -revoked-key-ids")
-	fs.StringVar(&c.accounts.Issuer, "oidc-issuer", "", "the pods' -oidc-issuer (required)")
-	fs.StringVar(&c.accounts.BrowserClientID, "oidc-client-id", "", "the pods' -oidc-client-id (required)")
-	fs.StringVar(&c.accounts.CLIClientID, "oidc-cli-client-id", "", "the pods' -oidc-cli-client-id (required)")
-	fs.StringVar(&c.accounts.ForgeClientID, "oidc-forge-client-id", "", "the pods' -oidc-forge-client-id, if they set it")
-	fs.StringVar(&c.archive.bucket, "archive-bucket", "", "S3 `bucket` for the recovery copy, with a default Object Lock retention in COMPLIANCE mode (required)")
-	fs.StringVar(&c.archive.region, "archive-region", "", "`region` of -archive-bucket, which requests are signed for (required)")
-	fs.StringVar(&c.archive.endpoint, archiveEndpointFlag, "", "https `origin` of an S3-compatible store that holds -archive-bucket, addressed path-style, instead of AWS")
-	fs.StringVar(&c.archive.credentialsFile, "archive-credentials-file", "", "AWS shared credentials `file` whose default profile holds the static keys for -archive-bucket (required)")
 	fs.BoolVar(&fresh, "confirm-fresh-install", false, "confirm that this deployment never had an account directory before this initialization (required)")
 	fs.BoolVar(&namespace, "confirm-common-namespace", false, "confirm that the issuer gives a person the same sub for every client (required)")
 	fs.BoolVar(&clients, "confirm-complete-client-set", false, "confirm that the client IDs given are all the OIDC clients of this deployment (required)")
@@ -102,40 +93,62 @@ func parseAccountFlags(args []string, stderr io.Writer, confirm bool) (accountIn
 	if fs.NArg() > 0 {
 		return fail("unexpected argument %q", fs.Arg(0))
 	}
-	if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
-		return fail("%s", msg)
-	}
 	if confirm && (c.pinFile == "" || !fenced) {
 		return fail("-pin-file and -confirm-fenced-writers are required")
 	}
 	if !confirm && c.keyDir == "" {
 		return fail("-signing-key-dir is required")
 	}
-	if trusted == "" {
-		return fail("-trusted-key-ids is required")
-	}
-	var err error
-	if c.trusted, err = keyIDs(trusted); err != nil {
-		return fail("-trusted-key-ids: %v", err)
-	}
-	if c.revoked, err = keyIDs(revoked); err != nil {
-		return fail("-revoked-key-ids: %v", err)
-	}
-	for _, id := range c.revoked {
-		if slices.Contains(c.trusted, id) {
-			return fail("key ID %s is in both -trusted-key-ids and -revoked-key-ids", id)
-		}
-	}
-	if err := c.accounts.Validate(); err != nil {
-		return fail("%v", err)
-	}
-	if msg := c.archive.check(fs, c.bucket); msg != "" {
+	if msg := check(); msg != "" {
 		return fail("%s", msg)
 	}
 	if !fresh || !namespace || !clients {
 		return fail("-confirm-fresh-install, -confirm-common-namespace and -confirm-complete-client-set are required")
 	}
 	return c, nil
+}
+
+// addAccountFlags adds the flags that all account commands share to fs. After
+// fs.Parse, check completes c and returns what is wrong with these flags, or "".
+// c.accounts needs valid IDs by then.
+func addAccountFlags(fs *flag.FlagSet, c *accountInitConfig) (check func() string) {
+	var trusted, revoked string
+	addStoreFlags(fs, &c.storeConfig)
+	fs.StringVar(&trusted, "trusted-key-ids", "", "the pods' -trusted-key-ids (required)")
+	fs.StringVar(&revoked, "revoked-key-ids", "", "the pods' -revoked-key-ids")
+	fs.StringVar(&c.accounts.Issuer, "oidc-issuer", "", "the pods' -oidc-issuer (required)")
+	fs.StringVar(&c.accounts.BrowserClientID, "oidc-client-id", "", "the pods' -oidc-client-id (required)")
+	fs.StringVar(&c.accounts.CLIClientID, "oidc-cli-client-id", "", "the pods' -oidc-cli-client-id (required)")
+	fs.StringVar(&c.accounts.ForgeClientID, "oidc-forge-client-id", "", "the pods' -oidc-forge-client-id, if they set it")
+	fs.StringVar(&c.archive.bucket, "archive-bucket", "", "S3 `bucket` for the recovery copy, with a default Object Lock retention in COMPLIANCE mode (required)")
+	fs.StringVar(&c.archive.region, "archive-region", "", "`region` of -archive-bucket, which requests are signed for (required)")
+	fs.StringVar(&c.archive.endpoint, archiveEndpointFlag, "", "https `origin` of an S3-compatible store that holds -archive-bucket, addressed path-style, instead of AWS")
+	fs.StringVar(&c.archive.credentialsFile, "archive-credentials-file", "", "AWS shared credentials `file` whose default profile holds the static keys for -archive-bucket (required)")
+
+	return func() string {
+		if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
+			return msg
+		}
+		if trusted == "" {
+			return "-trusted-key-ids is required"
+		}
+		var err error
+		if c.trusted, err = keyIDs(trusted); err != nil {
+			return "-trusted-key-ids: " + err.Error()
+		}
+		if c.revoked, err = keyIDs(revoked); err != nil {
+			return "-revoked-key-ids: " + err.Error()
+		}
+		for _, id := range c.revoked {
+			if slices.Contains(c.trusted, id) {
+				return "key ID " + id + " is in both -trusted-key-ids and -revoked-key-ids"
+			}
+		}
+		if err := c.accounts.Validate(); err != nil {
+			return err.Error()
+		}
+		return c.archive.check(fs, c.bucket)
+	}
 }
 
 // initAccounts creates the empty account directory of a fresh deployment. See
@@ -145,14 +158,9 @@ func initAccounts(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if err != nil {
 		return err
 	}
-	signer, err := signing.LoadSigner(c.keyDir)
+	signer, err := loadAccountSigner(c)
 	if err != nil {
 		return err
-	}
-	for _, k := range signer.PublicKeys() {
-		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
-			return fmt.Errorf("signing key %s in -signing-key-dir isn't in -trusted-key-ids", id)
-		}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, accountInitTimeout)
@@ -163,6 +171,20 @@ func initAccounts(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	b.signer = signer
 	return b.run(ctx, stdout, stderr)
+}
+
+// loadAccountSigner loads the signing keys of c, which c must trust.
+func loadAccountSigner(c accountInitConfig) (*signing.Signer, error) {
+	signer, err := signing.LoadSigner(c.keyDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range signer.PublicKeys() {
+		if id := signing.KeyID(k); !slices.Contains(c.trusted, id) {
+			return nil, fmt.Errorf("signing key %s in -signing-key-dir isn't in -trusted-key-ids", id)
+		}
+	}
+	return signer, nil
 }
 
 // newAccountBootstrap opens both buckets with their separate credentials. The
@@ -205,8 +227,8 @@ type archiveStore interface {
 	RetainedUntil() time.Time
 }
 
-// accountBootstrap creates or confirms the first generation of the directory
-// that config pins.
+// accountBootstrap creates or confirms the first generation of the epoch that
+// config pins.
 type accountBootstrap struct {
 	live    liveStore
 	archive archiveStore
@@ -256,9 +278,12 @@ func (b accountBootstrap) run(ctx context.Context, stdout, stderr io.Writer) err
 	return err
 }
 
-// formatPin returns the pin that account init prints and readPin accepts.
+const pinFormat = "directory_id=%s\nepoch=%s\nstart_generation=%d\nissuer=%q\nbrowser_client_id=%q\ncli_client_id=%q\nforge_client_id=%q\n"
+
+// formatPin returns the pin that account init and account recover print and
+// loadPin accepts.
 func formatPin(c accounts.Config) string {
-	return fmt.Sprintf("directory_id=%s\nepoch=%s\nstart_generation=%d\nissuer=%q\nbrowser_client_id=%q\ncli_client_id=%q\nforge_client_id=%q\n",
+	return fmt.Sprintf(pinFormat,
 		c.DirectoryID, c.Epoch, c.StartGeneration, c.Issuer, c.BrowserClientID, c.CLIClientID, c.ForgeClientID)
 }
 
@@ -271,9 +296,19 @@ func archiveRecordKey(c accounts.Config) string {
 // preflight refuses, before anything is written, what would leave a directory
 // without protection or replace an installation.
 func (b accountBootstrap) preflight(ctx context.Context) error {
-	// Without this an unpublished key would be found only after the audit intent
-	// is written.
-	msg := []byte("margit-store account init preflight\x00" + b.config.DirectoryID)
+	if err := b.checkSigner(ctx); err != nil {
+		return err
+	}
+	if err := checkMissing(ctx, b.live, accounts.Key); err != nil {
+		return fmt.Errorf("live bucket: account init never replaces a directory: %w", err)
+	}
+	return b.checkArchive(ctx)
+}
+
+// checkSigner refuses signing keys that a pod couldn't verify. Without it an
+// unpublished key would be found only after the audit intent is written.
+func (b accountBootstrap) checkSigner(ctx context.Context) error {
+	msg := []byte("margit-store account preflight\x00" + b.config.DirectoryID)
 	sigs, err := b.signer.Sign(msg)
 	if err != nil {
 		return err
@@ -281,10 +316,7 @@ func (b accountBootstrap) preflight(ctx context.Context) error {
 	if err := b.verifier.VerifyTrusted(ctx, msg, sigs); err != nil {
 		return fmt.Errorf("check the signing keys against %s, where margit-store serve publishes them: %w", signing.KeySetKey, err)
 	}
-	if err := checkMissing(ctx, b.live, accounts.Key); err != nil {
-		return fmt.Errorf("live bucket: account init never replaces a directory: %w", err)
-	}
-	return b.checkArchive(ctx)
+	return nil
 }
 
 // checkArchive refuses an archive bucket that is a margit bucket or that puts no
