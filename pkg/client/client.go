@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -35,8 +36,8 @@ var ErrLink = errors.New("client: invalid next link")
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller it can also be a 2xx response other than 200. From
-// SuspendAccount and ReactivateAccount it can be any response, together with
+// VerifiedCaller and ComparePatch it can also be a 2xx response other than 200.
+// From SuspendAccount and ReactivateAccount it can be any response, together with
 // ErrOutcomeUnknown when the response doesn't settle the outcome.
 type Error struct {
 	StatusCode int
@@ -521,19 +522,52 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // them, as from a server that predates them, is an error, and so is one that
 // differs from a commit ID in base or head. The ID of an annotated tag is
 // therefore an error too, because the server answers with the commit it tags.
+// Any other missing field is an error, because its zero value would look like
+// a comparison without changes. So is a number of commits other than AheadBy,
+// unless Truncated is set, and a commit that has no full ID or is listed twice.
+// More than maxCommits commits or maxFiles files are an error too, and Compare
+// stops reading at the first one over.
 func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
 	p, err := repoPath(org, repo, "/compare")
 	if err != nil {
 		return nil, err
 	}
 	p += "?" + url.Values{"base": {base}, "head": {head}}.Encode()
-	var cmp storageapiv1.Comparison
-	if _, err := c.getLimited(ctx, p, commitsLimit, &cmp); err != nil {
+
+	// The pointers hide the embedded fields of the same name, and stay nil for
+	// a missing or null one.
+	var cmp struct {
+		storageapiv1.Comparison
+		AheadBy   *int64 `json:"ahead_by"`
+		BehindBy  *int64 `json:"behind_by"`
+		Truncated *bool  `json:"truncated"`
+	}
+
+	// An empty object is 2 bytes in the response and over 100 in memory, so the
+	// lists are counted while they are decoded. ErrUnsupported selects the
+	// default decoding.
+	commits, files := 0, 0
+	limits := json.JoinUnmarshalers(
+		json.UnmarshalFromFunc(func(*jsontext.Decoder, *storageapiv1.Commit) error {
+			if commits++; commits > maxCommits {
+				return fmt.Errorf("more than %d commits", maxCommits)
+			}
+			return errors.ErrUnsupported
+		}),
+		json.UnmarshalFromFunc(func(*jsontext.Decoder, *storageapiv1.FileChange) error {
+			if files++; files > maxFiles {
+				return fmt.Errorf("more than %d files", maxFiles)
+			}
+			return errors.ErrUnsupported
+		}),
+	)
+	if _, err := c.getLimited(ctx, p, commitsLimit, &cmp, json.WithUnmarshalers(limits)); err != nil {
 		return nil, err
 	}
 	for _, tip := range []struct{ field, rev, oid string }{
 		{"base_oid", base, cmp.BaseOid},
 		{"head_oid", head, cmp.HeadOid},
+		{"merge_base", "", cmp.MergeBase},
 	} {
 		if !commitID.MatchString(tip.oid) {
 			return nil, fmt.Errorf("client: GET %s: missing or malformed %s", p, tip.field)
@@ -542,14 +576,34 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 			return nil, fmt.Errorf("client: GET %s: %s is %s, want %s", p, tip.field, tip.oid, tip.rev)
 		}
 	}
-	return &cmp, nil
+	if cmp.AheadBy == nil || cmp.BehindBy == nil || cmp.Commits == nil || cmp.Files == nil || cmp.Truncated == nil {
+		return nil, fmt.Errorf("client: GET %s: incomplete comparison", p)
+	}
+	if n := len(cmp.Commits); !*cmp.Truncated && int64(n) != *cmp.AheadBy {
+		return nil, fmt.Errorf("client: GET %s: %d commits in a comparison that is %d ahead and not truncated", p, n, *cmp.AheadBy)
+	}
+	seen := make(map[string]bool, len(cmp.Commits))
+	for i := range cmp.Commits {
+		oid := cmp.Commits[i].Oid
+		if !commitID.MatchString(oid) {
+			return nil, fmt.Errorf("client: GET %s: missing or malformed oid of commit %d", p, i)
+		}
+		if seen[oid] {
+			return nil, fmt.Errorf("client: GET %s: commit %s is listed twice", p, oid)
+		}
+		seen[oid] = true
+	}
+	out := cmp.Comparison
+	out.AheadBy, out.BehindBy, out.Truncated = *cmp.AheadBy, *cmp.BehindBy, *cmp.Truncated
+	return &out, nil
 }
 
 // ComparePatch reads the patch from the merge base of base and head to head,
 // in git's format. base and head are full ref names or object IDs. The patch
 // can hold bytes that aren't UTF-8. One over PreviewLimit is ErrTooLarge, and
 // is read no further than GetBlobPreview reads a file. The server refuses a
-// patch over its own, higher limit with a 422 *Error.
+// patch over its own, higher limit with a 422 *Error. Any status but 200 is an
+// *Error, because a 206 holds only part of the patch.
 func (c *Client) ComparePatch(ctx context.Context, org, repo, base, head string) ([]byte, error) {
 	p, err := repoPath(org, repo, "/compare")
 	if err != nil {
@@ -561,6 +615,10 @@ func (c *Client) ComparePatch(ctx context.Context, org, repo, base, head string)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, responseError(resp)
+	}
+
 	// Compare answers with JSON unless it honors the Accept header.
 	if ct := resp.Header.Get("Content-Type"); !isPlainText(ct) {
 		return nil, fmt.Errorf("client: GET %s: content type %q, want text/plain", p, ct)
@@ -587,6 +645,10 @@ const (
 	// commitsLimit bounds the bytes read from a response with commits. The
 	// server sends at most 8 MiB of commits, before JSON escaping.
 	commitsLimit = 16 << 20
+
+	// The most a comparison lists (Spec 13 section 8.6).
+	maxCommits = 250
+	maxFiles   = 300
 )
 
 // CommitQuery selects one page of a history.
@@ -739,7 +801,7 @@ func (c *Client) GetCommit(ctx context.Context, org, repo, oid string) (*storage
 // getLimited reads path into out. A response over limit bytes is ErrTooLarge,
 // and is read no further than one byte past it. It returns the response's
 // headers.
-func (c *Client) getLimited(ctx context.Context, path string, limit int64, out any) (http.Header, error) {
+func (c *Client) getLimited(ctx context.Context, path string, limit int64, out any, opts ...json.Options) (http.Header, error) {
 	resp, err := c.send(ctx, http.MethodGet, path, "application/json", nil)
 	if err != nil {
 		return nil, err
@@ -749,7 +811,7 @@ func (c *Client) getLimited(ctx context.Context, path string, limit int64, out a
 		return nil, ErrTooLarge
 	}
 	body := &io.LimitedReader{R: resp.Body, N: limit + 1}
-	err = json.UnmarshalRead(body, out)
+	err = json.UnmarshalRead(body, out, opts...)
 	if body.N <= 0 {
 		return nil, ErrTooLarge
 	}

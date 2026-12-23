@@ -2,6 +2,7 @@ package pulls_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,13 +28,19 @@ import (
 const (
 	pullsPath = "/-/forge/v1/repos/acme/app/pulls"
 	openBody  = `{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}`
+
+	// noDiff has well-formed IDs that name nothing.
+	noDiff = pullsPath + "/" + repo + "/versions/" + repo + "/diff"
 )
+
+// readPaths has one path of each route that reads.
+var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff}
 
 var secret = strings.Repeat("s", 43)
 
 // fakeStorage answers the four Storage API routes that the handler uses. Every
 // caller it knows can read every repository. A test changes its fields only
-// between requests, and in afterCompare.
+// between requests, in afterCompare, or while it holds mu.
 type fakeStorage struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -147,7 +155,7 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, http.StatusOK, map[string]any{
 			"base_oid": base, "head_oid": head, "merge_base": strings.Repeat("3", 40),
-			"ahead_by": 1, "behind_by": 1, "commits": []any{}, "files": []any{}, "truncated": false,
+			"ahead_by": 1, "behind_by": 1, "commits": []any{map[string]any{"oid": head}}, "files": []any{}, "truncated": false,
 		})
 		if f.afterCompare != nil {
 			f.afterCompare()
@@ -160,6 +168,7 @@ type api struct {
 	*fakeStorage
 	handler http.Handler
 	log     bytes.Buffer
+	link    string // the Link header of the last response
 }
 
 // newAPI checks after the test that the log names no person or organization and
@@ -200,6 +209,7 @@ func (a *api) want(r *http.Request, status int) map[string]any {
 	a.t.Helper()
 	w := httptest.NewRecorder()
 	a.handler.ServeHTTP(w, r)
+	a.link = w.Header().Get("Link")
 	text := w.Body.String()
 	var got map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -351,6 +361,293 @@ func TestHandlerConcurrentRetry(t *testing.T) {
 	}
 }
 
+// open opens a pull request as mgt_alice and returns its body, its ID and the
+// path of its diff.
+func (a *api) open(path, key string) (body map[string]any, id, diff string) {
+	a.t.Helper()
+	r := a.request("mgt_alice", path, openBody)
+	r.Header.Set("Idempotency-Key", key)
+	body = a.want(r, http.StatusCreated)
+	id, ok := body["id"].(string)
+	if !ok {
+		a.t.Fatalf("POST: got ID %v, want a string", body["id"])
+	}
+	version, ok := body["version"].(map[string]any)
+	if !ok {
+		a.t.Fatalf("POST: got version %v, want an object", body["version"])
+	}
+	return body, id, fmt.Sprintf("%s/%s/versions/%v/diff", path, id, version["id"])
+}
+
+func TestHandlerList(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	if got := a.want(a.request("mgt_bob", pullsPath, ""), http.StatusOK); !reflect.DeepEqual(got, map[string]any{"pull_requests": []any{}}) {
+		t.Errorf("empty list: got %v", got)
+	}
+
+	want := map[string]any{}
+	for _, key := range []string{"key-1", "key-2", "key-3"} {
+		body, id, _ := a.open(pullsPath, key)
+		want[id] = body
+	}
+	a.open("/-/forge/v1/repos/acme/other/pulls", "key-1")
+
+	// IDs of one millisecond are in random order, so the test sorts them.
+	ids := slices.Sorted(maps.Keys(want))
+	slices.Reverse(ids)
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'closed' WHERE id = $1`, ids[1])
+	if body, ok := want[ids[1]].(map[string]any); ok {
+		body["state"] = "closed"
+	}
+
+	// The list has what was recorded, whatever happened to the branches since.
+	a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+	compared := a.calls["compare"]
+	for query, pages := range map[string][][]string{
+		"":         {ids},
+		"?limit=3": {ids},
+		"?limit=2": {ids[:2], ids[2:]},
+	} {
+		path := pullsPath + query
+		for i, page := range pages {
+			items := []any{}
+			for _, id := range page {
+				items = append(items, want[id])
+			}
+			if got := a.want(a.request("mgt_bob", path, ""), http.StatusOK); !reflect.DeepEqual(got["pull_requests"], items) {
+				t.Errorf("%q, page %d: got %v, want %v", query, i, got, items)
+			}
+			link := ""
+			if i < len(pages)-1 {
+				path = pullsPath + "?cursor=" + page[len(page)-1] + "&limit=2"
+				link = "<" + path + `>; rel="next"`
+			}
+			if a.link != link {
+				t.Errorf("%q, page %d: Link %q, want %q", query, i, a.link, link)
+			}
+		}
+	}
+	if a.calls["compare"] != compared {
+		t.Error("a list compared branches")
+	}
+}
+
+// queryHook calls a function before each query is sent.
+type queryHook func(sql string)
+
+func (h queryHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h(data.SQL)
+	return ctx
+}
+
+func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The caller loses access after the first check, while the database or the
+// comparison answers. The comparison itself still succeeds.
+func TestHandlerReadLosesAccess(t *testing.T) {
+	db, cfg := newDatabase(t)
+	setup := newAPI(t, db)
+	_, id, _ := setup.open(pullsPath, "key-1")
+	setup.open(pullsPath, "key-2")
+	list, pull := pullsPath+"?limit=1", pullsPath+"/"+id
+
+	for name, tt := range map[string]struct {
+		change func(*api)
+		status int
+	}{
+		"turned private":   {func(a *api) { a.answers["repo"] = refuse(http.StatusForbidden, "") }, http.StatusForbidden},
+		"token revoked":    {func(a *api) { delete(a.callers, "mgt_bob") }, http.StatusUnauthorized},
+		"name gone":        {func(a *api) { delete(a.repos, "app") }, http.StatusNotFound},
+		"other repository": {func(a *api) { a.repos["app"] = otherRepo }, http.StatusServiceUnavailable},
+		"storage fails":    {func(a *api) { a.answers["repo"] = refuse(http.StatusInternalServerError, "") }, http.StatusServiceUnavailable},
+	} {
+		for route, path := range map[string]string{"list": list, "pull": pull} {
+			t.Run(name+"/"+route+" during query", func(t *testing.T) {
+				var a *api
+				queried := false
+				traced := cfg.Copy()
+				traced.Tracer = queryHook(func(sql string) {
+					if strings.Contains(sql, "FROM margit_collaboration.pull_requests p") {
+						a.mu.Lock()
+						defer a.mu.Unlock()
+						queried = true
+						tt.change(a)
+					}
+				})
+				a = newAPI(t, connect(t, traced))
+				a.want(a.request("mgt_bob", path, ""), tt.status)
+				if !queried {
+					t.Error("the request made no query")
+				}
+				if a.link != "" {
+					t.Errorf("Link %q in a refusal", a.link)
+				}
+			})
+		}
+		t.Run(name+"/pull during comparison", func(t *testing.T) {
+			a := newAPI(t, db)
+			a.afterCompare = func() { tt.change(a) }
+			a.want(a.request("mgt_bob", pull, ""), tt.status)
+			if a.calls["compare"] != 1 {
+				t.Errorf("%d comparisons, want 1", a.calls["compare"])
+			}
+		})
+	}
+}
+
+// The database is nil, so a request that got past its checks would panic.
+func TestHandlerRefusesPage(t *testing.T) {
+	a := newAPI(t, nil)
+	for query, status := range map[string]int{
+		"limit=": http.StatusUnprocessableEntity, "limit": http.StatusUnprocessableEntity,
+		"limit=0": http.StatusUnprocessableEntity, "limit=101": http.StatusUnprocessableEntity, "limit=x": http.StatusUnprocessableEntity,
+		"limit=10&limit=101": http.StatusUnprocessableEntity, "limit=101&limit=10": http.StatusUnprocessableEntity,
+		"cursor=x": http.StatusUnprocessableEntity, "limit=1;cursor=x": http.StatusBadRequest,
+	} {
+		a.want(a.request("mgt_alice", pullsPath+"?"+query, ""), status)
+	}
+	if len(a.calls) != 0 {
+		t.Errorf("storage was called: %v", a.calls)
+	}
+}
+
+func TestHandlerDiff(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "key-1")
+	_, otherID, _ := a.open(pullsPath, "key-2")
+
+	source, target := a.branches["refs/heads/topic"], a.branches["refs/heads/main"]
+	comparison := func(mergeBase string) map[string]any {
+		return map[string]any{
+			"base_oid": target, "head_oid": source, "merge_base": mergeBase,
+			"ahead_by": 1.0, "behind_by": 1.0, "commits": []any{}, "truncated": true,
+			"files": []any{map[string]any{
+				"path": "caf\uFFFD", "path_raw": "Y2Fm6Q==", "old_path": "", "old_path_raw": "",
+				"status": "added", "additions": 1.0, "deletions": 0.0,
+			}},
+		}
+	}
+	answer := func(v map[string]any) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if q := r.URL.Query(); q.Get("base") != target || q.Get("head") != source {
+				t.Errorf("compared %s, want the recorded commits", r.URL.RawQuery)
+			}
+			reply(w, http.StatusOK, v)
+		}
+	}
+
+	want := comparison(strings.Repeat("3", 40))
+	a.answers["compare"] = answer(want)
+	for _, tok := range []string{"mgt_bob", "mgt_ci"} {
+		if got := a.want(a.request(tok, diff, ""), http.StatusOK); !reflect.DeepEqual(got, want) {
+			t.Errorf("as %s: got %v, want %v", tok, got, want)
+		}
+	}
+
+	otherTips := comparison(strings.Repeat("3", 40))
+	otherTips["head_oid"] = strings.Repeat("4", 40)
+	missingCommit := comparison(strings.Repeat("3", 40))
+	missingCommit["truncated"] = false
+	noLists := map[string]any{"base_oid": target, "head_oid": source, "merge_base": strings.Repeat("3", 40)}
+	for name, tt := range map[string]struct {
+		answer http.HandlerFunc
+		status int
+	}{
+		"other merge base": {answer(comparison(strings.Repeat("4", 40))), http.StatusServiceUnavailable},
+		"other tips":       {answer(otherTips), http.StatusServiceUnavailable},
+		"no lists":         {answer(noLists), http.StatusServiceUnavailable},
+		"missing commit":   {answer(missingCommit), http.StatusServiceUnavailable},
+		"missing commits":  {refuse(http.StatusNotFound, ""), http.StatusUnprocessableEntity},
+		"refused":          {refuse(http.StatusUnprocessableEntity, ""), http.StatusUnprocessableEntity},
+		"lost access":      {refuse(http.StatusForbidden, ""), http.StatusForbidden},
+		"busy":             {refuse(http.StatusTooManyRequests, ""), http.StatusTooManyRequests},
+		"fails":            {refuse(http.StatusInternalServerError, ""), http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a.answers["compare"] = tt.answer
+			a.want(a.request("mgt_bob", diff, ""), tt.status)
+		})
+	}
+
+	before := a.calls["compare"]
+	for _, path := range []string{
+		strings.Replace(diff, "/app/", "/other/", 1),
+		strings.Replace(diff, id, otherID, 1),
+		pullsPath + "/" + id + "/versions/" + id + "/diff",
+	} {
+		a.want(a.request("mgt_bob", path, ""), http.StatusNotFound)
+	}
+	if a.calls["compare"] != before {
+		t.Error("a version that doesn't belong to the path was compared")
+	}
+}
+
+func TestHandlerDiffPatch(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, _, diff := a.open(pullsPath, "key-1")
+	source, target := a.branches["refs/heads/topic"], a.branches["refs/heads/main"]
+	mergeBase := strings.Repeat("3", 40)
+	a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+
+	get := func(accept string) *http.Request {
+		r := a.request("mgt_bob", diff, "")
+		r.Header.Set("Accept", accept)
+		return r
+	}
+	answer := func(patch string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if q := r.URL.Query(); q.Get("base") != mergeBase || q.Get("head") != source || r.Header.Get("Accept") != "text/plain" {
+				t.Errorf("compared %s as %q, want a patch from the recorded merge base to the source", r.URL.RawQuery, r.Header.Get("Accept"))
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(patch))
+		}
+	}
+
+	// A patch holds the files' bytes, which need not be UTF-8.
+	const patch = "diff --git a/x b/x\n+caf\xe9\n"
+	a.answers["compare"] = answer(patch)
+	w := httptest.NewRecorder()
+	a.handler.ServeHTTP(w, get(" Text/PLAIN\t"))
+	if ct := w.Header().Get("Content-Type"); w.Code != http.StatusOK || ct != "text/plain; charset=utf-8" || w.Body.String() != patch {
+		t.Errorf("got status %d, %q and %q, want the patch", w.Code, ct, w.Body.String())
+	}
+
+	// A patch over either limit is an error in JSON, never part of the patch.
+	a.answers["compare"] = answer(strings.Repeat("x", client.PreviewLimit+1))
+	a.want(get("text/plain"), http.StatusUnprocessableEntity)
+	a.answers["compare"] = refuse(http.StatusUnprocessableEntity, "")
+	a.want(get("text/plain"), http.StatusUnprocessableEntity)
+	a.answers["compare"] = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(patch))
+	}
+	a.want(get("text/plain"), http.StatusServiceUnavailable)
+
+	a.answers["compare"] = func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("asked storage for %q, want JSON", got)
+		}
+		if got := r.URL.Query().Get("base"); got != target {
+			t.Errorf("compared from %s, want the recorded target", got)
+		}
+		reply(w, http.StatusOK, map[string]any{
+			"base_oid": target, "head_oid": source, "merge_base": mergeBase,
+			"ahead_by": 1, "behind_by": 1, "commits": []any{map[string]any{"oid": source}}, "files": []any{}, "truncated": false,
+		})
+	}
+	for _, accept := range []string{"", "*/*", "text/plainx", "text/plain;q=1", "text/plain; charset=utf-8", "text/plain, application/json", "text/plain, text/plain"} {
+		a.want(get(accept), http.StatusOK)
+	}
+	two := get("text/plain")
+	two.Header.Add("Accept", "text/plain")
+	a.want(two, http.StatusOK)
+}
+
 func TestHandlerReplay(t *testing.T) {
 	db, _ := newDatabase(t)
 	a := newAPI(t, db)
@@ -418,7 +715,12 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAPI(t, nil)
-			for _, r := range []*http.Request{a.request("mgt_alice", pullsPath, openBody), a.request("mgt_alice", pullsPath+"/"+repo, "")} {
+			requests := make([]*http.Request, 0, 1+len(readPaths))
+			requests = append(requests, a.request("mgt_alice", pullsPath, openBody))
+			for _, path := range readPaths {
+				requests = append(requests, a.request("mgt_alice", path, ""))
+			}
+			for _, r := range requests {
 				change(r)
 				a.want(r, http.StatusUnauthorized)
 			}
@@ -531,7 +833,9 @@ func TestHandlerStorageFails(t *testing.T) {
 			a.answers[tt.step] = tt.answer
 			a.want(a.request("mgt_alice", pullsPath, openBody), tt.status)
 			if tt.step != "active" {
-				a.want(a.request("mgt_alice", pullsPath+"/"+repo, ""), tt.status)
+				for _, path := range readPaths {
+					a.want(a.request("mgt_alice", path, ""), tt.status)
+				}
 			}
 			if (a.log.Len() > 0) != (tt.status == down) {
 				t.Errorf("status %d with the log %q", tt.status, a.log.String())
@@ -554,9 +858,11 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 	}
 	a := newAPI(t, db)
 	a.want(a.request("mgt_alice", pullsPath, openBody), http.StatusServiceUnavailable)
-	a.want(a.request("mgt_bob", pullsPath+"/"+repo, ""), http.StatusServiceUnavailable)
+	for _, path := range readPaths {
+		a.want(a.request("mgt_bob", path, ""), http.StatusServiceUnavailable)
+	}
 	if a.calls["compare"] != 0 {
-		t.Error("the branches were compared without a lookup of the key")
+		t.Error("a comparison was made without an answer from the database")
 	}
 	for _, route := range []string{"POST /-/forge/v1/repos/{org}/{repo}/pulls", "GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}"} {
 		if !strings.Contains(a.log.String(), `"route":"`+route+`"`) {
@@ -568,7 +874,7 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 func TestHandlerPaths(t *testing.T) {
 	a := newAPI(t, nil)
 	for _, path := range []string{
-		pullsPath, pullsPath + "/", pullsPath + "/" + repo + "/versions", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
+		pullsPath + "/", pullsPath + "/" + repo + "/versions", noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
 		"/-/forge/v1/repos/x/../acme/app/pulls/" + repo, "/-/forge/v1/repos/acme/%2e%2e/pulls/" + repo,
 	} {
 		a.want(a.request("mgt_alice", path, ""), http.StatusNotFound)
@@ -581,7 +887,8 @@ func TestHandlerPaths(t *testing.T) {
 	a.want(a.request("mgt_alice", "/-/forge/v1/repos/acme/app%2Fcompare/pulls/"+repo, ""), http.StatusNotFound)
 	a.want(a.request("mgt_alice", "/-/forge/v1/repos/acme/missing/pulls/"+repo, ""), http.StatusNotFound)
 	a.want(a.request("mgt_alice", pullsPath+"/not-a-ulid", ""), http.StatusNotFound)
-	if want := map[string]int{"caller": 3, "repo": 2}; !maps.Equal(a.calls, want) {
+	a.want(a.request("mgt_alice", pullsPath+"/"+repo+"/versions/not-a-ulid/diff", ""), http.StatusNotFound)
+	if want := map[string]int{"caller": 4, "repo": 3}; !maps.Equal(a.calls, want) {
 		t.Errorf("calls %v, want %v", a.calls, want)
 	}
 }

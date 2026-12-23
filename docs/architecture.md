@@ -774,8 +774,8 @@ The sign-in callback assigns the profile after storage has created the session a
 
 ## Forge pull requests
 
-`internal/forge/pulls` opens a pull request with its first version and reads one by repository ID and pull request ID ([ADR 0076](adr/0076-pull-request-versions.md)).
-It serves both as JSON under `/-/forge/v1/` in `margit-forge` ([Spec 14](spec/14-forge-api.md)).
+`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads one by repository ID and pull request ID, and shows the diff of a version ([ADR 0076](adr/0076-pull-request-versions.md)).
+It serves them as JSON under `/-/forge/v1/` in `margit-forge` ([Spec 14](spec/14-forge-api.md)).
 The API is off unless the forge has a database and the reviewer secret that storage's active accounts route accepts.
 
 To open a pull request, the handler makes these calls to storage with the caller's own bearer token:
@@ -790,6 +790,14 @@ To open a pull request, the handler makes these calls to storage with the caller
 - If the branches can't be compared, the handler still makes the last call and then looks the key up again, because another attempt can have committed in the meantime.
 - Reading a pull request makes the first two calls and compares the branches again.
   The version is outdated if either tip differs from the recorded one, or if storage finds no branch or no merge base.
+- Listing pull requests makes the first two calls and one database query.
+  A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
+  It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
+- Before it answers with a list or a pull request, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
+- A diff makes the first two calls and then compares the target and source commits that the version records.
+  The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
+- With `Accept: text/plain` a diff is storage's patch from the recorded merge base to the recorded source commit, whole or refused with 422 over 1 MiB.
+  A patch doesn't name its merge base, and two tips can have several, so the handler sends the recorded one as `base`.
 - A repository ID that changes between the calls ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
 - Responses hold no account ID or subject, and they say that the pull request isn't eligible for independent review.

@@ -7,7 +7,9 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -36,6 +38,43 @@ func FuzzBearer(f *testing.F) {
 		r.Header.Add("Authorization", "Bearer x")
 		if tok := bearer(r); tok != "" {
 			t.Fatalf("%q and a second header: token %q", value, tok)
+		}
+	})
+}
+
+// FuzzReadPage checks that a query is either refused with 400 or 422, or gives
+// the limit and cursor it holds, with the default only for an absent limit.
+func FuzzReadPage(f *testing.F) {
+	for _, seed := range []string{
+		"", "limit", "limit=", "limit=0", "limit=1", "limit=100", "limit=101", "limit=-1", "limit=x", "limit=&limit=5",
+		"cursor=", "cursor=x", "cursor=01JR0000000000000000000000&limit=2", "limit=1;cursor=x", "limit=%zz",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, query string) {
+		before, limit, err := readPage(&http.Request{URL: &url.URL{RawQuery: query}})
+		if err != nil {
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok || ref.status != http.StatusBadRequest && ref.status != http.StatusUnprocessableEntity {
+				t.Fatalf("%q: error %#v", query, err)
+			}
+			return
+		}
+		q, err := url.ParseQuery(query)
+		if err != nil {
+			t.Fatalf("accepted %q: %v", query, err)
+		}
+		want := defaultLimit
+		if q.Has("limit") {
+			if want, err = strconv.Atoi(q.Get("limit")); err != nil {
+				t.Fatalf("accepted %q: %v", query, err)
+			}
+		}
+		if limit != want || limit < 1 || limit > maxLimit {
+			t.Fatalf("%q: limit %d, want %d", query, limit, want)
+		}
+		if before != q.Get("cursor") || before != "" && !ulid.MatchString(before) {
+			t.Fatalf("%q: cursor %q", query, before)
 		}
 	})
 }

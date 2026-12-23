@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -503,7 +504,7 @@ func TestCompare(t *testing.T) {
 		"other base":      {base: base, head: head, resp: tips(other, head), fails: true},
 		"other head":      {base: base, head: head, resp: tips(base, other), fails: true},
 		"swapped":         {base: base, head: head, resp: tips(head, base), fails: true},
-		"older server":    {base: base, head: head, resp: `{"merge_base":"` + base + `","ahead_by":1,"behind_by":0,"commits":[],"files":[],"truncated":false}`, fails: true},
+		"older server":    {base: base, head: head, resp: `{"merge_base":"` + base + `","ahead_by":0,"behind_by":0,"commits":[],"files":[],"truncated":false}`, fails: true},
 		"no base":         {base: "refs/heads/main", head: "refs/heads/x", resp: `{"head_oid":"` + head + `"}`, fails: true},
 		"no head":         {base: "refs/heads/main", head: "refs/heads/x", resp: `{"base_oid":"` + base + `"}`, fails: true},
 		"null head":       {base: "refs/heads/main", head: "refs/heads/x", resp: `{"base_oid":"` + base + `","head_oid":null}`, fails: true},
@@ -528,6 +529,98 @@ func TestCompare(t *testing.T) {
 			}
 			if got.BaseOid != base || got.HeadOid != head || got.MergeBase != base || got.AheadBy != 1 || !got.Truncated {
 				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestCompareIncomplete(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	members := []string{`"merge_base":"` + oid + `"`, `"ahead_by":0`, `"behind_by":0`, `"commits":[]`, `"files":[]`, `"truncated":false`}
+	full := `{"base_oid":"` + oid + `","head_oid":"` + oid + `",` + strings.Join(members, ",") + `}`
+	c, _, _ := serve(t, http.StatusOK, full, nil)
+	if _, err := c.Compare(t.Context(), "acme", "app", oid, oid); err != nil {
+		t.Fatalf("complete comparison: %v", err)
+	}
+	for _, member := range members {
+		field, _, _ := strings.Cut(member, ":")
+		bads := []string{`"other":0`, field + ":null"}
+		switch field {
+		case `"ahead_by"`:
+			bads = append(bads, `"ahead_by":1`)
+		case `"commits"`:
+			bads = append(bads, `"commits":[{}]`)
+		}
+		for _, bad := range bads {
+			c, _, _ := serve(t, http.StatusOK, strings.Replace(full, member, bad, 1), nil)
+			if got, err := c.Compare(t.Context(), "acme", "app", oid, oid); err == nil || got != nil {
+				t.Errorf("%s in place of %s: got %+v, err %v, want an error", bad, member, got, err)
+			}
+		}
+	}
+}
+
+func TestCompareCommitIDs(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	first, valid := `{"oid":"`+oid+`"}`, `{"oid":"`+strings.Repeat("b", 40)+`"}`
+	for _, commit := range []string{
+		valid, first, `{}`, `null`, `{"oid":null}`, `{"oid":""}`, `{"oid":"` + oid[1:] + `"}`, `{"oid":"` + oid + `a"}`,
+		`{"oid":"` + strings.ToUpper(oid) + `"}`, `{"oid":"` + oid + `\n"}`,
+	} {
+		ok := commit == valid
+		for _, truncated := range []string{"false", "true"} {
+			resp := `{"base_oid":"` + oid + `","head_oid":"` + oid + `","merge_base":"` + oid + `","ahead_by":2,"behind_by":0,"commits":[` +
+				first + `,` + commit + `],"files":[],"truncated":` + truncated + `}`
+			c, _, _ := serve(t, http.StatusOK, resp, nil)
+			if got, err := c.Compare(t.Context(), "acme", "app", oid, oid); (err == nil) != ok || (got != nil) != ok {
+				t.Errorf("commit %s, truncated %s: got %+v, err %v, want success %v", commit, truncated, got, err, ok)
+			}
+		}
+	}
+}
+
+func TestCompareLimits(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	commits := make([]string, maxCommits+1)
+	for i := range commits {
+		commits[i] = fmt.Sprintf(`{"oid":"%040x"}`, i)
+	}
+	atLimit, overLimit := strings.Join(commits[:maxCommits], ","), strings.Join(commits, ",")
+	empty := func(n int) string { return strings.TrimSuffix(strings.Repeat("{},", n), ",") }
+	const many = 1 << 20
+
+	for name, tt := range map[string]struct {
+		commits, files string
+		want           string // in the error, and "" for success
+	}{
+		"at the limits":    {atLimit, empty(maxFiles), ""},
+		"one commit over":  {overLimit, "", "more than 250 commits"},
+		"one file over":    {"", empty(maxFiles + 1), "more than 300 files"},
+		"many commits":     {empty(many), "", "more than 250 commits"},
+		"many files":       {"", empty(many), "more than 300 files"},
+		"many null files":  {"", strings.Repeat("null,", many) + "null", "more than 300 files"},
+		"many after limit": {atLimit, empty(many), "more than 300 files"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := strings.NewReader(`{"base_oid":"` + oid + `","head_oid":"` + oid + `","merge_base":"` + oid +
+				`","ahead_by":1000,"behind_by":0,"truncated":true,"commits":[` + tt.commits + `],"files":[` + tt.files + `]}`)
+			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), ContentLength: -1, Request: r}, nil
+			})})
+			got, err := c.Compare(t.Context(), "acme", "app", oid, oid)
+			if tt.want == "" {
+				if err != nil || len(got.Commits) != maxCommits || len(got.Files) != maxFiles {
+					t.Fatalf("got %+v, err %v, want both lists whole", got, err)
+				}
+				return
+			}
+
+			// ErrTooLarge would tell the forge that the branches moved.
+			if got != nil || err == nil || !strings.Contains(err.Error(), tt.want) || errors.Is(err, ErrTooLarge) {
+				t.Fatalf("got %+v, err %v, want %q", got, err, tt.want)
+			}
+			if body.Size() > many && int64(body.Len()) < body.Size()/2 {
+				t.Errorf("read %d of %d bytes, want the read to stop at the limit", body.Size()-int64(body.Len()), body.Size())
 			}
 		})
 	}
@@ -593,6 +686,11 @@ func TestComparePatchErrors(t *testing.T) {
 	var e *Error
 	if _, err := c.ComparePatch(t.Context(), "acme", "app", "a1", "b2"); !errors.As(err, &e) || e.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("err %v, want a 422 *Error", err)
+	}
+
+	c, _, _ = serve(t, http.StatusPartialContent, "abc", http.Header{"Content-Type": {"text/plain"}})
+	if got, err := c.ComparePatch(t.Context(), "acme", "app", "a1", "b2"); got != nil || !errors.As(err, &e) || e.StatusCode != http.StatusPartialContent {
+		t.Errorf("part of a patch: %q, err %v, want a 206 *Error", got, err)
 	}
 
 	c, _, _ = serve(t, http.StatusOK, "abc", http.Header{"Content-Length": {"10"}, "Content-Type": {"text/plain"}})
