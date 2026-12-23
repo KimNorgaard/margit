@@ -767,6 +767,62 @@ Only an `<org>/*:admin` scope grants admin on the organization, which creating a
 `host:admin` grants organization creation, token issue and revoke, the audit log, verify and usage, and no repository access of its own.
 A holder can still issue itself any repository scope, so treat it as full access.
 
+## Initialize the account directory
+
+`margit-store account init` creates the first signed [account directory](adr/0079-storage-account-directory.md).
+It does not enable account sign-in.
+Run it only for a deployment that has never had a directory.
+A missing object in an existing installation calls for recovery.
+Initializing a second directory would break the link to earlier accounts.
+
+Before running the command, check these conditions.
+
+- The storage pods have published the signing keys.
+  Use the same issuer, client IDs, signing keys and trust settings as the pods, including revoked key IDs.
+  Confirm with the issuer administrator that all clients see the same subject for each person.
+  Stop if the issuer uses pairwise subjects that differ across these clients.
+- A separate administrator controls a dedicated backup bucket and its retention.
+  This command supports the S3 API with Object Lock in COMPLIANCE mode, including when the live bucket uses GCS.
+  Set a default period that covers the recovery horizon.
+  Preserve every generation and its verification keys as long as the directory is in use, including after individual locks expire.
+  Record object checksums, timestamps and historical verification keys independently outside the live trust domain.
+  Offline recovery needs this evidence to establish which generations predate a key compromise.
+- Mount a private shared credentials file whose default profile contains static credentials for the backup bucket.
+  Use a separate principal.
+  Comparing access key IDs cannot detect two keys for the same principal.
+  Allow reads, conditional creates, retention inspection and enough access to distinguish a missing key from denied access.
+  Include `s3:GetObjectRetention` and `s3:GetBucketObjectLockConfiguration`.
+  If the object response omits both retention headers, the store must return a version ID and support retention reads for that exact version.
+  Use credentials that remain valid for the three-minute initialization window.
+  Check the reported retention end date against your recovery requirements.
+- For a private store, verify that it enforces create-only writes and Object Lock.
+  Pass the HTTPS origin explicitly and install its CA in the system trust store.
+  The client uses path-style requests.
+  Omitting `-archive-endpoint` selects AWS regardless of the live endpoint.
+
+Save standard output in a fresh private file outside both buckets.
+For example, with all three clients and no revoked keys, run
+
+```sh
+umask 077
+set -C
+margit-store account init -store=s3 -bucket=live \
+  -signing-key-dir=/run/secrets/signing -trusted-key-ids="$TRUSTED_IDS" \
+  -oidc-issuer=https://id.example.org -oidc-client-id=storage \
+  -oidc-cli-client-id=cli -oidc-forge-client-id=forge \
+  -archive-bucket=account-backup -archive-region=eu-north-1 \
+  -archive-endpoint=https://backup.example.org \
+  -archive-credentials-file=/run/secrets/archive \
+  -confirm-fresh-install -confirm-common-namespace -confirm-complete-client-set \
+  > account.pin
+```
+
+The command prints the directory ID, epoch, starting generation and issuer configuration before writing the directory.
+Keep the pin even on failure.
+A lost reply can leave a live directory without a confirmed archive.
+Stop and inspect both buckets and the signed audit intent before taking any further action.
+Do not rerun initialization with a new pin to repair a failed export.
+
 ## Operator tasks
 
 Operators use the `margit` CLI, which calls the Storage API ([ADR 0040](adr/0040-cli-commands-and-client.md)).

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
@@ -609,11 +610,23 @@ func newStore(ctx context.Context, c storeConfig, h *metrics.Histogram) (store, 
 		client.Transport = storeTimer{h: h, next: stallGuard{client.Transport.RoundTrip, storeIdle}.Do}
 		return gcs.New(client, gcsEndpoint, c.bucket), nil
 	}
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithHTTPClient(awshttp.NewBuildableClient().WithTimeout(credentialTimeout)))
+	cfg, err := loadS3Config(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
+	return newS3Store(cfg, c, h), nil
+}
 
+// loadS3Config reads the AWS configuration of the live bucket. An error can
+// quote the environment and the configuration files.
+func loadS3Config(ctx context.Context, opts ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+	opts = append(opts, awsconfig.WithHTTPClient(awshttp.NewBuildableClient().WithTimeout(credentialTimeout)))
+	return awsconfig.LoadDefaultConfig(ctx, opts...)
+}
+
+// newS3Store builds the live store from cfg, which comes from loadS3Config. h,
+// if set, times each HTTP request.
+func newS3Store(cfg aws.Config, c storeConfig, h *metrics.Histogram) *s3.Store {
 	// The credential providers keep the client with the timeout. The store
 	// client drops it and keeps the rest, such as the roots of AWS_CA_BUNDLE.
 	if c, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
@@ -627,7 +640,7 @@ func newStore(ctx context.Context, c storeConfig, h *metrics.Histogram) (store, 
 
 		// Options run after the SDK has resolved its default client.
 		o.HTTPClient = storeTimer{h: h, next: stallGuard{o.HTTPClient.Do, storeIdle}.Do}
-	}), nil
+	})
 }
 
 // writeIdle bounds the time a client of the main listener may accept no
