@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -661,6 +662,56 @@ func TestArchiveVersionRetention(t *testing.T) {
 			}
 			if !a.RetainedUntil().IsZero() {
 				t.Error("a refused object set RetainedUntil")
+			}
+		})
+	}
+}
+
+// Pods confirm records with concurrent Gets on one archive. The race detector
+// makes this test fail if they share unsynchronized state.
+func TestArchiveConcurrentGet(t *testing.T) {
+	const future = "2099-01-02T03:04:05Z"
+	for name, header := range map[string]http.Header{
+		"headers": lockHeader("COMPLIANCE", future),
+		"lookup":  {"X-Amz-Version-Id": {"v1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const gets = 16
+
+			// No Get finishes before all of them have sent their request.
+			var sent sync.WaitGroup
+			sent.Add(gets)
+			a := newArchive(archiveConfig{bucket: "backup", region: "eu-north-1", endpoint: "https://s3.airgap.example"},
+				aws.Credentials{AccessKeyID: "ARCHIVE", SecretAccessKey: archiveSecret},
+				func(r *http.Request) (*http.Response, error) {
+					if r.URL.Query().Has("retention") {
+						return archiveReply(r, http.StatusOK, nil, "<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>"+future+"</RetainUntilDate></Retention>"), nil
+					}
+					sent.Done()
+					sent.Wait()
+					return archiveReply(r, http.StatusOK, header.Clone(), r.URL.Path), nil
+				})
+
+			var wg sync.WaitGroup
+			for i := range gets {
+				wg.Go(func() {
+					key := "accounts/" + strconv.Itoa(i)
+					o, err := a.Get(t.Context(), key, "")
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer func() { _ = o.Body.Close() }()
+					if b, err := io.ReadAll(o.Body); err != nil || string(b) != "/backup/"+key {
+						t.Errorf("Get(%s) = %q, %v", key, b, err)
+					}
+				})
+			}
+			wg.Wait()
+
+			// No Get is running now, so RetainedUntil may be called.
+			if got := a.RetainedUntil(); !got.Equal(testRetainedUntil) {
+				t.Errorf("RetainedUntil = %v, want %v", got, testRetainedUntil)
 			}
 		})
 	}
