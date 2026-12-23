@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -501,8 +502,11 @@ func (h *handler) unauthorized(w http.ResponseWriter, r *http.Request) {
 	h.error(w, r, http.StatusUnauthorized, "unauthorized")
 }
 
-// fail logs err and answers 500, so no internal detail reaches the client.
+// fail logs err and answers 500, so no internal detail reaches the client. It
+// escapes line breaks in the error's text, which can hold client input, so the
+// record stays on one line whatever the log handler does.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	h.Log.ErrorContext(r.Context(), "storage api", "method", r.Method, "route", cmp.Or(r.Pattern, unmatched), "error", err)
+	msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r", `\r`), "\n", `\n`)
+	h.Log.ErrorContext(r.Context(), "storage api", "method", r.Method, "route", cmp.Or(r.Pattern, unmatched), "error", msg)
 	h.error(w, r, http.StatusInternalServerError, "internal error")
 }

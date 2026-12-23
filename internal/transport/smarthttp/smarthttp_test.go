@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -555,6 +556,32 @@ func TestPathsNotLogged(t *testing.T) {
 				t.Errorf("the log holds the path:\n%s", got)
 			}
 		})
+	}
+}
+
+// The test decodes the JSON record, so it sees the value before the log
+// handler's own escaping.
+func TestErrorLineBreaksEscaped(t *testing.T) {
+	var log bytes.Buffer
+	h := smarthttp.New(smarthttp.Config{
+		Authn: authnFunc(func(*http.Request) (authn.Principal, error) {
+			return authn.Principal{}, errors.New("read a\r\nb\nc\rd: store down")
+		}),
+		Log: slog.New(slog.NewJSONHandler(&log, nil)), MaxPushes: 1, ReadSlots: make(chan struct{}, 1),
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", w.Code)
+	}
+	var rec struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(log.Bytes(), &rec); err != nil {
+		t.Fatalf("log %q: %v", log.String(), err)
+	}
+	if want := `read a\r\nb\nc\rd: store down`; rec.Error != want {
+		t.Errorf("error %q, want %q", rec.Error, want)
 	}
 }
 

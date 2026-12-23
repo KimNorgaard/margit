@@ -746,8 +746,12 @@ func bodyStatus(err error) int {
 	return http.StatusBadRequest
 }
 
+// fail logs err and answers 500. It escapes line breaks in the error's text,
+// which can hold client input, so the record stays on one line whatever the
+// log handler does.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	h.Log.ErrorContext(r.Context(), "smart http request failed", "route", r.Pattern, "error", err)
+	msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\r", `\r`), "\n", `\n`)
+	h.Log.ErrorContext(r.Context(), "smart http request failed", "route", r.Pattern, "error", msg)
 	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 }
 

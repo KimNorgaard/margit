@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -120,6 +121,27 @@ func TestPathsNotLogged(t *testing.T) {
 			}
 		}
 		check(unmatched, send(http.MethodPost, "/-/api/v1/"+marker+"%0Aforged"))
+	}
+}
+
+// TestErrorLineBreaksEscaped decodes the JSON record, so it sees the value
+// before the log handler's own escaping.
+func TestErrorLineBreaksEscaped(t *testing.T) {
+	var log strings.Builder
+	h := &handler{Config: Config{Log: slog.New(slog.NewJSONHandler(&log, nil))}}
+	w := httptest.NewRecorder()
+	h.fail(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/api/v1/caller", nil), errors.New("read a\r\nb\nc\rd: store down"))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", w.Code)
+	}
+	var rec struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(log.String()), &rec); err != nil {
+		t.Fatalf("log %q: %v", log.String(), err)
+	}
+	if want := `read a\r\nb\nc\rd: store down`; rec.Error != want {
+		t.Errorf("error %q, want %q", rec.Error, want)
 	}
 }
 
