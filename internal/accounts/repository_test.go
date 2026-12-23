@@ -385,8 +385,10 @@ func TestReplaceRejects(t *testing.T) {
 	}
 }
 
-// A full directory refuses a bind without an event and still takes a re-sign.
-func TestReplaceFull(t *testing.T) {
+// newFullBucket returns a bucket whose live directory has no room for another
+// binding. Its one audit event is the intent of that directory.
+func newFullBucket(t *testing.T) *bucket {
+	t.Helper()
 	b := newBucket(t)
 	d := directory(recovery)
 	d.Bindings = fullBindings(t)
@@ -401,7 +403,12 @@ func TestReplaceFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	overwrite(t, b.st, accounts.Key, env)
+	return b
+}
 
+// A full directory refuses a bind without an event and still takes a re-sign.
+func TestReplaceFull(t *testing.T) {
+	b := newFullBucket(t)
 	r := b.pod(t)
 	s, err := r.Load(t.Context())
 	if err != nil {
