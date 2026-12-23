@@ -32,7 +32,7 @@ Never cache the HTTP response or return claims, groups, scopes, token IDs or oth
 | Service account | 200, `service` and `null`, without reading the directory |
 | Anonymous | 401 |
 | Expired, revoked or otherwise invalid token, including a [legacy `oidc:` subject](0025-oidc-subject-issuer.md) | 401, never an anonymous answer |
-| Human with a suspended account | 403, without the account ID |
+| Human with a suspended account | 401, without the account ID |
 | Revocations, directory, archive confirmation or suspension state unavailable or invalid | 500, never `null` |
 | Verified token whose subject has an unknown form | 500 |
 
