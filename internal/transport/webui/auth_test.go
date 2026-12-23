@@ -136,16 +136,17 @@ func (p *idp) authCodeURL(state, nonce, verifier string) string {
 	return "https://idp.example.com/auth?" + url.Values{"state": {state}}.Encode()
 }
 
-func (p *idp) redeem(_ context.Context, code, nonce, verifier string) (string, error) {
+func (p *idp) redeem(_ context.Context, code, nonce, verifier string) (string, webui.Identity, error) {
 	if p.err != nil {
-		return "", p.err
+		return "", webui.Identity{}, p.err
 	}
 	req, ok := p.codes[code]
 	delete(p.codes, code)
 	if !ok || req.nonce != nonce || req.verifier != verifier {
-		return "", fmt.Errorf("%w: code", webui.ErrSignInRefused)
+		return "", webui.Identity{}, fmt.Errorf("%w: code", webui.ErrSignInRefused)
 	}
-	return "id-token-" + nonce, nil
+	id := webui.Identity{Subject: "idp-subject", Claims: map[string]any{"email": "person@example.com", "email_verified": true}}
+	return "id-token-" + nonce, id, nil
 }
 
 type authEnv struct {
@@ -659,19 +660,27 @@ func TestLogoutUncertain(t *testing.T) {
 }
 
 // TestNoLeaks runs successful and failing requests and looks for credentials
-// in the logs, the pages and the URLs that storage gets.
+// and identity data in the logs, the pages and the URLs that storage gets. It
+// looks for identity data in the response headers too, which hold the cookies.
 func TestNoLeaks(t *testing.T) {
 	e := newAuthEnv(t)
 	b := browser{}
+	identity := []string{"idp-subject", "person@example.com", "email_verified"}
 	var pages strings.Builder
 	visit := func(r *http.Request) {
-		_, body := b.do(t, e.pods[0], r)
+		w, body := b.do(t, e.pods[0], r)
 		pages.WriteString(body)
+		for _, s := range identity {
+			if headers := fmt.Sprint(w.Header()); strings.Contains(headers, s) {
+				t.Errorf("%s: %q in the headers %s", r.URL.Path, s, headers)
+			}
+		}
 	}
 	get := func(target string) { visit(httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)) }
 
-	secrets := make([]string, 0, 12+3*len(e.idp.pending))
+	secrets := make([]string, 0, 15+3*len(e.idp.pending))
 	secrets = append(secrets, forgeSecret, "mgt_", "id-token-", "code-", "browser-token")
+	secrets = append(secrets, identity...)
 	for _, fail := range []func(){
 		func() { e.idp.err = errors.New("down") },
 		func() { e.idp.err = webui.ErrSignInRefused },

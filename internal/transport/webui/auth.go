@@ -67,10 +67,11 @@ type Auth struct {
 	// the S256 challenge of verifier.
 	AuthCodeURL func(state, nonce, verifier string) string
 
-	// Redeem exchanges a code for an ID token, and returns it once the token
-	// and its nonce are verified. Its errors never hold the code, the verifier
-	// or a token, because they are logged.
-	Redeem func(ctx context.Context, code, nonce, verifier string) (string, error)
+	// Redeem exchanges a code for an ID token. Once the token and its nonce are
+	// verified, it returns the token and the identity read from it. Its errors
+	// never hold the code, the verifier, a token or a claim, because they are
+	// logged.
+	Redeem func(ctx context.Context, code, nonce, verifier string) (idToken string, id Identity, err error)
 
 	Sessions *client.Sessions
 
@@ -78,6 +79,18 @@ type Auth struct {
 	LoginKey, CSRFKey [32]byte
 
 	Now func() time.Time
+}
+
+// Identity is what a verified ID token says about the person signing in. It
+// holds no token, so it can go to code that must not see one. Claims must not
+// be stored, logged or put in a cookie. See docs/adr/0082-forge-profiles.md.
+type Identity struct {
+	// Subject is the sub claim verbatim, without the issuer.
+	Subject string
+
+	// Claims holds the configured claim if it is a string. If that claim is
+	// email, it also holds email_verified if that is a boolean.
+	Claims map[string]any
 }
 
 // loginState is what the callback needs from the start of the login.
@@ -270,7 +283,7 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 // createSession redeems code and starts a session. It returns the session and
 // its remaining lifetime in seconds.
 func (h *handler) createSession(ctx context.Context, code string, ls loginState) (*session, int, error) {
-	idToken, err := h.auth.Redeem(ctx, code, ls.Nonce, ls.Verifier)
+	idToken, _, err := h.auth.Redeem(ctx, code, ls.Nonce, ls.Verifier)
 	if errors.Is(err, ErrSignInRefused) {
 		return nil, 0, err
 	}

@@ -92,9 +92,10 @@ func (t idpTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // rules of docs/spec/09-auth.md section 7.2. Storage applies the groups claim
 // and revocations when it creates the session.
 type idTokenVerifier struct {
-	clientID string
-	oidc     *gooidc.IDTokenVerifier
-	now      func() time.Time
+	clientID    string
+	handleClaim string
+	oidc        *gooidc.IDTokenVerifier
+	now         func() time.Time
 }
 
 // newVerifier discovers the issuer. It refuses an issuer, or an authorization,
@@ -139,7 +140,7 @@ func newVerifier(ctx context.Context, c authConfig, hc *http.Client, now func() 
 		SupportedSigningAlgs: algs,
 		Now:                  now,
 	})
-	return &idTokenVerifier{clientID: c.clientID, oidc: v, now: now}, endpoint, nil
+	return &idTokenVerifier{clientID: c.clientID, handleClaim: c.handleClaim, oidc: v, now: now}, endpoint, nil
 }
 
 func checkHTTPS(name, s string) error {
@@ -150,23 +151,48 @@ func checkHTTPS(name, s string) error {
 	return nil
 }
 
-// verify returns the sub claim of a valid token, and errIDToken for a token
-// that fails a check. An unreachable IdP wraps errUnavailable, and an ended
-// request returns the context's error.
-func (v *idTokenVerifier) verify(ctx context.Context, raw, nonce string) (subject string, err error) {
+// verify returns the identity in a valid token, and errIDToken for a token that
+// fails a check. An unreachable IdP wraps errUnavailable, and an ended request
+// returns the context's error.
+func (v *idTokenVerifier) verify(ctx context.Context, raw, nonce string) (webui.Identity, error) {
+	var none webui.Identity
 	now := v.now()
 	var unavailable error
 	t, err := v.oidc.Verify(context.WithValue(ctx, unavailableKey{}, &unavailable), raw)
 	var all map[string]json.RawMessage
 	switch {
 	case unavailable != nil:
-		return "", unavailable
+		return none, unavailable
 	case ctx.Err() != nil:
-		return "", ctx.Err()
+		return none, ctx.Err()
 	case err != nil || !validType(raw) || t.Claims(&all) != nil || !v.validClaims(t, all, nonce, now):
-		return "", errIDToken
+		return none, errIDToken
 	}
-	return exactSubject(all), nil
+	return verifiedIdentity(all, v.handleClaim), nil
+}
+
+// verifiedIdentity reads the subject and handleClaim, by exact name, from the
+// claims of a verified token. It leaves out a missing or mistyped claim, which
+// must not block the sign-in.
+func verifiedIdentity(all map[string]json.RawMessage, handleClaim string) webui.Identity {
+	id := webui.Identity{Subject: exactSubject(all)}
+	if handleClaim == "" {
+		return id
+	}
+	id.Claims = map[string]any{}
+
+	// A null decodes to a nil pointer, and a missing claim fails to decode.
+	var s *string
+	if err := json.Unmarshal(all[handleClaim], &s); err == nil && s != nil {
+		id.Claims[handleClaim] = *s
+	}
+	if handleClaim == "email" {
+		var verified *bool
+		if err := json.Unmarshal(all["email_verified"], &verified); err == nil && verified != nil {
+			id.Claims["email_verified"] = *verified
+		}
+	}
+	return id
 }
 
 // validType refuses JOSE types other than an ID token's. The signature has

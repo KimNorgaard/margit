@@ -106,11 +106,11 @@ func forgeAuth(t *testing.T, idp *forgeIdP) webui.Auth {
 			nonce, verifier = n, v
 			return idp.URL + "/auth?" + url.Values{"state": {state}}.Encode()
 		},
-		Redeem: func(_ context.Context, code, n, v string) (string, error) {
+		Redeem: func(_ context.Context, code, n, v string) (string, webui.Identity, error) {
 			if code != "c1" || n != nonce || v != verifier {
-				return "", webui.ErrSignInRefused
+				return "", webui.Identity{}, webui.ErrSignInRefused
 			}
-			return idp.idToken(t, "forge", n), nil
+			return idp.idToken(t, "forge", n), webui.Identity{}, nil
 		},
 		LoginKey: [32]byte{1},
 		CSRFKey:  [32]byte{2},

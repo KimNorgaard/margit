@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -391,12 +392,19 @@ func TestRedeem(t *testing.T) {
 			if tt.nonce != "" {
 				nonce = tt.nonce
 			}
-			raw, err := auth.Redeem(t.Context(), code, nonce, "the-verifier")
+			raw, id, err := auth.Redeem(t.Context(), code, nonce, "the-verifier")
 			if n := p.exchanges.Load(); n != 1 {
 				t.Fatalf("sent authorization code %d times", n)
 			}
 			if (err == nil) != tt.ok || (raw != "") != tt.ok || errors.Is(err, webui.ErrSignInRefused) != tt.isRefusal {
 				t.Fatalf("token %v, err %v, want ok %v, refusal %v", raw != "", err, tt.ok, tt.isRefusal)
+			}
+			want := webui.Identity{}
+			if tt.ok {
+				want.Subject = "alice"
+			}
+			if !reflect.DeepEqual(id, want) {
+				t.Errorf("identity %#v, want %#v", id, want)
 			}
 			if err != nil {
 				for _, s := range append([]string{"secret-code", "the-verifier", "idp-client-secret", "idp-access-token"}, p.issued...) {
@@ -406,10 +414,44 @@ func TestRedeem(t *testing.T) {
 				}
 				return
 			}
-			if _, err := auth.Redeem(t.Context(), code, nonce, "the-verifier"); !errors.Is(err, webui.ErrSignInRefused) {
+			if _, _, err := auth.Redeem(t.Context(), code, nonce, "the-verifier"); !errors.Is(err, webui.ErrSignInRefused) {
 				t.Errorf("replayed code: %v", err)
 			}
 		})
+	}
+}
+
+// TestRedeemIdentity checks that the identity comes from the returned ID token
+// and that a refusal shows none of it.
+func TestRedeemIdentity(t *testing.T) {
+	p := newIdP(t)
+	c := config(authArgs(t, p.URL))
+	c.handleClaim = "email"
+	auth, err := newAuth(t.Context(), c, "https://git.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.claims = map[string]any{"sub": "subject-1", "email": "person@example.com", "email_verified": true, "name": "Some Person"}
+
+	code, _ := p.approve(t, auth.AuthCodeURL("s", "n", "v"))
+	raw, id, err := auth.Redeem(t.Context(), code, "n", "v")
+	want := webui.Identity{Subject: "subject-1", Claims: map[string]any{"email": "person@example.com", "email_verified": true}}
+	if err != nil || !reflect.DeepEqual(id, want) {
+		t.Fatalf("identity %#v, %v, want %#v", id, err, want)
+	}
+	if len(p.issued) != 1 || raw != p.issued[0] {
+		t.Error("the returned token isn't the one the identity provider issued")
+	}
+
+	code, _ = p.approve(t, auth.AuthCodeURL("s", "n", "v"))
+	raw, id, err = auth.Redeem(t.Context(), code, "other", "v")
+	if !errors.Is(err, webui.ErrSignInRefused) || raw != "" || !reflect.DeepEqual(id, webui.Identity{}) {
+		t.Fatalf("other nonce: token %v, identity %#v, %v", raw != "", id, err)
+	}
+	for _, s := range []string{"subject-1", "person@example.com", "Some Person"} {
+		if strings.Contains(err.Error(), s) {
+			t.Errorf("%q in the error %v", s, err)
+		}
 	}
 }
 
@@ -460,6 +502,7 @@ func startForge(t *testing.T, args []string) (base string, stop func() string) {
 // code flow against a test issuer.
 func TestServeSignIn(t *testing.T) {
 	p := newIdP(t)
+	p.claims = map[string]any{"sub": "subject-1", "email": "person@example.com", "email_verified": true}
 	const id = "01J00000000000000000000000"
 	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
@@ -551,7 +594,7 @@ func TestServeSignIn(t *testing.T) {
 		t.Errorf("the refused callback isn't in the log:\n%s", log)
 	}
 	_, secret, _ := strings.Cut(sessionValue, ".")
-	for _, s := range append([]string{code, q.Get("state"), q.Get("nonce"), secret, keyText(1), keyText(2), keyText(3), "idp-client-secret", "mgt_"}, p.issued...) {
+	for _, s := range append([]string{code, q.Get("state"), q.Get("nonce"), secret, keyText(1), keyText(2), keyText(3), "idp-client-secret", "mgt_", "subject-1", "person@example.com"}, p.issued...) {
 		if strings.Contains(log, s) {
 			t.Errorf("%q in the log:\n%s", s, log)
 		}
@@ -601,7 +644,7 @@ func TestForgeOIDCOptions(t *testing.T) {
 	if q.Get("scope") != "openid groups" {
 		t.Fatal("missing groups scope")
 	}
-	if _, err := auth.Redeem(t.Context(), code, "n", "v"); err != nil {
+	if _, _, err := auth.Redeem(t.Context(), code, "n", "v"); err != nil {
 		t.Fatal(err)
 	}
 	c.algorithms = "none"
