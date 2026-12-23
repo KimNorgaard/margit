@@ -117,13 +117,13 @@ func TestOpenAccounts(t *testing.T) {
 	base := accountServeArgs(t, srv.URL)
 
 	f, _, err := openWith(t, base)
-	if err != nil || f.repo == nil || f.accounts == nil || f.checker == nil || f.lookup == nil {
+	if err != nil || f.repo == nil || f.accounts == nil || f.checker == nil || f.lookup == nil || f.admin == nil {
 		t.Errorf("accounts on: %+v, %v, want every account dependency", f, err)
 	}
 
 	// A nil pointer in one of these interfaces would turn its check on.
 	f, _, err = openWith(t, oidcArgs(t, srv.URL))
-	if err != nil || f.repo != nil || f.accounts != nil || f.checker != nil || f.lookup != nil {
+	if err != nil || f.repo != nil || f.accounts != nil || f.checker != nil || f.lookup != nil || f.admin != nil {
 		t.Errorf("accounts off: %+v, %v, want no account dependency", f, err)
 	}
 
@@ -145,7 +145,9 @@ func TestOpenAccounts(t *testing.T) {
 		confirm := f.accounts.Confirm(t.Context(), oidc.Login{}, time.Now())
 		accepted, accepts := f.checker.Accepts(t.Context(), "", time.Now())
 		_, lookup := f.lookup.LookupHuman(t.Context(), "")
-		for _, err := range []error{admit, confirm, accepts, lookup} {
+		_, suspend := f.admin.Suspend(t.Context(), wal.Actor{}, "")
+		_, reactivate := f.admin.Reactivate(t.Context(), wal.Actor{}, "", "")
+		for _, err := range []error{admit, confirm, accepts, lookup, suspend, reactivate} {
 			if !errors.Is(err, errPinMismatch) || errors.Is(err, oidc.ErrRefused) {
 				t.Errorf("%s: %v, want no decision", name, err)
 			}
@@ -307,8 +309,8 @@ func preprovision(t *testing.T, repo *accounts.Repository, b accountBootstrap) (
 	return r.Preprovision(t.Context(), b.config.Issuer, "alice")
 }
 
-// suspendAccount publishes a suspension of account id, as an administrator's
-// request will.
+// suspendAccount publishes a suspension of account id without its archive record,
+// as a pod leaves it that stops right after the live write.
 func suspendAccount(t *testing.T, b accountBootstrap, live *fake.Store, id string) {
 	t.Helper()
 	cur, err := served(t, b).Load(t.Context())

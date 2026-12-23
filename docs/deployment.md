@@ -1197,7 +1197,8 @@ The signed audit event and the directory hold it, so anyone who can read the liv
 With accounts on, a person needs an account to sign in, and a suspended account loses access within 10 seconds ([ADR 0080](adr/0080-account-provisioning.md), [ADR 0083](adr/0083-account-suspension.md)).
 Accounts are off by default.
 
-No command or route suspends or reactivates an account yet, and no command changes the directory's client IDs.
+The `margit admin account` commands [suspend and reactivate accounts](#suspend-an-account).
+No command changes the directory's client IDs yet.
 
 Pods use only version 2.
 If you have a version 1 directory, [move it to version 2](#move-a-version-1-directory-to-version-2) instead of initializing another one.
@@ -1258,10 +1259,24 @@ During an outage of the live directory or the backup bucket:
 
 The `margit_store_request_duration_seconds` metric leaves out the requests for accounts.
 
+### Account suspension in production
+
+Follow [Suspend an account](#suspend-an-account) to suspend or reactivate an account with the `margit` CLI.
+Both commands work in every provisioning mode, once every pod has accounts on.
+
+- A suspension covers one account, so suspend each other account of the person too.
+- After every suspension or reactivation, [record the evidence](recovery.md#keep-the-evidence-current) of the new generation.
+- After a 503 or any other unknown outcome, don't repeat either command until you have reconciled the live state with the signed history.
+  Follow the steps for an unknown outcome in [Suspend an account](#suspend-an-account), which close accounts first.
+  An audit event alone doesn't prove that the change took effect.
+- If a suspension fails or its outcome is unknown and access has to end now, [end the person's access without accounts](#end-access-without-accounts).
+  Use a service-account token or the command in a pod for that, because a human administrator's token needs the account directory too.
+  Do the same for a person without an account, whose tokens from before accounts were on work until they expire.
+
 ### Keep archive records under retention
 
 The backup bucket's default COMPLIANCE retention covers new records.
-In `automatic` mode a missing default stops new bindings, even while people with accounts can still sign in.
+A missing default stops suspensions, reactivations and new bindings, even while people with accounts can still sign in.
 Changing the default does nothing for existing versions.
 
 A cold pod, `account add` and `account recover` read every record of the current epoch, starting with its snapshot.
@@ -1277,10 +1292,11 @@ A pod whose pin has another issuer or other client IDs than its flags closes acc
 - It logs `account directory closed, nobody can sign in`.
 - Every sign-in and every human token gets 500, or 503 on the forge's session routes.
   Logout works.
-- It creates no account in any mode, and doesn't read or write the directory or its archive.
+- It creates, suspends and reactivates no account in any mode, and doesn't read or write the directory or its archive.
+  The [suspension routes](#suspend-an-account) return 500, also to a service account.
 - It doesn't contact the identity provider.
   `GET /-/auth/config` returns 500 without the issuer, client ID or scopes, so the CLI can't start a device login with the wrong settings.
-- Service accounts and anonymous reads work as before.
+- All other requests of service accounts and anonymous reads work as before.
 
 If you didn't expect this, correct the flags or the pin and restart the pod.
 
@@ -1293,6 +1309,19 @@ Close accounts on purpose to drain sign-ins and fence the pods, before a recover
 1. Wait until every old pod has exited.
    Until then it can still finish a sign-in, create an account or return a credential.
 1. Make sure that no delayed store request of an old pod can still land.
+
+An old pod can be the only process that knows that an archive record was lost.
+A new pod with accounts on doesn't know it, so it can write the record again or accept an older directory.
+After a failed or unknown account change, or after `account directory refused until a restart`, save the old pods' logs before you close accounts.
+Then keep accounts closed until you have shown all of these:
+
+- The archive still holds every generation in your [evidence from outside both buckets](recovery.md#keep-the-evidence-current) and matches it.
+  The live directory isn't older than the last of them, and you can account for every later change.
+- The archive holds the record of the live generation, or independent evidence positively shows that this record [never existed](recovery.md#what-the-command-refuses).
+- No client or proxy can still deliver an account request from before the closing.
+
+Two buckets that agree with each other, or logs without an error, don't show any of this.
+To reopen, start new pods as in [Change the provisioning mode](#change-the-provisioning-mode), with the mode you want.
 
 ### Roll back account enforcement
 
@@ -1392,54 +1421,187 @@ For such a subject, build the full subject in a JSON tool and call the [suspensi
 
 ### Suspend an account
 
-The CLI supports [suspension and reactivation](spec/13-storage-api.md#43-account-suspension).
-This build of storage returns 501 for both commands because it has no account administrator configured.
-Always construct the full subject as shown above, even if the raw `sub` already looks like a qualified subject.
-The commands check only its shape.
+A suspension refuses every credential of a person on every pod, and holds when they sign in again ([ADR 0083](adr/0083-account-suspension.md)).
+Both commands need [accounts enabled](#enable-accounts) on every pod.
+A pod with accounts off answers 501 with `accounts are not enabled on this server`.
+In that case, [end the person's access without accounts](#end-access-without-accounts), which lasts only while the person can't sign in at the IdP.
 
-Suspension doesn't revoke service-account tokens that the person issued or knows, and those tokens keep working.
-Revoke them separately, in this order, because a token issued during the search would be missed:
+1. [Set `SUBJECT`](#identify-a-human-subject) for the account's issuer and verified `sub`.
+   Always build it with that command, even if the raw `sub` already looks like `oidc-<issuer key>:alice`.
+   The `margit` commands check only the shape of the subject, so passing such a `sub` directly can suspend or reactivate someone else.
+1. Suspend the account, and keep the event ID that the command prints:
 
-1. Fence all token issuance on every pod, which covers `POST /-/api/v1/tokens`, sign-ins and `margit-store token issue`.
-   Then wait until every request and command from before the fence has ended, because one that is already authenticated can still issue a token.
-1. Revoke every `host:admin` token that the person issued or knows, and make sure that the person's own credentials are refused.
-   Use a `host:admin` token that the person never knew, or `margit-store token revoke` [in a pod](#commands-in-a-pod).
-1. List every other token that the person issued or knows, and every token issued with one of those `host:admin` tokens, whoever used it.
-   The `token_issued` events in the [audit log](spec/13-storage-api.md#10-audit-log) name the issuer in `actor` and the token it used in `actor_token_id`.
-   The log doesn't show who knows a token, and a token issued in a pod has the actor `operator`, so also check the Secrets and systems that the person could read.
-   If you find another `host:admin` token, go back to step 2.
-   If the person could read the token keys, the log may be incomplete, so replace [those keys](#token-keys) and remove the old ones before you lift the fence.
-1. Revoke each listed token with `margit admin token revoke --id <token ID>`.
-1. Lift the fence only when the revoke command has succeeded for every token from steps 2 and 3, and 10 seconds plus one bucket GET have passed since the last one.
-   A `token_revoked` event is no proof, because it is written before the revocation.
-   Then issue new tokens for the automation that used the revoked ones.
+   ```sh
+   margit admin account suspend --subject "$SUBJECT"
+   ```
 
-If the error from `suspend` or `reactivate` contains `the outcome is unknown`, follow the steps for an unknown outcome below, whatever else it says.
-Otherwise look up the message:
+   An account that is already suspended stays as it is, and the command prints the event ID of that suspension.
+1. Find and revoke the service-account tokens that the person issued or knows, because a suspension doesn't cover them.
+   Fence token issuance and drain the pods first, under the conditions in [End access without accounts](#end-access-without-accounts).
 
-| Message | What to do |
-|---|---|
-| `too many account changes on this server, try again later` | The request that got this answer changed nothing, but a proxy or a script may have sent the same change before and lost the answer. If you can rule out every earlier delivery, for example because nothing on the path resends a POST, wait at least 10 seconds and run the command again. Otherwise the outcome is unknown. Follow the steps below. |
-| `the change doesn't apply or was superseded, and account holds the confirmed current state` | Don't repeat the command. Decide from the printed `suspended` and `event id`, because your change may have landed before another one replaced it. If the account is active and `event id` is `none`, it was never suspended and there is nothing to lift, so check that you named the right subject. If it is active with an event ID, find out who reactivated it before you suspend it again. If it is suspended, lift that suspension only if you mean to, by its own event ID. |
-| `the server could not establish the outcome, so check the account's current state and event ID` | The outcome is unknown. Follow the steps below. |
+To let the person back in, name the suspension to lift:
 
-After an unknown outcome, the change may have landed or may still land.
-Don't send either command for that account again until you have finished these steps:
+```sh
+margit admin account reactivate --subject "$SUBJECT" --event-id "$EVENT_ID"
+```
 
-1. If the person must lose access now, disable the subject at the identity provider and [revoke its tokens](#operator-tasks) where possible.
-   Then revoke the service-account tokens that the person issued or knows, as [described above](#suspend-an-account).
-1. Fence every possible delivery of the request.
-   Stop the command and anything that retries it, and stop every writer of the account directory, including storage pods that can change accounts.
-   Make sure that no proxy still holds the request and that no delayed write to the live or the backup bucket can land.
-   An exited command or elapsed time doesn't show that.
-1. Restore access to the archive if it was down, and confirm the live generation against its signatures, its audit intent and its archive record.
-1. Compare the account's event ID in that generation with the signed history in the archive.
-   Your change landed only if an archived generation has the event ID of its intent, which names your request.
-   An audit event alone doesn't prove that.
-1. Lift the fence, and send a new command only if the confirmed state still calls for one.
+The person then signs in again, because credentials issued before `not before` stay refused.
+That time is about a minute after the reactivation, so a sign-in before it fails.
+Administrators can't reactivate their own account.
 
-If you can't finish a step, keep the fence and investigate.
-No command prints the confirmed state of an account yet.
+Both commands send one request, never try again and follow no redirect.
+With `--json`, success writes an `AccountStatus` with the event ID in `.event_id`.
+A conflict writes an `AccountConflict` with `.account.event_id`, `.message` and `.request_id` ([Spec 13](spec/13-storage-api.md#43-account-suspension)).
+
+Exit 1 can mean the command couldn't write a confirmed result.
+Read stderr before deciding whether to retry.
+Look for `the outcome is unknown` first, because that message can also end in one of the others.
+
+| Message | Meaning | Next step |
+|---|---|---|
+| `the outcome is unknown` | The change may have taken effect or may still do so, for example because the reply was lost or the server answered 500 | Don't retry. Settle the outcome as below |
+| `request succeeded` | Storage confirmed the state, but writing stdout failed | Save the account and event ID from stderr. Don't retry |
+| `the change doesn't apply or was superseded, and account holds the confirmed current state` | A 409 confirms the current state. Your change may have taken effect before another change superseded it | Check `suspended` and compare the event ID with yours before acting |
+| `too many account changes on this server, try again later` | A 429 means no slot came free in 30 seconds. This request changed nothing | Wait 10 seconds before trying again, as the server asks in `Retry-After` |
+| `forbidden` | The token has no `host:admin` scope | Use a `host:admin` token |
+| `administrators can't reactivate their own account` | The account to reactivate is your own | Ask another administrator |
+| `the subject has no account` | No account is bound to the subject | Check the subject |
+| `not found` | The pod runs a version without these routes | Upgrade every pod |
+| `accounts are not enabled on this server` | The pod has accounts off, so it can't suspend anyone | [End the person's access without accounts](#end-access-without-accounts) |
+| Missing or incomplete output without a clear result | Exit status alone can't tell you whether the change took effect | Treat the outcome as unknown |
+
+Error messages include the request ID when the error response had one, also when the outcome is unknown.
+For a 500 or a 503, storage logs the cause under that ID.
+The command reports a 500 as unknown, because a proxy can turn a 503 for an unknown outcome into one.
+If a proxy changes the status but leaves the message `the server could not establish the outcome, so check the account's current state and event ID`, the command still reports an unknown outcome.
+
+After a 500, a 503 or any other unknown outcome, don't run `suspend` or `reactivate` for the account again until you have settled the first request ([ADR 0083](adr/0083-account-suspension.md)):
+
+1. Save the subject, the time you sent the request and the request ID, if the message has one.
+   For a reactivation, also save the event ID you passed.
+1. If you were suspending the account, [end the person's access without accounts](#end-access-without-accounts) now, but skip the last step there, which reopens accounts.
+1. Complete every step of [Close accounts](#close-accounts) that you haven't done yet, and keep accounts closed while you do the rest.
+   A proxy can deliver your request more than once and to any pod, including one that started later, and each delivery gets its own request ID.
+   So a logged failure or the exit of the original pods doesn't show that every delivery has finished, but a closed pod refuses them all.
+   What you read before accounts were closed can miss a change.
+1. Restore access to the live bucket and the account archive.
+1. Confirm the live generation.
+   The signed directory at `auth/accounts` and its audit intent must verify and match the archive record of that generation.
+   The archive records must form an unbroken history from the pinned starting generation, with none after the live one ([Spec 3](spec/03-bucket-layout.md#44-account-directory)).
+   They must also match your evidence from outside both buckets, as [Close accounts](#close-accounts) requires.
+   margit has no operator command for this check yet.
+   If you can't complete it, the outcome is unresolved.
+
+   If only the record of the live generation is missing, a closed pod can't export it.
+   Go on only if the live generation directly follows the last record, the rest of this check passes, and independent evidence positively shows that the missing record [never existed](recovery.md#what-the-command-refuses).
+   Without that evidence, start no pod with open accounts, because it would write the record again and hide a loss.
+   With it, make this one exception to keeping accounts closed:
+
+    1. Start one pod with the pin, its real client IDs and `-account-provisioning=disabled`, and make sure that no client or proxy can reach it.
+    1. Wait until it logs `account directory confirmed` with the live generation.
+       Then stop it, wait until it has exited, and make sure that none of its store requests can still land.
+    1. Repeat this whole check, now with the exported record, before you go on.
+
+   If the pod doesn't confirm that generation, stop it and treat the outcome as unresolved.
+   Another attempt needs evidence that covers this pod's run too.
+1. Read the account's `suspended` and event ID in the confirmed generation, and compare the event ID with the signed history in the archive.
+   Use a service-account token with `host:admin` for the audit requests below, because closed pods refuse human credentials.
+   To see who made a change, read `GET /-/api/v1/audit/<event ID>`.
+   Its `actor` and `request_id` name the administrator and the request.
+1. List the audit log from at least one minute before you sent the request to the end of the log, and find the intents of every delivery by actor, account and change.
+   `since` compares with the clock of the pod that wrote the event, which can be a minute behind yours.
+   If the clocks may have differed by more, start earlier by that much.
+   Don't stop at the time the last old pod exited, because a pod's clock can also be ahead.
+   Leave out a matching intent only if its event ID or request ID shows that it belongs to another request.
+   The request ID in the message finds only one delivery.
+   An event that you find only by listing the audit log is an attempt, and doesn't prove that the change took effect.
+1. Use this table to decide whether you can retry:
+
+| Signed history up to the confirmed live generation | Outcome | Next step |
+|---|---|---|
+| Holds an event of your request | The change took effect, even if a later change superseded it | Don't retry. Decide from the current state |
+| Holds no event of any delivery of your request, and you completed every step of [Close accounts](#close-accounts) before you read it | The change didn't take effect, and can't while accounts stay closed | Reopen accounts, and retry only if the current state still calls for it |
+| Anything else, including when you can't identify the intents of your request | Unresolved | Don't retry. Keep accounts closed, and repeat the steps when you have the missing evidence |
+
+Reopen accounts only once the outcome is settled and the conditions in [Close accounts](#close-accounts) hold.
+If you ended the person's access, you must also have shown that the cutoffs cover every subject, as [End access without accounts](#end-access-without-accounts) requires.
+When the table allows a retry:
+
+- Run `reactivate` with the same event ID only if that suspension is still in effect.
+  The command can only lift the suspension it names.
+  If it reports a conflict, read the current state and event ID.
+  An active account means that the suspension has been lifted, for example by another administrator.
+  If the account has a newer suspension, decide separately whether to lift it and use its own event ID.
+- Before you run `suspend` again, check with the other administrators that nobody has reactivated the account since, because a second request would suspend it again.
+  A successful command prints the event ID of the suspension in effect.
+  A 409 reports a reactivation that overtook your request.
+
+### End access without accounts
+
+Without accounts, storage can't tell which subjects belong to one person.
+The IdP can give the CLI, storage's browser login and the forge a different `sub` for the same person ([ADR 0077](adr/0077-storage-accounts.md)), and a revocation covers only the subject it names.
+A browser session under a subject that you miss can read for up to 8 hours, and a CLI token keeps its scopes for as long.
+
+Don't use a human administrator's token here.
+With accounts on, storage checks that administrator's account first, so the request can fail with 500 while the account directory is unavailable.
+Set `MARGIT_HOST`, and set `MARGIT_TOKEN` to a service-account token with `host:admin` that the person doesn't know.
+Without one, run `margit-store token revoke` with `-subject "$SUBJECT"` [in a pod](#commands-in-a-pod) instead of the command below.
+
+1. Disable the person at every IdP that a storage pod still uses, so that they can't sign in again or refresh a token.
+1. List every `-oidc-issuer`, `-oidc-client-id`, `-oidc-cli-client-id` and `-oidc-forge-client-id` that any storage pod used in the last 9 hours, including values you have replaced.
+   Tokens and sessions last 8 hours, and they can keep working after the configuration that issued them is gone.
+1. Ask each issuer's administrator for the person's `sub` for each of its clients on the list.
+   If you can't get one, the person can keep access under it until 8 hours and 1 minute after the last pod with that client stopped.
+   The minute is the clock difference allowed between storage pods, and a larger difference adds to it.
+1. For each distinct pair of issuer and verified `sub`, set `ISSUER` to that issuer, [set `SUBJECT`](#identify-a-human-subject) and revoke it, even if the audit log has no `token_issued` or `session_grant` event for it.
+   The person may still hold an unexchanged ID token issued just before you disabled them, and storage accepts ID tokens up to 10 minutes old.
+
+   ```sh
+   margit admin token revoke --subject "$SUBJECT"
+   ```
+
+   Check that each command succeeds and save the cutoff it prints.
+   The cutoff covers ID tokens, access tokens and browser sessions with an earlier issue time.
+   Each pod sees the revocation within 10 seconds plus one bucket GET ([Spec 9](spec/09-auth.md#62-pod-cache-and-revalidation)).
+1. Fence sign-ins and token issuance for everyone, because a request that passed the revocation check earlier can still return a credential, however long it takes.
+
+    - Before you replace the pods, refuse `POST /-/api/v1/tokens` on every network path to them, because closed pods still issue service-account tokens.
+      Stop every `margit-store token issue` command, and let nobody start another.
+    - If any pod has accounts on, [close accounts](#close-accounts) on every pod.
+    - Otherwise replace every pod with one that has no `-oidc-` or session secret flags, and no `-public-url` unless webhooks are on.
+      Such a pod can't issue a credential to a person, but accepts the tokens that people already have.
+
+   The fence is complete once every old pod has exited and no delayed store request of an old pod can still land.
+   The exit ends the requests that a pod had accepted, but the store can still apply a write that the pod had already sent, such as the manifest update of a push.
+   A revocation doesn't stop that write, and neither the exit nor the time since then shows that it is gone.
+   [Confirm an interrupted initialization](#confirm-an-interrupted-initialization) has an example of how to establish that.
+   Until you have, a push by the person can still commit.
+1. Check that the cutoff of each subject is later than the issue time of everything issued to it.
+   A pod or IdP whose clock ran ahead can have issued something with a later time, and correcting the clock doesn't change that.
+
+    - List the subject's `token_issued` and `session_grant` events from before the revocation to the end of the audit log.
+      The issue time is 8 hours before `expires`.
+      Revoke each credential that the cutoff doesn't cover with `margit admin token revoke --id <token or session ID>`, which works whatever its issue time is.
+    - Ask the IdP's administrator for the latest `iat` in an ID token issued to the person.
+      If the cutoff isn't later, revoke the subject again and compare the new cutoff.
+
+   Keep the fence until you have shown this for every subject.
+1. Revoke the service-account tokens that the person issued or knows, by token ID and only once the fence is complete.
+
+    - First revoke every `host:admin` token that the person knows or could have read, and wait until every pod sees the revocations.
+    - Then list the `token_issued` events of the last 367 days, to the end of the audit log.
+      Revoke each token that the person issued or could have read, and each one whose `actor_token_id` names such a token, even one that has expired.
+      Repeat this for the tokens you add until you find no more.
+      An event with the actor `operator` doesn't name who ran the command, so establish that from other records or revoke the token.
+    - If the person could read a token key, replace that key on every pod, because the audit log can't show tokens made with it outside margit.
+
+   Keep refusing token issuance until every revocation command has succeeded and every pod has had time to see the last one.
+   A `token_revoked` event alone doesn't prove that a revocation took effect.
+1. End the fence by replacing the pods again.
+   If the outcome of a suspension or reactivation is unknown, skip this step and keep accounts closed until you have settled it as in [Suspend an account](#suspend-an-account).
+   If you closed accounts, first meet the conditions for reopening in [Close accounts](#close-accounts).
+   With accounts off, a fenced pod can have accepted a request before it saw a revocation, a push included.
+   The person's access has ended only once every fenced pod has exited and no delayed store request of a fenced pod can still land.
 
 ### First steps
 
@@ -1498,6 +1660,8 @@ Clients that don't use the CLI call the Storage API directly, with a `host:admin
 |---|---|
 | Issue a service-account token, not `host:admin` | `POST /-/api/v1/tokens` |
 | Revoke a token or a subject | `POST /-/api/v1/revocations` |
+| [Suspend an account](#suspend-an-account) | `POST /-/api/v1/accounts/suspend` |
+| [Reactivate an account](#suspend-an-account) | `POST /-/api/v1/accounts/reactivate` |
 | Read the audit log | `GET /-/api/v1/audit` |
 | Verify a repository's signatures and packs | `POST /-/api/v1/repos/<org>/<repo>/verify` |
 | Read a repository's storage use | `GET /-/api/v1/repos/<org>/<repo>/usage` |
@@ -1714,7 +1878,7 @@ A slower pod can reject a newly created session or read token if the issuing pod
 - `margit admin token revoke --id <session ID>` ends one session.
   The ID is in the `session_grant` audit event, and in storage's `created browser session` log line.
 - `margit admin token revoke --subject <subject>` ends the sessions and access tokens of [that exact subject](#identify-a-human-subject).
-  Revoke each subject if the person's clients have different ones.
+  [Revoke each subject](#end-access-without-accounts) if the person's clients have different ones.
 - A revocation reaches every pod within 10 seconds plus one bucket GET.
 - When storage can't check a session, the forge answers 503 and keeps the cookie.
   It never falls back to anonymous access.

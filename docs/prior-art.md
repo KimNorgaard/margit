@@ -232,6 +232,7 @@ The pre-receive hook cached a per-branch permission result, so a narrowed grant 
 
 `margit-store token revoke -subject` refuses tokens and ID tokens issued before it.
 A login through the identity provider a minute later issues a fresh token, so the revocation is a cut-off, not a disable.
+With accounts on, a [suspension](adr/0083-account-suspension.md) also refuses later logins.
 
 margit rules:
 
