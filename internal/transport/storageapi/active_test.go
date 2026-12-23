@@ -33,6 +33,8 @@ const (
 	reviewerCode   = "invalid_reviewer_client"
 )
 
+var _ = storageapi.Config{AccountStates: (*accounts.CredentialChecker)(nil)}
+
 var writers = tokens{
 	"writer":    {Subject: alice, TokenID: "01JF0000000000000000000009", Scopes: []string{"acme/app:write"}},
 	"orgwriter": {Subject: alice, Scopes: []string{"acme/*:write"}},

@@ -422,6 +422,8 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
   Both are checked before the body is read.
 - A wrong client secret has an error code of its own, so the forge can tell it from a caller without access.
 - Unknown and suspended accounts are both left out, and the answer says nothing about what an account may access.
+- `accounts.CredentialChecker` can supply the account state, from the same copy of the directory as its credential checks.
+  Without a recent copy it fails, and never returns a shorter list.
 - `serve` configures neither the secret nor the source of the account state yet, so the route refuses every request.
 
 | Client | Credential |
