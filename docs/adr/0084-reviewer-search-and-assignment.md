@@ -1,6 +1,6 @@
 # 0084. Reviewer search and assignment
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-23
 - Feature: [Find users and select reviewers #721](https://github.com/KimNorgaard/margit/issues/721)
 

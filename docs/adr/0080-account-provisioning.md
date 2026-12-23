@@ -1,6 +1,6 @@
 # 0080. Provision human accounts at sign-in or by operator request
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Feature: [Automatic and restricted account provisioning #716](https://github.com/KimNorgaard/margit/issues/716)
 

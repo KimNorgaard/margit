@@ -1,6 +1,6 @@
 # 0079. Storage account directory
 
-- Status: accepted
+- Status: accepted, directory version 1, the binding limit and uncached token checks superseded by [0083](0083-account-suspension.md)
 - Date: 2026-12-22
 - Feature: [Canonical accounts and external identity bindings #715](https://github.com/KimNorgaard/margit/issues/715)
 

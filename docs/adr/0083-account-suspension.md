@@ -1,6 +1,6 @@
 # 0083. Suspend and reactivate human accounts
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-23
 - Feature: [Suspend accounts and revoke access across sign-in methods #717](https://github.com/KimNorgaard/margit/issues/717)
 - Supersedes: in [0079](0079-storage-account-directory.md), directory version 1, its binding limit and the uncached read for token checks. In [0077](0077-storage-accounts.md), the rule that existing credentials keep their scope and expiry, for suspended accounts and while account state is unavailable
