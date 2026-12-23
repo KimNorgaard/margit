@@ -30,11 +30,14 @@ const (
 	openBody  = `{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}`
 
 	// noDiff has well-formed IDs that name nothing.
-	noDiff = pullsPath + "/" + repo + "/versions/" + repo + "/diff"
+	noDiff      = pullsPath + "/" + repo + "/versions/" + repo + "/diff"
+	noComments  = pullsPath + "/" + repo + "/versions/" + repo + "/comments"
+	commentPath = pullsPath + "/" + repo + "/comments"
+	commentJSON = `{"version_id":"` + repo + `","body":"Why?"}`
 )
 
 // readPaths has one path of each route that reads.
-var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff}
+var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noComments}
 
 var secret = strings.Repeat("s", 43)
 
@@ -433,6 +436,165 @@ func TestHandlerList(t *testing.T) {
 	}
 }
 
+// comment returns a request to comment on a version as tok.
+func (a *api) comment(tok, key, pull, version, text string) *http.Request {
+	r := a.request(tok, pullsPath+"/"+pull+"/comments", fmt.Sprintf(`{"version_id":%q,"body":%q}`, version, text))
+	r.Header.Set("Idempotency-Key", key)
+	return r
+}
+
+// commentsOf returns the path of the comments on the version whose diff is at
+// diff, and the version's ID.
+func commentsOf(diff string) (list, version string) {
+	dir := strings.TrimSuffix(diff, "/diff")
+	return dir + "/comments", dir[strings.LastIndex(dir, "/")+1:]
+}
+
+func TestHandlerComment(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "open-1")
+	_, otherID, otherDiff := a.open(pullsPath, "open-2")
+	list, version := commentsOf(diff)
+	otherList, otherVersion := commentsOf(otherDiff)
+
+	none := map[string]any{"comments": []any{}}
+	if got := a.want(a.request("mgt_ci", list, ""), http.StatusOK); !reflect.DeepEqual(got, none) {
+		t.Errorf("no comments: got %v, want %v", got, none)
+	}
+
+	// The version is found only under its own repository and pull request. The
+	// refused requests leave their key free.
+	a.writers["mgt_bob"] = true
+	const text = "Caf\u00e9?\n\nSee `a`."
+	elsewhere := a.comment("mgt_bob", "key-1", id, version, text)
+	elsewhere.URL.Path = strings.Replace(elsewhere.URL.Path, "/app/", "/other/", 1)
+	for _, r := range []*http.Request{
+		elsewhere,
+		a.comment("mgt_bob", "key-1", otherID, version, text),
+		a.comment("mgt_bob", "key-1", id, otherVersion, text),
+		a.comment("mgt_bob", "key-1", id, repo, text),
+		a.comment("mgt_bob", "key-1", "not-a-ulid", version, text),
+		a.request("mgt_bob", strings.Replace(list, "/app/", "/other/", 1), ""),
+		a.request("mgt_bob", strings.Replace(list, id, otherID, 1), ""),
+		a.request("mgt_bob", strings.Replace(list, version, otherVersion, 1), ""),
+		a.request("mgt_bob", strings.Replace(list, version, "not-a-ulid", 1), ""),
+	} {
+		a.want(r, http.StatusNotFound)
+	}
+
+	// A closed pull request still takes comments.
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'closed'`)
+	first := a.want(a.comment("mgt_bob", "key-1", id, version, text), http.StatusCreated)
+	ref := pulls.VersionRef{RepositoryID: repo, PullRequestID: id, VersionID: version}
+	stored, _, err := pulls.ListComments(t.Context(), db, ref, "", 100)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("got %+v, %v, want one comment", stored, err)
+	}
+	if want := (pulls.Actor{AccountID: bob, Subject: issuer + "bob"}); stored[0].Author != want {
+		t.Errorf("recorded the author %+v, want %+v", stored[0].Author, want)
+	}
+	want := map[string]any{"id": stored[0].ID, "body": text, "created_at": stored[0].CreatedAt.UTC().Format(time.RFC3339Nano)}
+	if !reflect.DeepEqual(first, want) {
+		t.Errorf("POST: got %v, want %v", first, want)
+	}
+
+	// Read access is enough to list, and the comment is only on its version.
+	if got := a.want(a.request("mgt_ci", list, ""), http.StatusOK); !reflect.DeepEqual(got, map[string]any{"comments": []any{first}}) {
+		t.Errorf("list: got %v, want only %v", got, first)
+	}
+	if got := a.want(a.request("mgt_ci", otherList, ""), http.StatusOK); !reflect.DeepEqual(got, none) {
+		t.Errorf("other version: got %v, want %v", got, none)
+	}
+	if a.calls["compare"] != 2 {
+		t.Errorf("%d comparisons, want only the 2 of opening", a.calls["compare"])
+	}
+}
+
+func TestHandlerCommentReplay(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	opened, id, diff := a.open(pullsPath, "open-1")
+	_, otherID, otherDiff := a.open(pullsPath, "open-2")
+	list, version := commentsOf(diff)
+	otherList, otherVersion := commentsOf(otherDiff)
+	first := a.want(a.comment("mgt_alice", "key-1", id, version, "Why?"), http.StatusCreated)
+	for _, tok := range []string{"mgt_alice", "mgt_alice-cli"} {
+		if got := a.want(a.comment(tok, "key-1", id, version, "Why?"), http.StatusCreated); !reflect.DeepEqual(got, first) {
+			t.Errorf("replay as %s: got %v, want %v", tok, got, first)
+		}
+	}
+	a.want(a.comment("mgt_alice", "key-1", id, version, "Other"), http.StatusConflict)
+	a.want(a.comment("mgt_alice", "key-1", otherID, otherVersion, "Why?"), http.StatusConflict)
+
+	// The conflict comes before a version that isn't found, but not before a
+	// malformed path. With an unused key the same version is 404.
+	a.want(a.comment("mgt_alice", "key-1", otherID, version, "Why?"), http.StatusConflict)
+	a.want(a.comment("mgt_alice", "key-1", id, repo, "Why?"), http.StatusConflict)
+	a.want(a.comment("mgt_alice", "key-1", "not-a-ulid", version, "Why?"), http.StatusNotFound)
+	a.want(a.comment("mgt_alice", "key-2", otherID, version, "Why?"), http.StatusNotFound)
+
+	// Opening and commenting share the keys.
+	a.want(a.comment("mgt_alice", "open-1", id, version, "Why?"), http.StatusConflict)
+	a.want(a.request("mgt_alice", pullsPath, openBody), http.StatusConflict)
+	if again, _, _ := a.open(pullsPath, "open-1"); !reflect.DeepEqual(again, opened) {
+		t.Errorf("replay of opening: got %v, want %v", again, opened)
+	}
+
+	// The key alone reveals and adds nothing.
+	a.writers["mgt_alice"] = false
+	a.want(a.comment("mgt_alice", "key-1", id, version, "Why?"), http.StatusForbidden)
+	delete(a.callers, "mgt_alice")
+	a.want(a.comment("mgt_alice", "key-1", id, version, "Why?"), http.StatusUnauthorized)
+
+	wantRows(t, db, 2)
+	if got := a.want(a.request("mgt_bob", list, ""), http.StatusOK); !reflect.DeepEqual(got, map[string]any{"comments": []any{first}}) {
+		t.Errorf("list: got %v, want only %v", got, first)
+	}
+	if got := a.want(a.request("mgt_bob", otherList, ""), http.StatusOK); !reflect.DeepEqual(got, map[string]any{"comments": []any{}}) {
+		t.Errorf("other version: got %v, want no comments", got)
+	}
+}
+
+func TestHandlerCommentPages(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "open-1")
+	list, version := commentsOf(diff)
+	want := map[string]any{}
+	for _, key := range []string{"key-1", "key-2", "key-3"} {
+		got := a.want(a.comment("mgt_alice", key, id, version, key), http.StatusCreated)
+		want[fmt.Sprint(got["id"])] = got
+	}
+
+	// IDs of one millisecond are in random order, so the test sorts them.
+	ids := slices.Sorted(maps.Keys(want))
+	for query, pages := range map[string][][]string{
+		"":         {ids},
+		"?limit=3": {ids},
+		"?limit=2": {ids[:2], ids[2:]},
+	} {
+		path := list + query
+		for i, page := range pages {
+			items := []any{}
+			for _, commentID := range page {
+				items = append(items, want[commentID])
+			}
+			if got := a.want(a.request("mgt_bob", path, ""), http.StatusOK); !reflect.DeepEqual(got["comments"], items) {
+				t.Errorf("%q, page %d: got %v, want %v", query, i, got, items)
+			}
+			link := ""
+			if i < len(pages)-1 {
+				path = list + "?cursor=" + page[len(page)-1] + "&limit=2"
+				link = "<" + path + `>; rel="next"`
+			}
+			if a.link != link {
+				t.Errorf("%q, page %d: Link %q, want %q", query, i, a.link, link)
+			}
+		}
+	}
+}
+
 // queryHook calls a function before each query is sent.
 type queryHook func(sql string)
 
@@ -448,9 +610,14 @@ func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData
 func TestHandlerReadLosesAccess(t *testing.T) {
 	db, cfg := newDatabase(t)
 	setup := newAPI(t, db)
-	_, id, _ := setup.open(pullsPath, "key-1")
+	_, id, diff := setup.open(pullsPath, "key-1")
 	setup.open(pullsPath, "key-2")
 	list, pull := pullsPath+"?limit=1", pullsPath+"/"+id
+	comments, version := commentsOf(diff)
+	comments += "?limit=1"
+	for _, key := range []string{"key-3", "key-4"} {
+		setup.want(setup.comment("mgt_alice", key, id, version, "Why?"), http.StatusCreated)
+	}
 
 	for name, tt := range map[string]struct {
 		change func(*api)
@@ -462,13 +629,13 @@ func TestHandlerReadLosesAccess(t *testing.T) {
 		"other repository": {func(a *api) { a.repos["app"] = otherRepo }, http.StatusServiceUnavailable},
 		"storage fails":    {func(a *api) { a.answers["repo"] = refuse(http.StatusInternalServerError, "") }, http.StatusServiceUnavailable},
 	} {
-		for route, path := range map[string]string{"list": list, "pull": pull} {
+		for route, path := range map[string]string{"list": list, "pull": pull, "comments": comments} {
 			t.Run(name+"/"+route+" during query", func(t *testing.T) {
 				var a *api
 				queried := false
 				traced := cfg.Copy()
 				traced.Tracer = queryHook(func(sql string) {
-					if strings.Contains(sql, "FROM margit_collaboration.pull_requests p") {
+					if strings.Contains(sql, "FROM margit_collaboration.pull_requests p") || strings.Contains(sql, "FROM margit_collaboration.pull_request_comments") {
 						a.mu.Lock()
 						defer a.mu.Unlock()
 						queried = true
@@ -505,7 +672,9 @@ func TestHandlerRefusesPage(t *testing.T) {
 		"limit=10&limit=101": http.StatusUnprocessableEntity, "limit=101&limit=10": http.StatusUnprocessableEntity,
 		"cursor=x": http.StatusUnprocessableEntity, "limit=1;cursor=x": http.StatusBadRequest,
 	} {
-		a.want(a.request("mgt_alice", pullsPath+"?"+query, ""), status)
+		for _, path := range []string{pullsPath, noComments} {
+			a.want(a.request("mgt_alice", path+"?"+query, ""), status)
+		}
 	}
 	if len(a.calls) != 0 {
 		t.Errorf("storage was called: %v", a.calls)
@@ -715,8 +884,8 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAPI(t, nil)
-			requests := make([]*http.Request, 0, 1+len(readPaths))
-			requests = append(requests, a.request("mgt_alice", pullsPath, openBody))
+			requests := make([]*http.Request, 0, 2+len(readPaths))
+			requests = append(requests, a.request("mgt_alice", pullsPath, openBody), a.request("mgt_alice", commentPath, commentJSON))
 			for _, path := range readPaths {
 				requests = append(requests, a.request("mgt_alice", path, ""))
 			}
@@ -735,6 +904,7 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	a.want(a.request("mgt_unknown", pullsPath+"/"+repo, ""), http.StatusUnauthorized)
 	for _, tok := range []string{"mgt_bob", "mgt_unbound", "mgt_ci", "mgt_robot"} {
 		a.want(a.request(tok, pullsPath, openBody), http.StatusForbidden)
+		a.want(a.request(tok, commentPath, commentJSON), http.StatusForbidden)
 	}
 }
 
@@ -787,6 +957,50 @@ func TestHandlerRefusesInput(t *testing.T) {
 	}
 }
 
+func TestHandlerRefusesComment(t *testing.T) {
+	a := newAPI(t, nil)
+	with := func(field string) string { return strings.Replace(commentJSON, "{", "{"+field+",", 1) }
+	text := func(s string) string { return strings.Replace(commentJSON, "Why?", s, 1) }
+	key := func(values ...string) http.Header { return http.Header{"Idempotency-Key": values} }
+	for name, tt := range map[string]struct {
+		body   string
+		header http.Header
+		status int
+	}{
+		"no key":            {commentJSON, key(), http.StatusBadRequest},
+		"two keys":          {commentJSON, key("a", "b"), http.StatusBadRequest},
+		"key with space":    {commentJSON, key("a b"), http.StatusUnprocessableEntity},
+		"text":              {commentJSON, http.Header{"Content-Type": {"text/plain"}}, http.StatusUnsupportedMediaType},
+		"null":              {"null", nil, http.StatusBadRequest},
+		"two objects":       {commentJSON + "{}", nil, http.StatusBadRequest},
+		"repeated field":    {with(`"body":"x"`), nil, http.StatusBadRequest},
+		"author":            {with(`"author":"x"`), nil, http.StatusBadRequest},
+		"reply":             {with(`"reply_to":"x"`), nil, http.StatusBadRequest},
+		"line":              {with(`"line":1`), nil, http.StatusBadRequest},
+		"not UTF-8":         {text("caf\xe9"), nil, http.StatusBadRequest},
+		"lone surrogate":    {text(`\ud800`), nil, http.StatusBadRequest},
+		"large body":        {text(strings.Repeat("x", 16<<10)), nil, http.StatusRequestEntityTooLarge},
+		"empty text":        {text(""), nil, http.StatusUnprocessableEntity},
+		"NUL":               {text(`a\u0000b`), nil, http.StatusUnprocessableEntity},
+		"no fields":         {"{}", nil, http.StatusUnprocessableEntity},
+		"malformed version": {strings.Replace(commentJSON, repo, "x", 1), nil, http.StatusUnprocessableEntity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := a.request("mgt_alice", commentPath, tt.body)
+			maps.Copy(r.Header, tt.header)
+			a.want(r, tt.status)
+		})
+	}
+	if len(a.calls) != 0 {
+		t.Errorf("storage was called: %v", a.calls)
+	}
+
+	// A body of exactly 16 KiB passes. mgt_bob can't write, so the request got
+	// past the checks of its input.
+	longest := text(strings.Repeat("x", 16<<10-len(text(""))))
+	a.want(a.request("mgt_bob", commentPath, longest), http.StatusForbidden)
+}
+
 // The longest title and refs fit in a body with every character escaped.
 func TestHandlerLongestInput(t *testing.T) {
 	a := newAPI(t, nil)
@@ -832,6 +1046,7 @@ func TestHandlerStorageFails(t *testing.T) {
 			a := newAPI(t, nil)
 			a.answers[tt.step] = tt.answer
 			a.want(a.request("mgt_alice", pullsPath, openBody), tt.status)
+			a.want(a.request("mgt_alice", commentPath, commentJSON), tt.status)
 			if tt.step != "active" {
 				for _, path := range readPaths {
 					a.want(a.request("mgt_alice", path, ""), tt.status)
@@ -861,10 +1076,20 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 	for _, path := range readPaths {
 		a.want(a.request("mgt_bob", path, ""), http.StatusServiceUnavailable)
 	}
+
+	// newAPI checks that the log holds neither the text nor the key.
+	comment := a.request("mgt_alice", commentPath, strings.Replace(commentJSON, "Why?", "sentinel text", 1))
+	comment.Header.Set("Idempotency-Key", "sentinel-key")
+	a.want(comment, http.StatusServiceUnavailable)
 	if a.calls["compare"] != 0 {
 		t.Error("a comparison was made without an answer from the database")
 	}
-	for _, route := range []string{"POST /-/forge/v1/repos/{org}/{repo}/pulls", "GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}"} {
+	for _, route := range []string{
+		"POST /-/forge/v1/repos/{org}/{repo}/pulls",
+		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}",
+		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments",
+		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments",
+	} {
 		if !strings.Contains(a.log.String(), `"route":"`+route+`"`) {
 			t.Errorf("no route %q in the log:\n%s", route, a.log.String())
 		}

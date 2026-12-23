@@ -13,7 +13,7 @@ The optional forge adds review and merging to the repository browser and the pul
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram shows the complete Forge API, of which only [opening, listing and reading pull requests and their diffs](architecture.md#forge-pull-requests) exists.
+The diagram shows the complete Forge API, of which only [pull requests with one version, their diffs and comments on that version](architecture.md#forge-pull-requests) exist.
 
 ```mermaid
 flowchart TB
@@ -172,7 +172,7 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
-| Forge API | Forge | New versions, reviews and comments, besides opening, listing and reading pull requests and their diffs |
+| Forge API | Forge | New versions, reviews, replies and line comments, besides opening, listing and reading pull requests and their diffs, and comments on a version |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.

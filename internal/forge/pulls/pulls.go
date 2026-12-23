@@ -1,6 +1,5 @@
 // Package pulls stores pull requests, their immutable versions and the comments
-// on them. It serves the Forge API routes that open and read pull requests
-// (Spec 14).
+// on them. It serves the Forge API routes for them (Spec 14).
 // See docs/adr/0076-pull-request-versions.md and
 // docs/adr/0078-forge-persistence.md.
 package pulls

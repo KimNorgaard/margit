@@ -135,10 +135,18 @@ func TestCommentReplay(t *testing.T) {
 		}
 	}
 
-	otherBody, otherVersion := r, r
+	// A used key is a conflict even if the version isn't found.
+	otherBody, otherVersion, foreignVersion, unknownVersion := r, r, r, r
 	otherBody.Body = "Other"
 	otherVersion.Version = comment(other).Version
-	for name, reuse := range map[string]pulls.CommentRequest{"other body": otherBody, "other version": otherVersion} {
+	foreignVersion.Version.PullRequestID = other.ID
+	unknownVersion.Version.VersionID = alice
+	for name, reuse := range map[string]pulls.CommentRequest{
+		"other body":                      otherBody,
+		"other version":                   otherVersion,
+		"version of another pull request": foreignVersion,
+		"unknown version":                 unknownVersion,
+	} {
 		if got, err := pulls.AddComment(t.Context(), db, reuse); !errors.Is(err, pulls.ErrConflict) {
 			t.Errorf("%s: got %+v, %v, want ErrConflict", name, got, err)
 		}

@@ -16,7 +16,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Webhooks.
 - The CLI's handling of credentials on the user's machine.
 - Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns and the profile page shows ([ADR 0082](adr/0082-forge-profiles.md)).
-- Opening, listing and reading pull requests and their diffs through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
+- Opening, listing and reading pull requests and their diffs, and comments on them, through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
 
 Out of scope:
 
@@ -131,7 +131,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Browser session records and logout markers | Bucket (`sessions/`) | Integrity, presence of the marker |
 | Forge secrets (login key, form token key, OIDC client secret, client secret for the session routes) | Secrets, forge pod memory. Storage pods hold the last one too | Confidentiality |
 | Reviewer secret | Secrets, forge and storage pod memory | Confidentiality |
-| Pull requests, with the opener's account ID and subject | Forge PostgreSQL | Confidentiality, integrity |
+| Pull requests and comments, with the account ID and subject of the opener or author | Forge PostgreSQL | Confidentiality, integrity |
 | Host audit events | Bucket (`audit/`) | Integrity, completeness |
 | Object store credentials | Workload identity or Secret, pod environment | Confidentiality |
 | Webhook secrets | Files named by `-webhooks` | Confidentiality |
@@ -168,7 +168,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B9 | Browser to forge | Sign-in, logout and repository pages |
 | B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
-| B12 | API client to forge | Opening, listing and reading pull requests and their diffs with an access token |
+| B12 | API client to forge | Opening, listing and reading pull requests and their diffs, and adding and listing comments, with an access token |
 
 ## The audit plan's questions
 
@@ -407,21 +407,21 @@ Controls without a path are in `internal/forge/pulls/handler.go`, and tests with
 
 | ID | STRIDE | Threat | Control | Test | Status |
 |---|---|---|---|---|---|
-| T12.1 | S, E | Another site makes a visitor's browser open a pull request | `bearer`: only an `Authorization: Bearer` header counts, and no cookie is read. No response allows another origin | `TestHandlerRefusesCredentials` | Controlled |
-| T12.2 | S | A writer opens a pull request in somebody else's name | `call.access`: the opener comes only from storage's caller route. `readOpen` refuses unknown fields | `TestHandlerOpenAndGet`, `TestHandlerRefusesInput` | Controlled |
-| T12.3 | I, E | A caller without access opens, retries, lists or reads a pull request or its diff | `openPull`, `listPulls`, `getPull`, `getDiff`: storage checks read access on every request, and write access before the key is looked up and again before the insert. `call.checkRead` checks read access and the repository ID again before a list or a pull request is sent. Records are found by the repository ID that storage returned | `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet`, `TestHandlerList`, `TestHandlerReadLosesAccess`, `TestHandlerDiff` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
-| T12.4 | I | A token, the reviewer secret or a person's subject reaches a log, a response or another host | `storageError`, `databaseError` and `body` drop them. `pkg/client` follows no redirect, and `cmd/margit-forge` accepts only an `https` storage URL | `TestHandlerStorageFails`, `TestHandlerWithoutDatabase`, `cmd/margit-forge` `TestCheckURL` | Controlled in margit. An ingress that logs `Authorization` headers records tokens |
+| T12.1 | S, E | Another site makes a visitor's browser open a pull request or comment | `bearer`: only an `Authorization: Bearer` header counts, and no cookie is read. No response allows another origin | `TestHandlerRefusesCredentials` | Controlled |
+| T12.2 | S | A writer opens a pull request or comments in somebody else's name | `(*handler).writer`: the opener or author comes only from storage's caller route. `readPost` refuses unknown fields | `TestHandlerOpenAndGet`, `TestHandlerComment`, `TestHandlerRefusesInput`, `TestHandlerRefusesComment` | Controlled |
+| T12.3 | I, E | A caller without access opens, retries, lists or reads a pull request, its diff or its comments | `openPull`, `listPulls`, `getPull`, `getDiff`, `addComment`, `listComments`: storage checks read access on every request, and write access before the key is looked up. Opening checks write access again after the comparison. `call.checkRead` checks read access and the repository ID again before a list or a pull request is sent. Records are found by the repository ID that storage returned | `TestHandlerComment`, `TestHandlerCommentReplay`, `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet`, `TestHandlerList`, `TestHandlerReadLosesAccess`, `TestHandlerDiff` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
+| T12.4 | I | A token, the reviewer secret or a person's subject reaches a log, a response or another host | `storageError`, `databaseError`, `body` and `newCommentBody` drop them. `pkg/client` follows no redirect, and `cmd/margit-forge` accepts only an `https` storage URL | `TestHandlerStorageFails`, `TestHandlerWithoutDatabase`, `cmd/margit-forge` `TestCheckURL` | Controlled in margit. An ingress that logs `Authorization` headers records tokens |
 | T12.5 | E | The forge is compromised and uses the tokens of its API callers | None. The forge drops a token after its request | None | Accepted: a compromised forge can act as every caller whose token it sees, until the token expires or is revoked |
-| T12.6 | T | Somebody with write access to the database changes who opened a pull request | None in the forge. Storage takes no evidence from it, and each response says that the pull request isn't eligible for independent review | `TestHandlerOpenAndGet` | Accepted ([ADR 0076](adr/0076-pull-request-versions.md)) |
-| T12.7 | D | Request floods, or a writer who fills the database | `route`: 16 requests at once, then 503. `readOpen` bounds the body, the title and the refs. The number of pull requests has no limit | `TestHandlerBusy`, `TestHandlerRefusesInput` | Accepted: per-address limits belong at the ingress, and a limit per person waits for "Quotas and limits" in [features.md](features.md#later) |
+| T12.6 | T | Somebody with write access to the database changes who opened a pull request, or a comment | None in the forge. Storage takes no evidence from it, and each response says that the pull request isn't eligible for independent review | `TestHandlerOpenAndGet` | Accepted ([ADR 0076](adr/0076-pull-request-versions.md)) |
+| T12.7 | D | Request floods, or a writer who fills the database | `route`: 16 requests at once, then 503. `readPost` bounds the body, `readOpen` the title and the refs, and `readPage` a page. The number of pull requests and comments has no limit | `TestHandlerBusy`, `TestHandlerRefusesInput`, `TestHandlerRefusesComment`, `TestHandlerRefusesPage` | Accepted: per-address limits belong at the ingress, and a limit per person waits for "Quotas and limits" in [features.md](features.md#later) |
 
 ## Accepted risks
 
 | Risk | Reason |
 |---|---|
 | A compromised forge acts with the tokens of its API callers (T12.5) | The forge must present the caller's own token, because storage authorizes only the caller |
-| Whoever can write to the forge database can change its pull requests (T12.6) | Storage never uses them as evidence |
-| A writer can open any number of pull requests (T12.7) | A limit waits for "Quotas and limits" |
+| Whoever can write to the forge database can change its pull requests and comments (T12.6) | Storage never uses them as evidence |
+| A writer can open any number of pull requests and add any number of comments (T12.7) | A limit waits for "Quotas and limits" |
 | A compromised storage pod can read account history and create signed recovery records (T11.1) | Every pod can finish a committed generation's export. After suspected compromise, keep account access and provisioning closed until independent evidence establishes the history |
 | A stolen session cookie works until logout, revocation or expiry (T9.2) | It is a bearer credential with read access only, for at most 8 hours |
 | A read token outlives the logout by up to 5 minutes (T10.5) | Pods verify tokens locally. The forge drops the token after the page |

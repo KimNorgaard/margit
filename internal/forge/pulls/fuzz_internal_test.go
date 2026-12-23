@@ -133,3 +133,51 @@ func FuzzReadOpen(f *testing.F) {
 		}
 	})
 }
+
+// FuzzReadComment checks that a body is either refused with a status of the
+// client's own error, or gives exactly its two fields.
+func FuzzReadComment(f *testing.F) {
+	const good = `{"version_id":"01JR0000000000000000000000","body":"Why?"}`
+	for _, body := range []string{
+		good, " \n" + good + "\n", good + "{}", "", "null", "[]", "{}", good[:len(good)-1],
+		strings.Replace(good, "{", `{"body":"x",`, 1),
+		strings.Replace(good, "{", `{"author":"x",`, 1),
+		strings.Replace(good, "01JR", "81JR", 1),
+		strings.Replace(good, "Why?", "", 1),
+		strings.Replace(good, "Why?", `\u0000`, 1),
+		strings.Replace(good, "Why?", `\ud800`, 1),
+		strings.Replace(good, "Why?", "caf\xe9", 1),
+	} {
+		f.Add([]byte(body))
+	}
+	statuses := []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := readComment(&http.Request{
+			Header: http.Header{"Idempotency-Key": {"key-1"}, "Content-Type": {"application/json"}},
+			Body:   io.NopCloser(bytes.NewReader(b)),
+		})
+		if err != nil {
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok || !slices.Contains(statuses, ref.status) || !utf8.ValidString(ref.message) {
+				t.Fatalf("error %#v", err)
+			}
+			return
+		}
+		var sent map[string]string
+		if err := json.Unmarshal(b, &sent); err != nil {
+			t.Fatalf("accepted %q: %v", b, err)
+		}
+		if got := map[string]string{"version_id": req.Version.VersionID, "body": req.Body}; !maps.Equal(got, sent) {
+			t.Fatalf("got %q, want %q", got, sent)
+		}
+		if want := (CommentRequest{Version: VersionRef{VersionID: req.Version.VersionID}, IdempotencyKey: "key-1", Body: req.Body}); req != want {
+			t.Fatalf("got %+v, want %+v", req, want)
+		}
+		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) {
+			t.Fatalf("accepted %+v from %d bytes", req, len(b))
+		}
+		if err := req.check(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
