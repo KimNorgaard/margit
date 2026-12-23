@@ -9,6 +9,7 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 
 - The header has a Sign in link, or a Sign out button for a signed-in user.
   Without the sign-in flags it has neither.
+- With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
 - After sign-in the user lands on the home page.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.

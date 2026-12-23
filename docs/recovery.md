@@ -447,6 +447,7 @@ After a restore:
 
 1. Before any forge pod uses the restored database, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
    Existing profiles are kept, and people can sign in.
+   The [profile page](deployment.md#profile-page) tells a person whose handle was lost that they have no profile, and doesn't create one.
 1. Get every `account_id`, `handle` and `created_at` from the history, up to the last commit before the loss.
    If the damaged database can still be read, compare it with the history too.
 1. Insert the missing rows in one transaction, without changing existing rows.

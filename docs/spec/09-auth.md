@@ -683,7 +683,7 @@ The second read in step 1 makes sure the refused token is the one stored.
 
 The forge serves the web UI, and any forge pod and any storage pod must be able to serve a visitor's next request.
 So the browser holds the ID and the secret of a session, the bucket holds its record, and no pod holds anything between requests.
-For each page of an organization or a repository, the forge trades the ID and the secret's digest for an access token that only reads, and drops the token when the page is done.
+For each page of an organization or a repository, and for the profile page, the forge trades the ID and the secret's digest for an access token that only reads, and drops the token when the page is done.
 The browser never gets a margit token ([ADR 0075](../adr/0075-browser-sessions.md)).
 
 ```mermaid
@@ -838,6 +838,35 @@ It falls back to the default handle when the claim is missing, isn't a string or
 
 A handle is a label.
 Identity and access follow from the subject and the account ID alone.
+
+#### 7.6.7. Profile page
+
+`GET /-/profile` shows a signed-in user their own handle, and nothing else about them.
+The account behind a session can be suspended or bound while the session lasts, so the forge remembers no answer from an earlier request.
+It exchanges the session, asks `GET /-/api/v1/caller` for the account, and looks up that account's profile.
+
+| Outcome | Page |
+| --- | --- |
+| The account has a profile | 200 with the handle |
+| No session cookie, a malformed or repeated one, or a 401 from the exchange or the caller request | 401, offers a new login |
+| The caller request is 403 | 403 |
+| A valid caller has no account ID, is not human, or has no profile | 404 |
+| The exchange is 403, so storage refuses the forge's own secret | 503 |
+| The caller request has a status other than 200, 401 and 403, or its answer lacks a field or has a malformed `kind`, `subject` or `account_id`, or a service account has a non-null `account_id` | 503, without a database lookup |
+| Any other error from storage or the database, or no answer in time | 503 |
+
+- The forge MUST take the account only from the caller request made for this page, and never from the URL, a header or an earlier answer.
+  Otherwise a visitor could read another person's handle, or their own after a suspension.
+- The page MUST NOT create a profile, even when assignment is on.
+  After a restore a missing profile can be a lost one, and the operator has to put it back.
+- The forge MUST limit the exchange, the caller request and the database work for this page to 2 seconds together, so a stalled database can't hold requests open.
+- The forge MUST NOT log the subject, the account ID or the handle for this page, and an error page shows no text from storage or the database.
+
+A 503 page carries `Retry-After: 10`, and no outcome changes the session cookie.
+The 404 page is the same for a caller without an account and one without a profile.
+
+The page exists only when profiles are on, and only then does the header of a page with a session cookie link to it.
+There is no page for another person's profile and no list of profiles.
 
 ## 8. Authorization
 
@@ -1098,7 +1127,6 @@ The items below are left for later specifications.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Ref policy and additional admission steps are not specified yet.
   Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
-- The page that shows a signed-in user their own profile is not specified yet.
 
 ## References
 

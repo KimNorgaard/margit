@@ -539,14 +539,110 @@ func TestInvalidSession(t *testing.T) {
 	}
 }
 
+// badCookieHeaders returns Cookie headers in which the named cookie is repeated
+// or malformed. The value is a valid one.
+func badCookieHeaders(name, value string) map[string][]string {
+	good := name + "=" + value
+	bad := name + `="` + value // The quote has no match, so net/http drops the cookie.
+	return map[string][]string{
+		"valid twice":                    {good + "; " + good},
+		"valid twice, two headers":       {good, good},
+		"malformed first":                {bad + "; " + good},
+		"malformed last":                 {good + "; " + bad},
+		"malformed first, two headers":   {bad, good},
+		"malformed last, two headers":    {good, bad},
+		"malformed between other values": {"a=b; " + bad + "; c=d", "e=f; " + good},
+		"no value first":                 {name + "; " + good},
+		"space before the equals sign":   {name + ` ="x; ` + good},
+		"malformed alone":                {bad},
+		"malformed twice":                {bad + "; " + bad},
+		"too many cookies":               {strings.Repeat("a=b; ", 3000) + good},
+	}
+}
+
+// goodCookieHeaders returns Cookie headers with the named cookie once, next to
+// other cookies that don't matter.
+func goodCookieHeaders(name, value string) map[string][]string {
+	good := name + "=" + value
+	return map[string][]string{
+		"alone":                 {good},
+		"other malformed first": {`other="x; ` + good},
+		"other malformed last":  {good + `; other="x`},
+		"other in two headers":  {`other="x`, good},
+		"longer name":           {name + "x=y; " + good},
+	}
+}
+
 func TestDuplicateSessionCookie(t *testing.T) {
 	e := newAuthEnv(t)
 	b := browser{}
 	e.signIn(t, b)
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/acme/secret", nil)
-	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: b[sessionCookie]})
-	if w, _ := b.do(t, e.pods[0], r); w.Code != http.StatusUnauthorized {
-		t.Errorf("status %d", w.Code)
+	e.store.caller = callerAnswer("human", profileSubject, profileAccount)
+	lookups := 0
+	pod := e.lookupPod(t, func(context.Context, string) (string, error) {
+		lookups++
+		return "kn_netic_dk", nil
+	})
+	get := func(t *testing.T, target string, headers []string, want int) {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		r.Header["Cookie"] = headers
+		if w, body := (browser{}).do(t, pod, r); w.Code != want {
+			t.Errorf("%s: status %d, want %d\n%s", target, w.Code, want, body)
+		}
+	}
+
+	e.store.calls = nil
+	for name, headers := range badCookieHeaders(sessionCookie, b[sessionCookie]) {
+		t.Run(name, func(t *testing.T) {
+			for _, target := range []string{"/-/profile", "/acme/app", "/acme/secret"} {
+				get(t, target, headers, http.StatusUnauthorized)
+			}
+			r := logoutRequest(t, nil)
+			r.Header["Cookie"] = headers
+			if w, _ := (browser{}).do(t, pod, r); w.Code != http.StatusForbidden {
+				t.Errorf("logout: status %d, want 403", w.Code)
+			}
+		})
+	}
+	if len(e.store.calls) != 0 || len(e.store.public.requests) != 0 || lookups != 0 {
+		t.Errorf("session requests %v, %d anonymous requests, %d lookups, want none", e.store.calls, len(e.store.public.requests), lookups)
+	}
+
+	for name, headers := range goodCookieHeaders(sessionCookie, b[sessionCookie]) {
+		t.Run(name, func(t *testing.T) {
+			for _, target := range []string{"/-/profile", "/acme/secret"} {
+				get(t, target, headers, http.StatusOK)
+			}
+		})
+	}
+}
+
+func TestDuplicateLoginCookie(t *testing.T) {
+	callback := func(t *testing.T, headers func(name, value string) []string) (*authEnv, *httptest.ResponseRecorder) {
+		t.Helper()
+		e := newAuthEnv(t)
+		b := browser{}
+		q := e.begin(t, b, e.pods[0])
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/callback?"+q.Encode(), nil)
+		r.Header["Cookie"] = headers(loginCookie, b[loginCookie])
+		w, _ := (browser{}).do(t, e.pods[0], r)
+		return e, w
+	}
+	for name := range badCookieHeaders("", "") {
+		t.Run(name, func(t *testing.T) {
+			e, w := callback(t, func(n, v string) []string { return badCookieHeaders(n, v)[name] })
+			if w.Code != http.StatusBadRequest || len(w.Result().Cookies()) != 0 || len(e.store.calls) != 0 {
+				t.Errorf("status %d, cookies %v, session requests %v", w.Code, w.Result().Cookies(), e.store.calls)
+			}
+		})
+	}
+	for name := range goodCookieHeaders("", "") {
+		t.Run(name, func(t *testing.T) {
+			if _, w := callback(t, func(n, v string) []string { return goodCookieHeaders(n, v)[name] }); w.Code != http.StatusSeeOther {
+				t.Errorf("status %d, want 303", w.Code)
+			}
+		})
 	}
 }
 

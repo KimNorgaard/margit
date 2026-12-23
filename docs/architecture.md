@@ -560,7 +560,8 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 - A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
 
 The browser and Git paths do not call the migrator.
-Only the [forge database commands](deployment.md#forge-database) and a sign-in with [profiles](#forge-profiles) on open PostgreSQL connections.
+With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections.
+Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
 ## Forge profiles
 
@@ -586,9 +587,21 @@ The sign-in callback assigns the profile after storage has created the session a
   When storage or PostgreSQL is unavailable, the user is signed in without a profile, and the next sign-in tries again.
 - The log says which step failed, but holds no subject, account ID, claim, handle or database error text.
 - Storage can't enable accounts yet, so it names no account and the forge creates no profile until it can.
-- Users can't see their handle yet, because `GET /-/profile` is not built.
 
-`cmd/margit-forge` reads the profile settings, opens the connection pool and passes the function to the web UI, which knows nothing of PostgreSQL.
+`GET /-/profile` shows a signed-in user their own handle ([Spec 9](spec/09-auth.md#767-profile-page)).
+
+- Every request exchanges the session and asks the caller route for the account.
+  Nothing else in the request selects an account.
+- A revoked caller can still get their handle until the storage pods see the revocation, which takes up to 10 seconds plus one bucket GET ([Spec 9](spec/09-auth.md#62-pod-cache-and-revalidation)).
+  Suspension isn't built yet, and will take effect within 10 seconds of a confirmed suspension ([ADR 0083](adr/0083-account-suspension.md)).
+  A request that storage authenticated before then can finish.
+- The page looks up the profile in a read-only transaction and never creates one.
+- The steps share the same limit of two seconds.
+- An invalid session is a 401 page, a denial by storage 403, a caller without an account or a profile 404, and an unavailable storage or database 503.
+- There is no page for another person's profile and no list of profiles.
+- Without a database the route doesn't exist and the header has no link to it.
+
+`cmd/margit-forge` reads the profile settings, opens the connection pool and passes the functions that assign and look up a profile to the web UI, which knows nothing of PostgreSQL.
 
 - Opening the pool reads the DSN file and makes no connection, so startup doesn't wait for PostgreSQL.
   It never creates or migrates the schema.

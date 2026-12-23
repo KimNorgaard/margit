@@ -106,6 +106,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 		if store != nil {
 			auth.AssignProfile = store.assignAtSignIn
+			auth.LookupProfile = store.lookup
 		}
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))

@@ -7,13 +7,85 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-// profileTimeout bounds everything a sign-in does for the user's profile.
+// profileTimeout bounds everything a sign-in does for the user's profile, and
+// everything the profile page waits for.
 const profileTimeout = 2 * time.Second
+
+var (
+	errProfileDenied      = errors.New("webui: storage denied the caller request")
+	errNoProfile          = errors.New("webui: no profile")
+	errProfileUnavailable = errors.New("webui: profile unavailable")
+)
+
+// humanForm matches what humanSubject returns for any issuer and a non-empty
+// sub, which may hold any character.
+var humanForm = regexp.MustCompile(`(?s)^oidc-[0-9a-f]{32}:.`)
+
+// profile shows a signed-in visitor their own handle.
+func (h *handler) profile(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), profileTimeout)
+	defer cancel()
+	handle, err := h.ownHandle(ctx, r)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, http.StatusOK, &view{Template: "profile", Title: "Profile", Handle: handle})
+}
+
+// ownHandle returns the handle of the account that storage names for the
+// request's session. Nothing else in the request selects an account.
+func (h *handler) ownHandle(ctx context.Context, r *http.Request) (string, error) {
+	s, err := h.session(r)
+	if err != nil {
+		return "", err
+	}
+	if s == nil {
+		return "", errSession
+	}
+	c, err := h.sessionClient(ctx, s)
+	if err != nil {
+		return "", err
+	}
+
+	caller, err := c.VerifiedCaller(ctx)
+	switch code := statusCode(err); {
+	case code == http.StatusUnauthorized:
+		return "", errSession
+	case code == http.StatusForbidden:
+		return "", errProfileDenied
+	case err != nil:
+		// The error's text can quote the response, which names the subject and the
+		// account, so it is left out of the log.
+		return "", fmt.Errorf("%w: read caller: status %d, timeout %t", errProfileUnavailable, code, ctx.Err() != nil)
+	case caller.Kind == storageapiv1.Human && !humanForm.MatchString(caller.Subject):
+		return "", fmt.Errorf("%w: read caller: malformed subject of a human", errProfileUnavailable)
+	case caller.Kind == storageapiv1.Service:
+		name, ok := strings.CutPrefix(caller.Subject, "serviceaccount:")
+		if !ok || !orgName.MatchString(name) || name == reservedOrg || caller.AccountId != nil {
+			return "", fmt.Errorf("%w: read caller: malformed service account", errProfileUnavailable)
+		}
+		return "", errNoProfile
+	case caller.Kind != storageapiv1.Human || caller.AccountId == nil:
+		return "", errNoProfile
+	}
+
+	handle, err := h.auth.LookupProfile(ctx, *caller.AccountId)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errProfileUnavailable, err)
+	}
+	if handle == "" {
+		return "", errNoProfile
+	}
+	return handle, nil
+}
 
 // signInProfile asks storage whose session s is and assigns the profile of that
 // account. An error means that the sign-in is refused. An outage is only

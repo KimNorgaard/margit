@@ -34,6 +34,23 @@ func callerStatus(status int) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { newStorage().error(w, status) }
 }
 
+// callerBody answers the caller route with a literal body.
+func callerBody(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// callerCut loses the connection in the middle of the answer.
+func callerCut(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Length", "200")
+	_, _ = io.WriteString(w, `{"kind":"human",`)
+}
+
+// validCaller is the body of a human with an account.
+const validCaller = `{"kind":"human","subject":"` + profileSubject + `","account_id":"` + profileAccount + `"}`
+
 // profilePod returns a pod of e with profiles on.
 func (e *authEnv) profilePod(assign func(context.Context, string, map[string]any) error) http.Handler {
 	auth := e.auth
@@ -219,6 +236,187 @@ func TestProfileDeadline(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// lookupPod returns a pod of e with a profile page, which must assign nothing.
+func (e *authEnv) lookupPod(t *testing.T, lookup func(context.Context, string) (string, error)) http.Handler {
+	t.Helper()
+	auth := e.auth
+	auth.Issuer = profileIssuer
+	auth.AssignProfile = func(context.Context, string, map[string]any) error {
+		t.Error("the profile page assigns a profile")
+		return nil
+	}
+	auth.LookupProfile = lookup
+	return e.pod(auth)
+}
+
+func TestProfilePage(t *testing.T) {
+	const (
+		handle = "kn_netic_dk"
+
+		// The query must not select a profile.
+		target = "/-/profile?account_id=01JF0000000000000000000009&subject=other&handle=other"
+	)
+	bound := callerAnswer("human", profileSubject, profileAccount)
+	for name, tt := range map[string]struct {
+		caller    http.HandlerFunc
+		change    func(e *authEnv, b browser)
+		missing   bool
+		lookupErr error
+
+		status int
+		looked bool
+		body   string
+		log    string
+	}{
+		"own handle":    {caller: bound, status: 200, looked: true, body: "<dd>" + handle + "</dd>"},
+		"no profile":    {caller: bound, missing: true, status: 404, looked: true, body: "You have no profile."},
+		"database down": {caller: bound, lookupErr: errors.New("safe text"), status: 503, looked: true, body: "Profile unavailable", log: "safe text"},
+
+		"no account":           {caller: callerAnswer("human", profileSubject, nil), status: 404, body: "You have no profile."},
+		"service account":      {caller: callerAnswer("service", "serviceaccount:ci", nil), status: 404, body: "You have no profile."},
+		"missing service name": {caller: callerAnswer("service", "serviceaccount:", nil), status: 503, body: "Profile unavailable", log: "read caller"},
+		"service with binding": {caller: callerAnswer("service", "serviceaccount:ci", profileAccount), status: 503, body: "Profile unavailable", log: "read caller"},
+		"unknown kind":         {caller: callerAnswer("workload", profileSubject, profileAccount), status: 404, body: "You have no profile."},
+
+		"caller 401":       {caller: callerStatus(401), status: 401, body: "Session ended"},
+		"caller 403":       {caller: callerStatus(403), status: 403, body: "Access denied"},
+		"caller 404":       {caller: callerStatus(404), status: 503, body: "Profile unavailable", log: "status 404"},
+		"caller 429":       {caller: callerStatus(429), status: 503, body: "Profile unavailable", log: "status 429"},
+		"caller 500":       {caller: callerStatus(500), status: 503, body: "Profile unavailable", log: "status 500"},
+		"caller malformed": {caller: func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"subject":["idp-subject"]}`) }, status: 503, body: "Profile unavailable", log: "read caller"},
+		"token revoked":    {caller: bound, change: func(e *authEnv, _ browser) { e.store.tokenRevoked = true }, status: 401, body: "Session ended"},
+
+		"caller cut":           {caller: callerCut, status: 503, body: "Profile unavailable", log: "read caller"},
+		"caller 202":           {caller: callerBody(202, validCaller), status: 503, body: "Profile unavailable", log: "status 202"},
+		"caller empty":         {caller: callerBody(200, `{}`), status: 503, body: "Profile unavailable", log: "read caller"},
+		"no caller kind":       {caller: callerBody(200, `{"subject":"`+profileSubject+`","account_id":"`+profileAccount+`"}`), status: 503, body: "Profile unavailable", log: "read caller"},
+		"malformed kind":       {caller: callerAnswer("Human ", profileSubject, profileAccount), status: 503, body: "Profile unavailable", log: "read caller"},
+		"no subject":           {caller: callerBody(200, `{"kind":"human","account_id":"`+profileAccount+`"}`), status: 503, body: "Profile unavailable", log: "read caller"},
+		"bare subject":         {caller: callerAnswer("human", "idp-subject", profileAccount), status: 503, body: "Profile unavailable", log: "malformed subject"},
+		"subject without sub":  {caller: callerAnswer("human", strings.TrimSuffix(profileSubject, "idp-subject"), profileAccount), status: 503, body: "Profile unavailable", log: "malformed subject"},
+		"bare, no account":     {caller: callerAnswer("human", "idp-subject", nil), status: 503, body: "Profile unavailable", log: "malformed subject"},
+		"no account ID field":  {caller: callerBody(200, `{"kind":"human","subject":"`+profileSubject+`"}`), status: 503, body: "Profile unavailable", log: "read caller"},
+		"empty account ID":     {caller: callerAnswer("human", profileSubject, ""), status: 503, body: "Profile unavailable", log: "read caller"},
+		"malformed account ID": {caller: callerAnswer("human", profileSubject, profileAccount+"0"), status: 503, body: "Profile unavailable", log: "read caller"},
+
+		"exchange 401":       {caller: bound, change: func(e *authEnv, _ browser) { e.store.exchangeStatus = 401 }, status: 401, body: "Session ended"},
+		"exchange 403":       {caller: bound, change: func(e *authEnv, _ browser) { e.store.exchangeStatus = 403 }, status: 503, body: "Sign-in unavailable"},
+		"exchange 503":       {caller: bound, change: func(e *authEnv, _ browser) { e.store.exchangeStatus = 503 }, status: 503, body: "Sign-in unavailable"},
+		"exchange malformed": {caller: bound, change: func(e *authEnv, _ browser) { e.store.badToken = true }, status: 503, body: "Sign-in unavailable"},
+
+		"signed out":       {caller: bound, change: func(_ *authEnv, b browser) { delete(b, sessionCookie) }, status: 401, body: "Session ended"},
+		"malformed cookie": {caller: bound, change: func(_ *authEnv, b browser) { b[sessionCookie] = "." }, status: 401, body: "Session ended"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAuthEnv(t)
+			b := browser{}
+			e.signIn(t, b)
+			e.store.caller = tt.caller
+			if tt.change != nil {
+				tt.change(e, b)
+			}
+			looked := false
+			pod := e.lookupPod(t, func(ctx context.Context, account string) (string, error) {
+				looked = true
+				if account != profileAccount {
+					t.Errorf("lookup of account %q, want the caller's", account)
+				}
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Second {
+					t.Errorf("deadline %v, %v, want one within 2 seconds", deadline, ok)
+				}
+				if tt.missing {
+					return "", nil
+				}
+				return handle, tt.lookupErr
+			})
+
+			before := b[sessionCookie]
+			w, body := b.get(t, pod, target)
+			if w.Code != tt.status || looked != tt.looked {
+				t.Errorf("status %d, looked up %v, want %d and %v", w.Code, looked, tt.status, tt.looked)
+			}
+			contains(t, body, tt.body)
+			if got := strings.Contains(body, handle); got != (tt.status == http.StatusOK) {
+				t.Errorf("handle on the page: %v\n%s", got, body)
+			}
+			if got := strings.Contains(body, "Sign in again"); got != (tt.status == http.StatusUnauthorized) {
+				t.Errorf("offers sign-in: %v\n%s", got, body)
+			}
+			if got := w.Header().Get("Retry-After"); (got == "10") != (tt.status == http.StatusServiceUnavailable) {
+				t.Errorf("Retry-After %q with status %d", got, tt.status)
+			}
+			if b[sessionCookie] != before {
+				t.Error("the session cookie changed")
+			}
+
+			log := e.logs.String()
+			if !strings.Contains(log, tt.log) || (tt.status == http.StatusOK && log != "") {
+				t.Errorf("no %q in the log:\n%s", tt.log, log)
+			}
+			if strings.Contains(log, handle) {
+				t.Errorf("the handle is in the log:\n%s", log)
+			}
+			for _, s := range []string{"idp-subject", "person@example.com", profileAccount, "mgt_", "storage detail"} {
+				if strings.Contains(log+body, s) {
+					t.Errorf("%q in the log or the page:\n%s\n%s", s, log, body)
+				}
+			}
+		})
+	}
+}
+
+// TestProfilePageFresh checks that each request asks storage again who the
+// caller is.
+func TestProfilePageFresh(t *testing.T) {
+	const otherAccount = "01JF0000000000000000000001"
+	e := newAuthEnv(t)
+	b := browser{}
+	e.signIn(t, b)
+	pod := e.lookupPod(t, func(_ context.Context, account string) (string, error) {
+		return map[string]string{profileAccount: "first_handle", otherAccount: "second_handle"}[account], nil
+	})
+	for _, tt := range []struct {
+		caller http.HandlerFunc
+		status int
+		want   string
+	}{
+		{callerAnswer("human", profileSubject, profileAccount), 200, "first_handle"},
+		{callerAnswer("human", profileSubject, otherAccount), 200, "second_handle"},
+		{callerStatus(401), 401, "Session ended"},
+	} {
+		e.store.caller = tt.caller
+		w, body := b.get(t, pod, "/-/profile")
+		if w.Code != tt.status {
+			t.Errorf("status %d, want %d", w.Code, tt.status)
+		}
+		contains(t, body, tt.want)
+	}
+}
+
+func TestProfileLink(t *testing.T) {
+	const link = `<a class="account" href="/-/profile">Profile</a>`
+	e := newAuthEnv(t)
+	on := e.lookupPod(t, func(context.Context, string) (string, error) { return "kn_netic_dk", nil })
+	b := browser{}
+	e.signIn(t, b)
+	e.store.caller = callerAnswer("human", profileSubject, profileAccount)
+
+	_, body := b.get(t, on, "/")
+	contains(t, body, link)
+	_, body = b.get(t, on, "/-/profile")
+	contains(t, body, `<a class="account" href="/-/profile" aria-current="page">Profile</a>`, `action="/-/logout"`)
+
+	if _, body := (browser{}).get(t, on, "/"); strings.Contains(body, "/-/profile") {
+		t.Errorf("an anonymous visitor gets the link:\n%s", body)
+	}
+	if _, body := b.get(t, e.pods[0], "/"); strings.Contains(body, "/-/profile") {
+		t.Errorf("the link is there with profiles off:\n%s", body)
+	}
+	if w, _ := b.get(t, e.pods[0], "/-/profile"); w.Code != http.StatusNotFound {
+		t.Errorf("profiles off: status %d, want 404", w.Code)
 	}
 }
 

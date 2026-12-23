@@ -79,6 +79,9 @@ func TestOpenProfilesWithoutDatabase(t *testing.T) {
 	if got, err := off.assign(t.Context(), testAccount, nil); !errors.Is(err, errAssignmentOff) {
 		t.Errorf("assign while off: got %q, %v, want errAssignmentOff", got, err)
 	}
+	if got, err := off.lookup(t.Context(), testAccount); err == nil || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Errorf("lookup: got %q, %v, want an error that doesn't name the server", got, err)
+	}
 
 	c.assign = true
 	on := mustOpenProfiles(t, c)
@@ -152,8 +155,8 @@ func profileStorage(t *testing.T, p *fakeIdP, accounts map[string]string) *httpt
 	return srv
 }
 
-// wantSignIn signs in at base as sub and checks that the browser gets a session.
-func wantSignIn(t *testing.T, p *fakeIdP, base, sub, email string) {
+// wantSignIn signs in at base as sub and returns the session cookie.
+func wantSignIn(t *testing.T, p *fakeIdP, base, sub, email string) *http.Cookie {
 	t.Helper()
 	p.mu.Lock()
 	p.claims = map[string]any{"sub": sub, "email": email, "email_verified": true}
@@ -185,11 +188,36 @@ func wantSignIn(t *testing.T, p *fakeIdP, base, sub, email string) {
 	_, authURL := get("/-/login")
 	code, q := p.approve(t, authURL)
 	status, _ := get("/-/callback?" + url.Values{"code": {code}, "state": {q.Get("state")}}.Encode())
-	hasSession := slices.ContainsFunc(cookies, func(c *http.Cookie) bool {
+	i := slices.IndexFunc(cookies, func(c *http.Cookie) bool {
 		return c.Name == "__Host-margit-forge-session" && c.MaxAge > 0
 	})
-	if status != http.StatusSeeOther || !hasSession {
-		t.Errorf("sign-in of %s: status %d, session cookie %v", sub, status, hasSession)
+	if status != http.StatusSeeOther || i < 0 {
+		t.Fatalf("sign-in of %s: status %d, session cookie %v", sub, status, i >= 0)
+	}
+	return cookies[i]
+}
+
+// wantProfile opens the profile page at base with a session and checks its
+// status and that it contains want.
+func wantProfile(t *testing.T, base string, session *http.Cookie, status int, want string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/-/profile", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: session.Name, Value: session.Value})
+	hc := &http.Client{Timeout: 10 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != status || !strings.Contains(string(body), want) || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("profile page: status %d, headers %v, want %d, no-store and %q in:\n%s", resp.StatusCode, resp.Header, status, want, body)
 	}
 }
 
@@ -213,7 +241,8 @@ func TestServeProfilesWithoutDatabase(t *testing.T) {
 	base, stop := startForge(t, append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL,
 		"-database-dsn-file="+dsn, "-profile-assign-handles"))
 
-	wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	wantProfile(t, base, session, http.StatusServiceUnavailable, "Profile unavailable")
 	log := stop()
 	if !strings.Contains(log, "signed in without a profile") {
 		t.Errorf("the outage isn't in the log:\n%s", log)
@@ -240,7 +269,8 @@ func TestServeProfiles(t *testing.T) {
 
 	// Assignment is off by default, which is the mode for a restored database.
 	base, stop := startForge(t, args)
-	wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	wantProfile(t, base, session, http.StatusNotFound, "You have no profile.")
 	if got, err := profiles.Lookup(t.Context(), db, testAccount); !errors.Is(err, profiles.ErrNotFound) {
 		t.Errorf("assignment off: got %q, %v, want ErrNotFound", got, err)
 	}
@@ -251,10 +281,12 @@ func TestServeProfiles(t *testing.T) {
 	wantHandle(testAccount, "kn_netic_dk")
 	wantSignIn(t, p, base, "login-1", "new@example.com")
 	wantHandle(testAccount, "kn_netic_dk")
-	wantSignIn(t, p, base, "login-2", "other@example.com")
+	session = wantSignIn(t, p, base, "login-2", "other@example.com")
 	wantHandle(testAccount, "kn_netic_dk")
+	wantProfile(t, base, session, http.StatusOK, "<dd>kn_netic_dk</dd>")
 
-	// A stalled database delays the sign-in by at most the profile step's limit.
+	// A stalled database delays the sign-in and the profile page by at most the
+	// profile step's limit.
 	tx, err := db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -263,6 +295,7 @@ func TestServeProfiles(t *testing.T) {
 	if _, err := tx.ExecContext(t.Context(), `LOCK TABLE margit_collaboration.profiles IN ACCESS EXCLUSIVE MODE`); err != nil {
 		t.Fatal(err)
 	}
+	wantProfile(t, base, session, http.StatusServiceUnavailable, "Profile unavailable")
 	wantSignIn(t, p, base, "login-3", "kn@netic.dk")
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
@@ -277,6 +310,12 @@ func TestServeProfiles(t *testing.T) {
 		t.Errorf("the stalled database isn't in the log:\n%s", log)
 	}
 	wantCleanLog(t, log)
+
+	// Existing handles stay readable when assignment is off again.
+	base, stop = startForge(t, args)
+	session = wantSignIn(t, p, base, "login-1", "new@example.com")
+	wantProfile(t, base, session, http.StatusOK, "<dd>kn_netic_dk</dd>")
+	wantCleanLog(t, stop())
 }
 
 func TestProfileSettings(t *testing.T) {

@@ -66,6 +66,18 @@ func TestMethods(t *testing.T) {
 			want: &storageapiv1.Caller{Kind: "service", Subject: "serviceaccount:ci"},
 		},
 		{
+			name: "VerifiedCaller", method: "GET", path: "/-/api/v1/caller",
+			resp: `{"kind":"human","subject":"oidc-0123456789abcdef0123456789abcdef:alice","account_id":"01JF0000000000000000000000"}`,
+			call: func(c *Client) (any, error) { return c.VerifiedCaller(ctx) },
+			want: &storageapiv1.Caller{Kind: "human", Subject: "oidc-0123456789abcdef0123456789abcdef:alice", AccountId: ptr("01JF0000000000000000000000")},
+		},
+		{
+			name: "VerifiedCaller without an account", method: "GET", path: "/-/api/v1/caller",
+			resp: `{"kind":"service","subject":"serviceaccount:ci","account_id":null}`,
+			call: func(c *Client) (any, error) { return c.VerifiedCaller(ctx) },
+			want: &storageapiv1.Caller{Kind: "service", Subject: "serviceaccount:ci"},
+		},
+		{
 			name: "CreateOrg", method: "POST", path: "/-/api/v1/orgs", body: `{"name":"acme"}`,
 			resp: `{"id":"01J","name":"acme"}`,
 			call: func(c *Client) (any, error) { return c.CreateOrg(ctx, "acme") },
@@ -228,6 +240,51 @@ func TestMethods(t *testing.T) {
 			wb, _ := json.Marshal(tt.want)
 			if string(gb) != string(wb) {
 				t.Errorf("got %s, want %s", gb, wb)
+			}
+		})
+	}
+}
+
+func TestVerifiedCallerStatus(t *testing.T) {
+	const valid = `{"kind":"human","subject":"oidc-0123456789abcdef0123456789abcdef:alice","account_id":"01JF0000000000000000000000"}`
+	for _, status := range []int{201, 202, 203, 206, 302, 401, 404, 500} {
+		c, _, _ := serve(t, status, valid, nil)
+		got, err := c.VerifiedCaller(t.Context())
+		var e *Error
+		if got != nil || !errors.As(err, &e) || e.StatusCode != status {
+			t.Errorf("status %d: %+v, err %v, want an *Error with that status", status, got, err)
+		}
+	}
+}
+
+func TestVerifiedCallerMalformed(t *testing.T) {
+	for name, resp := range map[string]string{
+		"empty object":            `{}`,
+		"null":                    `null`,
+		"no body":                 ``,
+		"no kind":                 `{"subject":"private-sub","account_id":null}`,
+		"empty kind":              `{"kind":"","subject":"private-sub","account_id":null}`,
+		"kind form":               `{"kind":"Human ","subject":"private-sub","account_id":null}`,
+		"kind type":               `{"kind":1,"subject":"private-sub","account_id":null}`,
+		"no subject":              `{"kind":"human","account_id":"01JF0000000000000000000000"}`,
+		"empty subject":           `{"kind":"human","subject":"","account_id":"01JF0000000000000000000000"}`,
+		"null subject":            `{"kind":"human","subject":null,"account_id":"01JF0000000000000000000000"}`,
+		"no account ID":           `{"kind":"human","subject":"private-sub"}`,
+		"empty account ID":        `{"kind":"human","subject":"private-sub","account_id":""}`,
+		"account ID form":         `{"kind":"human","subject":"private-sub","account_id":"private-id"}`,
+		"account ID newline":      `{"kind":"human","subject":"private-sub","account_id":"01JF0000000000000000000000\n"}`,
+		"account ID type":         `{"kind":"human","subject":"private-sub","account_id":7}`,
+		"truncated trailing data": `{"kind":"human","subject":"private-sub","account_id":null}` + strings.Repeat(" ", callerLimit) + "{}",
+		"over the limit":          strings.Repeat(" ", callerLimit) + `{"kind":"human","subject":"private-sub","account_id":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, _ := serve(t, http.StatusOK, resp, nil)
+			got, err := c.VerifiedCaller(t.Context())
+			if err == nil || got != nil {
+				t.Fatalf("got %+v, err %v, want an error", got, err)
+			}
+			if strings.Contains(err.Error(), "private-") {
+				t.Errorf("the error identifies the caller: %v", err)
 			}
 		})
 	}

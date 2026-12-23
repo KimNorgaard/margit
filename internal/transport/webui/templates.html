@@ -12,6 +12,9 @@
   {{- if .Org}}
   <span><a href="/{{.Org}}">{{.Org}}</a>{{if .Repo}} <span class="muted">/</span> <a href="/{{.Org}}/{{.Repo}}"><strong>{{.Repo}}</strong></a>{{end}}</span>
   {{- end}}
+  {{- if .ProfileLink}}
+  <a class="account" href="/-/profile"{{if .Handle}} aria-current="page"{{end}}>Profile</a>
+  {{- end}}
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
@@ -146,6 +149,14 @@
 {{- range .Patch}}{{if eq .Kind "add"}}<ins>{{.Text}}</ins>{{else if eq .Kind "del"}}<del>{{.Text}}</del>{{else if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end -}}
 </code></pre>
 {{end}}{{template "foot" .}}{{end}}
+
+{{define "profile"}}{{template "head" .}}
+<div class="bar"><h1>Profile</h1></div>
+<dl>
+  <dt>Handle</dt><dd>{{.Handle}}</dd>
+</dl>
+<p class="muted">Your handle is permanent. It proves no identity and grants no access.</p>
+{{template "foot" .}}{{end}}
 
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>

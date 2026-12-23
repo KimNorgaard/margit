@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -33,7 +34,8 @@ var ErrLink = errors.New("client: invalid next link")
 // of refs over refsLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
-// Error is a non-2xx response, with the body of Spec 13 section 3.2.
+// Error is a non-2xx response, with the body of Spec 13 section 3.2. From
+// VerifiedCaller it can also be a 2xx response other than 200.
 type Error struct {
 	StatusCode int
 	Message    string
@@ -186,11 +188,56 @@ func call[T any](ctx context.Context, c *Client, method, path string, in any) (*
 	return &out, nil
 }
 
+const callerPath = "/-/api/v1/caller"
+
+// callerLimit bounds the bytes VerifiedCaller reads from a response.
+const callerLimit = 64 << 10
+
+// callerKind is the form of a caller's kind. Later servers can add kinds, so
+// the client doesn't refuse one it doesn't know.
+var callerKind = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
 // Caller reads who the client's token belongs to. AccountId is nil for a
 // service account, and for a human without an account or on a server with
 // accounts disabled. A server that doesn't know the route answers 404.
 func (c *Client) Caller(ctx context.Context) (*storageapiv1.Caller, error) {
-	return call[storageapiv1.Caller](ctx, c, http.MethodGet, "/-/api/v1/caller", nil)
+	return call[storageapiv1.Caller](ctx, c, http.MethodGet, callerPath, nil)
+}
+
+// VerifiedCaller is Caller for a client that acts on the account ID alone. It
+// refuses any status but 200, and an answer without a well-formed kind, a
+// subject, and an account ID that is null or well-formed.
+func (c *Client) VerifiedCaller(ctx context.Context) (*storageapiv1.Caller, error) {
+	resp, err := c.send(ctx, http.MethodGet, callerPath, "application/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, responseError(resp)
+	}
+
+	// A null account_id sets the pointer to nil, and a missing one leaves the
+	// empty string, which the check below refuses.
+	missing := ""
+	out := storageapiv1.Caller{AccountId: &missing}
+	body := &io.LimitedReader{R: resp.Body, N: callerLimit + 1}
+	if err := json.UnmarshalRead(body, &out); err != nil {
+		return nil, fmt.Errorf("client: decode GET %s: %w", callerPath, err)
+	}
+
+	// The errors leave out the values, because they identify a person.
+	switch {
+	case body.N == 0:
+		return nil, errors.New("client: caller response too large")
+	case !callerKind.MatchString(string(out.Kind)):
+		return nil, errors.New("client: caller has a missing or malformed kind")
+	case out.Subject == "":
+		return nil, errors.New("client: caller has no subject")
+	case out.AccountId != nil && !ulidForm.MatchString(*out.AccountId):
+		return nil, errors.New("client: caller has a missing or malformed account_id")
+	}
+	return &out, nil
 }
 
 // CreateOrg creates an organization.
