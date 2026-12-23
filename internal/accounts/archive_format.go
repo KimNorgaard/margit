@@ -1,0 +1,277 @@
+package accounts
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/signing"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// RecordSchemaVersion is the only archive record schema version this code reads
+// and writes.
+const RecordSchemaVersion = 1
+
+const (
+	// MaxRecordSize bounds an encoded archive record. The largest one holds a
+	// full signed directory and its intent.
+	MaxRecordSize = MaxSize + maxIntentSize + 1<<10
+
+	// maxIntentSize is the limit Spec 11 sets for a signed audit event.
+	maxIntentSize = 64 << 10
+
+	// maxDeltaSize bounds an encoded delta. The issuer, the clients, a binding
+	// and the signatures at their limits take about 16 KiB.
+	maxDeltaSize = 32 << 10
+)
+
+// ErrRecord means an archive record isn't canonical, or doesn't rebuild the
+// directory it describes.
+var ErrRecord = errors.New("accounts: invalid archive record")
+
+// EncodeRecord returns the canonical archive record of g. The first generation
+// of an epoch is a full snapshot, and every other one is a delta. The caller
+// verifies g first. EncodeRecord checks no signatures, and only refuses a g
+// whose parts don't belong together.
+func EncodeRecord(g Generation) ([]byte, error) {
+	d := g.Directory
+	directory, sigs, err := decodeEnvelope(g.Envelope)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCanonical(directory, d); err != nil {
+		return nil, fmt.Errorf("envelope holds another directory: %w", err)
+	}
+	if err := matchSignedIntent(g.Intent, d); err != nil {
+		return nil, err
+	}
+
+	r := &margitv1.AccountArchiveRecord{SchemaVersion: RecordSchemaVersion}
+	if r.Intent, err = marshal(g.Intent); err != nil {
+		return nil, err
+	}
+	if startsEpoch(d) {
+		r.Snapshot = g.Envelope
+	} else if r.Delta, err = encodeDelta(g.Envelope, d, sigs); err != nil {
+		return nil, err
+	}
+	b, err := marshal(r)
+	if err != nil {
+		return nil, err
+	}
+
+	// A record that no reader accepts must not reach the archive.
+	if _, err := decodeRecord(b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func startsEpoch(d *margitv1.AccountDirectory) bool {
+	m := d.GetMutation()
+	return m == margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE || m == margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER
+}
+
+func encodeDelta(env []byte, d *margitv1.AccountDirectory, sigs []*margitv1.Signature) ([]byte, error) {
+	sum := sha512.Sum384(env)
+	delta := &margitv1.AccountArchiveDelta{Header: proto.CloneOf(d), Signatures: sigs, Sha384: sum[:]}
+	delta.Header.Bindings = nil
+
+	// Only a bind has a binding with the latest event.
+	for _, b := range d.GetBindings() {
+		if b.GetEventId() == d.GetEventId() {
+			delta.Inserted = b
+		}
+	}
+	return marshal(delta)
+}
+
+type replayVerifier interface {
+	Verifier
+	audit.Verifier
+}
+
+// Replay rebuilds the generations of one epoch from their archive records. It
+// starts at the pinned snapshot, so every generation it returns is proven back
+// to the pin.
+type Replay struct {
+	v   replayVerifier
+	c   Config
+	gen Generation
+}
+
+// NewReplay verifies the record of the first generation of the epoch that c
+// pins, which must be a full snapshot. It doesn't check the parent epoch of a
+// recovery.
+func NewReplay(ctx context.Context, v replayVerifier, c Config, b []byte) (*Replay, error) {
+	r, err := decodeRecord(b)
+	if err != nil {
+		return nil, err
+	}
+	if r.delta != nil {
+		return nil, fmt.Errorf("%w: epoch starts with a delta", ErrRecord)
+	}
+	d, err := Decode(ctx, v, c, r.snapshot)
+	if err != nil {
+		return nil, err
+	}
+
+	// Decode also accepts later generations, which need their predecessors.
+	if d.GetGeneration() != c.StartGeneration {
+		return nil, fmt.Errorf("%w: snapshot of generation %d, epoch starts at %d", ErrMismatch, d.GetGeneration(), c.StartGeneration)
+	}
+	if err := verifyIntent(ctx, v, r.intent, d); err != nil {
+		return nil, err
+	}
+	return &Replay{v: v, c: c, gen: Generation{Directory: d, Envelope: r.snapshot, Intent: r.intent}}, nil
+}
+
+// Next verifies the record of the generation after the current one and moves to
+// it. c is the configuration of that generation, which differs from the current
+// one only in the clients, after a client change. After an error the current
+// generation stays.
+func (r *Replay) Next(ctx context.Context, c Config, b []byte) error {
+	next, err := decodeRecord(b)
+	if err != nil {
+		return err
+	}
+	if next.delta == nil {
+		return fmt.Errorf("%w: snapshot inside an epoch", ErrRecord)
+	}
+
+	// A delta rebuilds nothing useful from any other generation, so a missing
+	// record is reported as such.
+	sum := sha512.Sum384(r.gen.Envelope)
+	if !bytes.Equal(next.delta.GetHeader().GetPreviousSha384(), sum[:]) {
+		return fmt.Errorf("%w: record of generation %d doesn't follow generation %d",
+			ErrSuccessor, next.delta.GetHeader().GetGeneration(), r.gen.Directory.GetGeneration())
+	}
+	env, err := rebuild(r.gen.Directory, next.delta)
+	if err != nil {
+		return err
+	}
+	d, err := VerifySuccessor(ctx, r.v, Signed{Config: r.c, Envelope: r.gen.Envelope}, Signed{Config: c, Envelope: env})
+	if err != nil {
+		return err
+	}
+	if err := verifyIntent(ctx, r.v, next.intent, d); err != nil {
+		return err
+	}
+	r.c, r.gen = c, Generation{Directory: d, Envelope: env, Intent: next.intent}
+	return nil
+}
+
+// Generation returns the current generation, which the caller must not change.
+func (r *Replay) Generation() Generation { return r.gen }
+
+// rebuild returns the envelope that delta describes, unverified except for its
+// digest.
+func rebuild(prev *margitv1.AccountDirectory, delta *margitv1.AccountArchiveDelta) ([]byte, error) {
+	d := proto.CloneOf(delta.GetHeader())
+	d.Bindings = prev.GetBindings()
+	if in := delta.GetInserted(); in != nil {
+		i, _ := slices.BinarySearchFunc(d.GetBindings(), in.GetSubject(), func(b *margitv1.AccountBinding, sub string) int {
+			return strings.Compare(b.GetSubject(), sub)
+		})
+
+		// Concat leaves the bindings of prev alone, which Insert might not.
+		d.Bindings = slices.Concat(prev.GetBindings()[:i], []*margitv1.AccountBinding{in}, prev.GetBindings()[i:])
+	}
+	directory, err := marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	env, err := marshal(&margitv1.SignedAccountDirectory{Directory: directory, Signatures: delta.GetSignatures()})
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha512.Sum384(env); !bytes.Equal(sum[:], delta.GetSha384()) {
+		return nil, fmt.Errorf("%w: rebuilt generation %d has another digest", ErrRecord, d.GetGeneration())
+	}
+	return env, nil
+}
+
+// verifyIntent checks the signatures of se as audit.Read does, then matches it
+// to the verified directory d.
+func verifyIntent(ctx context.Context, v audit.Verifier, se *margitv1.SignedAuditEvent, d *margitv1.AccountDirectory) error {
+	if err := v.Verify(ctx, signing.ScopeAudit, audit.Message(se.GetEvent()), se.GetSignatures()); err != nil {
+		return fmt.Errorf("accounts: verify intent of generation %d: %w", d.GetGeneration(), err)
+	}
+	return matchSignedIntent(se, d)
+}
+
+func matchSignedIntent(se *margitv1.SignedAuditEvent, d *margitv1.AccountDirectory) error {
+	// This keeps unknown fields, so MatchIntent can refuse them.
+	e := &margitv1.AuditEvent{}
+	if err := proto.Unmarshal(se.GetEvent(), e); err != nil {
+		return fmt.Errorf("%w: decode: %w", ErrIntentMismatch, err)
+	}
+	return MatchIntent(e, d)
+}
+
+// record is a decoded archive record. Exactly one of snapshot and delta is set.
+type record struct {
+	snapshot []byte
+	delta    *margitv1.AccountArchiveDelta
+	intent   *margitv1.SignedAuditEvent
+}
+
+// decodeRecord decodes a canonical record. Nothing in it is authenticated yet.
+// The nested messages are bytes fields, so their sizes are checked before a
+// decoder allocates anything for them.
+func decodeRecord(b []byte) (record, error) {
+	if len(b) > MaxRecordSize {
+		return record{}, fmt.Errorf("%w: over %d bytes", ErrRecord, MaxRecordSize)
+	}
+	m := &margitv1.AccountArchiveRecord{}
+	if err := unmarshal(b, m); err != nil {
+		return record{}, fmt.Errorf("%w: %w", ErrRecord, err)
+	}
+
+	// A later version may add fields, so its number is checked first.
+	if v := m.GetSchemaVersion(); v != RecordSchemaVersion {
+		return record{}, fmt.Errorf("%w: unsupported schema version %d", ErrRecord, v)
+	}
+	if err := checkCanonical(b, m); err != nil {
+		return record{}, fmt.Errorf("%w: %w", ErrRecord, err)
+	}
+	if (len(m.GetSnapshot()) > 0) == (len(m.GetDelta()) > 0) {
+		return record{}, fmt.Errorf("%w: needs either a snapshot or a delta", ErrRecord)
+	}
+	if len(m.GetIntent()) > maxIntentSize || len(m.GetDelta()) > maxDeltaSize {
+		return record{}, fmt.Errorf("%w: oversized intent or delta", ErrRecord)
+	}
+
+	r := record{snapshot: m.GetSnapshot(), intent: &margitv1.SignedAuditEvent{}}
+	if err := decodeCanonical(m.GetIntent(), r.intent); err != nil {
+		return record{}, fmt.Errorf("%w: intent: %w", ErrRecord, err)
+	}
+	if len(m.GetDelta()) == 0 {
+		return r, nil
+	}
+	r.delta = &margitv1.AccountArchiveDelta{}
+	if err := decodeCanonical(m.GetDelta(), r.delta); err != nil {
+		return record{}, fmt.Errorf("%w: delta: %w", ErrRecord, err)
+	}
+
+	// Replay replaces the bindings, so any here would go unnoticed.
+	if h := r.delta.GetHeader(); h == nil || len(h.GetBindings()) > 0 {
+		return record{}, fmt.Errorf("%w: delta without a header, or with bindings in it", ErrRecord)
+	}
+	return r, nil
+}
+
+func decodeCanonical(b []byte, m proto.Message) error {
+	if err := unmarshal(b, m); err != nil {
+		return err
+	}
+	return checkCanonical(b, m)
+}

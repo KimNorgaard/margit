@@ -605,6 +605,28 @@ A reader checking a transition MUST verify both signed envelopes against their r
 Initialization and recovery start epochs, so neither can follow another generation within the same epoch.
 Checking a pair of envelopes cannot establish that either generation was published or archived.
 
+### 5.10. Account archive records
+
+An `AccountArchiveRecord` holds one generation's recovery data and its signed audit intent.
+Version 1 uses the canonical encoding in section 5.9.1 for the record, delta and signed wrappers.
+Keep the signed audit payload verbatim.
+The whole record fits in 8 MiB plus 65 KiB, including up to 64 KiB for the signed intent.
+Exactly one of the following fields is present.
+
+- `snapshot` holds the entire signed directory at the pinned start of an epoch.
+  Its mutation is initialization or recovery.
+- `delta` holds an encoded `AccountArchiveDelta` of at most 32 KiB.
+  It contains every directory field except the bindings, the inserted binding for a bind, the original signatures and the SHA-384 digest of the resulting signed envelope.
+  The directory header carries the preceding digest.
+
+A replay reader MUST start at the pinned snapshot and verify each consecutive signed directory and its corresponding signed intent before advancing.
+For each delta, verify the previous envelope digest and retain every previous binding.
+Insert the new binding, if present, in subject order.
+Encode the directory and its original signatures and compare the resulting envelope digest.
+Check the transition under section 5.9.3 with the confirmed client configuration for each generation.
+Verify the intent under [Spec 11](11-audit-log.md#33-bodies).
+A failed step leaves replay at the last verified generation.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -1222,5 +1244,49 @@ message AccountBinding {
   string account_id = 2;
   // The audit intent of the write that added the binding.
   string event_id = 3;
+}
+```
+
+### A.13. account_archive.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/accounts.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// AccountArchiveRecord is the recovery copy of one committed generation of the
+// account directory, written once. Its encoding is canonical at every level,
+// and a reader refuses unknown fields. Exactly one of snapshot and delta is
+// set. See docs/adr/0079-storage-account-directory.md.
+message AccountArchiveRecord {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The exact SignedAccountDirectory object. Set for an initialization or a
+  // recovery, which start an epoch.
+  bytes snapshot = 2;
+  // An encoded AccountArchiveDelta. Set for every other mutation.
+  bytes delta = 3;
+  // An encoded SignedAuditEvent, the intent of the write that produced this
+  // generation. It holds the exact signed event bytes.
+  bytes intent = 4;
+}
+
+// AccountArchiveDelta rebuilds a SignedAccountDirectory object from the one of
+// the previous generation.
+message AccountArchiveDelta {
+  // Every field of the directory except bindings, which is empty here.
+  // previous_sha384 is the digest of the previous object.
+  AccountDirectory header = 1;
+  // The binding this generation added. Set only for ACCOUNT_MUTATION_BIND.
+  AccountBinding inserted = 2;
+  // The signatures of the rebuilt object, in its order.
+  repeated Signature signatures = 3;
+  // SHA-384 of the whole rebuilt SignedAccountDirectory object.
+  bytes sha384 = 4;
 }
 ```
