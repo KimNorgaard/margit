@@ -60,6 +60,9 @@ type Generation struct {
 	Intent   *margitv1.SignedAuditEvent
 }
 
+// An invalid proposal says nothing about the health of committed evidence.
+var errProposal = errors.New("accounts: proposed client set contradicts archive configuration")
+
 // Archive keeps the recovery copy of each committed generation, outside the
 // live bucket. Its methods wrap ErrArchiveUnavailable for a transient failure.
 // After any other error the Repository refuses every generation until the
@@ -73,6 +76,11 @@ type Archive interface {
 	// itself may be missing.
 	CheckHistory(ctx context.Context, g Generation, startGeneration uint64) error
 
+	// CheckGap is CheckHistory for a caller that already checked the history of
+	// from. That history excludes from itself, so CheckGap checks it as
+	// Preflight does, then checks every step from there through g.
+	CheckGap(ctx context.Context, from, g Generation, startGeneration uint64) error
+
 	// Export creates the record of g and never overwrites one. It succeeds if
 	// the archive already holds the same record.
 	Export(ctx context.Context, g Generation) error
@@ -80,6 +88,10 @@ type Archive interface {
 	// Confirm reads the record of g from the archive on every call, without a
 	// cache. It returns an error unless the record matches g byte for byte.
 	Confirm(ctx context.Context, g Generation) error
+
+	// Preflight confirms g and checks the proposed successor against the client history.
+	// It also verifies g as CheckHistory verifies a predecessor.
+	Preflight(ctx context.Context, g Generation, next *margitv1.AccountDirectory) error
 }
 
 // Options are the dependencies of a Repository. All are required.
@@ -109,8 +121,9 @@ type Repository struct {
 
 	mu sync.Mutex
 
-	// The latest generation this process saw confirmed in the archive, with its
-	// whole history.
+	// The latest generation this process saw confirmed in the archive. The
+	// archive verified its predecessors, but only matched the bytes of its own
+	// record.
 	confirmed  [sha512.Size384]byte
 	generation uint64
 	latest     Generation
@@ -227,7 +240,7 @@ func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch 
 		c.BrowserClientID, c.CLIClientID, c.ForgeClientID = cl.GetBrowser(), cl.GetCli(), cl.GetForge()
 	}
 
-	if err := r.preflight(ctx, gen); err != nil {
+	if err := r.preflight(ctx, gen, next); err != nil {
 		return Snapshot{}, err
 	}
 	env, err := r.sign(ctx, a, c, next)
@@ -244,10 +257,15 @@ func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch 
 
 // preflight checks that the archive holds g and its history before a write
 // replaces g.
-func (r *Repository) preflight(ctx context.Context, g Generation) error {
+func (r *Repository) preflight(ctx context.Context, g Generation, next *margitv1.AccountDirectory) error {
 	// The confirmation cached by Load doesn't count here. A lost record must
 	// stop the next generation, or the archive would have a gap.
-	if err := r.settle(g.Directory.GetGeneration(), r.o.Archive.Confirm(ctx, g)); err != nil {
+	// So must one that the archive can't verify, or no pod could load the next.
+	err := r.o.Archive.Preflight(ctx, g, next)
+	if errors.Is(err, errProposal) {
+		return fmt.Errorf("%w: %w", ErrIntent, err)
+	}
+	if err := r.settle(g.Directory.GetGeneration(), err); err != nil {
 		return err
 	}
 
@@ -425,9 +443,9 @@ func (r *Repository) confirm(ctx context.Context, d *margitv1.AccountDirectory, 
 	return Snapshot{gen: g, version: version}, nil
 }
 
-// checkHistory checks the archive back to the pinned start, unless this process
-// already confirmed g or its exact predecessor. sum is the SHA-384 of the
-// envelope of g.
+// checkHistory checks the archive back to the latest generation this process
+// confirmed, or to the pinned start if g can't extend that one. sum is the
+// SHA-384 of the envelope of g.
 func (r *Repository) checkHistory(ctx context.Context, g Generation, sum [sha512.Size384]byte) error {
 	gen, start := g.Directory.GetGeneration(), r.o.Config.StartGeneration
 	if gen == start {
@@ -436,20 +454,16 @@ func (r *Repository) checkHistory(ctx context.Context, g Generation, sum [sha512
 	r.mu.Lock()
 	known := r.confirmed == sum
 	previous := r.latest
-	follows := r.generation == gen-1 && bytes.Equal(r.confirmed[:], g.Directory.GetPreviousSha384())
+	behind := r.generation > 0 && r.generation < gen
 	r.mu.Unlock()
 	if known {
 		return nil
 	}
-	// Another pod may have stopped between the live write and export.
-	// Never append to an archive that has lost the predecessor since our last read.
-	if follows {
-		// A digest links envelopes, but only a transition check establishes
-		// that replay can recover the same bindings from a delta.
-		if err := checkSuccessor(previous.Directory, g.Directory, sha512.Sum384(previous.Envelope)); err != nil {
-			return r.settle(gen, err)
-		}
-		return r.settle(gen-1, r.o.Archive.Confirm(ctx, previous))
+
+	// A replay of a long epoch may never fit in a request deadline, so a pod
+	// that confirmed an earlier generation replays only the later ones.
+	if behind {
+		return r.settle(gen, r.o.Archive.CheckGap(ctx, previous, g, start))
 	}
 	return r.settle(gen, r.o.Archive.CheckHistory(ctx, g, start))
 }

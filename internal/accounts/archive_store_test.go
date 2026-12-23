@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -342,22 +343,26 @@ func TestNewArchiveStoreRejects(t *testing.T) {
 	}
 }
 
+// publishKeys adds the public keys of s to the key set in ks and returns their
+// IDs.
+func publishKeys(t *testing.T, ks *fake.Store, s *signing.Signer) []string {
+	t.Helper()
+	if _, err := signing.Publish(t.Context(), ks, s.PublicKeys()); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, 0, 2)
+	for _, k := range s.PublicKeys() {
+		out = append(out, signing.KeyID(k))
+	}
+	return out
+}
+
 // Only the trust given to the archive decides which old keys count.
 func TestArchiveStoreRetiredKeys(t *testing.T) {
 	old, cur := signingtest.NewSigner(t), signingtest.Signer()
 	chain := storedChain(t, old, cur)
 	st, ks := fake.New(now), fake.New(now)
-	ids := func(s *signing.Signer) []string {
-		if _, err := signing.Publish(t.Context(), ks, s.PublicKeys()); err != nil {
-			t.Fatal(err)
-		}
-		out := make([]string, 0, 2)
-		for _, k := range s.PublicKeys() {
-			out = append(out, signing.KeyID(k))
-		}
-		return out
-	}
-	oldIDs, curIDs := ids(old), ids(cur)
+	oldIDs, curIDs := publishKeys(t, ks, old), publishKeys(t, ks, cur)
 	both := slices.Concat(oldIDs, curIDs)
 	for _, g := range chain[:4] {
 		setRecord(t, st, g.Directory.GetGeneration(), archiveRecord(t, g))
@@ -528,4 +533,365 @@ func TestArchiveStoreRepository(t *testing.T) {
 	_, err = open().Load(t.Context())
 	wantRefused(t, "gap", err, accounts.ErrArchive)
 	wantRefused(t, "gap", err, objectstore.ErrNotFound)
+}
+
+// wrappedArchive exposes only the methods of Archive, as a decorator would. The
+// Repository must run every check through them.
+type wrappedArchive struct{ accounts.Archive }
+
+// archivePod returns a repository with nothing cached that signs with s and
+// trusts v, over a wrapped archive with options o.
+func archivePod(t *testing.T, live *fake.Store, opts accounts.Options, o accounts.ArchiveOptions) *accounts.Repository {
+	t.Helper()
+	opts.Store, opts.Now, opts.Archive = live, now, wrappedArchive{newArchive(t, o)}
+	r, err := accounts.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A pod can confirm a generation signed by a key that only the live verifier
+// trusts. It must not extend that generation, because a cold pod would refuse
+// the same history.
+func TestWarmReplayTrust(t *testing.T) {
+	old, cur := signingtest.NewSigner(t), signingtest.Signer()
+	ks := fake.New(now)
+	oldIDs, curIDs := publishKeys(t, ks, old), publishKeys(t, ks, cur)
+	both := signing.NewVerifier(ks, slices.Concat(oldIDs, curIDs), nil)
+	c := config(directory(initialize))
+	for name, tt := range map[string]struct {
+		// signers has one letter per generation, O for old and C for cur.
+		signers string
+		// confirmed is the generation the pods load before the later ones exist.
+		confirmed int
+	}{
+		"start, next generation": {"OC", 1},
+		"start, gap":             {"OCCC", 1},
+		"later, next generation": {"COC", 2},
+		"later, gap":             {"COCCC", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live, st := fake.New(now), fake.New(now)
+			rotating := accounts.ArchiveOptions{Store: st, Verifier: both, Config: c}
+			strict := rotating
+			strict.Verifier = signing.NewVerifier(ks, curIDs, nil)
+			warm, trusting := archivePod(t, live, accounts.Options{Signer: cur, Verifier: both, Config: c}, strict), archivePod(t, live, accounts.Options{Signer: cur, Verifier: both, Config: c}, rotating)
+
+			var s accounts.Snapshot
+			for i, k := range tt.signers {
+				signer := cur
+				if k == 'O' {
+					signer = old
+				}
+				w := archivePod(t, live, accounts.Options{Signer: signer, Verifier: both, Config: c}, rotating)
+				var err error
+				if i == 0 {
+					s, err = w.Initialize(t.Context(), operator)
+				} else {
+					s, err = w.Replace(t.Context(), operator, s, accounts.Change{Mutation: resign})
+				}
+				if err != nil {
+					t.Fatalf("generation %d: %v", i+1, err)
+				}
+				if i+1 == tt.confirmed {
+					load(t, warm)
+					load(t, trusting)
+				}
+			}
+			last := s.Directory().GetGeneration()
+			setRecord(t, st, last, nil)
+
+			_, err := warm.Load(t.Context())
+			checkRejected(t, "warm pod", err, signing.ErrSignature)
+			_, err = archivePod(t, live, accounts.Options{Signer: cur, Verifier: both, Config: c}, strict).Load(t.Context())
+			checkRejected(t, "cold pod", err, signing.ErrSignature)
+			if read(t, st, archiveKey(last)) != nil {
+				t.Error("exported a generation without a trusted history")
+			}
+
+			// During a rotation the archive trusts both signing pairs.
+			if gen := load(t, trusting).GetGeneration(); gen != last {
+				t.Errorf("archive that trusts both: generation %d, want %d", gen, last)
+			}
+		})
+	}
+}
+
+// The archive checks a confirmed generation against its own client history,
+// which can differ from the current clients that the pod checked.
+func TestWarmReplayConfigMismatch(t *testing.T) {
+	signer, v := signingtest.Signer(), signingtest.Verifier(t, fake.New(now))
+	c := config(directory(initialize))
+	for _, last := range []uint64{2, 4} {
+		live, st := fake.New(now), fake.New(now)
+		good := accounts.ArchiveOptions{Store: st, Verifier: v, Config: c}
+
+		// This history is wrong only for generation 1.
+		bad := good
+		bad.Config.BrowserClientID = "other"
+		bad.ClientChanges = []accounts.ClientChange{{Generation: 2, Clients: directory(initialize).GetClients()}}
+
+		w, warm := archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, good), archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, bad)
+		s, err := w.Initialize(t.Context(), operator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		load(t, warm)
+		for s.Directory().GetGeneration() < last {
+			if s, err = w.Replace(t.Context(), operator, s, accounts.Change{Mutation: resign}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = warm.Load(t.Context())
+		checkRejected(t, fmt.Sprintf("warm pod at generation %d", last), err, accounts.ErrMismatch)
+		_, err = archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, bad).Load(t.Context())
+		checkRejected(t, fmt.Sprintf("cold pod at generation %d", last), err, accounts.ErrMismatch)
+	}
+}
+
+// A write after a generation that the archive can't verify would leave a live
+// directory that no pod can load.
+func TestReplaceUntrustedByArchive(t *testing.T) {
+	old, cur := signingtest.NewSigner(t), signingtest.Signer()
+	live, st, ks := fake.New(now), fake.New(now), fake.New(now)
+	oldIDs, curIDs := publishKeys(t, ks, old), publishKeys(t, ks, cur)
+	both := signing.NewVerifier(ks, slices.Concat(oldIDs, curIDs), nil)
+	c := config(directory(initialize))
+	o := accounts.ArchiveOptions{Store: st, Verifier: both, Config: c}
+	if _, err := archivePod(t, live, accounts.Options{Signer: old, Verifier: both, Config: c}, o).Initialize(t.Context(), operator); err != nil {
+		t.Fatal(err)
+	}
+
+	o.Verifier = signing.NewVerifier(ks, curIDs, nil)
+	r := archivePod(t, live, accounts.Options{Signer: cur, Verifier: both, Config: c}, o)
+	s, err := r.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, n := read(t, live, accounts.Key), events(t, live)
+	_, err = r.Replace(t.Context(), operator, s, bindTo("alice"))
+	checkRejected(t, "Replace", err, signing.ErrSignature)
+	if !bytes.Equal(read(t, live, accounts.Key), before) || events(t, live) != n {
+		t.Error("wrote after a generation that the archive doesn't trust")
+	}
+}
+
+// The archive learns new clients only after the generation that sets them.
+func TestArchiveStoreReplaceClients(t *testing.T) {
+	live, st := fake.New(now), fake.New(now)
+	signer, v := signingtest.Signer(), signingtest.Verifier(t, fake.New(now))
+	c := config(directory(initialize))
+	o := accounts.ArchiveOptions{Store: st, Verifier: v, Config: c}
+	r := archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, o)
+	s, err := r.Initialize(t.Context(), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := &margitv1.AccountClients{Browser: "web2", Cli: "cli2"}
+	for _, ch := range []accounts.Change{bindTo("alice"), {Mutation: setClients, Clients: clients}} {
+		if s, err = r.Replace(t.Context(), operator, s, ch); err != nil {
+			t.Fatalf("%s: %v", ch.Mutation, err)
+		}
+	}
+
+	c = config(s.Directory())
+	o.ClientChanges = []accounts.ClientChange{{Generation: 3, Clients: clients}}
+	w, warm := archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, o), archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, o)
+	load(t, warm)
+	for _, sub := range []string{"bob", "carol"} {
+		if s, err = w.Replace(t.Context(), operator, s, bindTo(sub)); err != nil {
+			t.Fatalf("%s: %v", sub, err)
+		}
+	}
+	if d := load(t, warm); d.GetGeneration() != 5 || subjects(d) != "alice bob carol " {
+		t.Errorf("got %v", d)
+	}
+}
+
+// A client change must match a history that already covers its generation. A
+// warm pod must not accept what a cold pod refuses.
+func TestArchiveStoreReplaceClientsListed(t *testing.T) {
+	signer, v := signingtest.Signer(), signingtest.Verifier(t, fake.New(now))
+	c := config(directory(initialize))
+	clients := &margitv1.AccountClients{Browser: "web2", Cli: "cli2"}
+	for name, tt := range map[string]struct {
+		listed accounts.ClientChange
+		want   error
+	}{
+		"same clients":        {accounts.ClientChange{Generation: 2, Clients: clients}, nil},
+		"other clients":       {accounts.ClientChange{Generation: 2, Clients: &margitv1.AccountClients{Browser: "web3", Cli: "cli3"}}, accounts.ErrMismatch},
+		"only a later change": {accounts.ClientChange{Generation: 3, Clients: clients}, accounts.ErrMismatch},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live, st := fake.New(now), fake.New(now)
+			o := accounts.ArchiveOptions{Store: st, Verifier: v, Config: c, ClientChanges: []accounts.ClientChange{tt.listed}}
+			r := archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, o)
+			s, err := r.Initialize(t.Context(), operator)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, warmErr := r.Replace(t.Context(), operator, s, accounts.Change{Mutation: setClients, Clients: clients})
+
+			next := c
+			next.BrowserClientID, next.CLIClientID, next.ForgeClientID = clients.GetBrowser(), clients.GetCli(), clients.GetForge()
+			_, coldErr := archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: next}, o).Load(t.Context())
+			if tt.want == nil {
+				if warmErr != nil || coldErr != nil {
+					t.Errorf("warm pod: %v, cold pod: %v", warmErr, coldErr)
+				}
+				return
+			}
+			if !errors.Is(warmErr, accounts.ErrIntent) || !errors.Is(warmErr, tt.want) {
+				t.Fatalf("warm pod: %v, want invalid proposal", warmErr)
+			}
+			if _, err := r.Load(t.Context()); err != nil {
+				t.Fatalf("invalid proposal disabled bound accounts: %v", err)
+			}
+			if _, err := archivePod(t, live, accounts.Options{Signer: signer, Verifier: v, Config: c}, o).Load(t.Context()); err != nil {
+				t.Fatalf("rejected change invalidated the original directory: %v", err)
+			}
+			if coldErr == nil {
+				t.Fatal("published conflicting clients")
+			}
+			if read(t, st, archiveKey(2)) != nil {
+				t.Error("exported a generation that contradicts the client history")
+			}
+		})
+	}
+}
+
+// getCounter counts the reads of each key.
+type getCounter struct {
+	*fake.Store
+	gets map[string]int
+}
+
+func (s *getCounter) Get(ctx context.Context, key string, version objectstore.Version) (*objectstore.Object, error) {
+	s.gets[key]++
+	return s.Store.Get(ctx, key, version)
+}
+
+// warmBehind returns a pod that confirmed generation 3 while generation 6 is
+// live, the archive it reads, and generation 5. The archive holds generations 1
+// to 5, because the export of 6 is still missing.
+func warmBehind(t *testing.T) (*accounts.Repository, *getCounter, *margitv1.AccountDirectory) {
+	t.Helper()
+	live, st := fake.New(now), &getCounter{Store: fake.New(now), gets: map[string]int{}}
+	v := signingtest.Verifier(t, fake.New(now))
+	c := config(directory(initialize))
+	open := func() *accounts.Repository {
+		return archivePod(t, live, accounts.Options{Signer: signingtest.Signer(), Verifier: v, Config: c}, accounts.ArchiveOptions{Store: st, Verifier: v, Config: c})
+	}
+	writer, warm := open(), open()
+	cur, err := writer.Initialize(t.Context(), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fifth *margitv1.AccountDirectory
+	for _, sub := range []string{"alice", "bob", "carol", "dave", "erin"} {
+		if cur, err = writer.Replace(t.Context(), operator, cur, bindTo(sub)); err != nil {
+			t.Fatal(err)
+		}
+		switch cur.Directory().GetGeneration() {
+		case 3:
+			load(t, warm)
+		case 5:
+			fifth = cur.Directory()
+		}
+	}
+	setRecord(t, st.Store, 6, nil)
+	clear(st.gets)
+	return warm, st, fifth
+}
+
+// checkGapReads fails t unless the pod read each record it needed once, and none
+// from before the generation it had confirmed.
+func checkGapReads(t *testing.T, st *getCounter) {
+	t.Helper()
+	want := map[string]int{archiveKey(3): 1, archiveKey(4): 1, archiveKey(5): 1, archiveKey(6): 1}
+	if !maps.Equal(st.gets, want) {
+		t.Errorf("archive reads %v, want %v", st.gets, want)
+	}
+}
+
+// A warm pod reads only the generations it missed, however long the epoch is.
+func TestWarmReplay(t *testing.T) {
+	warm, st, _ := warmBehind(t)
+	if d := load(t, warm); d.GetGeneration() != 6 || subjects(d) != "alice bob carol dave erin " {
+		t.Errorf("got %v", d)
+	}
+	checkGapReads(t, st)
+	getRecord(t, st.Store, 6)
+}
+
+// A transient failure neither rejects the archive nor loses the confirmed
+// generation.
+func TestWarmReplayOutage(t *testing.T) {
+	for _, gen := range []uint64{3, 5} {
+		warm, st, _ := warmBehind(t)
+		st.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(gen), Times: 1, Fault: fake.Fail(errArchiveDown)})
+		_, err := warm.Load(t.Context())
+		wantUnavailable(t, fmt.Sprintf("generation %d", gen), err, errArchiveDown)
+
+		clear(st.gets)
+		load(t, warm)
+		checkGapReads(t, st)
+	}
+}
+
+func TestWarmReplayRejects(t *testing.T) {
+	for name, tt := range map[string]struct {
+		gen    uint64
+		record func(t *testing.T, st *fake.Store, fifth *margitv1.AccountDirectory) []byte
+		want   error
+	}{
+		"confirmed record lost": {3, nil, objectstore.ErrNotFound},
+		"confirmed record changed": {3, func(t *testing.T, st *fake.Store, _ *margitv1.AccountDirectory) []byte {
+			t.Helper()
+			return getRecord(t, st, 2)
+		}, accounts.ErrArchiveConflict},
+		"first missed record lost": {4, nil, objectstore.ErrNotFound},
+		"last missed record lost":  {5, nil, objectstore.ErrNotFound},
+		"skipped generation": {4, func(t *testing.T, st *fake.Store, _ *margitv1.AccountDirectory) []byte {
+			t.Helper()
+			return getRecord(t, st, 5)
+		}, accounts.ErrSuccessor},
+		"truncated": {4, func(t *testing.T, st *fake.Store, _ *margitv1.AccountDirectory) []byte {
+			t.Helper()
+			b := getRecord(t, st, 4)
+			return b[:len(b)-1]
+		}, accounts.ErrRecord},
+		"untrusted signature": {5, func(t *testing.T, _ *fake.Store, fifth *margitv1.AccountDirectory) []byte {
+			t.Helper()
+			return archiveRecord(t, archiveGeneration(t, signingtest.NewSigner(t), fifth))
+		}, signing.ErrSignature},
+
+		// Signatures are randomized, so this generation 5 is valid and follows 4,
+		// but the live directory follows another one.
+		"fork before the live one": {5, func(t *testing.T, _ *fake.Store, fifth *margitv1.AccountDirectory) []byte {
+			t.Helper()
+			return archiveRecord(t, archiveGeneration(t, signingtest.Signer(), fifth))
+		}, accounts.ErrSuccessor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			warm, st, fifth := warmBehind(t)
+			good := getRecord(t, st.Store, tt.gen)
+			var bad []byte
+			if tt.record != nil {
+				bad = tt.record(t, st.Store, fifth)
+			}
+			setRecord(t, st.Store, tt.gen, bad)
+			_, err := warm.Load(t.Context())
+			checkRejected(t, "Load", err, tt.want)
+			if read(t, st.Store, archiveKey(6)) != nil {
+				t.Error("exported a generation without its history")
+			}
+
+			// A repaired record doesn't end the rejection.
+			setRecord(t, st.Store, tt.gen, good)
+			_, err = warm.Load(t.Context())
+			checkRejected(t, "Load after repair", err, tt.want)
+		})
+	}
 }

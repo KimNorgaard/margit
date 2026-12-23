@@ -102,19 +102,75 @@ func (a *ArchiveStore) CheckHistory(ctx context.Context, g Generation, startGene
 	return archiveOutcome(a.replay(ctx, g, startGeneration))
 }
 
-// Every call replays the epoch from its start, with one GET and three
-// envelope verifications per generation. Verified checkpoints would bound that,
-// but they need a decision of their own.
-func (a *ArchiveStore) replay(ctx context.Context, g Generation, start uint64) error {
+// confirmTrusted verifies a predecessor. The Repository verified g with its own
+// trust set and clients, and either can differ from those of the archive.
+func (a *ArchiveStore) confirmTrusted(ctx context.Context, g Generation) error {
+	// The record must still match exactly, so a pod never extends an archive that
+	// lost or changed it.
+	if err := a.Confirm(ctx, g); err != nil {
+		return err
+	}
+	d, err := Decode(ctx, a.o.Verifier, a.configAt(g.Directory.GetGeneration()), g.Envelope)
+	if err == nil {
+		err = verifyIntent(ctx, a.o.Verifier, g.Intent, d)
+	}
+	return archiveOutcome(err)
+}
+
+// Preflight rejects a proposed change that would contradict the archive
+// configuration before a live CAS can make the directory unusable.
+func (a *ArchiveStore) Preflight(ctx context.Context, g Generation, next *margitv1.AccountDirectory) error {
+	if err := a.successorConfig(g.Directory.GetGeneration(), next).match(next); err != nil {
+		return fmt.Errorf("%w: %w", errProposal, err)
+	}
+	return a.confirmTrusted(ctx, g)
+}
+
+func (a *ArchiveStore) successorConfig(prev uint64, live *margitv1.AccountDirectory) Config {
+	gen := live.GetGeneration()
+	c := a.configAt(gen)
+
+	// A client change is checked here right after its write, before the archive
+	// gets the new ClientChanges. A listed change at gen or later means the list
+	// already covers gen, so live must match it.
+	changes := a.o.ClientChanges
+	unlisted := len(changes) == 0 || changes[len(changes)-1].Generation < gen
+	if unlisted && live.GetMutation() == margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS && gen-1 == prev {
+		c = ClientChange{Clients: live.GetClients()}.apply(c)
+	}
+	return c
+}
+
+// CheckGap implements Archive.
+func (a *ArchiveStore) CheckGap(ctx context.Context, from, g Generation, startGeneration uint64) error {
+	prev, live := from.Directory.GetGeneration(), g.Directory
+	c := a.successorConfig(prev, live)
+	if err := a.checkPin(c, live, startGeneration); err != nil {
+		return err
+	}
+	if err := a.confirmTrusted(ctx, from); err != nil {
+		return err
+	}
+	r := &Replay{v: a.o.Verifier, c: a.configAt(prev), gen: from}
+	return archiveOutcome(a.extend(ctx, r, live))
+}
+
+// checkPin checks live against c, and start against the pin.
+func (a *ArchiveStore) checkPin(c Config, live *margitv1.AccountDirectory, start uint64) error {
 	if start != a.o.Config.StartGeneration {
 		return fmt.Errorf("%w: archive starts at generation %d, not %d", ErrConfig, a.o.Config.StartGeneration, start)
 	}
-	live := g.Directory
-	gen := live.GetGeneration()
-	if err := a.configAt(gen).match(live); err != nil {
+	return c.match(live)
+}
+
+// replay replays the epoch from its start, with one GET and three envelope
+// verifications per generation. Verified checkpoints would bound that for a new
+// process, but they need a decision of their own.
+func (a *ArchiveStore) replay(ctx context.Context, g Generation, start uint64) error {
+	if err := a.checkPin(a.configAt(g.Directory.GetGeneration()), g.Directory, start); err != nil {
 		return err
 	}
-	if gen == start {
+	if g.Directory.GetGeneration() == start {
 		return nil
 	}
 
@@ -126,8 +182,16 @@ func (a *ArchiveStore) replay(ctx context.Context, g Generation, start uint64) e
 	if err != nil {
 		return fmt.Errorf("archive record of generation %d: %w", start, err)
 	}
-	for n := start + 1; n < gen; n++ {
-		if b, err = a.read(ctx, n); err != nil {
+	return a.extend(ctx, r, g.Directory)
+}
+
+// extend moves r through the predecessor of live and checks that live follows
+// it.
+func (a *ArchiveStore) extend(ctx context.Context, r *Replay, live *margitv1.AccountDirectory) error {
+	gen := live.GetGeneration()
+	for n := r.Generation().Directory.GetGeneration() + 1; n < gen; n++ {
+		b, err := a.read(ctx, n)
+		if err != nil {
 			return err
 		}
 		if err := r.Next(ctx, a.configAt(n), b); err != nil {

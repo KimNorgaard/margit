@@ -185,8 +185,11 @@ A missing directory blocks reads and routine writes.
 A reader verifies the [signed directory](04-formats.md#59-account-directory) against its configured pin and OIDC clients.
 It verifies the corresponding [audit intent](11-audit-log.md#33-bodies), exports the committed generation and confirms an exact match in the independent archive.
 Before exporting a later generation, establish a continuous chain from the pinned epoch start through the preceding envelope digest.
-If this process has already confirmed the exact predecessor and its history, read back that predecessor again before extending the chain.
-Otherwise check the preceding records in order, even when the new archive key is empty.
+If this process has already confirmed an earlier generation and checked its preceding records, it may extend the chain from there, because replaying a long epoch may not fit in a request deadline.
+It first reads that generation's record again and requires an exact match.
+It verifies the directory and intent with the archive's trusted keys and the client set in effect at that generation, because a matching record alone doesn't show that a full replay would accept it.
+It then checks every later record in order.
+Otherwise check the preceding records in order from the pinned start, even when the new archive key is empty.
 During an archive outage, a process may reuse its confirmation for the same signed bytes.
 A delayed confirmation cannot evict a newer generation.
 A missing record on read-back or a mismatch blocks further use of that repository instance, including cached reads.
@@ -194,6 +197,7 @@ After repairing the archive, restart affected pods to verify the evidence again.
 
 Before replacing a generation, a writer MUST read its recovery record again and verify an exact match.
 The cached confirmation does not suffice.
+It also verifies that generation with the archive's trusted keys and client set, because a write after one that a replay rejects leaves a directory no process can load.
 The writer records a signed intent before attempting a conditional write.
 A failed audit write stops the attempt.
 For a replacement it verifies that the proposal is a valid successor, then uses the version from the original read.
@@ -233,7 +237,9 @@ A different record is a conflict, even if its generation and directory ID agree.
 A missing record on confirmation or corrupt evidence blocks use.
 A transient failure cannot establish a new confirmation.
 
-To check a gap, replay from the pinned epoch start with the operator-confirmed client sets in effect at each generation.
+To check a gap, replay from the pinned epoch start, or from the generation this process confirmed under Section 4.4, with the operator-confirmed client sets in effect at each generation.
+A client change right after the generation this process confirmed can supply its own client set, but only if the operator's list has no change at that generation or later.
+Otherwise the change must match the list.
 Check that the verified live directory is the immediate successor of the last reconstructed envelope.
 Online replay requires trusted signatures throughout.
 It cannot authorize a retired key for recovery.
