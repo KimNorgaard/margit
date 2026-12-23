@@ -77,7 +77,9 @@ type stubAuthn struct {
 	err error
 }
 
-func (s stubAuthn) Authenticate(*http.Request) (authn.Principal, error) { return s.p, s.err }
+func (s stubAuthn) Authenticate(*http.Request) (authn.Principal, string, error) {
+	return s.p, "", s.err
+}
 
 // TestPathsNotLogged refuses and fails a request to every route, and checks
 // that each log line names the route's pattern and nothing from the path. The

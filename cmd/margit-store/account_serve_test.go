@@ -143,7 +143,7 @@ func TestOpenAccounts(t *testing.T) {
 		}
 		admit := f.accounts.Admit(t.Context(), oidc.Login{})
 		confirm := f.accounts.Confirm(t.Context(), oidc.Login{}, time.Now())
-		accepted, accepts := f.checker.Accepts(t.Context(), "", time.Now())
+		accountID, accepted, accepts := f.checker.Accepts(t.Context(), "", time.Now())
 		_, active := f.checker.Active(t.Context(), nil)
 		_, lookup := f.lookup.LookupHuman(t.Context(), "")
 		_, suspend := f.admin.Suspend(t.Context(), wal.Actor{}, "")
@@ -153,8 +153,8 @@ func TestOpenAccounts(t *testing.T) {
 				t.Errorf("%s: %v, want no decision", name, err)
 			}
 		}
-		if accepted {
-			t.Errorf("%s: accepted a credential", name)
+		if accepted || accountID != "" {
+			t.Errorf("%s: accepted a credential or named an account", name)
 		}
 	}
 

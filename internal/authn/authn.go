@@ -26,7 +26,12 @@ type Authenticator interface {
 	// Authenticate resolves r to its principal. A request without
 	// credentials is anonymous, and one whose credentials don't verify gets
 	// ErrUnauthenticated, never the anonymous principal.
-	Authenticate(r *http.Request) (Principal, error)
+	//
+	// accountID is the account that the account check of this request accepted.
+	// It is empty if the check is off or found no account, and with any error.
+	// Never fill it in later from the subject, which can get an account after the
+	// request. It is internal, so keep it out of logs, hooks and responses.
+	Authenticate(r *http.Request) (p Principal, accountID string, err error)
 }
 
 // ErrUnauthenticated means the request's credentials didn't verify.
@@ -38,9 +43,9 @@ var Anonymous Authenticator = anonymous{}
 
 type anonymous struct{}
 
-func (anonymous) Authenticate(r *http.Request) (Principal, error) {
+func (anonymous) Authenticate(r *http.Request) (Principal, string, error) {
 	if len(r.Header.Values("Authorization")) > 0 {
-		return Principal{}, ErrUnauthenticated
+		return Principal{}, "", ErrUnauthenticated
 	}
-	return Principal{}, nil
+	return Principal{}, "", nil
 }

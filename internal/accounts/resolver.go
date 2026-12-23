@@ -104,8 +104,8 @@ func confirmSignIn(d *margitv1.AccountDirectory, subject string, idTokenIssued, 
 	if err := checkHoldsStates(d); err != nil {
 		return err
 	}
-	bound, active := accountAccepts(d, subject, idTokenIssued, issued)
-	if !bound {
+	accountID, active := accountAccepts(d, subject, idTokenIssued, issued)
+	if accountID == "" {
 		return fmt.Errorf("%w: subject has no account", ErrRefused)
 	}
 	if !active {

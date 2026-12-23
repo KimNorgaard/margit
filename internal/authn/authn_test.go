@@ -11,13 +11,13 @@ import (
 
 func TestAnonymous(t *testing.T) {
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	p, err := authn.Anonymous.Authenticate(r)
-	if err != nil || !p.Anonymous() {
-		t.Fatalf("no header: got %+v, %v, want the anonymous principal", p, err)
+	p, account, err := authn.Anonymous.Authenticate(r)
+	if err != nil || !p.Anonymous() || account != "" {
+		t.Fatalf("no header: got %+v, %q, %v, want the anonymous principal without an account", p, account, err)
 	}
 	for _, v := range []string{"Basic eDp5", "Bearer t", ""} {
 		r.Header.Set("Authorization", v)
-		if _, err := authn.Anonymous.Authenticate(r); !errors.Is(err, authn.ErrUnauthenticated) {
+		if _, _, err := authn.Anonymous.Authenticate(r); !errors.Is(err, authn.ErrUnauthenticated) {
 			t.Errorf("Authorization %q: got %v, want ErrUnauthenticated", v, err)
 		}
 	}

@@ -233,15 +233,11 @@ func checkActor(d *margitv1.AccountDirectory, actor wal.Actor) (string, error) {
 	if !ok || sub == "" {
 		return "", fmt.Errorf("%w: neither a human of the directory's issuer nor a service account", ErrActorRefused)
 	}
-	bound, active := accountAccepts(d, sub, ulid.Time(actor.TokenID))
-	if !bound {
-		return "", nil
-	}
-	if !active {
+	accountID, active := accountAccepts(d, sub, ulid.Time(actor.TokenID))
+	if accountID != "" && !active {
 		return "", fmt.Errorf("%w: account is suspended, or the credential is older than its cutoff", ErrActorRefused)
 	}
-	status, _ := statusOf(d, actor.Subject)
-	return status.AccountID, nil
+	return accountID, nil
 }
 
 // statusOf returns the status of the account that d binds to subject, which

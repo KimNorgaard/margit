@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ func TestAuthenticate(t *testing.T) {
 		"lowercase bearer": request(t, "bearer "+tok),
 		"basic":            basic,
 	} {
-		p, err := a.Authenticate(r)
+		p, _, err := a.Authenticate(r)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -54,8 +55,8 @@ func TestAuthenticate(t *testing.T) {
 			t.Errorf("%s: principal %+v", name, p)
 		}
 	}
-	if p, err := a.Authenticate(request(t)); err != nil || !p.Anonymous() {
-		t.Errorf("no header: %+v, %v, want anonymous", p, err)
+	if p, account, err := a.Authenticate(request(t)); err != nil || !p.Anonymous() || account != "" {
+		t.Errorf("no header: %+v, %q, %v, want anonymous without an account", p, account, err)
 	}
 }
 
@@ -91,7 +92,7 @@ func TestAuthenticateRefused(t *testing.T) {
 		"bad MAC":        request(t, "Bearer "+flipLast(tok)),
 		"truncated":      request(t, "Bearer "+tok[:len(tok)-5]),
 	} {
-		_, err := a.Authenticate(r)
+		_, _, err := a.Authenticate(r)
 		if !errors.Is(err, authn.ErrUnauthenticated) {
 			t.Errorf("%s: %v, want ErrUnauthenticated", name, err)
 			continue
@@ -136,7 +137,7 @@ func TestAuthenticateRevoked(t *testing.T) {
 	if err := RevokeID(t.Context(), s, id, now); err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.Authenticate(request(t, "Bearer "+tok))
+	_, _, err = a.Authenticate(request(t, "Bearer "+tok))
 	if !errors.Is(err, authn.ErrUnauthenticated) {
 		t.Errorf("revoked: %v, want ErrUnauthenticated", err)
 	}
@@ -153,11 +154,11 @@ func TestAuthenticateRefusedSubject(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Now = func() time.Time { return now.Add(2 * time.Hour) }
-	_, err = a.Authenticate(request(t, "Bearer "+tok))
+	_, _, err = a.Authenticate(request(t, "Bearer "+tok))
 	if e, ok := errors.AsType[*authn.RefusedError](err); !ok || *e != (authn.RefusedError{Subject: alice.Subject, TokenID: id, Reason: "expired"}) {
 		t.Errorf("expired: %v, want the subject and token ID", err)
 	}
-	_, err = a.Authenticate(request(t, "Bearer "+flipLast(tok)))
+	_, _, err = a.Authenticate(request(t, "Bearer "+flipLast(tok)))
 	if _, ok := errors.AsType[*authn.RefusedError](err); ok || !errors.Is(err, authn.ErrUnauthenticated) {
 		t.Errorf("bad MAC: %v, want no subject", err)
 	}
@@ -172,7 +173,7 @@ func TestAuthenticateRevocationsUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = a.Authenticate(request(t, "Bearer "+tok))
+	_, _, err = a.Authenticate(request(t, "Bearer "+tok))
 	if err == nil || errors.Is(err, authn.ErrUnauthenticated) {
 		t.Fatalf("got %v, want a non-authentication error", err)
 	}
@@ -184,28 +185,44 @@ func TestAuthenticateRevocationsUnreadable(t *testing.T) {
 }
 
 type accountState struct {
+	id        string
 	suspended bool
 	notBefore time.Time
 }
 
 // fakeAccounts is an AccountChecker over states by subject. A subject without
-// a state is active.
+// a state is active and has no account.
 type fakeAccounts struct {
 	states map[string]accountState
 	err    error
 }
 
 // Accepts answers true with err, so a caller that ignores the error lets the
-// credential through and fails its test.
-func (f fakeAccounts) Accepts(_ context.Context, subject string, issued time.Time) (bool, error) {
+// credential through and fails its test. It names the account even when it
+// refuses.
+func (f fakeAccounts) Accepts(_ context.Context, subject string, issued time.Time) (string, bool, error) {
 	s := f.states[subject]
-	return f.err != nil || !s.suspended && !issued.Before(s.notBefore), f.err
+	return s.id, f.err != nil || !s.suspended && !issued.Before(s.notBefore), f.err
+}
+
+// countingAccounts counts the checks that reach its AccountChecker.
+type countingAccounts struct {
+	AccountChecker
+	calls int
+}
+
+func (c *countingAccounts) Accepts(ctx context.Context, subject string, issued time.Time) (string, bool, error) {
+	c.calls++
+	return c.AccountChecker.Accepts(ctx, subject, issued)
 }
 
 type accountCase struct {
 	accounts AccountChecker
 	refused  bool
 	err      error
+
+	// account is the ID that must come back with the principal.
+	account string
 }
 
 // accountCases are the outcomes of the account check for a credential of
@@ -216,38 +233,48 @@ func accountCases() map[string]accountCase {
 		return fakeAccounts{states: map[string]accountState{subject: s}}
 	}
 	return map[string]accountCase{
-		"disabled":              {nil, false, nil},
-		"active":                {fakeAccounts{}, false, nil},
-		"suspended":             {only(sessionSubject, accountState{suspended: true}), true, nil},
-		"issued at the cutoff":  {only(sessionSubject, accountState{notBefore: issued}), false, nil},
-		"issued before it":      {only(sessionSubject, accountState{notBefore: issued.Add(time.Millisecond)}), true, nil},
-		"other issuer's alice":  {only("oidc-ffffffffffffffffffffffffffffffff:alice", accountState{suspended: true}), false, nil},
-		"state can't be loaded": {fakeAccounts{err: errStore}, false, errStore},
+		"disabled":              {accounts: nil},
+		"unbound":               {accounts: fakeAccounts{}},
+		"active":                {accounts: only(sessionSubject, accountState{id: "A1"}), account: "A1"},
+		"suspended":             {accounts: only(sessionSubject, accountState{id: "A1", suspended: true}), refused: true},
+		"issued at the cutoff":  {accounts: only(sessionSubject, accountState{id: "A1", notBefore: issued}), account: "A1"},
+		"issued before it":      {accounts: only(sessionSubject, accountState{id: "A1", notBefore: issued.Add(time.Millisecond)}), refused: true},
+		"other issuer's alice":  {accounts: only("oidc-ffffffffffffffffffffffffffffffff:alice", accountState{id: "A2", suspended: true})},
+		"state can't be loaded": {accounts: fakeAccounts{states: map[string]accountState{sessionSubject: {id: "A1"}}, err: errStore}, err: errStore},
 	}
 }
 
 func TestAuthenticateAccount(t *testing.T) {
 	a, _, k := authenticator(t)
-	tok, id, err := Issue(k, Claims{Subject: sessionSubject}, now, time.Hour)
+	claims := Claims{Subject: sessionSubject, Groups: []string{"dev", "ops"}, Scopes: []string{"acme/app:write", "acme/lib:read"}}
+	tok, id, err := Issue(k, claims, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := authn.Principal{Subject: claims.Subject, Groups: claims.Groups, Scopes: claims.Scopes, TokenID: id}
 	for name, tc := range accountCases() {
-		a.Accounts = tc.accounts
-		p, err := a.Authenticate(request(t, "Bearer "+tok))
+		a.Accounts = nil
+		checks := &countingAccounts{AccountChecker: tc.accounts}
+		if tc.accounts != nil {
+			a.Accounts = checks
+		}
+		p, account, err := a.Authenticate(request(t, "Bearer "+tok))
 		switch {
 		case tc.err != nil:
 			// No decision is neither a refusal nor a principal.
-			if !errors.Is(err, tc.err) || errors.Is(err, authn.ErrUnauthenticated) || !p.Anonymous() {
-				t.Errorf("%s: %+v, %v, want %v", name, p, err, tc.err)
+			if !errors.Is(err, tc.err) || errors.Is(err, authn.ErrUnauthenticated) || !p.Anonymous() || account != "" {
+				t.Errorf("%s: %+v, %q, %v, want %v", name, p, account, err, tc.err)
 			}
 		case tc.refused:
 			e, ok := errors.AsType[*authn.RefusedError](err)
-			if !errors.Is(err, authn.ErrUnauthenticated) || !ok || *e != (authn.RefusedError{Subject: sessionSubject, TokenID: id, Reason: "is refused by its account"}) || !p.Anonymous() {
-				t.Errorf("%s: %+v, %v, want a refusal for the log", name, p, err)
+			if !errors.Is(err, authn.ErrUnauthenticated) || !ok || *e != (authn.RefusedError{Subject: sessionSubject, TokenID: id, Reason: "is refused by its account"}) || !p.Anonymous() || account != "" {
+				t.Errorf("%s: %+v, %q, %v, want a refusal for the log", name, p, account, err)
 			}
-		case err != nil || p.Subject != sessionSubject:
-			t.Errorf("%s: %+v, %v, want %s", name, p, err, sessionSubject)
+		case err != nil || !reflect.DeepEqual(p, want) || account != tc.account:
+			t.Errorf("%s: %+v, %q, %v, want %+v with account %q", name, p, account, err, want, tc.account)
+		}
+		if tc.accounts != nil && checks.calls != 1 {
+			t.Errorf("%s: %d account checks, want 1", name, checks.calls)
 		}
 	}
 }
@@ -255,33 +282,68 @@ func TestAuthenticateAccount(t *testing.T) {
 // Service accounts and anonymous clients work while no account can be checked.
 func TestAuthenticateAccountBypass(t *testing.T) {
 	a, _, k := authenticator(t)
-	a.Accounts = fakeAccounts{err: errStore}
+	checks := &countingAccounts{AccountChecker: fakeAccounts{states: map[string]accountState{alice.Subject: {id: "A1"}}, err: errStore}}
+	a.Accounts = checks
 	tok, _, err := Issue(k, alice, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := a.Authenticate(request(t, "Bearer "+tok)); err != nil || p.Subject != alice.Subject {
-		t.Errorf("service account: %+v, %v", p, err)
+	if p, account, err := a.Authenticate(request(t, "Bearer "+tok)); err != nil || p.Subject != alice.Subject || account != "" {
+		t.Errorf("service account: %+v, %q, %v", p, account, err)
 	}
-	if p, err := a.Authenticate(request(t)); err != nil || !p.Anonymous() {
-		t.Errorf("no header: %+v, %v, want anonymous", p, err)
+	if p, account, err := a.Authenticate(request(t)); err != nil || !p.Anonymous() || account != "" {
+		t.Errorf("no header: %+v, %q, %v, want anonymous without an account", p, account, err)
+	}
+	if checks.calls != 0 {
+		t.Errorf("%d account checks, want none", checks.calls)
 	}
 }
 
-// A revoked token is refused before the account check, so it gets no 500 when
-// the check fails.
-func TestAuthenticateRevokedBeforeAccount(t *testing.T) {
+// A human credential that an earlier check rejects never reaches the account
+// check, so it gets no 500 when that check fails.
+func TestAuthenticateRejectedBeforeAccount(t *testing.T) {
 	a, s, k := authenticator(t)
-	a.Accounts = fakeAccounts{err: errStore}
-	tok, id, err := Issue(k, Claims{Subject: sessionSubject}, now, time.Hour)
-	if err != nil {
-		t.Fatal(err)
+	checks := &countingAccounts{AccountChecker: fakeAccounts{err: errStore}}
+	a.Accounts = checks
+	issue := func(k Key, subject string, at time.Time) (tok, id string) {
+		t.Helper()
+		tok, id, err := Issue(k, Claims{Subject: subject}, at, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok, id
 	}
+	good, _ := issue(k, sessionSubject, now)
+	revoked, id := issue(k, sessionSubject, now)
 	if err := RevokeID(t.Context(), s, id, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Authenticate(request(t, "Bearer "+tok)); !errors.Is(err, authn.ErrUnauthenticated) {
-		t.Errorf("got %v, want ErrUnauthenticated", err)
+	expired, _ := issue(k, sessionSubject, now.Add(-2*time.Hour))
+	forged, _ := issue(key(t, 2), sessionSubject, now)
+	legacy, _ := issue(k, "oidc:alice", now)
+	for name, r := range map[string]*http.Request{
+		"revoked":      request(t, "Bearer "+revoked),
+		"expired":      request(t, "Bearer "+expired),
+		"unknown key":  request(t, "Bearer "+forged),
+		"bad MAC":      request(t, "Bearer "+flipLast(good)),
+		"legacy OIDC":  request(t, "Bearer "+legacy),
+		"two headers":  request(t, "Bearer "+good, "Bearer "+good),
+		"other scheme": request(t, "Token "+good),
+	} {
+		p, account, err := a.Authenticate(r)
+		if !errors.Is(err, authn.ErrUnauthenticated) || !p.Anonymous() || account != "" {
+			t.Errorf("%s: %+v, %q, %v, want ErrUnauthenticated", name, p, account, err)
+		}
+	}
+
+	// Without the revocations there is no decision to pass on.
+	a.Revocations = NewRevocationCache(fake.New(clock), clock)
+	p, account, err := a.Authenticate(request(t, "Bearer "+good))
+	if err == nil || errors.Is(err, authn.ErrUnauthenticated) || !p.Anonymous() || account != "" {
+		t.Errorf("unreadable revocations: %+v, %q, %v, want a non-authentication error", p, account, err)
+	}
+	if checks.calls != 0 {
+		t.Errorf("%d account checks, want none", checks.calls)
 	}
 }
 
@@ -305,7 +367,7 @@ func FuzzAuthenticate(f *testing.F) {
 	f.Fuzz(func(t *testing.T, h string) {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		r.Header.Set("Authorization", h)
-		p, err := a.Authenticate(r)
+		p, _, err := a.Authenticate(r)
 		if err == nil && p.Subject != alice.Subject {
 			t.Fatalf("authenticated %+v from %q", p, h)
 		}

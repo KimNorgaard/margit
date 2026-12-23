@@ -333,6 +333,9 @@ Users have no personal namespaces, and only a host admin creates organizations.
 
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
 A principal carries a subject, groups and token scopes.
+The authorizer and admission get the same principal that authentication returned.
+For a human token that passed the account check below, authentication also returns the ID of the account that the check found, separate from the principal.
+That ID stays inside the process, so it reaches no authorizer, admission request, log line or response.
 
 The [account directory format](spec/04-formats.md#59-account-directory) binds subjects from one issuer to stable account IDs.
 `internal/accounts` verifies both signatures and checks the directory against the operator's pin and confirmed OIDC clients.
@@ -555,6 +558,10 @@ Its log names the kind of failure without the text of the store's error.
 - `accounts.CredentialChecker` makes that decision from the account directory.
   It refuses a suspended account, a credential issued before the account's cutoff and a human of another issuer.
   A human without an account passes, and the check never creates one.
+- With its decision the check returns the account ID from the same copy of the directory, and `token.Authenticator` returns it next to the principal ([ADR 0088](adr/0088-checked-account.md)).
+  The ID is empty for a human without an account, for service accounts and anonymous clients, and while the check is off.
+  No handler uses it yet.
+  Nothing fills it in later from the subject, because a binding made after the request says nothing about who the request came from ([ADR 0086](adr/0086-approval-attestations.md)).
 - All checks on a pod share one verified and archive-confirmed copy of the directory.
   They never use it once 10 seconds have passed since its read began, on the monotonic or the wall clock.
   A read found too old stays too old, even while it still runs and even if the wall clock steps back.

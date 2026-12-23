@@ -68,39 +68,47 @@ func NewCredentialChecker(ctx context.Context, r *Repository) *CredentialChecker
 // the account's cutoff. A subject without an account is accepted, because no
 // suspension can apply to it.
 //
+// accountID is the account in the same copy of the directory that the decision
+// comes from. It is empty for a subject without an account and for a credential
+// that isn't accepted.
+//
 // Any error means there is no decision, and the caller must not accept the
 // credential.
-func (c *CredentialChecker) Accepts(ctx context.Context, subject string, issued time.Time) (bool, error) {
+func (c *CredentialChecker) Accepts(ctx context.Context, subject string, issued time.Time) (accountID string, accepted bool, err error) {
 	if !authn.IsHuman(subject) {
-		return false, fmt.Errorf("%w: not a human subject", ErrMismatch)
+		return "", false, fmt.Errorf("%w: not a human subject", ErrMismatch)
 	}
 	d, err := c.directory(ctx)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	sub, ok := strings.CutPrefix(subject, authn.HumanSubject(d.GetIssuer(), ""))
 	if !ok {
-		return false, nil
+		return "", false, nil
 	}
-	bound, active := accountAccepts(d, sub, issued)
-	return active || !bound, nil
+	accountID, active := accountAccepts(d, sub, issued)
+	if accountID != "" && !active {
+		return "", false, nil
+	}
+	return accountID, true, nil
 }
 
-// accountAccepts reports whether d binds sub to an account, and whether that
-// account is active with every time in issued at or after its cutoff. d must have
-// passed checkHoldsStates.
-func accountAccepts(d *margitv1.AccountDirectory, sub string, issued ...time.Time) (bound, active bool) {
+// accountAccepts returns the ID of the account that d binds to sub, empty if there
+// is none, and whether that account is active with every time in issued at or after
+// its cutoff. d must have passed checkHoldsStates.
+func accountAccepts(d *margitv1.AccountDirectory, sub string, issued ...time.Time) (accountID string, active bool) {
 	i, bound := findBinding(d.GetBindings(), sub)
 	if !bound {
-		return false, false
+		return "", false
 	}
-	s := FindState(d.GetStates(), d.GetBindings()[i].GetAccountId())
+	accountID = d.GetBindings()[i].GetAccountId()
+	s := FindState(d.GetStates(), accountID)
 
 	// Without a record or a not_before the cutoff is the Unix epoch, which only an
 	// unset time is before.
 	cutoff := s.GetNotBefore().AsTime()
 	early := slices.ContainsFunc(issued, func(t time.Time) bool { return t.Before(cutoff) })
-	return true, !s.GetSuspended() && !early
+	return accountID, !s.GetSuspended() && !early
 }
 
 // checkHoldsStates returns ErrSchemaVersion unless d can record a suspension.

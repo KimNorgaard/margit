@@ -146,7 +146,7 @@ func (s *Sessions) Exchange(ctx context.Context, id string, digest []byte) (stri
 	if revoked {
 		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is revoked"))
 	}
-	accepted, err := accountAccepts(ctx, s.Accounts, t)
+	_, accepted, err := accountAccepts(ctx, s.Accounts, t)
 	if err != nil {
 		return "", err
 	}

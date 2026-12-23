@@ -321,7 +321,7 @@ func (h *handler) wrap(rt route) http.Handler {
 			h.error(w, r, http.StatusNotFound, "not found")
 			return
 		}
-		p, err := h.Authn.Authenticate(r)
+		p, _, err := h.Authn.Authenticate(r)
 		if errors.Is(err, authn.ErrUnauthenticated) {
 			h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 			h.unauthorized(w, r)

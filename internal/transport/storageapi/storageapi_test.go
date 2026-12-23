@@ -46,16 +46,16 @@ func TestMain(m *testing.M) { gitexectest.Main(m) }
 // per request. A request without a token is anonymous.
 type tokens map[string]authn.Principal
 
-func (t tokens) Authenticate(r *http.Request) (authn.Principal, error) {
+func (t tokens) Authenticate(r *http.Request) (authn.Principal, string, error) {
 	h := r.Header.Get("Authorization")
 	if h == "" {
-		return authn.Principal{}, nil
+		return authn.Principal{}, "", nil
 	}
 	p, ok := t[strings.TrimPrefix(h, "Bearer ")]
 	if !ok {
-		return authn.Principal{}, authn.ErrUnauthenticated
+		return authn.Principal{}, "", authn.ErrUnauthenticated
 	}
-	return p, nil
+	return p, "", nil
 }
 
 var principals = tokens{
@@ -693,7 +693,10 @@ func TestListReposFailures(t *testing.T) {
 
 type authnFunc func(*http.Request) (authn.Principal, error)
 
-func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, error) { return f(r) }
+func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, string, error) {
+	p, err := f(r)
+	return p, "", err
+}
 
 // An authentication error other than ErrUnauthenticated, such as unreadable
 // revocations, fails the request. Treating it as anonymous would serve

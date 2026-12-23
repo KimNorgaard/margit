@@ -1,6 +1,6 @@
 # 0088. Checked account from authentication
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-23
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39)
 - Supersedes: the return values of `authn.Authenticator.Authenticate` in [0020](0020-authn-authz-admission.md)
