@@ -419,7 +419,7 @@ func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*m
 	if _, err := w.s.Put(ctx, key, body, n, objectstore.CreateOnly()); err != nil {
 		return nil, fmt.Errorf("wal: upload %s: %w", key, err)
 	}
-	return &margitv1.ObjectRef{Key: key, Size: uint64(n), Sha384: h.Sum(nil)}, nil //nolint:gosec // io.Copy never returns a negative count.
+	return &margitv1.ObjectRef{Key: key, Size: uint64(n), Sha384: h.Sum(nil)}, nil // #nosec G115 -- n is a byte count from io.Copy and never negative.
 }
 
 // commit sends the manifest CAS and resolves a 412 or a lost reply by reading
@@ -506,7 +506,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 // returns ctx's error if ctx ends first.
 func WaitResend(ctx context.Context, resends int) error {
 	half := resendBackoff << resends / 2
-	t := time.NewTimer(half + mrand.N(half)) //nolint:gosec // Jitter needs no secure randomness.
+	t := time.NewTimer(half + mrand.N(half)) // #nosec G404 -- Jitter needs no secure randomness.
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

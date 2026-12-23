@@ -1,6 +1,6 @@
 # 0085. gosec exceptions per rule
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-23
 - Feature: none, security audit ([#810](https://github.com/KimNorgaard/margit/pull/810))
 - Supersedes: the gosec suppression syntax in [0001](0001-project-layout.md)

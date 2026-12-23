@@ -60,7 +60,7 @@ type fileConfig struct {
 // names. It refuses unknown and duplicate members and trailing data, and a
 // null reads as an empty value, which validation refuses.
 func LoadConfig(path string) ([]Webhook, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // G304: The path comes only from the operator's -webhooks flag.
+	b, err := os.ReadFile(path) // #nosec G304 -- The path comes only from the operator's -webhooks flag.
 	if err != nil {
 		return nil, fmt.Errorf("eventbridge: %w", err)
 	}

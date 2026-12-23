@@ -98,7 +98,7 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 		sandbox = append(sandbox, "-write", dir)
 	case NoAccess:
 	}
-	cmd := exec.CommandContext(ctx, r.Exe, append(append(sandbox, "--", "git"), args...)...) //nolint:gosec // Exe is margit-store, set by serve.
+	cmd := exec.CommandContext(ctx, r.Exe, append(append(sandbox, "--", "git"), args...)...) // #nosec G204 -- No shell runs here, serve sets Exe to its own executable, and the sandboxed command is always git.
 	cmd.Env = slices.Concat([]string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}, memoryConfig, env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

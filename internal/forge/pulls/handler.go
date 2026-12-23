@@ -451,5 +451,5 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v an
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = w.Write(b) //nolint:gosec,nolintlint // G705: JSON, with nosniff and CSP sandbox. gosec reports it on some runs only.
+	_, _ = w.Write(b) // #nosec G705 -- JSON, with nosniff and CSP sandbox. gosec reports it on some runs only.
 }

@@ -13,7 +13,7 @@ func hold(name string) {
 	if name == "" || os.Getenv("MARGIT_FAILPOINT") != name {
 		return
 	}
-	if err := os.WriteFile(os.Getenv("MARGIT_FAILPOINT_HELD"), nil, 0o600); err != nil { //nolint:gosec // The test that starts the process sets the path.
+	if err := os.WriteFile(os.Getenv("MARGIT_FAILPOINT_HELD"), nil, 0o600); /* #nosec G703 -- Only e2e builds hold this file, and the test that starts the process sets the path. */ err != nil {
 		return
 	}
 	select {}

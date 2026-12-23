@@ -30,7 +30,7 @@ func Read(ctx context.Context, g objectstore.Getter, v Verifier, repoID string, 
 	defer func() { _ = o.Body.Close() }()
 
 	// One byte past the size is enough to tell that the object is too long.
-	b, err := io.ReadAll(io.LimitReader(o.Body, int64(ref.GetSize())+1)) //nolint:gosec // A size above MaxInt64 can't match anyway.
+	b, err := io.ReadAll(io.LimitReader(o.Body, int64(ref.GetSize())+1)) // #nosec G115 -- From MaxInt64 up, the limit is zero or negative, so nothing is read and the size check fails.
 	if err != nil {
 		return nil, nil, fmt.Errorf("wal: read %s: %w", ref.GetKey(), err)
 	}

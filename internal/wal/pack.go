@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/fips140"
-	"crypto/sha1" //nolint:gosec // The checksum of git's pack format.
+	"crypto/sha1" // #nosec G505 -- git's pack format uses SHA-1 as its checksum. Here it finds damage and protects against no attacker.
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -91,7 +91,7 @@ func readPackFile(f io.ReadSeeker) (*packFile, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	h, h384 := sha1.New(), sha512.New384() //nolint:gosec // As above.
+	h, h384 := sha1.New(), sha512.New384() // #nosec G401 -- git's pack format uses SHA-1 as its checksum. Here it finds damage and protects against no attacker.
 	all := io.MultiWriter(h, h384)
 
 	// A pack without objects has only its 12-byte header in front of the sum.
@@ -125,7 +125,7 @@ func (p *packFile) put(ctx context.Context, s objectstore.Putter, key string) (*
 	if !bytes.Equal(body.sum, p.sha384) {
 		return nil, fmt.Errorf("%w: %s changed during the upload", ErrDamagedPack, key)
 	}
-	return &margitv1.ObjectRef{Key: key, Size: uint64(p.size), Sha384: p.sha384}, nil //nolint:gosec // A size is never negative.
+	return &margitv1.ObjectRef{Key: key, Size: uint64(p.size), Sha384: p.sha384}, nil // #nosec G115 -- readPackFile refuses a size below sha1.Size, so it is never negative.
 }
 
 // hashedBody hashes what a store reads from it. A client may read a body twice,

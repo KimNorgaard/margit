@@ -206,7 +206,7 @@ func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier str
 // newline after them. Its errors hold nothing of the content.
 func readKey(file string) ([32]byte, error) {
 	var key [32]byte
-	b, err := os.ReadFile(file) //nolint:gosec // G304: The path comes only from the operator's key and secret file flags.
+	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's key and secret file flags.
 	if err != nil {
 		return key, err
 	}

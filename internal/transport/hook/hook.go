@@ -85,7 +85,7 @@ func Listen(ctx context.Context, dir, command string, log *slog.Logger) (*Server
 		return nil, fmt.Errorf("hook: %w", err)
 	}
 	script := "#!/bin/sh\nexec " + shellQuote(command) + " hook pre-receive\n"
-	if err := os.WriteFile(filepath.Join(hooks, "pre-receive"), []byte(script), 0o700); err != nil { //nolint:gosec // git runs the hook, so it must be executable
+	if err := os.WriteFile(filepath.Join(hooks, "pre-receive"), []byte(script), 0o700); /* #nosec G306 -- git runs the hook, so it must be executable, and only its owner gets access. */ err != nil {
 		return nil, fmt.Errorf("hook: %w", err)
 	}
 	if err := probeExec(ctx, hooks); err != nil {
@@ -107,7 +107,7 @@ func Listen(ctx context.Context, dir, command string, log *slog.Logger) (*Server
 // never commits.
 func probeExec(ctx context.Context, dir string) error {
 	probe := filepath.Join(dir, "exec-probe")
-	if err := os.WriteFile(probe, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // the probe must be executable
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\nexit 0\n"), 0o700); /* #nosec G306 -- The probe must be executable, and only its owner gets access. */ err != nil {
 		return fmt.Errorf("hook: %w", err)
 	}
 	defer func() { _ = os.Remove(probe) }()

@@ -219,7 +219,7 @@ func readForgeSecrets(what string, files ...string) ([][]byte, error) {
 		if file == "" {
 			continue
 		}
-		b, err := os.ReadFile(file) //nolint:gosec // G304: The paths come only from the operator's secret file flags.
+		b, err := os.ReadFile(file) // #nosec G304 -- The paths come only from the operator's secret file flags.
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}

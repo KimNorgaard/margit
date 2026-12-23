@@ -183,6 +183,11 @@ linters:
       severity: low
       confidence: low
       config:
+        # Without a rule ID and a reason, a #nosec annotation has no effect
+        # (docs/adr/0085-gosec-exceptions.md).
+        global:
+          nosec-require-rules: true
+          nosec-require-justification: true
         # Maximum allowed permissions mode for os.Mkdir and os.MkdirAll
         G301: "0750"
         # Maximum allowed permissions mode for os.OpenFile and os.Chmod

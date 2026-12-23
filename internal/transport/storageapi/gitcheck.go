@@ -172,7 +172,7 @@ func (g *gitCheck) reindex(ctx context.Context, base string, want *margitv1.Obje
 	// A compromised git can write a sparse file that takes hours to hash.
 	if fi, err := f.Stat(); err != nil {
 		return false, err
-	} else if uint64(fi.Size()) != want.GetSize() { //nolint:gosec // A file's size is never negative.
+	} else if uint64(fi.Size()) /* #nosec G115 -- A regular file's size is never negative. */ != want.GetSize() {
 		return false, nil
 	}
 	h := sha512.New384()

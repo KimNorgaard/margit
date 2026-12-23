@@ -46,7 +46,7 @@ func Sandbox(args []string) error {
 	if err := s.restrict(); err != nil {
 		return err
 	}
-	return fmt.Errorf("git-sandbox: exec %s: %w", path, syscall.Exec(path, s.argv, os.Environ())) //nolint:gosec // G204: Runner.Command always runs git. A manual git-sandbox call runs its command with the caller's privileges, without elevation.
+	return fmt.Errorf("git-sandbox: exec %s: %w", path, syscall.Exec(path, s.argv, os.Environ())) // #nosec G204 -- Runner.Command always runs git. A manual git-sandbox call runs its command with the caller's privileges, without elevation.
 }
 
 func parseSandbox(args []string) (*sandbox, error) {

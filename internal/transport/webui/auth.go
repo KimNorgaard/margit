@@ -250,7 +250,7 @@ func (a *Auth) sealLogin(ls loginState) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return base64url.EncodeToString(aead.Seal(nil, nil, b, []byte(loginCookie))), nil //nolint:gosec // G407: NewGCMWithRandomNonce generates the nonce and requires nil here.
+	return base64url.EncodeToString(aead.Seal(nil, nil, b, []byte(loginCookie))), nil // #nosec G407 -- NewGCMWithRandomNonce generates the nonce and requires nil here.
 }
 
 // openLogin returns the login of the request's cookie, or false when the
