@@ -291,8 +291,9 @@ If the last records are hidden that way or lost, the replay ends early and nothi
 A live generation may also have been committed without its export.
 An operator MUST reconcile the result with the live directory and independently retained evidence before restoring a directory or allowing new bindings.
 Section 4.7 specifies the comparison with the live directory.
-Section 4.8 specifies the check of a recovered epoch against its parent.
-The comparison with independently retained evidence is not specified yet.
+Section 4.8 specifies the check of a recovered epoch against its parent, and Section 4.9 its publication.
+Section 4.9 also says what the evidence has to name.
+How an operator retains that evidence is not specified yet.
 
 ### 4.7. Reconciliation with the live directory
 
@@ -328,7 +329,8 @@ The reader verifies the live directory and its audit intent, replays the epoch, 
   Exporting 5 would leave an epoch that every later replay refuses, because 7 comes right after the first absent generation.
 - It MUST export under the rules of Section 4.5, then replay the epoch again and require that the last record matches the live directory and its intent.
 - It MUST NOT write to the live bucket or start an epoch, even when the live directory is missing or old.
-  Restoring a directory is a separate step, which is not specified yet.
+  Section 4.9 starts an epoch as a separate step.
+  Restoring a missing or an old directory is not specified yet.
 
 The unexported generation can be a client change.
 The operator then confirms its client set through the configuration for the live directory, and leaves the change out of the list for the replay, because Section 4.6 refuses an epoch that ends before a listed change.
@@ -375,8 +377,73 @@ The check knows only one earlier generation.
 It cannot find a writer token, an event ID or an epoch reused from further back, so a writer generates a fresh one of each.
 It does not read the audit intent of the new generation, which a replay of the new epoch verifies with its first record.
 
-Publishing the new generation, exporting it and changing the pin are not specified yet.
-Until they are, pods refuse a version 2 directory under [Spec 4, section 5.9.5](04-formats.md#595-version-2).
+### 4.9. Publication of a recovered epoch
+
+A routine recovery replaces a sound live directory with the first generation of a new epoch.
+There are two buckets and no transaction across them, so a crash can leave the new directory live without its record.
+The old epoch cannot take that record, and the new one is unusable until it has it.
+The writer therefore checks everything it can before the live write, and a second attempt completes what the first one left.
+
+The operator picks a fresh epoch ULID and pins it with the generation after the parent.
+If that pin is lost after an uncertain write, nobody can tell a sound new directory from a foreign one.
+The operator also supplies the evidence for the parent, which is its epoch, its generation and the SHA-384 digest of its signed envelope.
+That evidence comes from outside both buckets, because two buckets restored to the same old point agree with each other.
+The writer can compare the evidence, but it cannot tell where it came from.
+
+- The operator MUST keep the fence of Section 4.6 until the publication has succeeded and every pod has the new pin.
+- The operator MUST retain the pin of the new epoch outside both buckets before the first attempt, and use the same pin for every later one.
+- On every attempt, the writer MUST refuse to publish unless it verifies the live directory and replays the parent epoch with the same epoch and starting generation for the parent.
+  Reconciliation checks this too, but an attempt that finds the new epoch live does not reconcile.
+- The writer MUST refuse to publish unless the live directory has the digest in the evidence, and the parent that reconciliation returns has its epoch, generation and digest.
+  It compares the live directory first, because reconciliation can export it.
+- The writer MUST reconcile the live directory it read first, and MUST NOT read the live directory again before the live write.
+  An earlier write can land between two reads, and the second would then fail on a directory of another version or epoch.
+  With one read, the conditional write finds the change and the attempt ends in a conflict.
+- If the recovery bucket holds a record of the parent and the operator's list of client changes ends before it, the writer MUST replay that record with the client set the operator confirmed for the live parent, and MUST NOT take the set from the record.
+  Section 4.7 keeps an unexported client change out of the list, so the list is one change short once an attempt has exported the parent.
+  The next attempt accepts the same list, or one that has the change by then.
+  The export of an earlier attempt can land while the next one replays the epoch, so a separate read before the replay cannot tell whether the record will be there.
+  The confirmed set therefore applies to the parent's generation in every replay, and does not count as a sign that the record exists.
+  A missing change at any earlier generation still fails the replay.
+- The writer MUST refuse a new epoch that already has a record at its starting generation or at either of the two generations after it.
+  Such an epoch was used before, and a create-only export into it could fail after the live write.
+- The writer MUST record the signed intent and read it back before the live write.
+- Before the live write, the writer MUST check the new generation under Section 4.8, and its record under the replay rules of Section 4.6 with the keys the archive trusts.
+- The writer MUST replace the live directory only with a compare-and-swap against the version it read together with the parent's bytes.
+  It never creates a missing directory.
+- After a conflict or an uncertain outcome, the writer MUST NOT export the new generation unless a reread returns exactly the envelope it proposed.
+- The writer MUST NOT report a conflict unless the reread returns a verified directory other than the parent and the one it proposed.
+  If the reread fails or the directory does not verify, the writer reports an uncertain outcome together with that failure, so a corrupt directory does not pass for the result of another attempt.
+  Trusted signatures are not enough, because the directory also needs a known version and has to pass every check of [Spec 4, section 5.9](04-formats.md#59-account-directory) for that version, including those on its own issuer and client IDs.
+  If it names the parent epoch or the new one, it also needs the version of that epoch and has to fit its starting generation.
+  It can belong to another epoch or have another valid issuer or client set, because any replacement of the parent stops the write.
+- Before the export, the writer MUST check again that the new epoch has no record at the two generations after its start.
+- Before the export, the writer MUST read the key of the first generation under Section 4.6, and MUST NOT write the record unless the store says that the key does not exist.
+  An earlier attempt may have exported it, and someone may have hidden it behind a delete marker since.
+  A create-only write would succeed on top of the marker, and the next replay would find nothing wrong.
+- The writer MUST export the new generation under Section 4.5, then replay the new epoch under Section 4.6 and require that its only record matches the live directory and its intent.
+
+A failed attempt ends in one of these states, and the operator can run the same recovery again in each of them.
+
+| Live directory | What the next attempt does |
+| --- | --- |
+| The parent | Reconcile again and propose a new generation with a new intent |
+| The first generation of the new epoch | Verify it and complete its export |
+| Anything else | Refuse |
+
+An uncertain write may still land after the next attempt has started.
+Both writes name the version of the parent, so the store accepts at most one of them.
+If the older one wins, the attempt that lost reports a conflict, and the one after it completes the winner.
+
+- When the live directory already belongs to the new epoch, the writer MUST NOT propose or write another generation.
+- Before it exports that directory, the writer MUST replay the parent epoch, compare its last generation with the evidence, and check the live directory under Section 4.8.
+  Any holder of a trusted key could have signed it, and an export is permanent.
+
+A record that differs, has no retention, is hidden behind a delete marker or follows the first generation needs an investigation, and another attempt does not repair it.
+
+Starting a new epoch when the live directory is missing, old or signed by a compromised key is not specified yet.
+A successful publication does not reopen anything.
+Pods still refuse the new directory under [Spec 4, section 5.9.5](04-formats.md#595-version-2), and how they change to the new pin is not specified yet.
 
 ## 5. Discovery
 

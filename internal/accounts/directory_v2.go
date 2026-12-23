@@ -12,8 +12,8 @@ import (
 // epoch, so Encode and Decode refuse one.
 const schemaVersion2 = 2
 
-// EncodeV2 is Encode for a version 2 directory. Nothing may write its result to
-// Key yet.
+// EncodeV2 is Encode for a version 2 directory. Only Recovery.Publish may write a
+// version 2 directory to Key.
 func EncodeV2(s Signer, c Config, d *margitv1.AccountDirectory) ([]byte, error) {
 	return encodeVersion(s, c, d, schemaVersion2)
 }

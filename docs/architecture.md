@@ -372,7 +372,14 @@ They look for records only at the two generations after the last one, so evidenc
 A third step [checks the first generation of a new epoch](spec/03-bucket-layout.md#48-the-first-generation-of-a-recovered-epoch) against the generation it continues.
 It accepts a version 1 or 2 parent and requires version 2 for the new epoch, with the same clients, bindings and suspension records.
 It only compares two signed directories, and trusts no retired or revoked key.
-No command runs any of these steps yet, and publishing a recovered directory and changing the pin are not built.
+A last step [publishes the new epoch](spec/03-bucket-layout.md#49-publication-of-a-recovered-epoch) over a sound live directory.
+It repeats the reconciliation and requires the exact parent that independent evidence names.
+It then records the audit intent, replaces the parent with a conditional write, exports the first record of the new epoch and replays that epoch.
+Running it again after a lost reply or an incomplete export completes the generation that landed.
+The same inputs still work if the first run exported a parent that changed the clients, even if that export lands during the second run.
+It reads the first record of the new epoch before it exports one, so it never writes over a delete marker that the store reports.
+It refuses a missing or an old live directory.
+No command runs any of these steps yet, and changing the pin on the pods is not built.
 Sign-in in `serve` does not yet read or write this directory.
 
 The three sign-in flows (storage login, CLI exchange and browser session) share one optional account policy, `oidc.AccountPolicy`.
@@ -399,6 +406,7 @@ The directory version cannot change within an epoch.
 The archive code, including offline replay and reconciliation, handles one version per epoch.
 Its caller selects version 2 explicitly, and it refuses a directory or a record of the other version.
 Only tests select version 2.
+Only a published recovery writes a live version 2 directory.
 Pods read and write version 1, in the live and the recovery bucket, and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).
