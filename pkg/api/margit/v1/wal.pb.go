@@ -153,6 +153,9 @@ type Entry struct {
 	// SHA-384 of the state the entry produces. See docs/adr/0052-signed-state-hash.md.
 	// Empty in entries written before margit recorded it.
 	StateSha384 []byte `protobuf:"bytes,7,opt,name=state_sha384,json=stateSha384,proto3" json:"state_sha384,omitempty"`
+	// SHA-384 of Manifest.review. Empty in every entry so far. See
+	// docs/adr/0087-review-storage.md.
+	ReviewSha384 []byte `protobuf:"bytes,8,opt,name=review_sha384,json=reviewSha384,proto3" json:"review_sha384,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Entry_Push
@@ -239,6 +242,13 @@ func (x *Entry) GetRequestId() string {
 func (x *Entry) GetStateSha384() []byte {
 	if x != nil {
 		return x.StateSha384
+	}
+	return nil
+}
+
+func (x *Entry) GetReviewSha384() []byte {
+	if x != nil {
+		return x.ReviewSha384
 	}
 	return nil
 }
@@ -610,7 +620,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xeb\x03\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\x90\x04\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -619,7 +629,8 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x0eactor_token_id\x18\x05 \x01(\tR\factorTokenId\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x06 \x01(\tR\trequestId\x12!\n" +
-	"\fstate_sha384\x18\a \x01(\fR\vstateSha384\x12%\n" +
+	"\fstate_sha384\x18\a \x01(\fR\vstateSha384\x12#\n" +
+	"\rreview_sha384\x18\b \x01(\fR\freviewSha384\x12%\n" +
 	"\x04push\x18\x10 \x01(\v2\x0f.margit.v1.PushH\x00R\x04push\x12J\n" +
 	"\x11create_repository\x18\x11 \x01(\v2\x1b.margit.v1.CreateRepositoryH\x00R\x10createRepository\x12K\n" +
 	"\x12set_default_branch\x18\x12 \x01(\v2\x1b.margit.v1.SetDefaultBranchH\x00R\x10setDefaultBranch\x12A\n" +

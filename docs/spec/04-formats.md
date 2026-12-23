@@ -113,11 +113,13 @@ Repository rename and transfer are not specified yet (the planned design records
 | 8 | `visibility` | `Visibility` | Repository visibility, unset for a new repository, which is private. |
 | 9 | `checkpoint` | `ObjectRef` | The latest checkpoint (Section 3.3), unset before the first. |
 | 10 | `sha384` | `bytes` | Checksum of the stored bytes before this field (Section 3.4). |
+| 11 | `review` | `ReviewState` | Review state (Section 3.5), never set in this specification. |
 
 A reader MUST enforce these validation rules when decoding a `Manifest`:
 
 - It MUST refuse a `schema_version` of `0` or any value it does not recognize.
 - It MUST check the checksum as Section 3.4 describes, before it applies the rules below.
+- It MUST refuse a manifest with `schema_version` `1` or `2` that has `review`, even an empty one.
 - It MUST refuse `refs` that are not sorted in ascending byte order by `name` or that contain duplicate `name` values.
 - It MUST refuse any ref whose `name` fails Git's ref-name rules.
 - It MUST refuse `refs` where one ref `name` is a directory prefix of another, such as `refs/heads/a` and `refs/heads/a/b`.
@@ -215,6 +217,25 @@ A bucket writer can compute it, and the signed state hash covers that case ([Spe
 - A reader MUST refuse a version `1` manifest that has a `sha384` field.
 - A writer MUST NOT carry the `sha384` of a manifest it read into the one it writes.
 
+### 3.5. Review state
+
+A repository with review enabled will record who introduced each commit in an index beside its manifest ([ADR 0087](../adr/0087-review-storage.md)).
+`ReviewState` names that index.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `marker` | `string` | The marker set when review was enabled, always `initial-<ulid>`. A `restored-<ulid>` marker exists only in the operator's marker file, never in a manifest. |
+| 2 | `through_seq` | `uint64` | The last `seq` up to which the index is complete. |
+| 3 | `root` | `ObjectRef` | Reference to the root node of the index. |
+
+Only a version `3` manifest can hold `review`, and this specification does not recognize version `3`.
+An older pod keeps unknown fields but would push without updating the index, so it has to refuse the whole manifest.
+A version `1` or `2` manifest with `review` is therefore corrupt.
+
+- A writer MUST NOT write a version `1` or `2` manifest with `review`, and MUST NOT drop `review` to write one.
+
+Version `3` and the index nodes are not specified yet.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
@@ -270,7 +291,7 @@ Key trust, verification rules, and rotation for WAL signatures are specified in 
 ### 4.2. Entry
 
 `Entry` is the signed message encoded inside `SignedEntry.entry`.
-It carries seven header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, and `state_sha384`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+It carries eight header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, and `review_sha384`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -281,6 +302,7 @@ It carries seven header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_
 | 5 | `actor_token_id` | `string` | ID of the access token the actor authenticated with, empty when none was used. |
 | 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
+| 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty in this specification. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
@@ -324,6 +346,10 @@ Compaction rewrites all of them except `seq` without changing what a client sees
 - A writer MUST set `state_sha384` to the hash of the manifest that the entry's compare-and-swap writes, including when it retries on a newer manifest.
 
 Entries written before this field existed leave it empty.
+
+`review_sha384` will tie `Manifest.review` to the signed log in the same way.
+No writer sets it, and readers ignore it.
+The bytes it covers are not specified yet.
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
@@ -804,6 +830,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0008, Protobuf formats](../adr/0008-protobuf-formats.md).
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
+- [ADR 0087, Review storage](../adr/0087-review-storage.md).
 
 ## Appendix A. Protobuf definitions
 
@@ -843,6 +870,21 @@ message Manifest {
   // SHA-384 of every byte before this field, which is the last one in the
   // object. See docs/adr/0060-corrupt-metadata.md.
   bytes sha384 = 10;
+  // Reserved for schema version 3. Readers and writers refuse it in versions 1
+  // and 2. See docs/adr/0087-review-storage.md.
+  ReviewState review = 11;
+}
+
+// ReviewState names the review index of one repository.
+message ReviewState {
+  // The marker set when review was enabled, always initial-<ulid>. A
+  // restored-<ulid> marker exists only in the operator's marker file, never in
+  // a manifest.
+  string marker = 1;
+  // Sequence of the last WAL entry up to which the index is complete.
+  uint64 through_seq = 2;
+  // The root node of the index.
+  ObjectRef root = 3;
 }
 
 // Visibility decides who may read a repository. Readers treat every value
@@ -915,6 +957,9 @@ message Entry {
   // SHA-384 of the state the entry produces. See docs/adr/0052-signed-state-hash.md.
   // Empty in entries written before margit recorded it.
   bytes state_sha384 = 7;
+  // SHA-384 of Manifest.review. Empty in every entry so far. See
+  // docs/adr/0087-review-storage.md.
+  bytes review_sha384 = 8;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;

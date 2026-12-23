@@ -28,6 +28,21 @@ message Manifest {
   // SHA-384 of every byte before this field, which is the last one in the
   // object. See docs/adr/0060-corrupt-metadata.md.
   bytes sha384 = 10;
+  // Reserved for schema version 3. Readers and writers refuse it in versions 1
+  // and 2. See docs/adr/0087-review-storage.md.
+  ReviewState review = 11;
+}
+
+// ReviewState names the review index of one repository.
+message ReviewState {
+  // The marker set when review was enabled, always initial-<ulid>. A
+  // restored-<ulid> marker exists only in the operator's marker file, never in
+  // a manifest.
+  string marker = 1;
+  // Sequence of the last WAL entry up to which the index is complete.
+  uint64 through_seq = 2;
+  // The root node of the index.
+  ObjectRef root = 3;
 }
 
 // Visibility decides who may read a repository. Readers treat every value

@@ -42,8 +42,8 @@ var (
 	// refs/heads/.
 	ErrDefaultBranch = errors.New("manifest: invalid default branch")
 
-	// ErrCorrupt means a manifest isn't a protobuf Manifest or doesn't match
-	// its checksum.
+	// ErrCorrupt means a manifest isn't a protobuf Manifest, doesn't match its
+	// checksum, or has review state that its schema version can't hold.
 	ErrCorrupt = errors.New("manifest: corrupt")
 
 	// ErrVisibility means a visibility to set is neither private nor public.
@@ -135,6 +135,12 @@ func checksumMatches(b, field []byte) bool {
 func Validate(m *margitv1.Manifest) error {
 	if v := m.GetSchemaVersion(); v != SchemaVersion && v != uncheckedVersion {
 		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
+	}
+
+	// Review state needs version 3, which older pods refuse. Encode would
+	// otherwise store it as version 2.
+	if m.GetReview() != nil {
+		return fmt.Errorf("%w: review state in schema version %d", ErrCorrupt, m.GetSchemaVersion())
 	}
 	if err := refname.CheckBranch(m.GetDefaultBranch()); err != nil {
 		return fmt.Errorf("%w: %w", ErrDefaultBranch, err)
