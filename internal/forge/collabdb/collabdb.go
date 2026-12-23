@@ -28,8 +28,9 @@ var (
 	ErrIncompatible = errors.New("collabdb: incompatible collaboration schema")
 )
 
-// lockKey is the advisory lock every migrator of a database takes. Changing it
-// lets migrators of two releases run at once.
+// lockKey is the advisory lock that every migrator of a database takes
+// exclusively, and that Read and Write share. Changing it lets a migrator run
+// at once with the migrators, reads and writes of another release.
 const lockKey int64 = 0x6d61726769740001
 
 type migration struct {
@@ -95,6 +96,30 @@ func Check(ctx context.Context, db *sql.DB) error {
 	return schema.verify(ctx, db)
 }
 
+// Read runs f in a read-only transaction. It returns the errors of Check
+// without calling f if the schema doesn't match this build. No migration runs
+// until the transaction ends, and other Read and Write calls run alongside it.
+//
+// The isolation level is READ COMMITTED, so each statement of f sees what was
+// committed before it. The search_path holds only pg_catalog, so f qualifies
+// every name.
+func Read(ctx context.Context, db *sql.DB, f func(*sql.Tx) error) error {
+	return schema.run(ctx, db, true, f)
+}
+
+// Write is Read for a transaction that changes data. It commits if f returns
+// nil and rolls back otherwise. A nil error means the commit is durable,
+// whatever synchronous_commit the server, database or role defaults to. After
+// an error from the commit, the changes may exist.
+func Write(ctx context.Context, db *sql.DB, f func(*sql.Tx) error) error {
+	return schema.run(ctx, db, false, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SET LOCAL synchronous_commit = on`); err != nil {
+			return fmt.Errorf("collabdb: set synchronous_commit: %w", err)
+		}
+		return f(tx)
+	})
+}
+
 func (m migrations) create(ctx context.Context, db *sql.DB) error {
 	return inTx(ctx, db, false, func(tx *sql.Tx) error {
 		if err := lock(ctx, tx); err != nil {
@@ -150,18 +175,37 @@ func (m migrations) step(ctx context.Context, db *sql.DB) (done bool, err error)
 
 func (m migrations) verify(ctx context.Context, db *sql.DB) error {
 	return inTx(ctx, db, true, func(tx *sql.Tx) error {
-		applied, err := readLedger(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := m.match(applied); err != nil {
-			return err
-		}
-		if len(applied) < len(m) {
-			return fmt.Errorf("%w from version %d to %d", ErrOutdated, len(applied), len(m))
-		}
-		return nil
+		return m.current(ctx, tx)
 	})
+}
+
+// run calls f if the ledger records exactly m. It reads the ledger under the
+// shared lock, so the answer holds until the transaction ends.
+func (m migrations) run(ctx context.Context, db *sql.DB, readOnly bool, f func(*sql.Tx) error) error {
+	return inTx(ctx, db, readOnly, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_catalog.pg_advisory_xact_lock_shared($1)`, lockKey); err != nil {
+			return fmt.Errorf("collabdb: share migrator lock: %w", err)
+		}
+		if err := m.current(ctx, tx); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
+
+// current returns nil only if the ledger records exactly m.
+func (m migrations) current(ctx context.Context, tx *sql.Tx) error {
+	applied, err := readLedger(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := m.match(applied); err != nil {
+		return err
+	}
+	if len(applied) < len(m) {
+		return fmt.Errorf("%w from version %d to %d", ErrOutdated, len(applied), len(m))
+	}
+	return nil
 }
 
 // apply runs the step at index i and records it in the same transaction.

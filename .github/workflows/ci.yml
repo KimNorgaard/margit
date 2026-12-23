@@ -123,7 +123,7 @@ jobs:
           restore-keys: go-test-${{ hashFiles('go.sum') }}-
       - uses: ./.github/actions/setup-just
       - name: Run migration tests against this PostgreSQL image
-        run: go test -race -count=1 ./internal/forge/collabdb
+        run: go test -race -count=1 ./internal/forge/collabdb ./internal/forge/profiles
         env:
           MARGIT_TEST_POSTGRES_DSN: postgres://postgres:localtest@127.0.0.1:5432/postgres?sslmode=disable
       - run: just race

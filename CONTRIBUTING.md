@@ -121,7 +121,7 @@ AI tools are welcome, but a human stays in the loop.
 The rules are in [docs/principles.md](docs/principles.md#testing).
 
 - `just race` runs the unit tests with the race detector.
-  To include forge migration tests, set `MARGIT_TEST_POSTGRES_DSN` to a disposable PostgreSQL server with a role that can create databases.
+  To include the forge database tests, set `MARGIT_TEST_POSTGRES_DSN` to a disposable PostgreSQL server with a role that can create databases.
   Each test creates and drops its own database.
   CI runs these tests on PostgreSQL 17.
 - `just up` and `just e2e` run the tests against real servers.
