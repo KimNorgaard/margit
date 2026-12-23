@@ -53,7 +53,8 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database read and comparison for a single pull request or a list of pull requests or comments, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database query and comparison and before it sends a pull request, a comment or a list of either, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+  This includes the response to a POST and to its retry.
 
 A diff needs no second check of the repository.
 Storage authorizes the comparison that the response consists of, and the recorded commit IDs fix what it compares.
@@ -84,6 +85,8 @@ Another person can use the same key, and a second login of the same account can 
 - A server MUST NOT acknowledge a pull request or a comment before PostgreSQL has committed it durably together with its key.
 
 After a 503 or a lost reply the pull request or the comment may exist, and the client sends the request again with the same key.
+The same goes for a 401, 403, 404 or 429, because the last check of section 4 comes after the commit.
+That check withholds the response and undoes nothing, so a retry succeeds once the caller has access again.
 An earlier attempt can still be running then, and the second lookup doesn't see it until it commits.
 A 422 about the branches is therefore final only when no other attempt with the key is running.
 
