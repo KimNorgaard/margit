@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -100,9 +99,10 @@ type Options struct {
 	Now     func() time.Time
 }
 
-// Repository reads and writes the live directory. Each write is one attempt,
-// and the caller decides whether to try again from a new Load. The caller sets
-// the deadline of every call. It is safe for concurrent use.
+// Repository reads and writes the live directory. Initialize and Replace make
+// one attempt, and the caller decides whether to try again from a new Load. The
+// caller sets the deadline of every call, which GetOrBind also bounds itself. It
+// is safe for concurrent use.
 type Repository struct {
 	o     Options
 	audit *audit.Writer
@@ -280,9 +280,7 @@ func (r *Repository) propose(g Generation, ch Change) (*margitv1.AccountDirector
 		d.Clients = proto.CloneOf(ch.Clients)
 	}
 	if ch.Subject != "" {
-		i, found := slices.BinarySearchFunc(d.GetBindings(), ch.Subject, func(b *margitv1.AccountBinding, sub string) int {
-			return strings.Compare(b.GetSubject(), sub)
-		})
+		i, found := findBinding(d.GetBindings(), ch.Subject)
 		if found {
 			return nil, fmt.Errorf("%w: subject is already bound", ErrIntent)
 		}

@@ -206,6 +206,17 @@ Resolve the binding from a fresh confirmed read before retrying.
 A failed reread or an older generation leaves the outcome uncertain.
 Never export an unconfirmed candidate or return an account on an uncertain outcome.
 
+A lookup takes an issuer and a verified `sub`, and reads the live directory every time.
+Both MUST match the directory byte for byte.
+The issuer is the configured one, even when verification accepted another spelling of `iss`.
+
+Two pods can try to bind the same subject at once, and each proposes its own account ID.
+Only one of the IDs becomes permanent, so a writer MUST take the account ID it returns from a confirmed generation, whichever writer published it.
+After a conflict or an uncertain outcome the writer looks the subject up again.
+If the subject is still unbound and a later generation is live, the failed write can no longer land, and the writer tries again from that generation until its deadline.
+If the generation it tried to replace is still live, the write may yet land, and the writer refuses the request.
+A directory without room for another binding refuses new subjects and still resolves the ones it has.
+
 ## 5. Discovery
 
 A reader finds every byte of a repository by following a chain of direct `GET` requests from the repository's name to its manifest and then to the exact keys the manifest lists.
