@@ -234,7 +234,48 @@ A version `1` or `2` manifest with `review` is therefore corrupt.
 
 - A writer MUST NOT write a version `1` or `2` manifest with `review`, and MUST NOT drop `review` to write one.
 
-Version `3` and the index nodes are not specified yet.
+Version `3`, the index nodes and the values of their records are not specified yet.
+
+#### 3.5.1. Index keys
+
+The index is a sorted set of records, and every record has a binary key ([ADR 0089](../adr/0089-review-index.md)).
+The first byte of a key is the kind of record, and the values that identify the record follow it.
+Keys sort in ascending byte order, so all records of one kind are adjacent, and so are all versions of one pull request.
+
+| First byte | Kind | Bytes after the first | Key size |
+| --- | --- | --- | --- |
+| `0x01` | Introducer | Commit OID, then account ID or `unattributed` | 67 or 53 |
+| `0x02` | Ref | Raw SHA-384 digest of the full ref name | 49 |
+| `0x03` | Pull request | Pull request ID | 27 |
+| `0x04` | Version | Pull request ID, version ID | 53 |
+| `0x05` | Approval | Pull request ID, version ID, account ID of the reviewer | 79 |
+| `0x06` | Withdrawal | Pull request ID, version ID, account ID of the reviewer | 79 |
+| `0x07` | Account operation | Account ID of the caller, operation ID | 53 |
+| `0x08` | Forge operation | Forge client ID, one zero byte, operation ID | 29 to 92 |
+
+An OID is its 40 ASCII characters (Section 1), and every ID except the forge client ID is a ULID as 26 ASCII characters.
+A ULID here is uppercase Crockford base32 with a first character from `0` to `7`, so each ID has one spelling.
+A forge client ID is 1 to 64 characters from `a-z`, `0-9` and `-`.
+It is the only value of variable length with another value after it, and it can't hold the zero byte that ends it.
+
+The literal `unattributed` is 12 lowercase ASCII characters, and no account ID can equal it.
+It records that an introducer of the commit is unknown, which rules out independent review of that commit.
+A push records it for a commit it introduces in either of these cases.
+
+- The push has no human account, as with a service account or workload.
+- The repository already has the commit, but no introducer record for it.
+  This holds even when the account of the push is known, because someone else can have introduced the commit earlier, such as before review was enabled.
+  A record of that account alone would hide the earlier introducer.
+
+An empty account ID is an error, so a lost value never turns into that statement or into a shorter key.
+
+Two values of the wrong length can add up to a key of the right length that names another record.
+A writer therefore checks each value before it joins them.
+
+- A writer MUST refuse to build a key from a value that breaks the rules above, or from a ref name that a manifest can't hold (Section 3).
+- A reader MUST refuse a key with an unknown first byte, a value that breaks the rules above, or bytes missing or left over.
+
+A reader can't tell which ref name a digest came from, so it accepts any 48 bytes after `0x02`.
 
 ## 4. Entries
 
@@ -845,6 +886,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
 - [ADR 0087, Review storage](../adr/0087-review-storage.md).
+- [ADR 0089, Review index format](../adr/0089-review-index.md).
 
 ## Appendix A. Protobuf definitions
 
