@@ -9,6 +9,7 @@ package margitv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -482,11 +483,87 @@ func (x *AccountBinding) GetEventId() string {
 	return ""
 }
 
+// AccountState is the suspension state of one account. An account without one
+// is active. No version 1 directory holds it. See
+// docs/adr/0083-account-suspension.md.
+type AccountState struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The account_id of a binding.
+	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Suspended bool   `protobuf:"varint,2,opt,name=suspended,proto3" json:"suspended,omitempty"`
+	// Credentials issued before this time stay refused after a reactivation.
+	// Whole seconds from 1 to 2^35-1, which keeps the encoded size bounded. Unset
+	// until the first reactivation, and never moved back.
+	NotBefore *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	// The audit intent of the write that last changed this record.
+	EventId       string `protobuf:"bytes,4,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccountState) Reset() {
+	*x = AccountState{}
+	mi := &file_margit_v1_accounts_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccountState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccountState) ProtoMessage() {}
+
+func (x *AccountState) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_accounts_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccountState.ProtoReflect.Descriptor instead.
+func (*AccountState) Descriptor() ([]byte, []int) {
+	return file_margit_v1_accounts_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *AccountState) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *AccountState) GetSuspended() bool {
+	if x != nil {
+		return x.Suspended
+	}
+	return false
+}
+
+func (x *AccountState) GetNotBefore() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NotBefore
+	}
+	return nil
+}
+
+func (x *AccountState) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
 var File_margit_v1_accounts_proto protoreflect.FileDescriptor
 
 const file_margit_v1_accounts_proto_rawDesc = "" +
 	"\n" +
-	"\x18margit/v1/accounts.proto\x12\tmargit.v1\x1a\x13margit/v1/wal.proto\"l\n" +
+	"\x18margit/v1/accounts.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13margit/v1/wal.proto\"l\n" +
 	"\x16SignedAccountDirectory\x12\x1c\n" +
 	"\tdirectory\x18\x01 \x01(\fR\tdirectory\x124\n" +
 	"\n" +
@@ -523,7 +600,14 @@ const file_margit_v1_accounts_proto_rawDesc = "" +
 	"\asubject\x18\x01 \x01(\tR\asubject\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12\x19\n" +
-	"\bevent_id\x18\x03 \x01(\tR\aeventId*\xcc\x01\n" +
+	"\bevent_id\x18\x03 \x01(\tR\aeventId\"\xa1\x01\n" +
+	"\fAccountState\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12\x1c\n" +
+	"\tsuspended\x18\x02 \x01(\bR\tsuspended\x129\n" +
+	"\n" +
+	"not_before\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tnotBefore\x12\x19\n" +
+	"\bevent_id\x18\x04 \x01(\tR\aeventId*\xcc\x01\n" +
 	"\x0fAccountMutation\x12 \n" +
 	"\x1cACCOUNT_MUTATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bACCOUNT_MUTATION_INITIALIZE\x10\x01\x12\x19\n" +
@@ -545,7 +629,7 @@ func file_margit_v1_accounts_proto_rawDescGZIP() []byte {
 }
 
 var file_margit_v1_accounts_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_margit_v1_accounts_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_margit_v1_accounts_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_margit_v1_accounts_proto_goTypes = []any{
 	(AccountMutation)(0),           // 0: margit.v1.AccountMutation
 	(*SignedAccountDirectory)(nil), // 1: margit.v1.SignedAccountDirectory
@@ -553,19 +637,22 @@ var file_margit_v1_accounts_proto_goTypes = []any{
 	(*AccountClients)(nil),         // 3: margit.v1.AccountClients
 	(*AccountEpochParent)(nil),     // 4: margit.v1.AccountEpochParent
 	(*AccountBinding)(nil),         // 5: margit.v1.AccountBinding
-	(*Signature)(nil),              // 6: margit.v1.Signature
+	(*AccountState)(nil),           // 6: margit.v1.AccountState
+	(*Signature)(nil),              // 7: margit.v1.Signature
+	(*timestamppb.Timestamp)(nil),  // 8: google.protobuf.Timestamp
 }
 var file_margit_v1_accounts_proto_depIdxs = []int32{
-	6, // 0: margit.v1.SignedAccountDirectory.signatures:type_name -> margit.v1.Signature
+	7, // 0: margit.v1.SignedAccountDirectory.signatures:type_name -> margit.v1.Signature
 	3, // 1: margit.v1.AccountDirectory.clients:type_name -> margit.v1.AccountClients
 	0, // 2: margit.v1.AccountDirectory.mutation:type_name -> margit.v1.AccountMutation
 	4, // 3: margit.v1.AccountDirectory.parent:type_name -> margit.v1.AccountEpochParent
 	5, // 4: margit.v1.AccountDirectory.bindings:type_name -> margit.v1.AccountBinding
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	8, // 5: margit.v1.AccountState.not_before:type_name -> google.protobuf.Timestamp
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_accounts_proto_init() }
@@ -580,7 +667,7 @@ func file_margit_v1_accounts_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_accounts_proto_rawDesc), len(file_margit_v1_accounts_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

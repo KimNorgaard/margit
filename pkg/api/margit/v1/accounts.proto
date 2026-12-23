@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package margit.v1;
 
+import "google/protobuf/timestamp.proto";
 import "margit/v1/wal.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
@@ -83,4 +84,19 @@ message AccountBinding {
   string account_id = 2;
   // The audit intent of the write that added the binding.
   string event_id = 3;
+}
+
+// AccountState is the suspension state of one account. An account without one
+// is active. No version 1 directory holds it. See
+// docs/adr/0083-account-suspension.md.
+message AccountState {
+  // The account_id of a binding.
+  string account_id = 1;
+  bool suspended = 2;
+  // Credentials issued before this time stay refused after a reactivation.
+  // Whole seconds from 1 to 2^35-1, which keeps the encoded size bounded. Unset
+  // until the first reactivation, and never moved back.
+  google.protobuf.Timestamp not_before = 3;
+  // The audit intent of the write that last changed this record.
+  string event_id = 4;
 }
