@@ -9,6 +9,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 - Before enabling optional browser sign-in, exclude `sessions/*` from bucket backups and restores.
   An older backup can predate a user's logout.
+- If you created the optional forge database with an earlier build of `main`, [back it up](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#back-up-the-database) with that build and then run `margit-forge database migrate`.
+  The new schema version adds a `profiles` table, and earlier builds refuse the database afterwards.
+  Git and the repository browser don't use this database.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

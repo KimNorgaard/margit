@@ -292,7 +292,7 @@ Pushes after the backup are lost, and their event IDs repeat, as in [Restore a m
 This section applies only if you created the optional [forge database](deployment.md#forge-database).
 Git and the repository browser run without it.
 
-The database holds only the migration ledger today.
+The database holds the migration ledger and, from schema version 2, a `profiles` table that is still empty.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
 No release writes them yet, but neither the bucket nor a projection rebuild will be able to recreate them.
 
@@ -368,6 +368,19 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
 
    `diff` must print nothing, and `check` must print `collaboration schema matches this build`.
 
+1. If the ledger has version 2, check that the `profiles` table accepts a new row, without keeping it:
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
+   BEGIN;
+   INSERT INTO margit_collaboration.profiles (account_id, handle)
+   VALUES ('00000000000000000000000000', 'user-aaaaaaaaaaaaaaaa');
+   ROLLBACK;
+   SQL
+   ```
+
+   `psql` must print `INSERT 0 1` and then `ROLLBACK`.
+
 1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
    Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
    The dump omits database privileges and `--no-acl` skips object privileges.
@@ -391,7 +404,9 @@ If a step fails, leave production on its current database:
 ### Reconcile with storage
 
 A dump and a [bucket backup](#backup) represent different points in time.
-Today you can restore either one alone, because no database record refers to storage.
+Today you can restore either one alone, because the forge writes no record that refers to storage.
+Once it assigns handles, a restore can lose some of them, and another account could then take one.
+[ADR 0082](adr/0082-forge-profiles.md) therefore blocks new handles after a restore until the lost ones are reconciled.
 
 Before the forge accepts collaboration writes, ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
 
@@ -415,5 +430,6 @@ They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
 
-The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrade from version 1, the constraints of `profiles`, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
+That drill used schema version 1, so the insert into `profiles` was not part of it.

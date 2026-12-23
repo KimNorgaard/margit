@@ -1,10 +1,12 @@
 package collabdb
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -91,7 +94,7 @@ func wantErr(t *testing.T, what string, got, want error) {
 }
 
 func TestMatch(t *testing.T) {
-	m := with(createNotes)
+	m := migrations{schema[0], createNotes}
 	first, second := m.record(0), m.record(1)
 	edited := first
 	edited.checksum = second.checksum
@@ -176,6 +179,122 @@ func TestBootstrapIsAtomic(t *testing.T) {
 	}
 	wantErr(t, "Check", Check(t.Context(), db), ErrMissing)
 	wantErr(t, "Bootstrap", Bootstrap(t.Context(), db), nil)
+}
+
+func TestUpgradeFromVersion1(t *testing.T) {
+	db := newDatabase(t)
+	ctx := t.Context()
+	old := schema[:1]
+	wantErr(t, "create version 1", old.create(ctx, db), nil)
+	wantErr(t, "Check before", Check(ctx, db), ErrOutdated)
+	if query[bool](t, db, `SELECT to_regclass('margit_collaboration.profiles') IS NOT NULL`) {
+		t.Fatal("version 1 has a profiles table")
+	}
+
+	const ledgerRow = `SELECT m::text FROM margit_collaboration.schema_migrations m WHERE version = 1`
+	before := query[string](t, db, ledgerRow)
+	for _, err := range race(func() error { return Migrate(ctx, db) }) {
+		wantErr(t, "Migrate", err, nil)
+	}
+	wantErr(t, "Check after", Check(ctx, db), nil)
+	wantErr(t, "version 1 build after", old.verify(ctx, db), ErrIncompatible)
+	if got := version(t, db); got != len(schema) {
+		t.Errorf("version %d, want %d", got, len(schema))
+	}
+	if after := query[string](t, db, ledgerRow); after != before {
+		t.Errorf("ledger row of version 1 changed from %s to %s", before, after)
+	}
+}
+
+func TestProfiles(t *testing.T) {
+	for name, create := range map[string]func(context.Context, *sql.DB) error{
+		"bootstrap": Bootstrap,
+		"upgrade": func(ctx context.Context, db *sql.DB) error {
+			if err := schema[:1].create(ctx, db); err != nil {
+				return err
+			}
+			return Migrate(ctx, db)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newDatabase(t)
+			wantErr(t, "create", create(t.Context(), db), nil)
+			checkProfiles(t, db)
+		})
+	}
+}
+
+// checkProfiles tests the constraints of an empty profiles table.
+func checkProfiles(t *testing.T, db *sql.DB) {
+	t.Helper()
+	insert := func(account, handle any) error {
+		_, err := db.ExecContext(t.Context(),
+			`INSERT INTO margit_collaboration.profiles (account_id, handle) VALUES ($1, $2)`, account, handle)
+		return err
+	}
+
+	const alice = "01JF0000000000000000000000"
+	wantErr(t, "first profile", insert(alice, "kn_netic_dk"), nil)
+	for i, handle := range []string{
+		"a", "0", "a_b", "ab", "user", "user_abcdefgh234567zz", "user-abcdefgh234567zz", strings.Repeat("a", 64),
+	} {
+		wantErr(t, "handle "+handle, insert(fmt.Sprintf("01JF%022d", i+1), handle), nil)
+	}
+
+	// The test image has no locale that orders text differently from C, so the
+	// catalog has to show the collation.
+	if got := query[int](t, db, `
+SELECT count(*) FROM information_schema.columns
+WHERE table_schema = 'margit_collaboration' AND table_name = 'profiles' AND collation_name = 'C'`); got != 2 {
+		t.Errorf("%d columns with collation C, want account_id and handle", got)
+	}
+
+	const (
+		badAccount = "profiles_account_id_check"
+		badHandle  = "profiles_handle_check"
+	)
+	bob := "7" + strings.Repeat("Z", 25)
+	for name, tc := range map[string]struct {
+		account, handle any
+		want            string // the constraint, or the column for NOT NULL
+	}{
+		"second profile":     {alice, "other", "profiles_pkey"},
+		"taken handle":       {bob, "kn_netic_dk", "profiles_handle_key"},
+		"taken default":      {bob, "user-abcdefgh234567zz", "profiles_handle_key"},
+		"null account":       {nil, "bob", "account_id"},
+		"empty account":      {"", "bob", badAccount},
+		"lowercase account":  {strings.ToLower(bob), "bob", badAccount},
+		"short account":      {bob[:25], "bob", badAccount},
+		"long account":       {bob + "Z", "bob", badAccount},
+		"overflowed account": {"8" + bob[1:], "bob", badAccount},
+		"account with I":     {bob[:25] + "I", "bob", badAccount},
+		"account with L":     {bob[:25] + "L", "bob", badAccount},
+		"account with O":     {bob[:25] + "O", "bob", badAccount},
+		"account with U":     {bob[:25] + "U", "bob", badAccount},
+		"account newline":    {bob + "\n", "bob", badAccount},
+		"null handle":        {bob, nil, "handle"},
+		"empty handle":       {bob, "", badHandle},
+		"long handle":        {bob, strings.Repeat("a", 65), badHandle},
+		"uppercase":          {bob, "Bob", badHandle},
+		"not ASCII":          {bob, "bøb", badHandle},
+		"email":              {bob, "bob@example.com", badHandle},
+		"leading _":          {bob, "_bob", badHandle},
+		"trailing _":         {bob, "bob_", badHandle},
+		"double _":           {bob, "bob__b", badHandle},
+		"handle newline":     {bob, "bob\n", badHandle},
+		"hyphen":             {bob, "bob-b", badHandle},
+		"short default":      {bob, "user-abcdefgh234567z", badHandle},
+		"long default":       {bob, "user-abcdefgh234567zzz", badHandle},
+		"default not base32": {bob, "user-abcdefgh234567z1", badHandle},
+		"uppercase default":  {bob, "user-ABCDEFGH234567ZZ", badHandle},
+	} {
+		err := insert(tc.account, tc.handle)
+		e, ok := errors.AsType[*pgconn.PgError](err)
+		if !ok || cmp.Or(e.ConstraintName, e.ColumnName) != tc.want {
+			t.Errorf("%s: got %v, want a violation of %s", name, err, tc.want)
+		}
+	}
+	wantErr(t, "valid profile after the refused ones", insert(bob, "bob"), nil)
 }
 
 func TestDamagedLedger(t *testing.T) {

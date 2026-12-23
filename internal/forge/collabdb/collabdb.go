@@ -54,6 +54,20 @@ CREATE TABLE margit_collaboration.schema_migrations (
 	applied_at timestamptz NOT NULL DEFAULT now()
 );
 `},
+
+	// See docs/adr/0082-forge-profiles.md. account_id is a canonical ULID. A
+	// handle from a claim has no hyphen, so it can't take a default handle, which
+	// is user- and 16 base32 characters. Collation C compares bytes and keeps the
+	// unique indexes valid when the server's locale library changes.
+	{name: "create profiles", sql: `
+CREATE TABLE margit_collaboration.profiles (
+	account_id text        COLLATE "C" PRIMARY KEY
+		CHECK (account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	handle     text        COLLATE "C" NOT NULL UNIQUE
+		CHECK (length(handle) <= 64 AND handle ~ '^([a-z0-9]+(_[a-z0-9]+)*|user-[a-z2-7]{16})$'),
+	created_at timestamptz NOT NULL DEFAULT now()
+);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one
