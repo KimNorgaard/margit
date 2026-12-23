@@ -177,10 +177,27 @@ func TestEncodeRecordCanonical(t *testing.T) {
 func TestEncodeRecordRejects(t *testing.T) {
 	type gen = accounts.Generation
 	_, h := archiveChain(t, directory(recovery), bind, resign)
+	for _, item := range h {
+		g := item.gen
+		g.Directory = proto.CloneOf(g.Directory)
+		g.Directory.States = []*margitv1.AccountState{{}}
+		g.Envelope = marshal(t, envelope(t, marshal(t, g.Directory)))
+		if _, err := accounts.EncodeRecord(g); !errors.Is(err, accounts.ErrRecord) {
+			t.Errorf("generation %d with states: got %v, want ErrRecord", g.Directory.GetGeneration(), err)
+		}
+	}
+	version := func(v uint32) func(g *gen) {
+		return func(g *gen) {
+			g.Directory.SchemaVersion = v
+			g.Envelope = marshal(t, envelope(t, marshal(t, g.Directory)))
+		}
+	}
 	for name, tt := range map[string]struct {
 		change func(g *gen)
 		want   error
 	}{
+		"schema version 0":  {version(0), accounts.ErrSchemaVersion},
+		"schema version 3":  {version(3), accounts.ErrSchemaVersion},
 		"empty":             {func(g *gen) { *g = gen{} }, accounts.ErrCorrupt},
 		"no directory":      {func(g *gen) { g.Directory = nil }, accounts.ErrCorrupt},
 		"changed directory": {func(g *gen) { g.Directory.Generation++ }, accounts.ErrCorrupt},
@@ -307,6 +324,12 @@ func TestReplayNextRejects(t *testing.T) {
 			sum := sha512.Sum384(marshal(t, &margitv1.SignedAccountDirectory{Directory: marshal(t, n), Signatures: d.GetSignatures()}))
 			d.Sha384 = sum[:]
 		}, signing.ErrSignature},
+		"states in the header, matching digest": {func(_ *rec, d *delta, _ *event) {
+			n := withStates(h[1].gen.Directory, state(10, true, 0, 30))
+			d.Header.States = n.GetStates()
+			sum := sha512.Sum384(marshal(t, &margitv1.SignedAccountDirectory{Directory: marshal(t, n), Signatures: d.GetSignatures()}))
+			d.Sha384 = sum[:]
+		}, accounts.ErrRecord},
 		"no intent": {func(_ *rec, _ *delta, e *event) { proto.Reset(e) }, signing.ErrSignature},
 		"tampered intent": {func(_ *rec, _ *delta, e *event) {
 			e.Event[len(e.GetEvent())-1] ^= 1

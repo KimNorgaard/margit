@@ -182,6 +182,14 @@ func canonical(d *margitv1.AccountDirectory) []byte {
 		eb = appendBytes(eb, 2, []byte(e.GetAccountId()))
 		b = appendBytes(b, 13, appendBytes(eb, 3, []byte(e.GetEventId())))
 	}
+	for _, s := range d.GetStates() {
+		sb := appendBytes(nil, 1, []byte(s.GetAccountId()))
+		if s.GetSuspended() {
+			sb = appendUint(sb, 2, 1)
+		}
+		sb = appendBytes(sb, 3, appendUint(nil, 1, uint64(s.GetNotBefore().GetSeconds())))
+		b = appendBytes(b, 14, appendBytes(sb, 4, []byte(s.GetEventId())))
+	}
 	return b
 }
 
@@ -597,11 +605,15 @@ func FuzzDecodeDirectory(f *testing.F) {
 	}
 	f.Add(append(marshal(f, d), unknown()...))
 	f.Add([]byte{0x08, 0x81, 0x00})
+	f.Add(marshal(f, withStates(d, state(10, true, 0, 30))))
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		b := marshal(t, &margitv1.SignedAccountDirectory{Directory: payload, Signatures: sigs})
 		got, err := accounts.Decode(t.Context(), verifierFunc(accept), c, b)
 		if err != nil {
 			return
+		}
+		if len(got.GetStates()) > 0 {
+			t.Fatal("decoded state records in version 1")
 		}
 		if !bytes.Equal(canonical(got), payload) {
 			t.Fatal("decoded a directory with another encoding")

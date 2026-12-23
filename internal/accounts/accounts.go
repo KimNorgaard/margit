@@ -19,8 +19,8 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// SchemaVersion is the only directory schema version this code reads and
-// writes.
+// SchemaVersion is the only directory schema version that Decode reads and
+// Encode writes, and so the only one a live directory can have.
 const SchemaVersion = 1
 
 const (
@@ -148,11 +148,15 @@ func (c Config) match(d *margitv1.AccountDirectory) error {
 // refuses a directory that Decode with c would refuse. The caller sets every
 // field, with a fresh writer token.
 func Encode(s Signer, c Config, d *margitv1.AccountDirectory) ([]byte, error) {
+	return encodeVersion(s, c, d, SchemaVersion)
+}
+
+func encodeVersion(s Signer, c Config, d *margitv1.AccountDirectory, version uint32) ([]byte, error) {
 	b, err := marshal(d)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := decodeDirectory(c, b); err != nil {
+	if _, err := decodeDirectory(c, b, version); err != nil {
 		return nil, err
 	}
 	sigs, err := s.Sign(message(b))
@@ -174,6 +178,10 @@ func Encode(s Signer, c Config, d *margitv1.AccountDirectory) ([]byte, error) {
 // reads at most MaxSize+1 bytes. An error from v is wrapped, so a failed read
 // of the key set stays distinct from a bad signature.
 func Decode(ctx context.Context, v Verifier, c Config, b []byte) (*margitv1.AccountDirectory, error) {
+	return decodeVersion(ctx, v, c, b, SchemaVersion)
+}
+
+func decodeVersion(ctx context.Context, v Verifier, c Config, b []byte, version uint32) (*margitv1.AccountDirectory, error) {
 	directory, sigs, err := decodeEnvelope(b)
 	if err != nil {
 		return nil, err
@@ -181,7 +189,7 @@ func Decode(ctx context.Context, v Verifier, c Config, b []byte) (*margitv1.Acco
 	if err := v.VerifyTrusted(ctx, message(directory), sigs); err != nil {
 		return nil, fmt.Errorf("accounts: verify directory: %w", err)
 	}
-	return decodeDirectory(c, directory)
+	return decodeDirectory(c, directory, version)
 }
 
 func message(directory []byte) []byte {
@@ -239,7 +247,9 @@ func cutField(b []byte, num protowire.Number) (value, rest []byte, ok bool) {
 	return value, b[n+m:], true
 }
 
-func decodeDirectory(c Config, b []byte) (*margitv1.AccountDirectory, error) {
+// decodeDirectory decodes and checks a directory of exactly the given schema
+// version.
+func decodeDirectory(c Config, b []byte, version uint32) (*margitv1.AccountDirectory, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -250,7 +260,7 @@ func decodeDirectory(c Config, b []byte) (*margitv1.AccountDirectory, error) {
 
 	// A later version may add fields, so its number is checked before they
 	// make the encoding noncanonical.
-	if v := d.GetSchemaVersion(); v != SchemaVersion {
+	if v := d.GetSchemaVersion(); v != version {
 		return nil, fmt.Errorf("%w: %d", ErrSchemaVersion, v)
 	}
 	if err := checkCanonical(b, d); err != nil {
@@ -260,6 +270,9 @@ func decodeDirectory(c Config, b []byte) (*margitv1.AccountDirectory, error) {
 		return nil, err
 	}
 	if err := checkBindings(d); err != nil {
+		return nil, err
+	}
+	if err := checkStates(d); err != nil {
 		return nil, err
 	}
 	if err := c.match(d); err != nil {

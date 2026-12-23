@@ -40,7 +40,7 @@ var ErrRecord = errors.New("accounts: invalid archive record")
 // EncodeRecord returns the canonical archive record of g. The first generation
 // of an epoch is a full snapshot, and every other one is a delta. The caller
 // verifies g first. EncodeRecord checks no signatures, and only refuses a g
-// whose parts don't belong together.
+// whose parts don't belong together or whose directory version Replay can't read.
 func EncodeRecord(g Generation) ([]byte, error) {
 	d := g.Directory
 	directory, sigs, err := decodeEnvelope(g.Envelope)
@@ -49,6 +49,14 @@ func EncodeRecord(g Generation) ([]byte, error) {
 	}
 	if err := checkCanonical(directory, d); err != nil {
 		return nil, fmt.Errorf("envelope holds another directory: %w", err)
+	}
+
+	// decodeRecord doesn't look inside a snapshot, so it can't catch this.
+	if v := d.GetSchemaVersion(); v != SchemaVersion {
+		return nil, fmt.Errorf("%w: %d", ErrSchemaVersion, v)
+	}
+	if len(d.GetStates()) != 0 {
+		return nil, fmt.Errorf("%w: version 1 directory contains state records", ErrRecord)
 	}
 	if err := matchSignedIntent(g.Intent, d); err != nil {
 		return nil, err
@@ -262,9 +270,10 @@ func decodeRecord(b []byte) (record, error) {
 		return record{}, fmt.Errorf("%w: delta: %w", ErrRecord, err)
 	}
 
-	// Replay replaces the bindings, so any here would go unnoticed.
-	if h := r.delta.GetHeader(); h == nil || len(h.GetBindings()) > 0 {
-		return record{}, fmt.Errorf("%w: delta without a header, or with bindings in it", ErrRecord)
+	// Replay replaces the bindings, so any here would go unnoticed. A version 1
+	// record describes a version 1 directory, which has no state records.
+	if h := r.delta.GetHeader(); h == nil || len(h.GetBindings()) > 0 || len(h.GetStates()) > 0 {
+		return record{}, fmt.Errorf("%w: delta without a header, or with bindings or states in it", ErrRecord)
 	}
 	return r, nil
 }

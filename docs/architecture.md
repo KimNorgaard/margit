@@ -361,7 +361,9 @@ It keeps that generation in memory only, so a restart checks the complete histor
 Keep the historical client configuration for every change in the epoch.
 Sign-in and the operator commands do not call the resolver yet, and no setting selects the mode.
 Sign-in does not yet read or write this directory.
-`internal/accounts` can also check [suspension records](spec/04-formats.md#594-account-state-records) and changes to them, but no directory holds them yet, so accounts cannot be suspended ([ADR 0083](adr/0083-account-suspension.md)).
+`internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
+Only tests use it.
+Pods read and write version 1 and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 | Client | Credential |
 |---|---|

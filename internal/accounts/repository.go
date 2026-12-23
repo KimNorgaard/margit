@@ -316,7 +316,7 @@ func (r *Repository) sign(ctx context.Context, a wal.Actor, c Config, d *margitv
 	// invalid is found here and leaves no event.
 	b, err := marshal(d)
 	if err == nil {
-		_, err = decodeDirectory(c, b)
+		_, err = decodeDirectory(c, b, SchemaVersion)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIntent, err)
