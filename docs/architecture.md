@@ -361,6 +361,7 @@ It keeps that generation in memory only, so a restart checks the complete histor
 Keep the historical client configuration for every change in the epoch.
 Sign-in and the operator commands do not call the resolver yet, and no setting selects the mode.
 Sign-in does not yet read or write this directory.
+`internal/accounts` can also check [suspension records](spec/04-formats.md#594-account-state-records) and changes to them, but no directory holds them yet, so accounts cannot be suspended ([ADR 0083](adr/0083-account-suspension.md)).
 
 | Client | Credential |
 |---|---|

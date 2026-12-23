@@ -605,6 +605,45 @@ A reader checking a transition MUST verify both signed envelopes against their r
 Initialization and recovery start epochs, so neither can follow another generation within the same epoch.
 Checking a pair of envelopes cannot establish that either generation was published or archived.
 
+#### 5.9.4. Account state records
+
+[ADR 0083](../adr/0083-account-suspension.md) adds suspension to the directory.
+An `AccountState` record says whether one account is suspended and which of its credentials stay refused after it is reactivated.
+An account without a record is active.
+
+No directory carries these records yet.
+Version 1 has no field for them, so a version 1 reader rejects them as an unknown field under section 5.9.1.
+Directory version 2, which will hold them, is not specified yet.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `account_id` | `string` | ULID of an account in the binding list. |
+| 2 | `suspended` | `bool` | Whether the account is suspended. |
+| 3 | `not_before` | `Timestamp` | Credentials issued before this time are refused. Unset until the first reactivation. |
+| 4 | `event_id` | `string` | ULID of the audit event of the record's last change. |
+
+A reader MUST reject a list of state records that breaks any of the following rules.
+
+- Account IDs are strictly increasing in byte order, and each one occurs in the binding list.
+- Each event ID occurs once among the state records and the bindings.
+- `not_before`, when set, is a whole number of seconds from 1 to 2^35 - 1 after the Unix epoch.
+  Zero is rejected because it would be a second encoding of an unset time.
+- A record with `suspended` false has `not_before` set, because only a reactivation produces one.
+
+The upper bound on `not_before` falls in the year 3058 and limits its varint to 5 bytes.
+The largest record then takes 68 bytes as an element of a repeated field numbered 15 or lower, including the field tag and length.
+A directory that holds state records counts those 68 bytes for every binding toward the 7 MiB binding limit, whether or not the account has a record.
+Without that reservation, a full directory could not suspend anyone.
+
+A suspension or a reactivation changes the record of one account.
+A reader checking such a change MUST reject it unless all of the following rules hold.
+
+- Exactly one record is added or changed, and its event ID is that of the write.
+  Every other record stays the same, and none is removed.
+- A suspension applies to an active account and leaves `not_before` as it was.
+- A reactivation applies to a suspended account and sets `not_before` no earlier than the stored value.
+  An earlier value would make refused credentials valid again.
+
 ### 5.10. Account archive records
 
 An `AccountArchiveRecord` holds one generation's recovery data and its signed audit intent.
@@ -1164,6 +1203,7 @@ syntax = "proto3";
 
 package margit.v1;
 
+import "google/protobuf/timestamp.proto";
 import "margit/v1/wal.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
@@ -1245,6 +1285,21 @@ message AccountBinding {
   string account_id = 2;
   // The audit intent of the write that added the binding.
   string event_id = 3;
+}
+
+// AccountState is the suspension state of one account. An account without one
+// is active. No version 1 directory holds it. See
+// docs/adr/0083-account-suspension.md.
+message AccountState {
+  // The account_id of a binding.
+  string account_id = 1;
+  bool suspended = 2;
+  // Credentials issued before this time stay refused after a reactivation.
+  // Whole seconds from 1 to 2^35-1, which keeps the encoded size bounded. Unset
+  // until the first reactivation, and never moved back.
+  google.protobuf.Timestamp not_before = 3;
+  // The audit intent of the write that last changed this record.
+  string event_id = 4;
 }
 ```
 
