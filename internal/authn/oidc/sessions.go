@@ -57,11 +57,12 @@ func NewSessionsHandler(cfg SessionsConfig) http.Handler {
 }
 
 // ParseSessionSecret decodes the forge's client secret, 32 random bytes in
-// unpadded URL-safe base64. Its error doesn't hold the secret.
+// unpadded URL-safe base64. The forge's reviewer secret has the same form. Its
+// error doesn't hold the secret.
 func ParseSessionSecret(s string) ([]byte, error) {
 	b, ok := decode32(s)
 	if !ok {
-		return nil, errors.New("oidc: a session secret is 32 bytes in unpadded URL-safe base64")
+		return nil, errors.New("oidc: the secret must be 32 bytes in unpadded URL-safe base64")
 	}
 	return b, nil
 }

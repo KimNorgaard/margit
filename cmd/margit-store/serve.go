@@ -303,7 +303,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads, RunDir: run})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads, RunDir: run})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withSessions(withAuth(h, auth), sessions), api)), writeIdle))
 }
 
@@ -333,6 +333,9 @@ func loadLocal(c config) (signer *signing.Signer, tokenKeys token.Keys, setup au
 	}
 	if c.oidc.issuer != "" {
 		if setup, err = readOIDCFiles(c.oidc, tokenKeys); err != nil {
+			return
+		}
+		if err = setup.readReviewerSecrets(c.accounts); err != nil {
 			return
 		}
 	}

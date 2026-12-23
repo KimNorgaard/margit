@@ -42,14 +42,22 @@ var csrfInput = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
 func newBrowserStore(t *testing.T) *fake.Store {
 	t.Helper()
 	st := newSessionStore(t)
+	createApp(t, st)
+	return st
+}
+
+// createApp creates the private repository acme/app in st and returns its ID.
+func createApp(t *testing.T, st *fake.Store) string {
+	t.Helper()
 	if _, err := createorg.Create(t.Context(), st, audit.NewWriter(st, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	w := wal.NewWriter(st, wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), signingtest.Signer(), time.Now)
-	if _, err := createrepo.Create(t.Context(), st, w, wal.Actor{}, "acme", "app", nil); err != nil {
+	id, err := createrepo.Create(t.Context(), st, w, wal.Actor{}, "acme", "app", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return st
+	return id
 }
 
 // storagePod serves the sign-in routes and the Storage API over st without
@@ -100,7 +108,7 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	cfg := storageapi.Config{
 		Store: st, Guard: wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), Names: names.NewCache(st), Audit: aw,
 		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Accounts: f.checker, Now: time.Now}, Authz: builtin.New(),
-		Accounts: f.lookup, AccountAdmin: f.admin, Log: o.log, ReadSlots: make(chan struct{}, 1),
+		Accounts: f.lookup, AccountStates: f.checker, ReviewerSecrets: f.reviewerSecrets, AccountAdmin: f.admin, Log: o.log, ReadSlots: make(chan struct{}, 1),
 	}
 	for _, f := range o.change {
 		f(&cfg)

@@ -32,6 +32,7 @@ A pod needs:
 | OIDC client secret and scope map | A Secret and a ConfigMap, only with `-oidc-issuer` |
 | Session secret of the web UI | A Secret, only with `-oidc-forge-client-id` ([Web UI sign-in](#sign-in)) |
 | Account pin and archive credentials | Two files from a Secret, only with `-account-pin-file` ([Enable accounts](#enable-accounts)) |
+| Reviewer secret | A Secret, only with `-reviewer-secret-file` ([Active accounts route](#active-accounts-route)) |
 | Webhook file and secrets | A Secret, only with `-webhooks` |
 
 ## Image
@@ -466,7 +467,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts route](#active-accounts-route) takes the reviewer secret besides an access token. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -1272,6 +1273,42 @@ Both commands work in every provisioning mode, once every pod has accounts on.
 - If a suspension fails or its outcome is unknown and access has to end now, [end the person's access without accounts](#end-access-without-accounts).
   Use a service-account token or the command in a pod for that, because a human administrator's token needs the account directory too.
   Do the same for a person without an account, whose tokens from before accounts were on work until they expire.
+
+### Active accounts route
+
+`POST /-/api/v1/repos/<org>/<repo>/active-accounts` tells the forge which of the account IDs it sends are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+It is closed by default, and no other feature needs it.
+`margit-forge` has no setting for it yet.
+
+| Flag of `margit-store serve` | Default | Meaning |
+|---|---|---|
+| `-reviewer-secret-file` | empty | File with the reviewer secret, which opens the route. Needs `-account-pin-file` |
+| `-previous-reviewer-secret-file` | empty | File with a second accepted reviewer secret, only while it rotates |
+
+The secret is 32 random bytes in unpadded URL-safe base64:
+
+```sh
+umask 077
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > reviewer-secret
+```
+
+- Generate it separately from every other secret.
+  The pod refuses to start if it equals a session secret or the secret in `-oidc-client-secret-file`.
+- The pod also refuses to start if a file is missing or malformed, or if either flag is given without `-account-pin-file`.
+- The secret alone gives no access.
+  Each request also needs the access token of a person with an account and write access to the repository.
+- The pod reads the files only at startup, so a changed Secret needs a rollout.
+- Upgrade every storage pod before you add the flags, because an older pod exits on them.
+- Remove both flags when you remove `-account-pin-file`.
+
+To rotate the secret without an interruption:
+
+1. On storage, set `-reviewer-secret-file` to the new secret and `-previous-reviewer-secret-file` to the old one, and roll out.
+1. Switch the client to the new secret.
+1. On storage, remove `-previous-reviewer-secret-file` and roll out.
+
+After a leak, replace the secret on both sides without `-previous-reviewer-secret-file`.
+The client's requests get 403 with the code `invalid_reviewer_client` until both sides have the new one.
 
 ### Keep archive records under retention
 

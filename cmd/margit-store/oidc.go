@@ -158,15 +158,23 @@ type authSetup struct {
 	// sessionSecrets are the forge's accepted secrets.
 	sessionSecrets [][]byte
 
+	// reviewerSecrets are the forge's accepted secrets for the active accounts
+	// route.
+	reviewerSecrets [][]byte
+
 	// useAccounts sets these, which all use repo. closeAccounts sets the others and
 	// leaves repo nil. While accounts are off they must be plain nils, because an
 	// interface that holds a nil pointer counts as on.
-	// accounts decides on every sign-in, checker on every human credential, lookup
-	// names the caller's account, and admin suspends and reactivates accounts.
+	// accounts decides on every sign-in, checker on every human credential and on
+	// which accounts are active, lookup names the caller's account, and admin
+	// suspends and reactivates accounts.
 	repo     *accounts.Repository
 	accounts oidc.AccountPolicy
-	checker  token.AccountChecker
-	lookup   interface {
+	checker  interface {
+		token.AccountChecker
+		Active(ctx context.Context, ids []string) ([]string, error)
+	}
+	lookup interface {
 		LookupHuman(ctx context.Context, principal string) (string, error)
 	}
 	admin interface {
@@ -199,20 +207,29 @@ func readOIDCFiles(c oidcConfig, keys token.Keys) (authSetup, error) {
 	if f.scopeMap, err = oidc.ParseScopeMap(b, builtin.CheckScope); err != nil {
 		return f, fmt.Errorf("oidc scope map %s: %w", c.scopeMapFile, err)
 	}
-	for _, file := range []string{c.sessionSecretFile, c.prevSessionSecretFile} {
+	f.sessionSecrets, err = readForgeSecrets("session secret", c.sessionSecretFile, c.prevSessionSecretFile)
+	return f, err
+}
+
+// readForgeSecrets reads the secrets that the forge authenticates with from
+// files and skips empty names. what names the secret in errors.
+func readForgeSecrets(what string, files ...string) ([][]byte, error) {
+	var secrets [][]byte
+	for _, file := range files {
 		if file == "" {
 			continue
 		}
-		if b, err = os.ReadFile(file); err != nil {
-			return f, fmt.Errorf("session secret: %w", err)
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		s, err := oidc.ParseSessionSecret(string(bytes.TrimRight(b, " \t\r\n")))
 		if err != nil {
-			return f, fmt.Errorf("session secret %s: %w", file, err)
+			return nil, fmt.Errorf("%s %s: %w", what, file, err)
 		}
-		f.sessionSecrets = append(f.sessionSecrets, s)
+		secrets = append(secrets, s)
 	}
-	return f, nil
+	return secrets, nil
 }
 
 // handlers discovers the issuer, unless accounts are closed, and returns the

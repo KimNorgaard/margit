@@ -414,7 +414,7 @@ A new binding's audit intent has the ID that the pod gave the HTTP request.
 
 `serve` turns accounts on with `-account-pin-file` ([Spec 9](spec/09-auth.md#78-turning-accounts-on)).
 
-- One version 2 `accounts.Repository` serves the sign-in policy, the caller route, the suspension routes, and the credential checker that tokens and sessions share.
+- One version 2 `accounts.Repository` serves the sign-in policy, the caller route, the suspension routes, and the credential checker that tokens, sessions and the active accounts route share.
   A pod that suspends an account therefore refuses its credentials at once, and the other pods do so within 10 seconds.
 - If the pin doesn't match the issuer and the client IDs of the `-oidc-` flags, there is no repository.
   `closedAccounts` takes its place in the policy, the caller route, the suspension routes and the credential checker, and never reaches a decision about a person.
@@ -505,9 +505,12 @@ Its log names the kind of failure without the text of the store's error.
   Both are checked before the body is read.
 - A wrong client secret has an error code of its own, so the forge can tell it from a caller without access.
 - Unknown and suspended accounts are both left out, and the answer says nothing about what an account may access.
-- `accounts.CredentialChecker` can supply the account state, from the same copy of the directory as its credential checks.
+- The pod's one `accounts.CredentialChecker` supplies the account state, from the same copy of the directory as its credential checks.
   Without a recent copy it fails, and never returns a shorter list.
-- `serve` configures neither the secret nor the source of the account state yet, so the route refuses every request.
+- `serve` reads the client secret from `-reviewer-secret-file`, and a second one from `-previous-reviewer-secret-file` while it rotates.
+  Both flags need `-account-pin-file`.
+  Without a secret the pod starts as usual and the route refuses every request.
+- A pod refuses to start if a reviewer secret equals a session secret or the OIDC client secret, so none of those opens this route.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
