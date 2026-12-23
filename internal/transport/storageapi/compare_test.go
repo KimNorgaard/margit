@@ -80,6 +80,29 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestCompareTips(t *testing.T) {
+	c := newComparison(t)
+	c.src.git(nil, "tag", "-a", "-m", "v1", "v1", c.h2)
+	tag := c.src.git(nil, "rev-parse", "v1")
+	c.src.push("refs/tags/v1", tag)
+	for query, want := range map[string][2]string{
+		"base=refs/heads/main&head=refs/heads/topic": {c.b1, c.h2},
+		"head=refs/heads/topic":                      {c.b1, c.h2},
+		"base=" + c.b1 + "&head=" + c.h2:             {c.b1, c.h2},
+		"base=refs/heads/main&head=refs/tags/v1":     {c.b1, c.h2},
+		"base=refs/heads/main&head=" + tag:           {c.b1, c.h2},
+
+		// A literal stays that commit, although main and topic are past it.
+		"base=" + c.mb + "&head=" + c.h1: {c.mb, c.h1},
+	} {
+		var cmp storageapiv1.Comparison
+		c.do("GET", "/-/api/v1/repos/acme/app/compare?"+query, "appreader", "").decode(t, http.StatusOK, &cmp)
+		if got := [2]string{cmp.BaseOid, cmp.HeadOid}; got != want || cmp.MergeBase != c.mb {
+			t.Errorf("%s: tips %v, merge base %s, want %v and %s", query, got, cmp.MergeBase, want, c.mb)
+		}
+	}
+}
+
 func TestComparePatch(t *testing.T) {
 	c := newComparison(t)
 	req := "/-/api/v1/repos/acme/app/compare?base=refs/heads/main&head=refs/heads/topic"

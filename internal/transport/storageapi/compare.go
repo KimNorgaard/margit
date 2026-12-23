@@ -117,7 +117,7 @@ func (g *git) mergeBase(ctx context.Context, a, b string) (string, error) {
 // comparison builds the JSON comparison of base and head, whose merge base
 // is mb.
 func (g *git) comparison(ctx context.Context, base, head, mb string) (*storageapiv1.Comparison, error) {
-	cmp := &storageapiv1.Comparison{MergeBase: mb}
+	cmp := &storageapiv1.Comparison{BaseOid: base, HeadOid: head, MergeBase: mb}
 	out, err := g.output(ctx, "rev-list", "--left-right", "--count", "--end-of-options", base+"..."+head)
 	if err != nil {
 		return nil, err

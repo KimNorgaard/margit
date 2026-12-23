@@ -288,6 +288,9 @@ type Comparison struct {
 	// AheadBy Commits in head that aren't in base.
 	AheadBy int64 `json:"ahead_by"`
 
+	// BaseOid The commit base resolved to. Object ID in lowercase hex.
+	BaseOid string `json:"base_oid"`
+
 	// BehindBy Commits in base that aren't in head.
 	BehindBy int64 `json:"behind_by"`
 
@@ -296,6 +299,9 @@ type Comparison struct {
 
 	// Files The files that differ, in path order, at most 300.
 	Files []FileChange `json:"files"`
+
+	// HeadOid The commit head resolved to, in the same manifest as base. Object ID in lowercase hex.
+	HeadOid string `json:"head_oid"`
 
 	// MergeBase Object ID in lowercase hex.
 	MergeBase string `json:"merge_base"`

@@ -512,6 +512,39 @@ func readPreview(resp *http.Response, path string) (*BlobPreview, error) {
 	return &BlobPreview{Data: b, Size: int64(len(b))}, nil
 }
 
+// commitID is the form of a full object ID.
+var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// Compare reads what head adds to base since their merge base. base and head
+// are full ref names or commit IDs, and an empty base means the default branch.
+// BaseOid and HeadOid are the commits the server compared. An answer without
+// them, as from a server that predates them, is an error, and so is one that
+// differs from a commit ID in base or head. The ID of an annotated tag is
+// therefore an error too, because the server answers with the commit it tags.
+func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
+	p, err := repoPath(org, repo, "/compare")
+	if err != nil {
+		return nil, err
+	}
+	p += "?" + url.Values{"base": {base}, "head": {head}}.Encode()
+	var cmp storageapiv1.Comparison
+	if _, err := c.getLimited(ctx, p, commitsLimit, &cmp); err != nil {
+		return nil, err
+	}
+	for _, tip := range []struct{ field, rev, oid string }{
+		{"base_oid", base, cmp.BaseOid},
+		{"head_oid", head, cmp.HeadOid},
+	} {
+		if !commitID.MatchString(tip.oid) {
+			return nil, fmt.Errorf("client: GET %s: missing or malformed %s", p, tip.field)
+		}
+		if commitID.MatchString(tip.rev) && tip.oid != tip.rev {
+			return nil, fmt.Errorf("client: GET %s: %s is %s, want %s", p, tip.field, tip.oid, tip.rev)
+		}
+	}
+	return &cmp, nil
+}
+
 // ComparePatch reads the patch from the merge base of base and head to head,
 // in git's format. base and head are full ref names or object IDs. The patch
 // can hold bytes that aren't UTF-8. One over PreviewLimit is ErrTooLarge, and
