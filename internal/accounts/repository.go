@@ -497,7 +497,8 @@ func (r *Repository) Initialize(ctx context.Context, a wal.Actor) (Snapshot, err
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return r.publish(ctx, c, d, env, objectstore.CreateOnly())
+	s, _, err := r.publish(ctx, c, d, env, objectstore.CreateOnly())
+	return s, err
 }
 
 // checkNeverArchived returns an error if the archive holds generation first, which
@@ -541,6 +542,14 @@ func (r *Repository) checkNeverArchived(ctx context.Context, first uint64) error
 // refuses every generation for good. It does the same if the record of the latest
 // generation it confirmed is that successor and has changed.
 func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch Change) (Snapshot, error) {
+	next, _, err := r.replaceWithEvent(ctx, a, cur, ch)
+	return next, err
+}
+
+// replaceWithEvent is Replace, and also returns the event ID of the proposed generation if
+// it sent the write. An empty ID proves that it sent none, even if it recorded an
+// intent.
+func (r *Repository) replaceWithEvent(ctx context.Context, a wal.Actor, cur Snapshot, ch Change) (Snapshot, string, error) {
 	ctx = withRepository(ctx, r)
 
 	// Decoding again refuses a zero Snapshot and one of another directory, and
@@ -548,18 +557,18 @@ func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch 
 	gen := cur.gen
 	prev, err := decodeVersion(ctx, r.o.Verifier, r.o.Config, gen.Envelope, r.schema)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("current generation: %w", err)
+		return Snapshot{}, "", fmt.Errorf("current generation: %w", err)
 	}
 	gen.Directory = prev
 
 	// The snapshot may come from another Repository. Neither an invalid change nor
 	// an archive outage may hide that it contradicts this one.
 	if err := r.checkLatest(gen); err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, "", err
 	}
 	next, err := r.propose(gen, ch)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, "", err
 	}
 	c := r.o.Config
 	if cl := ch.Clients; cl != nil {
@@ -567,18 +576,22 @@ func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch 
 	}
 
 	if err := r.preflight(ctx, gen, next); err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, "", err
 	}
 	env, err := r.sign(ctx, a, c, next)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, "", err
 	}
 	next, err = verifySuccessorVersion(ctx, r.o.Verifier,
 		Signed{Config: r.o.Config, Envelope: gen.Envelope}, Signed{Config: c, Envelope: env}, r.schema)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, "", err
 	}
-	return r.publish(ctx, c, next, env, objectstore.IfMatch(cur.version))
+	s, sent, err := r.publish(ctx, c, next, env, objectstore.IfMatch(cur.version))
+	if !sent {
+		return Snapshot{}, "", err
+	}
+	return s, next.GetEventId(), err
 }
 
 // preflight checks that the archive holds g and its history before a write
@@ -700,11 +713,12 @@ func (r *Repository) sign(ctx context.Context, a wal.Actor, c Config, d *margitv
 }
 
 // publish sends env, which holds d, once. It returns d only when the write
-// landed and the archive confirmed it.
-func (r *Repository) publish(ctx context.Context, c Config, d *margitv1.AccountDirectory, env []byte, cond objectstore.Condition) (Snapshot, error) {
+// landed and the archive confirmed it. It also reports whether it sent the write,
+// and false proves that env can never land.
+func (r *Repository) publish(ctx context.Context, c Config, d *margitv1.AccountDirectory, env []byte, cond objectstore.Condition) (Snapshot, bool, error) {
 	// A context that is already done sends no write.
 	if err := ctx.Err(); err != nil {
-		return Snapshot{}, fmt.Errorf("accounts: write directory: %w", err)
+		return Snapshot{}, false, fmt.Errorf("accounts: write directory: %w", err)
 	}
 
 	// Another call may have rejected the archive or found a later generation since
@@ -712,33 +726,34 @@ func (r *Repository) publish(ctx context.Context, c Config, d *margitv1.AccountD
 	// later is concurrent with it.
 	highest, err := r.state()
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, false, err
 	}
 
 	// An object restored with the same bytes can have the same version, so the
 	// CAS alone could extend a directory that was rolled back.
 	if gen := d.GetGeneration(); gen <= highest {
-		return Snapshot{}, fmt.Errorf("%w: generation %d proposed, and %d was already confirmed or archived", ErrConflict, gen, highest)
+		return Snapshot{}, false, fmt.Errorf("%w: generation %d proposed, and %d was already confirmed or archived", ErrConflict, gen, highest)
 	}
 	pctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	version, err := r.o.Store.Put(pctx, Key, bytes.NewReader(env), int64(len(env)), cond)
 	cancel()
 	if err != nil {
+		if !errors.Is(err, objectstore.ErrPreconditionFailed) && !errors.Is(err, objectstore.ErrUnknownOutcome) {
+			// The store sent no request.
+			return Snapshot{}, false, fmt.Errorf("accounts: write directory: %w", err)
+		}
 		version, err = r.resolve(ctx, c, d.GetGeneration(), env, err)
 		if err != nil {
-			return Snapshot{}, err
+			return Snapshot{}, true, err
 		}
 	}
-	return r.confirm(ctx, d, env, version)
+	s, err := r.confirm(ctx, d, env, version)
+	return s, true, err
 }
 
 // resolve rereads the directory once after a write of env, at generation gen,
 // failed with cause. It returns the version of env if env is live.
 func (r *Repository) resolve(ctx context.Context, c Config, gen uint64, env []byte, cause error) (objectstore.Version, error) {
-	if !errors.Is(cause, objectstore.ErrPreconditionFailed) && !errors.Is(cause, objectstore.ErrUnknownOutcome) {
-		// The store sent no request.
-		return "", fmt.Errorf("accounts: write directory: %w", cause)
-	}
 	b, version, err := r.get(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w, then %w", ErrUnknownOutcome, cause, err)

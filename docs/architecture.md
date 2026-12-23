@@ -412,7 +412,13 @@ A reactivation names the event ID of the suspension it lifts, so a delayed reque
 It moves the account's cutoff to at least one minute from now, so older credentials stay refused.
 The repository checks the change against the generation it replaces, and refuses one that doesn't apply before it writes an audit event.
 It records the administrator and token ID it is given.
-Its caller must resolve the subject to an account, authorize the administrator against the same generation, reject self-reactivation and settle uncertain outcomes, and no such caller exists yet.
+`accounts.Administrator` is its caller for suspensions and reactivations ([Spec 3](spec/03-bucket-layout.md#44-account-directory)).
+It resolves the subject to an account, checks the administrator's own account in the generation each write replaces, and rejects self-reactivation.
+After a failed write it compares the event ID in the account's confirmed state record with the one before the write and with the one of the intent it recorded for that write.
+Only the latter shows that the change is its own.
+It never reads an intent again to find out, because the audit log or the archive could return another signed intent with the same event ID.
+An attempt that sent no write has a known outcome, even if it recorded an intent, and a failed reread doesn't replace its error.
+It expects a caller that already checked `host:admin`, and no route or command calls it yet.
 Before that repository uses a generation it has not confirmed, or replaces one, it looks for the next one in the archive ([Spec 3](spec/03-bucket-layout.md#44-account-directory)).
 If the archive holds it and the live directory has not advanced, the live directory was restored from an old copy, and the repository refuses it.
 It also refuses to initialize a directory whose first generation is already archived.

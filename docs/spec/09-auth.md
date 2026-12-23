@@ -1184,7 +1184,8 @@ A compromised forge can read whatever its visitors can read while they use it.
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- The operations that suspend and reactivate an account and the setting that turns on credential checks are not specified yet.
+- The requests that suspend and reactivate an account and the setting that turns on credential checks are not specified yet.
+  [Spec 3, Bucket layout](03-bucket-layout.md), section 4.4, covers the write behind them.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
