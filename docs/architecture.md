@@ -412,6 +412,14 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
 - Try again after a transient failure.
 - Keep Git access for service accounts running meanwhile, so `/readyz` can't wait for the load ([ADR 0079](adr/0079-storage-account-directory.md)).
 
+`POST /-/api/v1/repos/{org}/{repo}/active-accounts` tells the forge which of up to 100 account IDs are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+
+- It needs the token of a human with an account and write access to the repository, and a client secret that only the forge has.
+  Both are checked before the body is read.
+- A wrong client secret has an error code of its own, so the forge can tell it from a caller without access.
+- Unknown and suspended accounts are both left out, and the answer says nothing about what an account may access.
+- `serve` configures neither the secret nor the source of the account state yet, so the route refuses every request.
+
 | Client | Credential |
 |---|---|
 | Human, web UI | OIDC authorization code flow through the forge, which ends in a session cookie. The forge exchanges it for a short-lived read token for each page |
@@ -530,7 +538,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, for the forge only and off by default |
 
 All run on the same listener.

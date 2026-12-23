@@ -966,6 +966,7 @@ Scopes attached to the anonymous principal are ignored.
 
 Authorization defines five actions, `Read`, `Write`, `Admin`, `HostAdmin` and `ReadSelf`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
+The active accounts route of the Storage API checks `Write` too, and needs a client secret of the forge besides the caller's token ([Spec 13, Storage API](13-storage-api.md), section 4.2).
 `Admin` covers changes to a repository's settings and repository creation.
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
 `ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).

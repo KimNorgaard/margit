@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves organizations, repositories, refs, browse, compare, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, organizations, repositories, refs, browse, compare, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -544,6 +544,93 @@
           },
           {
             "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/active-accounts": {
+      "post": {
+        "operationId": "getActiveAccounts",
+        "summary": "Get the active ones of the given accounts. Needs Write, a human caller with an account, and the forge's client credential.",
+        "description": "Only the forge calls this route, with the caller's bearer token and its own credential. Unknown and suspended accounts are both left out, without a reason. The answer says nothing about what the accounts may access. An empty list checks only the caller. A 404 also comes from a server that doesn't know the route.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveAccountsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The repository and the active accounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveAccounts"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or has no human account. With the code invalid_reviewer_client, the Margit-Reviewer-Client header is missing or invalid, or the server has no secret configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "reviewerClient": []
           }
         ]
       }
@@ -1482,6 +1569,46 @@
   },
   "components": {
     "schemas": {
+      "ActiveAccounts": {
+        "type": "object",
+        "description": "The active ones of the accounts in a request.",
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the caller's write access was checked on."
+          },
+          "account_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The active accounts, in the order of the request."
+          }
+        },
+        "required": [
+          "repository_id",
+          "account_ids"
+        ]
+      },
+      "ActiveAccountsRequest": {
+        "type": "object",
+        "description": "The body of an active accounts request.",
+        "additionalProperties": false,
+        "properties": {
+          "account_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "uniqueItems": true,
+            "description": "0 to 100 account IDs, each a ULID and each at most once."
+          }
+        },
+        "required": [
+          "account_ids"
+        ]
+      },
       "Caller": {
         "type": "object",
         "description": "Who sent the request.",
@@ -2600,6 +2727,10 @@
         "type": "object",
         "description": "The body of every error response.",
         "properties": {
+          "code": {
+            "type": "string",
+            "description": "Tells apart errors with the same status. Absent unless the operation documents a code."
+          },
           "message": {
             "type": "string"
           },
@@ -2826,6 +2957,12 @@
         "type": "http",
         "scheme": "basic",
         "description": "A token as the password."
+      },
+      "reviewerClient": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Margit-Reviewer-Client",
+        "description": "The forge's own credential, 32 random bytes as 43 characters of unpadded URL-safe base64, in exactly one header."
       }
     }
   }

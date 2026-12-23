@@ -152,7 +152,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B7 | Operator to pod | Flags, Secrets, `margit-store` commands, the admin listener |
 | B8 | CLI on the client host | Token storage and git credential helpers |
 | B9 | Browser to forge | Sign-in, logout and repository pages |
-| B10 | Forge to pod | The session routes under `/-/sessions`, and Storage API reads with a session's token |
+| B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
 
 ## The audit plan's questions
 
@@ -369,6 +369,7 @@ Controls without a path are in `internal/authn/token/session.go`, and tests with
 | T10.5 | S | A session is used after logout or revocation | `Exchange` checks revocations and then reads the marker by an uncached GET, and any error but "not found" refuses. `End` succeeds only when the marker is confirmed | `TestSessionEnd`, `TestSessionEndRace`, `TestSessionEndFaults`, `TestSessionEndSkew`, `TestSessionRevoked`, `TestSessionExchangeStoreFails`, `cmd/margit-store` `TestBrowserLogoutAcrossPods` | Controlled. An exchange that overlaps the logout can finish, a read token issued earlier works for up to 5 minutes, and a revocation takes up to 10 seconds plus one GET. A deleted or rolled back marker restores the session until it expires (T3.8) |
 | T10.6 | S, I | The forge or its client secret is compromised | A session gives read access only, and the secret alone opens no session, because each call also needs a session's digest or an ID token for the forge | `cmd/margit-store` `TestBrowserForgeSecret` | Accepted: a compromised forge reads as every visitor it serves while their sessions last. The secret together with bucket read access opens every live session. The operator rotates the secret and revokes the affected subjects |
 | T10.7 | D | A user signs in many times and fills the bucket | None. Each session adds a record and an audit event, and a logout adds a marker and another event. GC deletes session objects after about 7 days, and lists all of `sessions/` once an hour. Audit events stay | None | Accepted until "Quotas and limits" in [features.md](features.md#later) |
+| T10.8 | I | A caller uses the active accounts route to find out who has an account or is suspended | `internal/transport/storageapi/active.go` `getActiveAccounts`: needs a writer's Bearer token and the forge's reviewer secret, compared in constant time before the body is read. Unknown and suspended accounts are left out alike. `pkg/client/active.go` `ActiveAccounts` needs `https`, follows no redirect and drops the text of upstream and transport errors | `storageapi` `TestActiveAccountsClientCredential`, `TestActiveAccountsOrder`, `TestActiveAccountsNoLeaks`, `client` `TestActiveAccountsNotSent`, `TestActiveAccountsErrors`, `TestActiveAccountsMalformedLocation`, `TestActiveAccountsTransportErrors` | Controlled. Accepted: a compromised forge with a writer's token can check any account ID ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)). `serve` can't configure the route yet, so it refuses everyone |
 
 ## Accepted risks
 
@@ -378,6 +379,7 @@ Controls without a path are in `internal/authn/token/session.go`, and tests with
 | A read token outlives the logout by up to 5 minutes (T10.5) | Pods verify tokens locally. The forge drops the token after the page |
 | A deleted or rolled back logout marker restores a session (T3.8, T10.5) | A bucket writer can already remove revocations, and the session still expires after 8 hours |
 | A compromised forge reads as its visitors, and its client secret with bucket read access opens every live session (T10.6) | The forge handles the cookies, and storage must accept its calls. Sessions are read-only and short |
+| A compromised forge with a writer's token checks whether any account ID is active (T10.8) | The forge must be able to ask about the people it lists, and storage doesn't know who they are |
 | Sessions and their audit events have no limit per user (T10.7) | A limit waits for "Quotas and limits" |
 | Logout leaves the identity provider's session (T9.9) | That session belongs to the identity provider |
 | Request floods on the web UI (T9.8) | Per-address limits belong at the ingress |

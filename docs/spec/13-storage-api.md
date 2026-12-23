@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -68,6 +68,8 @@ Every error response has this body:
 
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
+Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
+The only code is `invalid_reviewer_client` (section 4.2), and every other error leaves the field out.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
 
@@ -116,7 +118,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Caller identity, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, refs, browse, write-ahead log |
+| The repository in the path | Repository get and update, active accounts, refs, browse, write-ahead log |
 
 The repository list checks `Read` on each item instead (section 6.1).
 
@@ -169,6 +171,50 @@ So a server with accounts enabled has to start the replay itself when it starts,
 A binding made after a response changes the next one, so a client asks again for each action that depends on the account.
 A client MUST NOT treat a `kind` it doesn't know as a human, because later versions can add kinds.
 A pod that runs an older version answers 404, so an operator upgrades every pod before turning on a client that needs the route.
+
+### 4.2. Active accounts
+
+The forge lets a writer find reviewers who have agreed to be listed, and it must not offer someone whose account is suspended ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md)).
+Only storage knows who is suspended.
+So the forge sends the account IDs it already has, and storage returns the active ones.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/active-accounts` | Signed in, `Write` on the repository | 200 and an `ActiveAccounts` |
+
+The request carries two credentials.
+`Authorization` holds the access token of the person the forge acts for, as a Bearer token.
+`Margit-Reviewer-Client` holds a secret that only the forge has, 32 random bytes as 43 characters of unpadded base64url.
+The secret is separate from the one for the session routes (section 14), has the same form, and rotates in the same way, with two accepted at once.
+
+`ActiveAccountsRequest` has `account_ids`, a list of 0 to 100 account IDs.
+An absent or null list, more than 100 IDs, an ID that isn't a ULID and a repeated ID are 422.
+`ActiveAccounts` has `repository_id`, the ID of the repository whose write access was checked, and `account_ids`, the active ones in the order of the request.
+The client compares `repository_id` with the repository it means to act on, because a name could lead to another repository by then.
+An empty list checks the caller and reads no account state.
+
+After the steps 1 to 4 of section 4, and before it reads the body, the server checks these in order.
+
+1. The access token came as a Bearer token.
+   A server MUST refuse Basic credentials on this route with 401, because a browser can attach them to a request by itself.
+1. The client secret is valid.
+   A server MUST refuse a request that doesn't have exactly one `Margit-Reviewer-Client` header with an accepted secret with 403 and the code `invalid_reviewer_client`.
+   The code separates a wrong setting, which only the operator can repair, from a person without access.
+1. The caller is a human with an account, looked up as in section 4.1.
+   A server MUST answer 403 for a service account and for a human without an account.
+
+- A server without a client secret MUST refuse every request as if the secret were wrong, so the route stays closed until an operator opens it.
+- A server MUST leave out unknown and suspended accounts alike and give no reason, because the difference would tell the client which IDs exist.
+- A server MUST NOT return an account ID that the request doesn't name.
+- A server MUST answer 500, and not a shorter list, when it has no account directory or can't decide from it.
+  The state comes from the pod's shared copy of the directory, under the rules of [Spec 9, Authentication and authorization](09-auth.md), section 6.4.
+- A server MUST NOT write either credential to a log or a response.
+- A client MUST NOT send the client secret over plain HTTP or follow a redirect from this route, because the request carries two credentials.
+
+The route takes no subject, handle or search term, and it doesn't say what the accounts may access.
+A caller lookup that gets no slot is 429, as in section 4.1.
+A pod that runs an older version answers 404, so an operator upgrades every pod before turning on the forge routes that need this one.
+No server can configure the secret or the account state yet, so today the route refuses everyone.
 
 ## 5. Organizations
 
@@ -667,7 +713,9 @@ This table covers the routes under `/-/api/v1/`.
 | A commit is over 8 MiB (section 8.5) | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |
-| A caller request gets no account lookup slot in time (section 4.1) | 429 |
+| The client secret of an active accounts request is missing or wrong, or the caller has no human account (section 4.2) | 403 |
+| The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
+| A caller or active accounts request gets no account lookup slot in time (section 4.1) | 429 |
 | A git check already runs on the pod (section 12.1) | 429 |
 | A browse request runs past the server's bound | 503 |
 | A browse request gets no read slot in time (section 8.7) | 429 |
@@ -685,6 +733,8 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 Every route under `/-/api/v1/` passes the single check of section 4, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
+The active accounts route does tell whether a known account ID is active, so it needs the forge's secret as well as a writer's token.
+A compromised forge that holds such a token can check any ID it knows or guesses.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.
@@ -694,6 +744,7 @@ Its holder also needs an ID token issued to the forge, or the ID and secret of a
 ## 17. Not specified yet
 
 - Enabling accounts on a server, with the replay at startup that section 4.1 calls for, is not specified yet.
+- The settings for the client secret and the account state of the active accounts route are not specified yet.
 - Account suspension is not specified yet.
   A suspended human will get 401 from every route, the caller route included.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.

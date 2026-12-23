@@ -1,0 +1,5 @@
+{
+  "code": "invalid_reviewer_client",
+  "message": "invalid client credentials",
+  "request_id": "<ulid>"
+}
