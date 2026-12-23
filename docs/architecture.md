@@ -531,6 +531,14 @@ Sign-in does not call it yet.
   Repeating the call after a lost commit reply returns the committed handle.
 - An account without a profile, a schema that doesn't match this build and an unavailable database are distinct errors.
 
+`cmd/margit-forge` has the profile settings and opens the connection pool, but `serve` has no flags for them until sign-in uses profiles.
+
+- Opening the pool reads the DSN file and makes no connection, so startup doesn't wait for PostgreSQL.
+  It never creates or migrates the schema.
+- Assigning new handles is a separate setting that is off by default.
+  While it is off, existing profiles can still be read.
+  An operator keeps it off after a restore until the [lost handles are back](recovery.md#restore-missing-handles).
+
 ## Web UI
 
 `margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).
