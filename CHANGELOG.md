@@ -12,9 +12,14 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - If you created the optional forge database with an earlier build of `main`, [back it up](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#back-up-the-database) with that build and then run `margit-forge database migrate`.
   Schema version 2 adds a `profiles` table, and version 3 adds `pull_requests` and `pull_request_versions`, which only the optional pull request API uses.
   Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the keys of existing pull requests to the latter.
-  If the pull request API is on, grant the role of `margit-forge serve` `SELECT` and `INSERT` on `margit_collaboration.idempotency_keys` and `margit_collaboration.pull_request_comments` after the migration.
-  Without the first grant, every attempt to open a pull request or to comment is 503, retries included, but reads still work and don't reveal the missing grant.
-  Without the second one, adding and listing comments is 503.
+  Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_requests`, which nothing uses yet.
+  They stay null on pull requests that you closed by hand.
+  If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
+  It replaces the grant on the whole `pull_requests` table with grants on single columns.
+  The old grant lets the role insert pull requests that are already closed, with a forged closer.
+  The block also grants `SELECT` and `INSERT` on `idempotency_keys` and `pull_request_comments`, which are new in version 4.
+  Without the grant on `idempotency_keys`, every attempt to open a pull request or to comment is 503, retries included, but reads still work and don't reveal the missing grant.
+  Without the one on `pull_request_comments`, adding and listing comments is 503.
   A build refuses a database with another schema version than its own.
   With profiles on, the profile page therefore returns 503 and sign-ins create no profiles on forge pods whose build doesn't match the database.
   Git and the repository browser don't use this database.

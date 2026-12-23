@@ -541,6 +541,8 @@ This section applies only if you created the optional [forge database](deploymen
 Git and the repository browser run without it.
 
 The database holds the migration ledger, from schema version 2 the `profiles` table, from version 3 the `pull_requests` and `pull_request_versions` tables, and from version 4 the `pull_request_comments` and `idempotency_keys` tables.
+From version 5, `pull_requests` also has columns for who closed a pull request.
+They are null on pull requests closed by hand, and no other data can fill them in.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
 The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and pull requests and comments only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
@@ -782,6 +784,6 @@ They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
 
-The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile and from version 3 with idempotency keys, the constraints of `profiles` and of the pull request, comment and key tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys and from version 4 with a closed pull request, the constraints of `profiles` and of the pull request, comment and key tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
 That drill used schema version 1, so the inserts into `profiles` and the pull request, comment and key tables were not part of it.

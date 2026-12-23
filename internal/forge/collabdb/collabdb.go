@@ -185,6 +185,21 @@ ALTER TABLE margit_collaboration.pull_request_versions
 	DROP COLUMN idempotency_key,
 	DROP COLUMN request_digest;
 `},
+
+	// See docs/adr/0077-storage-accounts.md. The closer is null on a closed
+	// request only if an operator closed it by hand. Nothing records who that was,
+	// so the closer stays unknown.
+	{name: "add pull request closer", sql: `
+ALTER TABLE margit_collaboration.pull_requests
+	ADD COLUMN closer_account_id text COLLATE "C"
+		CHECK (closer_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	ADD COLUMN closer_subject bytea
+		CHECK (octet_length(closer_subject) BETWEEN 39 AND 293
+			AND encode(substring(closer_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	ADD CONSTRAINT pull_requests_closer_check
+		CHECK ((closer_account_id IS NULL) = (closer_subject IS NULL)
+			AND (closer_account_id IS NULL OR state = 'closed'));
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

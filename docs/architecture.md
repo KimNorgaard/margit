@@ -691,11 +691,12 @@ Version 2 adds the `profiles` table ([ADR 0082](adr/0082-forge-profiles.md)).
 
 Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076](adr/0076-pull-request-versions.md), [ADR 0078](adr/0078-forge-persistence.md)).
 Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the idempotency keys and request digests of existing versions to the latter.
+Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077](adr/0077-storage-accounts.md)).
 [Forge pull requests](#forge-pull-requests) describes the code that uses these tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
-| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at` |
+| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at` |
 | `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id` |
@@ -705,6 +706,11 @@ Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the ide
 - Every pull request has a current version.
   That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
 - `state` is `open` or `closed`.
+- `closer_account_id` and `closer_subject` are both set or both null, and only a closed pull request can have them.
+  They are null on a closed pull request if an operator closed it by hand, because nothing recorded who did.
+  Never fill them in later from other data.
+  No code closes pull requests yet.
+  The code that does must set both in the statement that changes `state`, because the table accepts a close without them.
 - Subjects have the issuer-qualified form of a human, because a service account has no account ID.
   They are stored as bytes, because an OIDC `sub` can hold NUL, which PostgreSQL's `text` can't.
   Code must pass them as `[]byte`, because PostgreSQL reads a backslash in the text form of `bytea` as an escape.

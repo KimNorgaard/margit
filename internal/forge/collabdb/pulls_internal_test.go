@@ -51,20 +51,23 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 	return err
 }
 
-// openPull commits a pull request together with a version.
-func openPull(t *testing.T, db *sql.DB, p pullRow, v versionRow) error {
+func insertPull(t *testing.T, tx *sql.Tx, p pullRow, v versionRow) error {
 	t.Helper()
-	return Write(t.Context(), db, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `
+	_, err := tx.ExecContext(t.Context(), `
 INSERT INTO margit_collaboration.pull_requests
 	(repository_id, id, opener_account_id, opener_subject, title, state, current_version_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			p.repo, p.id, p.account, p.subject, p.title, p.state, p.version)
-		if err != nil {
-			return err
-		}
-		return insertVersion(t, tx, v)
-	})
+		p.repo, p.id, p.account, p.subject, p.title, p.state, p.version)
+	if err != nil {
+		return err
+	}
+	return insertVersion(t, tx, v)
+}
+
+// openPull commits a pull request together with a version.
+func openPull(t *testing.T, db *sql.DB, p pullRow, v versionRow) error {
+	t.Helper()
+	return Write(t.Context(), db, func(tx *sql.Tx) error { return insertPull(t, tx, p, v) })
 }
 
 // wantViolation checks for a violation of the constraint want, or of NOT NULL
