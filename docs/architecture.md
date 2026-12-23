@@ -363,7 +363,13 @@ Sign-in and the operator commands do not call the resolver yet, and no setting s
 An [offline replay](spec/03-bucket-layout.md#46-offline-replay-of-an-epoch) can rebuild the last archived generation of a fenced epoch from the recovery bucket.
 If the live bucket is lost, replay requires independently retained verification keys and client history.
 It is only the first step of a recovery, because the archive can't show that its last records are missing.
-No command runs it yet, and reconciling its result with the live directory is not built.
+[Reconciliation](spec/03-bucket-layout.md#47-reconciliation-with-the-live-directory) then compares the result with the live directory.
+It accepts an exact match, or exports a live generation that is the one valid successor and replays again.
+Before the export it checks that the epoch would still end cleanly with the new record, because the record can't be removed afterwards.
+It refuses every other state, including a missing or older live directory, and never writes to the live bucket.
+Both steps need every writer fenced.
+They look for records only at the two generations after the last one, so evidence retained outside both buckets must still show that the history is complete.
+No command runs either step yet, and restoring a directory in a new epoch is not built.
 Sign-in does not yet read or write this directory.
 `internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
 Only tests use it.

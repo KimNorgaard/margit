@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -36,6 +37,10 @@ var (
 	// errRetentionLookup proves nothing about the object, so it doesn't wrap
 	// accounts.ErrRetention.
 	errRetentionLookup = errors.New("cannot read the retention of the object (S3 needs s3:GetObjectRetention)")
+
+	// errDeleteMarker must not look like objectstore.ErrNotFound. The record
+	// existed, and a create-only write would succeed on top of the marker.
+	errDeleteMarker = fmt.Errorf("%w: a delete marker hides the object", accounts.ErrRetention)
 )
 
 // s3Archive is the backup bucket for the account directory, on AWS S3 or the
@@ -157,13 +162,16 @@ func checkDefaultRetention(c *types.ObjectLockConfiguration) error {
 func (a *s3Archive) RetainedUntil() time.Time { return a.retainedUntil }
 
 // requireRetention fails every GetObject of an object without a COMPLIANCE
-// retention that hasn't ended. RustFS leaves the retention out of its GetObject
-// replies, so a reply with neither header leads to a second request, for the
-// version whose bytes were read.
+// retention that hasn't ended, or that a delete marker hides. RustFS leaves the
+// retention out of its GetObject replies, so a reply with neither header leads
+// to a second request, for the version whose bytes were read.
 func (a *s3Archive) requireRetention(stack *middleware.Stack) error {
 	return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("margitArchiveRetention",
 		func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
 			out, md, err := next.HandleInitialize(ctx, in)
+			if _, get := in.Parameters.(*awss3.GetObjectInput); get && deleteMarker(err) {
+				return out, md, errDeleteMarker
+			}
 			o, ok := out.Result.(*awss3.GetObjectOutput)
 			if err != nil || !ok {
 				return out, md, err
@@ -182,6 +190,22 @@ func (a *s3Archive) requireRetention(stack *middleware.Stack) error {
 			a.retainedUntil = until
 			return out, md, nil
 		}), middleware.Before)
+}
+
+// deleteMarker reports whether err is a reply that says the current version of
+// the object is a delete marker. S3 sends it with NoSuchKey.
+func deleteMarker(err error) bool {
+	var re *smithyhttp.ResponseError
+	if !errors.As(err, &re) || re.Response == nil {
+		return false
+	}
+	// Ambiguous evidence cannot prove absence.
+	values := re.Response.Header.Values("X-Amz-Delete-Marker")
+	if len(values) != 1 {
+		return len(values) != 0
+	}
+	marked, parseErr := strconv.ParseBool(values[0])
+	return parseErr != nil || marked
 }
 
 // versionOnly requires a single version ID and no retention headers. It reads
@@ -326,7 +350,7 @@ func hideError(err error) error {
 	for _, target := range []error{
 		objectstore.ErrNotFound, objectstore.ErrNotModified, objectstore.ErrPreconditionFailed, objectstore.ErrUnknownOutcome,
 		objectstore.ErrInvalidCondition, objectstore.ErrInvalidKey, context.Canceled, context.DeadlineExceeded, errStalled,
-		io.ErrUnexpectedEOF, errObjectRetention, errRetentionLookup,
+		io.ErrUnexpectedEOF, errObjectRetention, errRetentionLookup, errDeleteMarker,
 	} {
 		if errors.Is(err, target) {
 			hidden = fmt.Errorf("%w: %w", target, hidden)

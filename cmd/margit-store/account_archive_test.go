@@ -165,7 +165,7 @@ func TestHiddenStoreKeepsClassification(t *testing.T) {
 	kept := []error{
 		objectstore.ErrNotFound, objectstore.ErrNotModified, objectstore.ErrPreconditionFailed, objectstore.ErrUnknownOutcome,
 		objectstore.ErrInvalidCondition, objectstore.ErrInvalidKey, context.Canceled, context.DeadlineExceeded, errStalled,
-		io.ErrUnexpectedEOF, errObjectRetention, errRetentionLookup,
+		io.ErrUnexpectedEOF, errObjectRetention, errRetentionLookup, errDeleteMarker,
 	}
 	for _, cause := range append([]error{errors.New("other")}, kept...) {
 		t.Run(cause.Error(), func(t *testing.T) {
@@ -713,6 +713,38 @@ func TestArchiveReplayRetention(t *testing.T) {
 			}
 			if got := errors.Is(err, accounts.ErrArchiveUnavailable); got == tc.refused {
 				t.Errorf("errors.Is(%v, ErrArchiveUnavailable) = %t, want %t", err, got, !tc.refused)
+			}
+		})
+	}
+}
+
+// A record behind a delete marker existed, so it must not count as absent.
+func TestArchiveDeleteMarker(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header      http.Header
+		want, other error
+	}{
+		"mixed":       {http.Header{"X-Amz-Delete-Marker": {"True"}}, accounts.ErrRetention, objectstore.ErrNotFound},
+		"conflicting": {http.Header{"X-Amz-Delete-Marker": {"false", "true"}}, accounts.ErrRetention, objectstore.ErrNotFound},
+		"invalid":     {http.Header{"X-Amz-Delete-Marker": {"unknown"}}, accounts.ErrRetention, objectstore.ErrNotFound},
+		"false":       {http.Header{"X-Amz-Delete-Marker": {"false"}}, objectstore.ErrNotFound, accounts.ErrRetention},
+		"marker":      {http.Header{"X-Amz-Delete-Marker": {"true"}, "X-Amz-Version-Id": {"v2"}}, accounts.ErrRetention, objectstore.ErrNotFound},
+		"absent":      {nil, objectstore.ErrNotFound, accounts.ErrRetention},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _ := newBootstrap(t, fake.New(nil))
+			st := newArchive(archiveConfig{bucket: "backup", region: "eu-north-1", endpoint: "https://s3.airgap.example"},
+				aws.Credentials{AccessKeyID: "ARCHIVE", SecretAccessKey: archiveSecret},
+				func(r *http.Request) (*http.Response, error) {
+					return archiveReply(r, http.StatusNotFound, tc.header, "<Error><Code>NoSuchKey</Code></Error>"), nil
+				})
+			a, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: st, Verifier: b.verifier, Config: b.config})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = a.ReplayFenced(t.Context())
+			if !errors.Is(err, tc.want) || errors.Is(err, tc.other) || errors.Is(err, accounts.ErrArchiveUnavailable) {
+				t.Errorf("got %v, want a definite %v", err, tc.want)
 			}
 		})
 	}

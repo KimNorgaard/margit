@@ -168,15 +168,36 @@ func New(o Options) (*Repository, error) {
 // process hasn't seen confirmed, which also finishes a write that stopped
 // before its export. It returns ErrMissing if there is no directory.
 func (r *Repository) Load(ctx context.Context) (Snapshot, error) {
-	b, version, err := r.get(ctx)
+	g, version, err := r.readLive(ctx)
 	if err != nil {
 		return Snapshot{}, err
+	}
+	return r.confirm(ctx, g.Directory, g.Envelope, version)
+}
+
+// readLive reads and verifies the live directory, without its intent.
+func (r *Repository) readLive(ctx context.Context) (Generation, objectstore.Version, error) {
+	b, version, err := r.get(ctx)
+	if err != nil {
+		return Generation{}, "", err
 	}
 	d, err := Decode(ctx, r.o.Verifier, r.o.Config, b)
 	if err != nil {
-		return Snapshot{}, err
+		return Generation{}, "", err
 	}
-	return r.confirm(ctx, d, b, version)
+	return Generation{Directory: d, Envelope: b}, version, nil
+}
+
+// readIntent reads and verifies the audit intent of the verified directory d.
+func (r *Repository) readIntent(ctx context.Context, d *margitv1.AccountDirectory) (*margitv1.SignedAuditEvent, error) {
+	se, e, err := audit.Read(ctx, r.o.Store, r.o.Verifier, audit.Prefix+d.GetEventId())
+	if err != nil {
+		return nil, fmt.Errorf("accounts: intent of generation %d: %w", d.GetGeneration(), err)
+	}
+	if err := MatchIntent(e, d); err != nil {
+		return nil, err
+	}
+	return se, nil
 }
 
 // Initialize creates the empty first generation that the configuration pins. It
@@ -418,11 +439,8 @@ func (r *Repository) confirm(ctx context.Context, d *margitv1.AccountDirectory, 
 		return Snapshot{gen: g, version: version}, nil
 	}
 
-	se, e, err := audit.Read(ctx, r.o.Store, r.o.Verifier, audit.Prefix+d.GetEventId())
+	se, err := r.readIntent(ctx, d)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("accounts: intent of generation %d: %w", d.GetGeneration(), err)
-	}
-	if err := MatchIntent(e, d); err != nil {
 		return Snapshot{}, err
 	}
 	g.Intent = se

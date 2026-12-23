@@ -261,16 +261,67 @@ The last record before the first confirmed absence is the result.
   Someone could have deleted such a record and written another in its place.
 - It MUST treat a generation as absent only when the store says that the key does not exist.
   A timeout, a denied request or a missing bucket says nothing about the record.
+- It MUST refuse a generation whose key the store reports as hidden behind a delete marker.
+  S3 answers with `NoSuchKey` and the header `x-amz-delete-marker: true`.
+  The record existed, and a create-only write would succeed on top of the marker.
 - It MUST refuse an epoch without its first record, one with a record right after the first absent generation, and one that ends before a client change the operator listed.
   Each of these shows that a record is missing.
 - It MUST NOT return a partial history after a failure.
 
 A successful replay does not show that the history is complete.
-Object Lock protects a version of an object, but a delete can still hide it behind a delete marker, and the store then answers that the key does not exist.
-If the last records are hidden or lost, the replay ends early and nothing in the archive shows it.
+Object Lock protects a version of an object, but a delete can still hide it behind a delete marker.
+A store that leaves out the delete marker header answers as if the record had never existed.
+If the last records are hidden that way or lost, the replay ends early and nothing in its replies shows it.
 A live generation may also have been committed without its export.
 An operator MUST reconcile the result with the live directory and independently retained evidence before restoring a directory or allowing new bindings.
-That reconciliation, and the check of a recovered epoch against its parent, are not specified yet.
+Section 4.7 specifies the comparison with the live directory.
+The comparison with independently retained evidence and the check of a recovered epoch against its parent are not specified yet.
+
+### 4.7. Reconciliation with the live directory
+
+A pod can stop after its live write and before the export, so a sound live directory can be one generation ahead of the archive.
+Reconciliation finds that generation and exports it.
+That one record is the most it ever writes.
+
+The fence of Section 4.6 stays in place until reconciliation ends.
+The recovery bucket needs a default COMPLIANCE retention, because the exported record must pass the same checks as the others.
+The reader verifies the live directory and its audit intent, replays the epoch, and compares the two.
+
+| Live directory | Result |
+| --- | --- |
+| Same generation as the last record, and its record would have the same bytes | Agreement, and nothing is written |
+| Valid successor of the last record, one generation later, with no record at the two generations after it | Export it, then replay again |
+| Valid successor of the last record, with a record at either of the two generations after it | Refuse |
+| Same generation as the last record, with other bytes | Refuse |
+| Older than the last record, or more than one generation later | Refuse |
+| One generation later, but not a valid successor | Refuse |
+| Missing, unverified or without its audit intent | Refuse |
+
+- Before it replays the epoch, the reader MUST check that the live directory was verified against the same directory ID, epoch and starting generation that the replay uses.
+  With another starting generation, the two sides would disagree on where the history begins.
+- The reader MUST refuse every live directory other than the two that the table accepts, and MUST NOT write anything when it refuses one.
+  An old live directory may come from a restore that dropped bindings, and one that is further ahead shows that records are missing.
+- Before an export, it MUST check that the new record passes the replay rules of Section 4.6 as the next one of the epoch.
+  A pod accepts an intent signed by a revoked key if an endorsement lists it, and a replay does not.
+  Once such a record is written, its retention keeps it there.
+- Before an export, it MUST check that the archive has no record at the two generations after the new one.
+  If the archive holds generations 1 to 4 and 7, and generation 5 is live, the first replay finds 5 and 6 absent and ends at 4.
+  Exporting 5 would leave an epoch that every later replay refuses, because 7 comes right after the first absent generation.
+- It MUST export under the rules of Section 4.5, then replay the epoch again and require that the last record matches the live directory and its intent.
+- It MUST NOT write to the live bucket or start an epoch, even when the live directory is missing or old.
+  Restoring a directory is a separate step, which is not specified yet.
+
+The unexported generation can be a client change.
+The operator then confirms its client set through the configuration for the live directory, and leaves the change out of the list for the replay, because Section 4.6 refuses an epoch that ends before a listed change.
+Once the record is exported, the list needs the change.
+
+Neither agreement nor a successful export shows that the history is complete.
+The reader looks for records only at the two generations after the one it accepts, and never lists the bucket.
+A record further on goes unnoticed, so with generations 1 to 4 and 8 in the archive and generation 5 live, it exports 5 and reports success.
+When the live directory is one generation ahead, a lost last record looks the same as one that was never exported, and the export writes it again from the live directory.
+If the archive lost its last records and the live directory was restored from an equally old copy, the two agree on a history without the later bindings.
+Only evidence retained outside both buckets, such as an independent record of the last generation and its digest, can rule out these cases.
+New bindings stay disabled until the operator has compared that evidence with the result.
 
 ## 5. Discovery
 
