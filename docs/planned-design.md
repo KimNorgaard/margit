@@ -9,11 +9,11 @@ When a feature is built, its text moves to `architecture.md` and the [specs](spe
 ## Overview
 
 The storage pods gain SSH, OpenFGA and the rest of policy.
-The optional forge adds pull requests and review to the repository browser.
+The optional forge adds review and merging to the repository browser and the pull requests it has today.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram includes the later Forge API.
+The diagram shows the complete Forge API, of which only [opening and reading a pull request](architecture.md#forge-pull-requests) exists.
 
 ```mermaid
 flowchart TB
@@ -167,12 +167,12 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## APIs and CLI
 
-The Storage API gains rename, transfer, provenance, approvals, status checks and membership, and two APIs are added:
+The Storage API gains rename, transfer, provenance, approvals, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
 
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
-| Forge API | Forge | Pull requests, versions, reviews, comments |
+| Forge API | Forge | Lists, diffs, new versions, reviews and comments, besides opening and reading a pull request |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.
@@ -187,8 +187,8 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
-- Besides the [profiles](architecture.md#forge-profiles) it has today, the forge stores pull requests, immutable versions, comments and operation records in PostgreSQL.
-  The code that [opens and reads a pull request](architecture.md#forge-pull-requests) exists, but no route calls it yet.
+- Besides the [profiles](architecture.md#forge-profiles) and [pull requests with one version](architecture.md#forge-pull-requests) it has today, the forge stores later versions, comments and operation records in PostgreSQL.
+  Today's pull requests aren't registered in storage, so they never qualify for independent review.
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.

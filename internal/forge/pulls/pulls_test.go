@@ -105,9 +105,9 @@ func mustOpen(t *testing.T, db *sql.DB, r pulls.OpenRequest) pulls.PullRequest {
 	return pr
 }
 
-func mustGet(t *testing.T, db *sql.DB, repositoryID, id string) pulls.PullRequest {
+func mustGet(t *testing.T, db *sql.DB, id string) pulls.PullRequest {
 	t.Helper()
-	pr, err := pulls.Get(t.Context(), db, repositoryID, id)
+	pr, err := pulls.Get(t.Context(), db, repo, id)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestOpenAndGet(t *testing.T) {
 	if got != want {
 		t.Errorf("Open: got %+v, want %+v", got, want)
 	}
-	if got := mustGet(t, db, repo, want.ID); got != want {
+	if got := mustGet(t, db, want.ID); got != want {
 		t.Errorf("Get: got %+v, want %+v", got, want)
 	}
 
@@ -240,7 +240,7 @@ FROM margit_collaboration.pull_request_versions`, next)
 	if got := mustOpen(t, db, moved(request())); got != first {
 		t.Errorf("Open: got %+v, want %+v", got, first)
 	}
-	if got := mustGet(t, db, repo, first.ID); got.Version.ID != next || got.State != "closed" {
+	if got := mustGet(t, db, first.ID); got.Version.ID != next || got.State != "closed" {
 		t.Errorf("Get: got version %s, %s, want %s, closed", got.Version.ID, got.State, next)
 	}
 }
@@ -430,7 +430,7 @@ func TestOpenLostReply(t *testing.T) {
 	if got.Version.SourceOID != r.SourceOID || got.Version.TargetOID != r.TargetOID || got.Version.MergeBaseOID != r.MergeBaseOID {
 		t.Errorf("retry recorded other commits: %+v", got.Version)
 	}
-	if stored := mustGet(t, db, repo, got.ID); stored != got {
+	if stored := mustGet(t, db, got.ID); stored != got {
 		t.Errorf("Get: got %+v, want %+v", stored, got)
 	}
 	wantRows(t, db, 1)

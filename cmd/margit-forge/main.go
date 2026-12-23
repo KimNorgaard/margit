@@ -1,7 +1,8 @@
-// Command margit-forge is the margit forge server. It serves the web UI and
-// manages the schema of the collaboration database.
+// Command margit-forge is the margit forge server. It serves the web UI and the
+// pull request API, and manages the schema of the collaboration database.
 // See docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
-// docs/adr/0078-forge-persistence.md and docs/adr/0082-forge-profiles.md.
+// docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md
+// and docs/adr/0082-forge-profiles.md.
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -72,10 +74,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	addAuthFlags(fs, &ac)
 	var pc profileConfig
 	addProfileFlags(fs, &pc)
+	reviewerSecretFile := fs.String("reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
 	signIn, msg := ac.check()
+	if *reviewerSecretFile != "" && pc.dsnFile == "" {
+		msg = "-reviewer-secret-file needs -database-dsn-file"
+	}
 	if pc.dsnFile != "" && !signIn {
 		msg = "-database-dsn-file needs sign-in, because only a sign-in assigns profiles"
 	}
@@ -98,6 +104,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if store != nil {
 		defer func() { _ = store.db.Close() }()
 	}
+	reviewerSecret := ""
+	if *reviewerSecretFile != "" {
+		if reviewerSecret, err = readReviewerSecret(*reviewerSecretFile, ac); err != nil {
+			return err
+		}
+	}
 	var auth *webui.Auth
 	if signIn {
 		ac.handleClaim = pc.claim
@@ -117,7 +129,12 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 
 	// The nil token source makes every call without a session anonymous.
-	return serveHTTP(ctx, ln, webui.New(client.New(*storage, nil, nil), auth, log))
+	anonymous := client.New(*storage, nil, nil)
+	handler := webui.New(anonymous, auth, log)
+	if reviewerSecret != "" {
+		handler = withAPI(pulls.NewHandler(store.db, anonymous, reviewerSecret, log), handler)
+	}
+	return serveHTTP(ctx, ln, handler)
 }
 
 // checkURL returns what is wrong with the value v of the flag name, or "".

@@ -1,0 +1,209 @@
+# 14. Forge API
+
+- Status: draft
+- Updated: 2026-12-23
+
+## Abstract
+
+This document specifies the Forge API, the HTTP interface through which clients open and read pull requests on a margit forge.
+It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
+A pull request opened through this version of the API never counts for independent review.
+
+## 1. Introduction
+
+A pull request is a request to merge one branch of a repository into another.
+Storage knows nothing about it.
+The forge keeps it in a PostgreSQL database of its own, and storage keeps the branches and decides who may read and write them ([ADR 0078](../adr/0078-forge-persistence.md)).
+
+A branch moves, so its name doesn't say what a reviewer looked at.
+A pull request therefore has versions ([ADR 0076](../adr/0076-pull-request-versions.md)).
+Each version records the commits that both branches pointed at and their merge base, and never changes.
+
+The API is off unless the operator configures the database and the forge's reviewer secret ([Spec 13, Storage API](13-storage-api.md), section 4.2).
+Without them the web UI answers these paths like any other it doesn't know, with 404 for GET and HEAD and 405 for other methods.
+The rest of this document describes the API when it is on.
+
+## 2. Requirements language
+
+The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this document are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals.
+
+## 3. Conventions
+
+Every path starts with `/-/forge/v1/` on the forge's own origin.
+An unknown path or method, and a path that isn't in clean form (with `//`, `.` or `..` segments, or a trailing `/`), is 404.
+A server MUST NOT redirect such a path, because a client could send its token along.
+
+Bodies are JSON objects with `snake_case` fields.
+A time is RFC 3339 in UTC, ending in `Z`.
+An error body has one field, `message`.
+Only a POST has a request body, and margit ignores the body of a GET.
+
+- A server MUST refuse a POST body with another content type than `application/json` with 415, and one over 16 KiB with 413.
+- A server MUST refuse with 400 a POST body that is malformed JSON or not an object, that has an unknown or repeated field, or that has data after the object.
+- A server MUST set `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Content-Security-Policy: sandbox` on every response, including errors.
+- A server MUST NOT send `Access-Control-*` headers, because no page of another origin has a reason to read a response.
+
+## 4. Access
+
+The forge has no list of users and no permissions of its own.
+It takes the caller's access token, asks storage what that token allows, and does so again for every request.
+
+- A server MUST answer 401 unless the request has exactly one `Authorization` header with a Bearer token, also when the repository is public, because review records are about people.
+- A server MUST NOT accept a cookie as a credential, because a browser attaches it to a request that another site caused.
+- A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
+- A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open a pull request in somebody else's name.
+- A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
+
+Opening a pull request also needs a person with write access.
+
+- A server MUST answer 403 unless the caller's `kind` is `human` and `account_id` is not null.
+- A server MUST check the caller's write access with an empty list on the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2), because a readable repository says nothing about writing.
+- A server MUST NOT store anything when the active accounts route names another repository ID than the repository route did.
+  The name led to two repositories during one request, and the forge can't tell which one the caller meant.
+
+## 5. Idempotency
+
+A client that loses the reply to a POST doesn't know whether the pull request exists.
+So every POST carries an `Idempotency-Key` header, 1 to 255 visible ASCII characters that the client chooses, and the client sends the same request with the same key again.
+
+The key belongs to the caller's account and the repository.
+Another person can use the same key, and a second login of the same account can finish a retry.
+
+- A server MUST refuse a POST that doesn't have exactly one `Idempotency-Key` header with 400.
+- A server MUST make every check of section 4 again before it answers a retry, because knowing a key proves nothing about the caller.
+- A server MUST look the key up before it compares the branches, so that a retry succeeds after a branch was deleted or moved.
+- A server MUST look the key up again, after another check of write access, before it answers that the branches can't be compared, because another attempt can have opened the pull request since the first lookup.
+- A server MUST answer a retry with the status and body of the first success, even if the pull request has been closed since.
+- A server MUST refuse with 409 a request that uses a key again with another title or other branches.
+- A server MUST NOT acknowledge a pull request before PostgreSQL has committed it durably together with its key.
+
+After a 503 or a lost reply the pull request may exist, and the client sends the request again with the same key.
+An earlier attempt can still be running then, and the second lookup doesn't see it until it commits.
+A 422 about the branches is therefore final only when no other attempt with the key is running.
+
+## 6. Pull requests
+
+| Method and path | Caller needs | Success |
+| --- | --- | --- |
+| `POST /-/forge/v1/repos/{org}/{repo}/pulls` | An account and write access | 201 and a pull request |
+| `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}` | Read access | 200 and a pull request |
+
+### 6.1. Opening
+
+The body has three fields, and all of them are required.
+
+| Field | Value |
+| --- | --- |
+| `title` | 1 to 256 characters without NUL |
+| `source_ref` | Full name of the branch with the change, such as `refs/heads/topic`, at most 1000 bytes |
+| `target_ref` | Full name of the branch to merge into, at most 1000 bytes |
+
+The two names differ and both start with `refs/heads/`.
+A value that breaks these rules is 422.
+A branch whose name isn't valid UTF-8 can't be named in JSON, so no pull request can use it.
+
+The server compares the branches with the caller's token ([Spec 13, Storage API](13-storage-api.md), section 8.6), with the target as `base` and the source as `head`.
+A missing branch and branches without a common ancestor are 422.
+
+- A server MUST record both tips and the merge base from one comparison, because two requests could see the branches at different times.
+- A server MUST check write access and the repository ID again after the comparison and before it stores the pull request, because the comparison names no repository and can take long enough for the caller to lose access.
+
+### 6.2. Reading
+
+A pull request belongs to a repository ID and not to a name.
+
+- A server MUST look a pull request up by the repository ID and the pull request ID together, and answer 404 for a pull request of another repository.
+
+The response has the current state and the current version.
+The commits in it stay as recorded when a branch moves, so the version also has `outdated`, which says whether the branches have left those commits.
+The server learns that from a new comparison of the two branches with the caller's token.
+A comparison that is too large for the server also means `outdated`, because the one of the recorded commits fit.
+
+- A server MUST set `outdated` to true when either branch points at another commit or is gone, or when the branches have no common ancestor anymore, because a reader would otherwise take an old comparison for the current one.
+
+Only the response to a GET has `outdated`.
+A retry of a POST repeats the first body, which can't know what happened to the branches since.
+
+### 6.3. The pull request body
+
+This is the response to a GET.
+
+```json
+{
+  "id": "01JP...",
+  "repository_id": "01JR...",
+  "title": "Add search",
+  "state": "open",
+  "created_at": "2026-12-23T12:00:00.123456Z",
+  "independent_review_eligible": false,
+  "version": {
+    "id": "01JV...",
+    "source_ref": "refs/heads/topic",
+    "target_ref": "refs/heads/main",
+    "source_oid": "1111111111111111111111111111111111111111",
+    "target_oid": "2222222222222222222222222222222222222222",
+    "merge_base_oid": "3333333333333333333333333333333333333333",
+    "created_at": "2026-12-23T12:00:00.123456Z",
+    "outdated": false
+  }
+}
+```
+
+IDs are ULIDs, and `state` is `open` or `closed`.
+
+`independent_review_eligible` says whether approvals of the pull request can ever count as independent review.
+For that, storage has to record who opened the pull request at the moment it is opened, and storage can't do that yet.
+Registering it later would rest on the forge's word alone.
+
+- A server MUST set `independent_review_eligible` to false for a pull request that was opened without registration in storage.
+- A server MUST NOT put an account ID or a subject in a response.
+  A subject identifies a person at the identity provider, and reading a repository gives no right to it.
+
+## 7. Failures
+
+| Status | Meaning |
+| --- | --- |
+| 400 | The body isn't the JSON that section 3 asks for, or the request doesn't have one `Idempotency-Key` |
+| 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
+| 403 | Storage denied the caller, or the caller of a POST is not a person with an account |
+| 404 | Unknown path, repository or pull request |
+| 409 | The key was used for another request |
+| 413, 415 | The body is too large or has the wrong content type |
+| 422 | A value breaks a rule of section 5 or 6.1, or the branches can't be compared |
+| 429 | Storage is busy |
+| 503 | Storage or the database can't answer, or the forge is busy |
+
+A 429 and a 503 have `Retry-After: 10`.
+A caller route or an active accounts route that answers 404 is a storage pod of an older version, and a refused reviewer secret is a wrong setting.
+Both are 503, because only the operator can repair them.
+
+- A server MUST answer 503 when storage or the database can't answer, and MUST NOT continue with anonymous access or an empty result.
+- A server MUST NOT log a token, the reviewer secret, a subject or an account ID, or show text from storage or the database in a response.
+- A server MUST bound the requests that run at once, because each one can hold a comparison of 16 MiB.
+  margit runs 16 per pod and answers 503 to more.
+
+## 8. Security considerations
+
+The forge sees the access tokens of its API callers, with every scope they carry.
+A compromised forge can therefore do whatever those people can do, until their tokens expire or are revoked.
+That is more than it can do with a browser session, which only reads ([Spec 9, Authentication and authorization](09-auth.md), section 7.6).
+
+The forge serves plain HTTP, so TLS has to end in front of it.
+
+A pull request is a record of the forge and proves nothing to storage.
+Whoever can write to the forge's database can change who opened one, and for that reason storage never counts such a record as evidence.
+
+## 9. Not specified yet
+
+- Lists of pull requests, their diffs, new versions, closing and comments are not specified yet.
+- Registration in storage, approvals and merging are not specified yet.
+- Reviewer listings and assignments are not specified yet.
+
+## References
+
+- S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
+- B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 9, Authentication and authorization](09-auth.md).
+- [Spec 13, Storage API](13-storage-api.md).
+- [ADR 0076](../adr/0076-pull-request-versions.md).
+- [ADR 0078](../adr/0078-forge-persistence.md).
