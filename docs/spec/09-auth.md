@@ -338,6 +338,51 @@ A session and its tokens count from the start of the session, so an exchange nev
 - A pod MUST NOT run the check for a service account or an anonymous request, so automation and public reads keep working when account state is unavailable.
 - A pod MUST NOT run the check when it ends a session, so a suspended person can still log out.
 
+### 6.4. Deciding from the account directory
+
+The account directory says which account a person has and whether it is suspended ([Spec 4, Data formats](04-formats.md), section 5.9.5).
+It can take 8 MiB, so a pod doesn't read it for every request.
+It keeps one copy in memory, and all account checks on the pod share it.
+
+| Credential | Decision |
+| --- | --- |
+| The issuer key is not that of the directory's issuer | Refused |
+| The `<sub>` has no binding | Accepted, until the credential expires |
+| The account is suspended | Refused |
+| The credential was issued before the account's `not_before` | Refused |
+| Any other credential of a bound account | Accepted |
+
+Suspension belongs to an account, so a person without one can't be suspended.
+
+A copy goes out of date the moment another pod changes the directory, and nothing tells the pod.
+The age of the copy is therefore the only bound on how long a suspended person keeps access.
+It counts from the start of the read, because a change can commit while the read runs.
+
+- A pod MUST NOT decide from a copy once 10 seconds have passed since its read began, on its monotonic clock or on its wall clock.
+  The monotonic clock on Linux stops while a virtual machine is suspended, and the wall clock can step back.
+  Once a pod has found a copy or a running read too old on either clock, it stays too old, whatever the clocks say later.
+- A pod MUST NOT decide from a directory that it could not verify and confirm in the recovery archive ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.5).
+  Once any operation on the pod finds a record missing or different, the check fails until the pod restarts, even if it holds a recent copy.
+- A pod MUST NOT decide from a version 1 directory, because it can't record a suspension and would let everyone through.
+- A pod MUST NOT decide from a generation below the highest one that any of its reads or writes has confirmed, because the older one can lack a suspension.
+  If its copy is older than that, it reads the directory again.
+- The check MUST NOT create an account or a binding.
+
+When any of these rules leaves no copy to use, the check can't decide (Section 6.3).
+A suspension therefore takes effect on every pod within 10 seconds of its commit.
+A request that passed the check before then can finish, a push included.
+
+When the copy is too old, the next check starts a read, and the checks that arrive meanwhile wait for the same one.
+A check sets a monotonic timer for the remaining lifetime of the read and stops waiting when the timer fires or another check observes expiry.
+If the pod sleeps, the timer can fire more than 10 wall-clock seconds after the read began.
+Every check still tests both clocks before using the result.
+It also stops when its client goes away.
+The read itself goes on until it ends or the pod stops.
+The first read on a pod replays the history of the directory, which can take longer than 10 seconds, and a replay that is cut off keeps nothing.
+Each store request in a read has a time limit of its own ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.4), so a hung one fails the read and the next check starts another.
+
+No pod accepts a version 2 directory from the bucket yet, so today the check could only fail.
+
 ## 7. OIDC
 
 OpenID Connect Core 1.0 authentication lets human users obtain short-lived (8-hour) access tokens without sharing long-lived credentials.
@@ -1045,7 +1090,8 @@ A compromised forge can read whatever its visitors can read while they use it.
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- Account suspension state, the setting that turns the account check on and the check at sign-in are not specified yet.
+- The operations that suspend and reactivate an account, the setting that turns the account check on and the check at sign-in are not specified yet.
+- A search of the recovery archive for a generation after the live one, which would reveal a restored directory to a pod that has read no other, is not specified yet.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.

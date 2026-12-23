@@ -421,7 +421,25 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
 - After the revocations, `token.Authenticator` and the session exchange can ask a `token.AccountChecker` about a human credential, by its exact subject and issue time ([ADR 0083](adr/0083-account-suspension.md)).
   A refusal is handled like a revoked credential, and an error is a failure that never lets the credential through.
   Service accounts, anonymous requests and logout never use the check.
-  `serve` wires no checker yet, so no account can be suspended.
+- `accounts.CredentialChecker` makes that decision from the account directory.
+  It refuses a suspended account, a credential issued before the account's cutoff and a human of another issuer.
+  A human without an account passes, and the check never creates one.
+- All checks on a pod share one verified and archive-confirmed copy of the directory.
+  They never use it once 10 seconds have passed since its read began, on the monotonic or the wall clock.
+  A read found too old stays too old, even while it still runs and even if the wall clock steps back.
+  So a confirmed suspension reaches every pod within 10 seconds of its commit, and a request that passed the check before that can finish.
+- Without a recent copy the check fails, and an older copy never stands in for a failed read.
+  It also fails on a version 1 directory, which can't record a suspension.
+- The process shares one `accounts.Repository`, which keeps the highest generation that any read or write confirmed, and the archive's permanent refusal.
+  A load refuses an older live directory, and a write never extends one.
+  The check rereads when its copy is older than that generation.
+  A new check fails immediately after a permanent refusal, even with a recent copy.
+  A check already waiting for a read can wait until its timer fires, but cannot use the result after refusal.
+- The reads for the check run on a context that lives as long as the process, so a request that gives up doesn't stop a long replay.
+  Every store request in them has its own time limit, so a hung one can't block the check for good.
+- The check doesn't look for a later generation in the archive yet, so a cold pod can't tell that the live directory was restored to an older state.
+- `serve` wires no checker yet, so no account can be suspended.
+  Loading a version 2 directory comes first, because until then the checker refuses every human.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 

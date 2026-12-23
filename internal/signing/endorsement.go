@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -29,6 +30,10 @@ const endorsementPrefix = "margit.v1.Endorsement\x00"
 
 // maxEndorsementSize bounds an endorsement read: about 1.4 million digests.
 const maxEndorsementSize = 64 << 20
+
+// endorsementTimeout bounds one endorsement read, with time for the largest one
+// over a slow connection.
+const endorsementTimeout = time.Minute
 
 // EndorsementKey returns the bucket key of the endorsement for a revoked key
 // ID and a scope.
@@ -114,6 +119,8 @@ func (v *Verifier) ReadEndorsement(ctx context.Context, keyID, scope string) (*m
 // GetEndorsement reads and decodes the signed endorsement at key without
 // verifying it. An object too large or that doesn't decode is ErrSignature.
 func GetEndorsement(ctx context.Context, g objectstore.Getter, key string) (*margitv1.SignedEndorsement, error) {
+	ctx, cancel := context.WithTimeout(ctx, endorsementTimeout)
+	defer cancel()
 	o, err := g.Get(ctx, key, "")
 	if err != nil {
 		return nil, fmt.Errorf("signing: read %s: %w", key, err)

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -296,6 +298,34 @@ func TestVerifyNoKeySet(t *testing.T) {
 	v := signing.NewVerifier(fake.New(now), ids(s), nil)
 	if err := v.Verify(t.Context(), "scope", msg, sign(t, s)); !errors.Is(err, signing.ErrSignature) {
 		t.Errorf("got %v, want ErrSignature", err)
+	}
+}
+
+// A hung read ends without a deadline from the caller, and says nothing about
+// the signature.
+func TestVerifyHungRead(t *testing.T) {
+	r := newRevocation(t)
+	r.endorse(t, r.cur, r.old, "repo", signing.Digest(msg))
+	sigs := sign(t, r.old)
+	for name, tt := range map[string]struct {
+		key  string
+		want time.Duration
+	}{
+		"key set":     {signing.KeySetKey, 10 * time.Second},
+		"endorsement": {"auth/endorsements/*/*", time.Minute},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			v := signing.NewVerifier(r.st, ids(r.cur), ids(r.old))
+			r.st.Add(fake.Rule{Op: fake.OpGet, Key: tt.key, Times: 1, Fault: fake.Delay(time.Hour)})
+			start := time.Now()
+			err := v.Verify(t.Context(), "repo", msg, sigs)
+			if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, signing.ErrSignature) || took != tt.want {
+				t.Errorf("%s: got %v after %v, want DeadlineExceeded after %v", name, err, took, tt.want)
+			}
+			if err := v.Verify(t.Context(), "repo", msg, sigs); err != nil {
+				t.Errorf("%s: after the hung read: %v", name, err)
+			}
+		})
 	}
 }
 

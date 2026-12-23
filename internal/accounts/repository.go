@@ -24,8 +24,9 @@ import (
 // Key is the key of the live directory.
 const Key = "auth/accounts"
 
-// requestTimeout bounds each request for the live directory, so a hung write
-// leaves time for the reread.
+// requestTimeout bounds each request for the live directory, its audit intent or
+// an archive record. A hung write leaves time for the reread, and a hung read
+// ends even if the caller sets no deadline.
 const requestTimeout = 10 * time.Second
 
 var (
@@ -40,6 +41,10 @@ var (
 	// ErrUnknownOutcome means a write was sent, and the reread couldn't show
 	// whether it landed. It may still land.
 	ErrUnknownOutcome = errors.New("accounts: outcome unknown")
+
+	// ErrRollback means the live directory is older than one that the
+	// Repository had already confirmed.
+	ErrRollback = errors.New("accounts: directory generation went back")
 
 	// ErrArchive means the archive didn't confirm the live generation, so
 	// nothing may use or replace it. A write that returns it may have landed.
@@ -119,6 +124,9 @@ type Options struct {
 // one attempt, and the caller decides whether to try again from a new Load. The
 // caller sets the deadline of every call, which GetOrBind also bounds itself. It
 // is safe for concurrent use.
+//
+// A process shares one Repository, because the Repository remembers the highest
+// generation it confirmed and the archive's refusal for all its callers.
 type Repository struct {
 	o     Options
 	audit *audit.Writer
@@ -170,13 +178,39 @@ func New(o Options) (*Repository, error) {
 
 // Load reads and verifies the live directory. It exports a generation that this
 // process hasn't seen confirmed, which also finishes a write that stopped
-// before its export. It returns ErrMissing if there is no directory.
+// before its export. It returns ErrMissing if there is no directory, and
+// ErrRollback if the directory is older than one that any call had confirmed
+// before this one began.
 func (r *Repository) Load(ctx context.Context) (Snapshot, error) {
+	// A write that lands during the read makes its result old, but that is no
+	// rollback. So the bound is taken before the read.
+	highest, err := r.state()
+	if err != nil {
+		return Snapshot{}, err
+	}
 	g, version, err := r.readLive(ctx, SchemaVersion)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	if err := checkRollback(g.Directory, highest); err != nil {
+		return Snapshot{}, err
+	}
 	return r.confirm(ctx, g.Directory, g.Envelope, version)
+}
+
+// state returns the highest generation that the archive confirmed to this
+// process, and the archive's permanent refusal if there is one.
+func (r *Repository) state() (highest uint64, rejected error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.generation, r.rejected
+}
+
+func checkRollback(d *margitv1.AccountDirectory, highest uint64) error {
+	if gen := d.GetGeneration(); gen < highest {
+		return fmt.Errorf("%w: from %d to %d", ErrRollback, highest, gen)
+	}
+	return nil
 }
 
 // readLive reads and verifies the live directory, without its intent. It refuses
@@ -196,6 +230,8 @@ func (r *Repository) readLive(ctx context.Context, schema uint32) (Generation, o
 
 // readIntent reads and verifies the audit intent of the verified directory d.
 func (r *Repository) readIntent(ctx context.Context, d *margitv1.AccountDirectory) (*margitv1.SignedAuditEvent, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	se, e, err := audit.Read(ctx, r.o.Store, r.o.Verifier, audit.Prefix+d.GetEventId())
 	if err != nil {
 		return nil, fmt.Errorf("accounts: intent of generation %d: %w", d.GetGeneration(), err)
@@ -397,8 +433,15 @@ func (r *Repository) publish(ctx context.Context, c Config, d *margitv1.AccountD
 
 	// Another call may have rejected the archive since the preflight. The write
 	// starts at this check, so a later rejection is concurrent with it.
-	if err := r.settle(d.GetGeneration(), nil); err != nil {
+	highest, err := r.state()
+	if err != nil {
 		return Snapshot{}, err
+	}
+
+	// An object restored with the same bytes can have the same version, so the
+	// CAS alone could extend a directory that was rolled back.
+	if gen := d.GetGeneration(); gen <= highest {
+		return Snapshot{}, fmt.Errorf("%w: generation %d proposed, and %d was confirmed", ErrConflict, gen, highest)
 	}
 	pctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	version, err := r.o.Store.Put(pctx, Key, bytes.NewReader(env), int64(len(env)), cond)
