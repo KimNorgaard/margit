@@ -48,7 +48,7 @@ func CheckStateCapacity(bindings []*margitv1.AccountBinding) error {
 // the header's and refuses unknown fields.
 func ValidateStates(bindings []*margitv1.AccountBinding, states []*margitv1.AccountState) error {
 	accounts := make(map[string]bool, len(bindings))
-	events := make(map[string]bool, len(bindings)+len(states))
+	events := make(map[string]bool, len(bindings))
 	for _, b := range bindings {
 		accounts[b.GetAccountId()], events[b.GetEventId()] = true, true
 	}
