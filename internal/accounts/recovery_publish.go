@@ -22,7 +22,8 @@ var ErrParent = errors.New("accounts: parent generation differs from the indepen
 // Recovery continues the last generation of one epoch in a new version 2 epoch.
 type Recovery struct {
 	// Repo has the live bucket, the signer, and the pin and clients of the parent
-	// generation. Only its live side is used, never its Archive.
+	// generation. Its Archive is never used, but what it already knows about the
+	// parent epoch counts, as in ReconcileFenced.
 	Repo *Repository
 
 	// From is the archive of the parent epoch, of either version. To is the
@@ -62,19 +63,27 @@ type Recovery struct {
 // client change that Publish exported, the ClientChanges of From can list it from
 // then on or still leave it out.
 //
-// ErrArchive means the new generation is live and its record isn't confirmed.
-// Unless it also wraps ErrArchiveUnavailable, the archive needs an investigation
-// first.
+// ErrArchive means an archive didn't confirm the parent, or that the new
+// generation is live and its record isn't confirmed. Check the evidence before
+// retrying even after ErrArchiveUnavailable. A timeout can follow a refusal to
+// overwrite a record that the next attempt might find missing. A permanent
+// refusal about the parent requires a new Repo after investigation.
+// ErrRollback means Repo knew a generation after Parent.
 //
 // ErrUnknownOutcome means the write may still land, or that the reread failed or
 // found a directory that doesn't verify, and it then wraps that error too.
 // ErrConflict means another verified directory is live, which can be that of an
 // earlier Publish.
 //
-// Success doesn't activate anything. No Repository loads version 2 yet.
+// Success doesn't activate anything. Only a Repository from NewV2 with the pin of
+// To can load the result.
 func (r Recovery) Publish(ctx context.Context, a wal.Actor) (Generation, error) {
 	if err := r.check(); err != nil {
 		return Generation{}, err
+	}
+	highest, err := r.Repo.state()
+	if err != nil {
+		return Generation{}, fmt.Errorf("parent epoch: %w", err)
 	}
 
 	// The version is from this read, so the write can only replace these bytes.
@@ -90,7 +99,7 @@ func (r Recovery) Publish(ctx context.Context, a wal.Actor) (Generation, error) 
 	if recovered {
 		g, err = r.resume(ctx, live)
 	} else {
-		g, err = r.replace(ctx, a, live, version)
+		g, err = r.replace(ctx, a, live, version, highest)
 	}
 	if err != nil {
 		return Generation{}, err
@@ -189,8 +198,10 @@ func (r Recovery) parentArchive() *ArchiveStore {
 // resume verifies live, which an earlier Publish wrote. That call reconciled the
 // parent before its write, so the archive holds the parent.
 func (r Recovery) resume(ctx context.Context, live []byte) (Generation, error) {
-	parent, err := r.parentArchive().ReplayFenced(ctx)
-	if err != nil {
+	// The context is only for the parent epoch. Repo must not count a record of the
+	// new one.
+	parent, err := r.parentArchive().ReplayFenced(withRepository(ctx, r.Repo))
+	if err := r.Repo.settle(r.Parent.GetGeneration(), err); err != nil {
 		return Generation{}, fmt.Errorf("parent epoch: %w", err)
 	}
 	if err := r.checkParent(parent); err != nil {
@@ -200,7 +211,8 @@ func (r Recovery) resume(ctx context.Context, live []byte) (Generation, error) {
 }
 
 // replace writes the recovered generation over live, which was read at version.
-func (r Recovery) replace(ctx context.Context, a wal.Actor, live []byte, version objectstore.Version) (Generation, error) {
+// highest is what Repo.state returned before that read.
+func (r Recovery) replace(ctx context.Context, a wal.Actor, live []byte, version objectstore.Version, highest uint64) (Generation, error) {
 	// Reconciliation can export live, so live is compared with the evidence
 	// first.
 	if sum := sha512.Sum384(live); !bytes.Equal(sum[:], r.Parent.GetSha384()) {
@@ -210,11 +222,20 @@ func (r Recovery) replace(ctx context.Context, a wal.Actor, live []byte, version
 	if err != nil {
 		return Generation{}, fmt.Errorf("parent epoch: %w", err)
 	}
+	cur := Generation{Directory: d, Envelope: live}
+	if err := r.Repo.checkLatest(cur); err != nil {
+		return Generation{}, fmt.Errorf("parent epoch: %w", err)
+	}
+
+	// The evidence can have the right digest and the wrong generation.
+	if err := r.checkParent(cur); err != nil {
+		return Generation{}, err
+	}
 
 	// ReconcileFenced would read the live directory again. A delayed write of an
 	// earlier Publish can land in between, and only the conditional write below
 	// reports that as a conflict.
-	parent, err := r.parentArchive().reconcile(ctx, r.Repo, Generation{Directory: d, Envelope: live})
+	parent, err := r.parentArchive().reconcile(ctx, r.Repo, cur, highest)
 	if err != nil {
 		return Generation{}, fmt.Errorf("parent epoch: %w", err)
 	}
@@ -347,7 +368,7 @@ func (r Recovery) checkUnused(ctx context.Context, first uint64) error {
 		if err == nil {
 			return fmt.Errorf("%w: new epoch already has %s", ErrArchiveConflict, r.To.key(gen))
 		}
-		if !errors.Is(err, objectstore.ErrNotFound) {
+		if !absent(err) {
 			return archiveOutcome(err)
 		}
 	}
@@ -371,7 +392,7 @@ func (r Recovery) export(ctx context.Context, g Generation) error {
 	switch {
 	case err == nil:
 		err = r.To.Confirm(ctx, g)
-	case errors.Is(err, objectstore.ErrNotFound):
+	case absent(err):
 		err = r.To.Export(ctx, g)
 	default:
 		err = archiveOutcome(err)

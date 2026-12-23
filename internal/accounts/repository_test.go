@@ -1088,6 +1088,86 @@ func TestDelayedConfirmation(t *testing.T) {
 	}
 }
 
+// replaceFirst puts another valid envelope of generation 1 in both buckets, and
+// returns a function that puts the first one back.
+func replaceFirst(t *testing.T, b *bucket, d *margitv1.AccountDirectory) (undo func()) {
+	t.Helper()
+	live, archived := read(t, b.st, accounts.Key), read(t, b.arch.st, archiveKey(1))
+
+	// Signatures are randomized, so this envelope differs.
+	env, err := accounts.Encode(b.opts.Signer, b.opts.Config, proto.CloneOf(d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	overwrite(t, b.st, accounts.Key, env)
+	overwrite(t, b.arch.st, archiveKey(1), append(bytes.TrimSuffix(bytes.Clone(archived), live), env...))
+	return func() {
+		overwrite(t, b.st, accounts.Key, live)
+		overwrite(t, b.arch.st, archiveKey(1), archived)
+	}
+}
+
+// Two confirmed envelopes of one generation contradict each other, even if both
+// buckets agree on the second one. The pod that saw both stops for good.
+func TestConfirmedGenerationReplaced(t *testing.T) {
+	t.Run("cached", func(t *testing.T) {
+		b := newBucket(t)
+		r, s := b.initialized(t)
+		undo := replaceFirst(t, b, s.Directory())
+		_, err := r.Load(t.Context())
+		checkRejected(t, "Load", err, accounts.ErrArchiveConflict)
+		load(t, b.pod(t))
+		undo()
+		_, err = r.Load(t.Context())
+		checkRejected(t, "Load after repair", err, accounts.ErrArchiveConflict)
+	})
+	t.Run("concurrent", func(t *testing.T) {
+		b := newBucket(t)
+		_, s := b.initialized(t)
+		r, finish := b.heldLoad(t)
+		replaceFirst(t, b, s.Directory())
+		load(t, r)
+		checkRejected(t, "delayed Load", finish(), accounts.ErrArchiveConflict)
+		_, err := r.Load(t.Context())
+		checkRejected(t, "later Load", err, accounts.ErrArchiveConflict)
+	})
+
+	// The archive outage would otherwise hide what the snapshot already shows.
+	t.Run("snapshot in an outage", func(t *testing.T) {
+		b := newBucket(t)
+		r, s := b.initialized(t)
+		undo := replaceFirst(t, b, s.Directory())
+		other, err := b.pod(t).Load(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.arch.down = true
+		_, err = r.Replace(t.Context(), operator, other, bindTo("alice"))
+		checkRejected(t, "Replace", err, accounts.ErrArchiveConflict)
+		b.arch.down = false
+		undo()
+		_, err = r.Load(t.Context())
+		checkRejected(t, "Load after repair", err, accounts.ErrArchiveConflict)
+	})
+
+	// The reread after the refused write is the only read of the replacement.
+	t.Run("before a write", func(t *testing.T) {
+		b := newBucket(t)
+		_, s := b.initialized(t)
+		var undo func()
+		b.opts.Store = &interrupted{Store: b.st, before: func() { undo = replaceFirst(t, b, s.Directory()) }}
+		r := b.pod(t)
+		load(t, r)
+		_, err := r.Replace(t.Context(), operator, s, bindTo("alice"))
+		if !errors.Is(err, accounts.ErrUnknownOutcome) || !errors.Is(err, accounts.ErrArchiveConflict) {
+			t.Errorf("Replace: got %v, want ErrUnknownOutcome and ErrArchiveConflict", err)
+		}
+		undo()
+		_, err = r.Load(t.Context())
+		checkRejected(t, "Load after repair", err, accounts.ErrArchiveConflict)
+	})
+}
+
 // A pod refuses a live directory older than one it confirmed, whichever
 // operation confirmed it, and never writes on top of one.
 func TestRollback(t *testing.T) {

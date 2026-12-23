@@ -19,8 +19,8 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// SchemaVersion is the only directory schema version that Decode reads and
-// Encode writes, and so the only one a live directory can have.
+// SchemaVersion is the only directory schema version that Decode reads, Encode
+// writes and a Repository from New accepts.
 const SchemaVersion = 1
 
 const (

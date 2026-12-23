@@ -88,7 +88,8 @@ func (b *recoveryBuckets) start() uint64 { return b.last().gen.Directory.GetGene
 // newKey returns the archive key of generation gen in the new epoch.
 func newKey(gen uint64) string { return fmt.Sprintf("accounts/%s/%s/%020d", id(1), id(6), gen) }
 
-func (b *recoveryBuckets) publishAs(ctx context.Context, t *testing.T, a wal.Actor) (accounts.Generation, error) {
+// prepare returns a Recovery whose Repository knows nothing yet.
+func (b *recoveryBuckets) prepare(t *testing.T) accounts.Recovery {
 	t.Helper()
 	repo, err := accounts.New(b.repo)
 	if err != nil {
@@ -96,7 +97,12 @@ func (b *recoveryBuckets) publishAs(ctx context.Context, t *testing.T, a wal.Act
 	}
 	return accounts.Recovery{
 		Repo: repo, From: openArchive(t, b.openFrom, b.from), To: openArchive(t, b.openTo, b.to), Parent: b.parent,
-	}.Publish(ctx, a)
+	}
+}
+
+func (b *recoveryBuckets) publishAs(ctx context.Context, t *testing.T, a wal.Actor) (accounts.Generation, error) {
+	t.Helper()
+	return b.prepare(t).Publish(ctx, a)
 }
 
 func (b *recoveryBuckets) publish(t *testing.T) (accounts.Generation, error) {
@@ -186,6 +192,79 @@ func TestPublishRecovery(t *testing.T) {
 	}
 }
 
+// setParent makes g the live directory and record the archived one at its
+// generation.
+func (b *recoveryBuckets) setParent(t *testing.T, g accounts.Generation, record []byte) {
+	t.Helper()
+	overwrite(t, b.live, accounts.Key, g.Envelope)
+	overwrite(t, b.live, audit.Prefix+g.Directory.GetEventId(), marshal(t, g.Intent))
+	setRecord(t, b.arch.Store, g.Directory.GetGeneration(), record)
+}
+
+// What the Repository knows about the parent epoch counts, even if the buckets
+// and the evidence agree without it.
+func TestPublishRecoveryKnownParent(t *testing.T) {
+	t.Run("later generation", func(t *testing.T) {
+		b := fromV1(t)
+		known := b.prepare(t)
+		if _, err := known.From.ReconcileFenced(t.Context(), known.Repo); err != nil {
+			t.Fatal(err)
+		}
+		old := b.chain[len(b.chain)-2]
+		setRecord(t, b.arch.Store, b.last().gen.Directory.GetGeneration(), nil)
+		b.setParent(t, old.gen, old.record)
+		b.parent = evidence(old.gen)
+		b.to.Config.StartGeneration--
+
+		r := b.prepare(t)
+		r.Repo = known.Repo
+		n := events(t, b.live)
+		_, err := r.Publish(t.Context(), operator)
+		wantRefused(t, "Publish", err, accounts.ErrRollback)
+		if !bytes.Equal(read(t, b.live, accounts.Key), old.gen.Envelope) || events(t, b.live) != n || b.arch.puts != 0 {
+			t.Error("a refused call wrote something")
+		}
+		if _, err := b.publish(t); err != nil {
+			t.Errorf("Repository without that knowledge: %v", err)
+		}
+	})
+
+	// The audit read would fail, which must not hide the conflict.
+	t.Run("another envelope", func(t *testing.T) {
+		b := fromV1(t)
+		last := b.last()
+		other := archiveGeneration(t, signingtest.Signer(), last.gen.Directory)
+		b.setParent(t, other, archiveRecord(t, other))
+		r := b.prepare(t)
+		if _, err := r.From.ReconcileFenced(t.Context(), r.Repo); err != nil {
+			t.Fatal(err)
+		}
+		b.setParent(t, last.gen, last.record)
+		b.live.Add(fake.Rule{Op: fake.OpGet, Key: "audit/*", Times: 1, Fault: fake.Fail(errors.New("live bucket down"))})
+		_, err := r.Publish(t.Context(), operator)
+		checkRejected(t, "Publish", err, accounts.ErrArchiveConflict)
+		if !bytes.Equal(read(t, b.live, accounts.Key), last.gen.Envelope) || b.arch.puts != 0 {
+			t.Error("a refused call wrote something")
+		}
+	})
+
+	t.Run("record lost before a second run", func(t *testing.T) {
+		b := fromV1(t)
+		last, r := b.last(), b.prepare(t)
+		if _, err := r.Publish(t.Context(), operator); err != nil {
+			t.Fatal(err)
+		}
+		gen := last.gen.Directory.GetGeneration()
+		setRecord(t, b.arch.Store, gen, nil)
+		_, err := r.Publish(t.Context(), operator)
+		checkRejected(t, "record lost", err, objectstore.ErrNotFound)
+		setRecord(t, b.arch.Store, gen, last.record)
+		_, err = r.Publish(t.Context(), operator)
+		checkRejected(t, "after repair", err, objectstore.ErrNotFound)
+		b.finish(t)
+	})
+}
+
 // Nothing is signed or written unless the live directory, the archive, the pins
 // and the evidence agree.
 func TestPublishRecoveryRefuses(t *testing.T) {
@@ -246,6 +325,24 @@ func TestPublishRecoveryRefuses(t *testing.T) {
 				t.Errorf("%d events and %d archive writes, want only the parent's event", n, b.arch.puts)
 			}
 		})
+	}
+}
+
+// The evidence has the digest of the live generation 2, which has no record yet,
+// but names generation 3. Reconciliation would export generation 2.
+func TestPublishRecoveryUnexportedOtherGeneration(t *testing.T) {
+	_, chain := archiveChain(t, directory(initialize), bind)
+	b := newRecoveryBuckets(t, accounts.NewArchiveStore, chain)
+	setRecord(t, b.arch.Store, 2, nil)
+	b.parent.Generation = 3
+	b.to.Config.StartGeneration = 4
+
+	wantRefused(t, "Publish", b.refuse(t), accounts.ErrParent)
+	if read(t, b.arch.Store, archiveKey(2)) != nil {
+		t.Error("exported the live generation")
+	}
+	if n := events(t, b.live); n != 1 || b.arch.puts != 0 {
+		t.Errorf("%d events and %d archive writes, want only the parent's event", n, b.arch.puts)
 	}
 }
 

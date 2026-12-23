@@ -26,8 +26,8 @@ var ErrStale = errors.New("accounts: directory read too old")
 // a credential. Its callers share one copy of the directory. It never writes to
 // the live bucket, and is safe for concurrent use.
 //
-// Only a version 2 directory can say who is suspended. Repository.Load refuses
-// that version for now, so with a Repository every check fails.
+// Only a version 2 directory can say who is suspended, so with a Repository from
+// New every check fails.
 type CredentialChecker struct {
 	repo *Repository
 	load func() (Snapshot, error)
@@ -113,8 +113,9 @@ func checkHoldsStates(d *margitv1.AccountDirectory) error {
 }
 
 // directory returns a directory whose read began less than maxDirectoryAge ago,
-// at or above every generation the Repository has confirmed. It returns the
-// archive's permanent refusal even if it holds such a directory.
+// at or above every generation the Repository has confirmed or found in the
+// archive. It returns the archive's permanent refusal even if it holds such a
+// directory.
 //
 // ponytail: each refresh reads and verifies the whole object, up to 8 MiB every
 // 10 seconds, and callers wait for it. Use a conditional GET if that shows up
@@ -145,8 +146,8 @@ func (c *CredentialChecker) directory(ctx context.Context) (*margitv1.AccountDir
 			return r.directory, nil
 		}
 
-		// Another call confirmed a later generation during or after the read, so
-		// the next join starts a new one.
+		// Another call confirmed or found a later generation during or after the
+		// read, so the next join starts a new one.
 	}
 }
 

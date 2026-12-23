@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -26,6 +28,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 const archiveSecret = "archive-secret-value"
@@ -764,6 +768,118 @@ func TestArchiveReplayRetention(t *testing.T) {
 			}
 			if got := errors.Is(err, accounts.ErrArchiveUnavailable); got == tc.refused {
 				t.Errorf("errors.Is(%v, ErrArchiveUnavailable) = %t, want %t", err, got, !tc.refused)
+			}
+		})
+	}
+}
+
+// A pod that got the next record from RustFS, but failed right after that, still
+// knows that the live directory is old. It knows that before the lookup of the
+// retention ends, because the lookup can hang. The failure confirms nothing.
+func TestArchiveFoundBeforeFailure(t *testing.T) {
+	const future = "2099-01-02T03:04:05Z"
+	versioned := http.Header{"X-Amz-Version-Id": {"v1"}}
+	noETag := lockHeader("COMPLIANCE", future)
+	noETag["Etag"] = []string{""}
+	for name, tc := range map[string]struct {
+		header http.Header
+		lookup int
+	}{
+		"lookup denied": {versioned, http.StatusForbidden},
+
+		// The SDK would retry a 503 with a backoff.
+		"lookup, server error": {versioned, http.StatusNotImplemented},
+		"malformed date":       {lockHeader("COMPLIANCE", "tomorrow"), http.StatusOK},
+		"no ETag":              {noETag, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			live := fake.New(nil)
+			b, _ := newBootstrap(t, live)
+			records, failing, lookups := map[string]string{}, false, 0
+			var cold *accounts.Repository
+			st := newArchive(archiveConfig{bucket: "backup", region: "eu-north-1", endpoint: "https://s3.airgap.example"},
+				aws.Credentials{AccessKeyID: "ARCHIVE", SecretAccessKey: archiveSecret},
+				func(r *http.Request) (*http.Response, error) {
+					header, lookup := versioned, http.StatusOK
+					if failing {
+						header, lookup = tc.header, tc.lookup
+					}
+					record, found := records[r.URL.Path]
+					switch {
+					case r.Method == http.MethodPut && found:
+						return archiveReply(r, http.StatusPreconditionFailed, nil, "<Error><Code>PreconditionFailed</Code></Error>"), nil
+					case r.Method == http.MethodPut:
+						body, err := io.ReadAll(r.Body)
+						records[r.URL.Path] = string(body)
+						return archiveReply(r, http.StatusOK, nil, ""), err
+					case !found:
+						return archiveReply(r, http.StatusNotFound, nil, "<Error><Code>NoSuchKey</Code></Error>"), nil
+					case !r.URL.Query().Has("retention"):
+						return archiveReply(r, http.StatusOK, header, record), nil
+					case lookup != http.StatusOK:
+						// The lookup is still unanswered here.
+						lookups++
+						if _, err := cold.Load(t.Context()); !errors.Is(err, accounts.ErrRollback) {
+							t.Errorf("during the lookup: Load = %v, want ErrRollback", err)
+						}
+						return archiveReply(r, lookup, nil, "<Error><Code>Failed</Code></Error>"), nil
+					}
+					return archiveReply(r, http.StatusOK, nil,
+						"<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>"+future+"</RetainUntilDate></Retention>"), nil
+				})
+			pod := func() *accounts.Repository {
+				a, err := accounts.NewArchiveStoreV2(accounts.ArchiveOptions{Store: st, Verifier: b.verifier, Config: b.config})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := accounts.NewV2(accounts.Options{
+					Store: live, Signer: b.signer, Verifier: b.verifier, Archive: a, Config: b.config, Now: time.Now,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+
+			w, actor := pod(), wal.Actor{Subject: operator}
+			s, err := w.Initialize(t.Context(), actor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := stored(t, live, accounts.Key)
+			bind := accounts.Change{Mutation: margitv1.AccountMutation_ACCOUNT_MUTATION_BIND, Subject: "alice"}
+			if _, err := w.Replace(t.Context(), actor, s, bind); err != nil {
+				t.Fatal(err)
+			}
+			if err := live.Delete(t.Context(), accounts.Key); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := live.Put(t.Context(), accounts.Key, bytes.NewReader(first), int64(len(first)), objectstore.CreateOnly()); err != nil {
+				t.Fatal(err)
+			}
+
+			cold = pod()
+			failing = true
+			s, err = cold.Load(t.Context())
+			if want := tc.lookup != http.StatusOK; (lookups > 0) != want {
+				t.Errorf("%d lookups, want any: %t", lookups, want)
+			}
+			if !errors.Is(err, accounts.ErrArchiveUnavailable) || errors.Is(err, accounts.ErrRetention) || s.Directory() != nil {
+				t.Errorf("failing archive: Load = %v, %v, want only ErrArchiveUnavailable", s.Directory(), err)
+			}
+			failing = false
+
+			// The archive went back too, so only the memory of the pod is left.
+			second := "/backup/" + strings.TrimSuffix(recordKey(b.config), "1") + "2"
+			if _, ok := records[second]; !ok {
+				t.Fatalf("no record at %s", second)
+			}
+			delete(records, second)
+			if s, err := cold.Load(t.Context()); !errors.Is(err, accounts.ErrRollback) || s.Directory() != nil {
+				t.Errorf("after the failure: Load = %v, %v, want ErrRollback", s.Directory(), err)
+			}
+			if _, err := pod().Load(t.Context()); err != nil {
+				t.Errorf("pod that never found the record: %v", err)
 			}
 		})
 	}

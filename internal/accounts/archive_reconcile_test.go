@@ -17,11 +17,24 @@ import (
 )
 
 // exportStore is a retainedStore that takes writes and counts them. before and
-// after run around each one.
+// after run around each one. The next read of the record at key cut finds it and
+// then fails.
 type exportStore struct {
 	*retainedStore
 	puts          int
 	before, after func()
+	cut           string
+}
+
+func (s *exportStore) Get(ctx context.Context, key string, version objectstore.Version) (*objectstore.Object, error) {
+	o, err := s.retainedStore.Get(ctx, key, version)
+	if err != nil || key != s.cut {
+		return o, err
+	}
+	s.cut = ""
+	_ = o.Body.Close()
+	accounts.RecordFound(ctx)
+	return nil, errArchiveDown
 }
 
 func (s *exportStore) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
@@ -67,6 +80,13 @@ func (f *fencedBuckets) setLive(t *testing.T, g accounts.Generation) {
 
 func (f *fencedBuckets) reconcile(t *testing.T) (accounts.Generation, error) {
 	t.Helper()
+	a, r := f.open(t)
+	return a.ReconcileFenced(t.Context(), r)
+}
+
+// open returns the archive and a repository with nothing cached.
+func (f *fencedBuckets) open(t *testing.T) (*accounts.ArchiveStore, *accounts.Repository) {
+	t.Helper()
 	a := newArchive(t, f.o)
 	r, err := accounts.New(accounts.Options{
 		Store: f.live, Signer: signingtest.Signer(), Verifier: f.o.Verifier, Archive: a, Config: f.config, Now: now,
@@ -74,7 +94,7 @@ func (f *fencedBuckets) reconcile(t *testing.T) (accounts.Generation, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a.ReconcileFenced(t.Context(), r)
+	return a, r
 }
 
 // refuse checks that ReconcileFenced returns an error and no generation.
@@ -195,6 +215,10 @@ func TestReconcileFencedRefuses(t *testing.T) {
 			t.Helper()
 			f.setLive(t, archiveGeneration(t, signingtest.Signer(), f.chain[3].Directory))
 		}, accounts.ErrArchiveConflict},
+		"another live before the last generation": {3, func(t *testing.T, f *fencedBuckets) {
+			t.Helper()
+			f.setLive(t, archiveGeneration(t, signingtest.Signer(), f.chain[2].Directory))
+		}, accounts.ErrArchiveConflict},
 		"live follows another record": {5, func(t *testing.T, f *fencedBuckets) {
 			t.Helper()
 			setRecord(t, f.arch.Store, 4, archiveRecord(t, archiveGeneration(t, signingtest.Signer(), f.chain[3].Directory)))
@@ -245,6 +269,290 @@ func TestReconcileFencedBeyondLookahead(t *testing.T) {
 	f.checkPuts(t, 1)
 }
 
+// The checks before the export look at generations 6 and 7. A record at either
+// proves a gap, because the one before it is absent. That rejects the archive for
+// good, even if the rest of the read fails and the record disappears.
+func TestReconcileFencedFound(t *testing.T) {
+	for _, gen := range []uint64{6, 7} {
+		for name, tt := range map[string]struct {
+			do   func(f *fencedBuckets)
+			want error
+		}{
+			"read":              {func(*fencedBuckets) {}, objectstore.ErrNotFound},
+			"failed after find": {func(f *fencedBuckets) { f.arch.cut = archiveKey(gen) }, objectstore.ErrNotFound},
+			"not retained": {func(f *fencedBuckets) {
+				f.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(gen), Times: 1, Fault: fake.Fail(accounts.ErrRetention)})
+			}, accounts.ErrRetention},
+		} {
+			t.Run(archiveKey(gen)+" "+name, func(t *testing.T) {
+				f := newFencedBuckets(t, 5)
+				setRecord(t, f.arch.Store, gen, archiveRecord(t, f.chain[4]))
+				tt.do(f)
+				a, r := f.open(t)
+				_, err := a.ReconcileFenced(t.Context(), r)
+				checkRejected(t, "first run", err, tt.want)
+
+				setRecord(t, f.arch.Store, gen, nil)
+				_, err = a.ReconcileFenced(t.Context(), r)
+				checkRejected(t, "retry", err, tt.want)
+				_, err = r.Load(t.Context())
+				checkRejected(t, "Load after the record disappeared", err, tt.want)
+				f.checkPuts(t, 0)
+
+				// Without that memory the same buckets are fine.
+				_, fresh := f.open(t)
+				load(t, fresh)
+			})
+		}
+	}
+}
+
+func wantReconcileError(t *testing.T, name string, a *accounts.ArchiveStore, r *accounts.Repository, want error) {
+	t.Helper()
+	if g, err := a.ReconcileFenced(t.Context(), r); !errors.Is(err, want) || g.Directory != nil {
+		t.Errorf("%s: ReconcileFenced: got %v, %v, want only %v", name, g.Directory, err, want)
+	}
+}
+
+// A repository that confirmed generation 4 refuses whatever contradicts it, for
+// good and without a write, even if the two buckets agree with each other.
+func TestReconcileFencedConfirmed(t *testing.T) {
+	for name, tt := range map[string]struct {
+		do   func(t *testing.T, f *fencedBuckets, other accounts.Generation)
+		want error
+	}{
+		"another record": {func(t *testing.T, f *fencedBuckets, other accounts.Generation) {
+			t.Helper()
+			setRecord(t, f.arch.Store, 4, archiveRecord(t, other))
+		}, accounts.ErrArchiveConflict},
+		"another live": {func(t *testing.T, f *fencedBuckets, other accounts.Generation) {
+			t.Helper()
+			f.setLive(t, other)
+		}, accounts.ErrArchiveConflict},
+		"both replaced": {func(t *testing.T, f *fencedBuckets, other accounts.Generation) {
+			t.Helper()
+			setRecord(t, f.arch.Store, 4, archiveRecord(t, other))
+			f.setLive(t, other)
+		}, accounts.ErrArchiveConflict},
+		"record lost": {func(t *testing.T, f *fencedBuckets, _ accounts.Generation) {
+			t.Helper()
+			setRecord(t, f.arch.Store, 4, nil)
+		}, objectstore.ErrNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFencedBuckets(t, 4)
+			a, r := f.open(t)
+			load(t, r)
+			f.arch.puts = 0
+			good := f.chain[3]
+			tt.do(t, f, archiveGeneration(t, signingtest.Signer(), good.Directory))
+			wantReconcileError(t, "first run", a, r, tt.want)
+			f.checkPuts(t, 0)
+
+			setRecord(t, f.arch.Store, 4, archiveRecord(t, good))
+			f.setLive(t, good)
+			wantLoadError(t, "after repair", r, tt.want)
+			wantReconcileError(t, "after repair", a, r, tt.want)
+			f.checkPuts(t, 0)
+
+			// A new process has nothing against the repaired buckets.
+			f.accept(t, good)
+		})
+	}
+}
+
+// A successful run confirms the generation for a cold repository, which then
+// refuses another valid one with its own intent, even if both buckets hold it.
+func TestReconcileFencedRemembers(t *testing.T) {
+	for name, live := range map[string]int{"match": 4, "successor": 5} {
+		t.Run(name, func(t *testing.T) {
+			f := newFencedBuckets(t, live)
+			a, r := f.open(t)
+			if _, err := a.ReconcileFenced(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+			good := f.chain[live-1]
+			other := archiveGeneration(t, signingtest.Signer(), good.Directory)
+			setRecord(t, f.arch.Store, uint64(live), archiveRecord(t, other))
+			f.setLive(t, other)
+			_, err := r.Load(t.Context())
+			checkRejected(t, "Load", err, accounts.ErrArchiveConflict)
+
+			setRecord(t, f.arch.Store, uint64(live), archiveRecord(t, good))
+			f.setLive(t, good)
+			_, err = r.Load(t.Context())
+			checkRejected(t, "Load after repair", err, accounts.ErrArchiveConflict)
+			f.accept(t, good)
+		})
+	}
+}
+
+// What the replies so far prove is refused for good, even if the next read would
+// fail.
+func TestReconcileFencedProofBeforeOutage(t *testing.T) {
+	down := func(f *fencedBuckets, gen uint64) {
+		f.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(gen), Times: 1, Fault: fake.Fail(errArchiveDown)})
+	}
+	for name, tt := range map[string]struct {
+		live int
+		do   func(t *testing.T, f *fencedBuckets, a *accounts.ArchiveStore, r *accounts.Repository)
+		want error
+	}{
+		"confirmed record lost": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			setRecord(t, f.arch.Store, 4, nil)
+			down(f, 5)
+		}, objectstore.ErrNotFound},
+		"confirmed record replaced": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			setRecord(t, f.arch.Store, 4, archiveRecord(t, archiveGeneration(t, signingtest.Signer(), f.chain[3].Directory)))
+			down(f, 5)
+		}, accounts.ErrArchiveConflict},
+
+		// The first run exports the record and fails, so it is only found.
+		"found record lost": {5, func(t *testing.T, f *fencedBuckets, a *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			f.arch.after = func() { down(f, 1) }
+			wantReconcileError(t, "export", a, r, errArchiveDown)
+			f.arch.after = nil
+			setRecord(t, f.arch.Store, 5, nil)
+			down(f, 6)
+		}, objectstore.ErrNotFound},
+		"exported record lost": {5, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, _ *accounts.Repository) {
+			t.Helper()
+			f.arch.after = func() {
+				setRecord(t, f.arch.Store, 5, nil)
+				down(f, 6)
+			}
+		}, objectstore.ErrNotFound},
+		"live two ahead": {5, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, _ *accounts.Repository) {
+			t.Helper()
+			setRecord(t, f.arch.Store, 4, nil)
+			down(f, 5)
+		}, objectstore.ErrNotFound},
+		"live differs from the archive": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, _ *accounts.Repository) {
+			t.Helper()
+			f.setLive(t, archiveGeneration(t, signingtest.Signer(), f.chain[3].Directory))
+			down(f, 5)
+		}, accounts.ErrArchiveConflict},
+		"old live differs from the archive": {3, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, _ *accounts.Repository) {
+			t.Helper()
+			f.setLive(t, archiveGeneration(t, signingtest.Signer(), f.chain[2].Directory))
+			down(f, 4)
+		}, accounts.ErrArchiveConflict},
+		"live follows another record": {5, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, _ *accounts.Repository) {
+			t.Helper()
+			setRecord(t, f.arch.Store, 4, archiveRecord(t, archiveGeneration(t, signingtest.Signer(), f.chain[3].Directory)))
+			down(f, 5)
+		}, accounts.ErrSuccessor},
+		"live differs from the confirmed one": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			d := f.chain[3].Directory
+			f.setLive(t, archiveGeneration(t, signingtest.Signer(), d))
+			f.live.Add(fake.Rule{Op: fake.OpGet, Key: audit.Prefix + d.GetEventId(), Times: 1, Fault: fake.Fail(errArchiveDown)})
+		}, accounts.ErrArchiveConflict},
+
+		// The envelope is the confirmed one, and it doesn't name the administrator.
+		"live intent differs from the confirmed one": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			g := f.chain[3]
+			g.Intent = editIntent(t, g, func(e *margitv1.AuditEvent) { e.Actor = "mallory" })
+			f.setLive(t, g)
+			down(f, 1)
+		}, accounts.ErrArchiveConflict},
+
+		// The archive still holds the confirmed generation 4.
+		"live follows another than the confirmed one": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			other := archiveGeneration(t, signingtest.Signer(), f.chain[3].Directory)
+			d := successor(other.Directory, other.Envelope, resign)
+			d.EventId = id(40)
+			f.setLive(t, archiveGeneration(t, signingtest.Signer(), d))
+			down(f, 1)
+		}, accounts.ErrSuccessor},
+		"confirmed one follows another than live": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			f.setLive(t, archiveGeneration(t, signingtest.Signer(), f.chain[2].Directory))
+			down(f, 1)
+		}, accounts.ErrSuccessor},
+
+		// Generation 3 isn't next to the live one. The first read of 4 confirms
+		// it again, and the second is the one in the replay.
+		"record before the confirmed one replaced": {4, func(t *testing.T, f *fencedBuckets, _ *accounts.ArchiveStore, r *accounts.Repository) {
+			t.Helper()
+			load(t, r)
+			setRecord(t, f.arch.Store, 3, archiveRecord(t, archiveGeneration(t, signingtest.Signer(), f.chain[2].Directory)))
+			f.setLive(t, f.chain[4])
+			f.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(4), Skip: 1, Times: 1, Fault: fake.Fail(errArchiveDown)})
+		}, accounts.ErrSuccessor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFencedBuckets(t, tt.live)
+			a, r := f.open(t)
+			tt.do(t, f, a, r)
+			_, err := a.ReconcileFenced(t.Context(), r)
+			checkRejected(t, "ReconcileFenced", err, tt.want)
+
+			for gen := 4; gen <= tt.live; gen++ {
+				setRecord(t, f.arch.Store, uint64(gen), archiveRecord(t, f.chain[gen-1]))
+			}
+			overwrite(t, f.live.Store, accounts.Key, f.chain[tt.live-1].Envelope)
+			_, err = r.Load(t.Context())
+			checkRejected(t, "Load after repair", err, tt.want)
+		})
+	}
+}
+
+// A live generation that no replay would accept is refused for good before the
+// lookup of a later record, which would fail here.
+func TestReconcileFencedInvalidBeforeOutage(t *testing.T) {
+	f := newFencedBuckets(t, 5)
+	g := f.chain[4]
+	g.Intent = archiveGeneration(t, signingtest.NewSigner(t), g.Directory).Intent
+	f.setLive(t, g)
+	f.o.Verifier = endorsing{signingtest.Verifier(t, fake.New(now))}
+	f.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(6), Times: 1, Fault: fake.Fail(errArchiveDown)})
+	a, r := f.open(t)
+	_, err := a.ReconcileFenced(t.Context(), r)
+	checkRejected(t, "ReconcileFenced", err, signing.ErrSignature)
+	f.checkPuts(t, 0)
+}
+
+// The first run exports generation 5 and then fails. If that record disappears,
+// the next run must not write it again.
+func TestReconcileFencedExportLost(t *testing.T) {
+	f := newFencedBuckets(t, 5)
+	a, r := f.open(t)
+	f.arch.after = func() {
+		f.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(1), Times: 1, Fault: fake.Fail(errArchiveDown)})
+	}
+	wantReconcileError(t, "second replay", a, r, errArchiveDown)
+	f.checkPuts(t, 1)
+
+	setRecord(t, f.arch.Store, 5, nil)
+	wantReconcileError(t, "record lost", a, r, objectstore.ErrNotFound)
+	wantLoadError(t, "record lost", r, objectstore.ErrNotFound)
+	f.checkPuts(t, 1)
+}
+
+// A live directory that is only old doesn't reject the archive, so the
+// repository can use the last generation once it is live again.
+func TestReconcileFencedOldLive(t *testing.T) {
+	f := newFencedBuckets(t, 3)
+	a, r := f.open(t)
+	wantReconcileError(t, "first run", a, r, accounts.ErrSuccessor)
+	wantReconcileError(t, "retry", a, r, accounts.ErrRollback)
+	f.setLive(t, f.chain[3])
+	load(t, r)
+	f.checkPuts(t, 0)
+}
+
 func TestReconcileFencedExportFaults(t *testing.T) {
 	t.Run("reply lost", func(t *testing.T) {
 		f := newFencedBuckets(t, 5)
@@ -271,7 +579,7 @@ func TestReconcileFencedExportFaults(t *testing.T) {
 	t.Run("record disappears", func(t *testing.T) {
 		f := newFencedBuckets(t, 5)
 		f.arch.after = func() { setRecord(t, f.arch.Store, 5, nil) }
-		wantRefused(t, "second replay", f.refuse(t), accounts.ErrSuccessor)
+		wantRefused(t, "second replay", f.refuse(t), objectstore.ErrNotFound)
 	})
 	t.Run("record not retained", func(t *testing.T) {
 		f := newFencedBuckets(t, 5)

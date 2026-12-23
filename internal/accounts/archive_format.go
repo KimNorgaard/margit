@@ -17,8 +17,8 @@ import (
 )
 
 // RecordSchemaVersion is the schema version of the records that EncodeRecord,
-// NewReplay and NewArchiveStore use, and so the only one in a live archive. A
-// record has the schema version of the directory it describes.
+// NewReplay and NewArchiveStore use. A record has the schema version of the
+// directory it describes.
 const RecordSchemaVersion = SchemaVersion
 
 const (

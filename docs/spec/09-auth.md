@@ -364,8 +364,9 @@ It counts from the start of the read, because a change can commit while the read
 - A pod MUST NOT decide from a directory that it could not verify and confirm in the recovery archive ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.5).
   Once any operation on the pod finds a record missing or different, the check fails until the pod restarts, even if it holds a recent copy.
 - A pod MUST NOT decide from a version 1 directory, because it can't record a suspension and would let everyone through.
-- A pod MUST NOT decide from a generation below the highest one that any of its reads or writes has confirmed, because the older one can lack a suspension.
+- A pod MUST NOT decide from a generation below the highest one that any of its reads or writes has confirmed or found in the recovery archive, because the older one can lack a suspension.
   If its copy is older than that, it reads the directory again.
+  [Spec 3, Bucket layout](03-bucket-layout.md), section 4.4, says when a pod looks in the archive for a later generation.
 - The check MUST NOT create an account or a binding.
 
 When any of these rules leaves no copy to use, the check can't decide (Section 6.3).
@@ -1184,7 +1185,6 @@ This document specifies token authentication, revocations, OIDC login and token 
 The items below are left for later specifications.
 
 - The operations that suspend and reactivate an account and the setting that turns on credential checks are not specified yet.
-- A search of the recovery archive for a generation after the live one, which would reveal a restored directory to a pod that has read no other, is not specified yet.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.

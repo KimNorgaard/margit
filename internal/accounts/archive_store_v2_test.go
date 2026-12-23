@@ -223,8 +223,8 @@ func TestArchiveStoreVersions(t *testing.T) {
 	}
 }
 
-// A Repository keeps writing version 1, so it can't use a version 2 archive, even
-// one behind a decorator.
+// A Repository from New writes version 1, so it can't use a version 2 archive,
+// even one behind a decorator.
 func TestRepositoryRefusesArchiveV2(t *testing.T) {
 	for name, wrap := range map[string]func(accounts.Archive) accounts.Archive{
 		"bare":    func(a accounts.Archive) accounts.Archive { return a },
