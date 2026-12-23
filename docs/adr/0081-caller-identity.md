@@ -1,6 +1,6 @@
 # 0081. Caller identity in the Storage API
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-23
 - Feature: [Expose authenticated caller identity through the Storage API #718](https://github.com/KimNorgaard/margit/issues/718)
 

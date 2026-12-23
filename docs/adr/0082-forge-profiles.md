@@ -1,6 +1,6 @@
 # 0082. Forge profiles and automatic handles
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-23
 - Feature: [Forge profiles and automatic username assignment #720](https://github.com/KimNorgaard/margit/issues/720)
 
