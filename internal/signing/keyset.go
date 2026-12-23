@@ -30,6 +30,10 @@ var ErrSchemaVersion = errors.New("signing: unsupported key set schema version")
 
 const maxBackoff = 2 * time.Second
 
+// keySetTimeout bounds one read of the key set. A Verifier holds its lock
+// during the read, so a hung one would block every other verification.
+const keySetTimeout = 10 * time.Second
+
 // Decode decodes a key set and checks its schema version. It keeps every key,
 // including keys it can't parse.
 func Decode(b []byte) (*margitv1.KeySet, error) {
@@ -119,6 +123,8 @@ func publishOnce(ctx context.Context, s getPutter, keys [][]byte) ([][]byte, err
 // readKeySet reads and decodes the key set. With ifNoneMatch set to the
 // current version, it returns objectstore.ErrNotModified.
 func readKeySet(ctx context.Context, g objectstore.Getter, ifNoneMatch objectstore.Version) (*margitv1.KeySet, objectstore.Version, error) {
+	ctx, cancel := context.WithTimeout(ctx, keySetTimeout)
+	defer cancel()
 	o, err := g.Get(ctx, KeySetKey, ifNoneMatch)
 	if err != nil {
 		return nil, "", fmt.Errorf("signing: read key set: %w", err)

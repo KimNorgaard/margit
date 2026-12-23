@@ -192,6 +192,17 @@ It then checks every later record in order.
 Otherwise check the preceding records in order from the pinned start, even when the new archive key is empty.
 During an archive outage, a process may reuse its confirmation for the same signed bytes.
 A delayed confirmation cannot evict a newer generation.
+
+Each process remembers the highest generation it has confirmed, whether a read or a write confirmed it, and every use of the directory in the process shares that value.
+A live directory below the value at the start of a read shows that someone restored an older copy, so the read fails.
+A read that a newer write overtakes is no rollback, so the value is taken before the read and not after it.
+A write fails before it is sent if its generation is not above the value.
+The conditional write alone does not catch that case, because on S3 a restored copy with the same bytes has the same ETag.
+The value is kept in memory only, so a restarted process accepts an older directory that the archive confirms.
+
+Every request for the live directory, its audit intent, an archive record or a verification key has a time limit of its own.
+A replay of a long epoch therefore has no fixed limit, but no single request can hang it.
+
 A missing record on read-back or a mismatch blocks further use of that repository instance, including cached reads.
 After repairing the archive, restart affected pods to verify the evidence again.
 

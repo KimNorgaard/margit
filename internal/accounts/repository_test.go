@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -1084,6 +1086,70 @@ func TestDelayedConfirmation(t *testing.T) {
 	if got := load(t, r).GetGeneration(); got != 2 {
 		t.Errorf("in an outage: generation %d, want 2", got)
 	}
+}
+
+// A pod refuses a live directory older than one it confirmed, whichever
+// operation confirmed it, and never writes on top of one.
+func TestRollback(t *testing.T) {
+	b := newBucket(t)
+	writer, first := b.initialized(t)
+	old := read(t, b.st, accounts.Key)
+	last := grow(t, writer, first)
+	newest := read(t, b.st, accounts.Key)
+
+	// These pods confirm generation 4 with a write, a read and the preflight of a
+	// write that conflicts.
+	reader, preflight := b.pod(t), b.pod(t)
+	load(t, reader)
+	overwrite(t, b.st, accounts.Key, old)
+	if _, err := preflight.Replace(t.Context(), operator, last, bindTo("dave")); err == nil {
+		t.Error("replaced a generation that isn't live")
+	}
+	for name, r := range map[string]*accounts.Repository{"Replace": writer, "Load": reader, "preflight": preflight} {
+		if _, err := r.Load(t.Context()); !errors.Is(err, accounts.ErrRollback) {
+			t.Errorf("%s: Load: got %v, want ErrRollback", name, err)
+		}
+
+		// The restored bytes have the version of the first snapshot, so the CAS
+		// itself would succeed.
+		if _, err := r.Replace(t.Context(), operator, first, bindTo("dave")); !errors.Is(err, accounts.ErrConflict) {
+			t.Errorf("%s: Replace: got %v, want ErrConflict", name, err)
+		}
+		got, err := r.GetOrBind(t.Context(), operator, issuer, "dave")
+		checkRefused(t, name+": GetOrBind", got, err, accounts.ErrRollback)
+	}
+	if !bytes.Equal(read(t, b.st, accounts.Key), old) {
+		t.Error("wrote on top of the old directory")
+	}
+
+	// A lost directory can't be initialized again either.
+	if err := b.st.Delete(t.Context(), accounts.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Initialize(t.Context(), operator); !errors.Is(err, accounts.ErrConflict) {
+		t.Errorf("Initialize: got %v, want ErrConflict", err)
+	}
+
+	overwrite(t, b.st, accounts.Key, newest)
+	if got := load(t, reader).GetGeneration(); got != 4 {
+		t.Errorf("restored: generation %d, want 4", got)
+	}
+}
+
+// A hung read of the audit intent ends without a deadline from the caller.
+func TestLoadHungIntent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBucket(t)
+		b.initialized(t)
+		b.st.Add(fake.Rule{Op: fake.OpGet, Key: "audit/*", Times: 1, Fault: fake.Delay(time.Hour)})
+		r := b.pod(t)
+		start := time.Now()
+		_, err := r.Load(t.Context())
+		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != 10*time.Second {
+			t.Errorf("got %v after %v, want DeadlineExceeded after 10s", err, took)
+		}
+		load(t, r)
+	})
 }
 
 // A generation without its audit event isn't exported or used.
