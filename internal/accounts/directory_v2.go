@@ -29,8 +29,8 @@ func VerifySuccessorV2(ctx context.Context, v Verifier, prev, next Signed) (*mar
 	return verifySuccessorVersion(ctx, v, prev, next, schemaVersion2)
 }
 
-// EncodeRecordV2 is EncodeRecord for a version 2 directory. Nothing may write
-// its result to the archive yet.
+// EncodeRecordV2 is EncodeRecord for a version 2 directory. Its result belongs
+// only in an epoch that NewArchiveStoreV2 opens.
 func EncodeRecordV2(g Generation) ([]byte, error) {
 	return encodeRecordVersion(g, schemaVersion2)
 }

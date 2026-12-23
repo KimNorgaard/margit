@@ -74,6 +74,10 @@ type Archive interface {
 	// the preceding directory. The live directory anchors the digest chain.
 	// This does not authorize retired keys for live use. The record of g
 	// itself may be missing.
+	//
+	// Initialize calls it with a proposed first generation that has no Envelope or
+	// Intent yet. It must refuse a directory that Export would refuse for its pin
+	// or schema version.
 	CheckHistory(ctx context.Context, g Generation, startGeneration uint64) error
 
 	// CheckGap is CheckHistory for a caller that already checked the history of
@@ -168,20 +172,22 @@ func New(o Options) (*Repository, error) {
 // process hasn't seen confirmed, which also finishes a write that stopped
 // before its export. It returns ErrMissing if there is no directory.
 func (r *Repository) Load(ctx context.Context) (Snapshot, error) {
-	g, version, err := r.readLive(ctx)
+	g, version, err := r.readLive(ctx, SchemaVersion)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	return r.confirm(ctx, g.Directory, g.Envelope, version)
 }
 
-// readLive reads and verifies the live directory, without its intent.
-func (r *Repository) readLive(ctx context.Context) (Generation, objectstore.Version, error) {
+// readLive reads and verifies the live directory, without its intent. It refuses
+// a directory of another schema version. Only ReconcileFenced may pass one other
+// than SchemaVersion.
+func (r *Repository) readLive(ctx context.Context, schema uint32) (Generation, objectstore.Version, error) {
 	b, version, err := r.get(ctx)
 	if err != nil {
 		return Generation{}, "", err
 	}
-	d, err := Decode(ctx, r.o.Verifier, r.o.Config, b)
+	d, err := decodeVersion(ctx, r.o.Verifier, r.o.Config, b, schema)
 	if err != nil {
 		return Generation{}, "", err
 	}
@@ -202,6 +208,9 @@ func (r *Repository) readIntent(ctx context.Context, d *margitv1.AccountDirector
 
 // Initialize creates the empty first generation that the configuration pins. It
 // returns ErrConflict if a directory exists.
+// If the initial history check rejects the generation, Initialize writes
+// nothing. A later archive error can leave the live directory committed,
+// so retain the recovery pin until the outcome is confirmed.
 func (r *Repository) Initialize(ctx context.Context, a wal.Actor) (Snapshot, error) {
 	// The create-only write decides. This read only keeps a repeated
 	// initialization out of the audit log.
@@ -225,6 +234,14 @@ func (r *Repository) Initialize(ctx context.Context, a wal.Actor) (Snapshot, err
 		Issuer:        c.Issuer,
 		Clients:       &margitv1.AccountClients{Browser: c.BrowserClientID, Cli: c.CLIClientID, Forge: c.ForgeClientID},
 		Mutation:      margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE,
+	}
+
+	// The next archive call comes after the live write, when a refusal would leave
+	// a directory that can never be exported. r.checkHistory skips the first
+	// generation, so this asks the archive itself.
+	err := r.o.Archive.CheckHistory(ctx, Generation{Directory: d}, c.StartGeneration)
+	if err := r.settle(d.GetGeneration(), err); err != nil {
+		return Snapshot{}, err
 	}
 	env, err := r.sign(ctx, a, c, d)
 	if err != nil {

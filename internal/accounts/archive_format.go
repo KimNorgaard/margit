@@ -16,9 +16,9 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// RecordSchemaVersion is the schema version of the records that EncodeRecord
-// writes and NewReplay reads, and so the only one in a live archive. A record
-// has the schema version of the directory it describes.
+// RecordSchemaVersion is the schema version of the records that EncodeRecord,
+// NewReplay and NewArchiveStore use, and so the only one in a live archive. A
+// record has the schema version of the directory it describes.
 const RecordSchemaVersion = SchemaVersion
 
 const (
