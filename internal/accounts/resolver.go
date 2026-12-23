@@ -85,8 +85,8 @@ func (r *Resolver) SignIn(ctx context.Context, issuer, subject, requestID string
 // Any other error means there is no decision. It never binds a subject, whatever
 // the mode.
 //
-// Only a version 2 directory can say who is suspended. Repository.Load refuses
-// that version for now, so every call fails.
+// Only a version 2 directory can say who is suspended, so with a Repository from
+// New every call fails.
 func (r *Resolver) Confirm(ctx context.Context, issuer, subject string, idTokenIssued, issued time.Time) error {
 	if err := r.repo.checkIssuer(issuer); err != nil {
 		return err

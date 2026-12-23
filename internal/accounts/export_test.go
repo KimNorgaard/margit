@@ -13,9 +13,9 @@ const SchemaVersion2 = schemaVersion2
 var ConfirmSignIn = confirmSignIn
 
 // NewTestCredentialChecker returns a checker that shares r and reads the
-// directories that load returns, because no Repository loads version 2 yet. As
-// Repository.Load does, it refuses a generation below the highest one r had
-// confirmed before the read. It doesn't add the ones it reads to r.
+// directories that load returns, so a test needs no archived history for them. As
+// Repository.Load does, it refuses a generation below the highest one r knew
+// before the read. It doesn't add the ones it reads to r.
 func NewTestCredentialChecker(r *Repository, load func() (*margitv1.AccountDirectory, error), clock func() time.Time) *CredentialChecker {
 	return &CredentialChecker{repo: r, now: clock, load: func() (Snapshot, error) {
 		highest, err := r.state()

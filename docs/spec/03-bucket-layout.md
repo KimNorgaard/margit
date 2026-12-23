@@ -194,11 +194,37 @@ During an archive outage, a process may reuse its confirmation for the same sign
 A delayed confirmation cannot evict a newer generation.
 
 Each process remembers the highest generation it has confirmed, whether a read or a write confirmed it, and every use of the directory in the process shares that value.
+Finding the record of a later generation in the archive raises the value too, as soon as a read, an export or a failed create-only write shows that the record exists.
+A reply that returns the record is enough.
+The value rises before the lookup of its retention starts, because that lookup can hang or fail.
+Offline reconciliation (Section 4.7) raises the value of the repository it reads the live directory through in the same way.
+The value stays raised if the rest of the operation fails.
+A proposed generation, or a live one whose record was not found or written, does not raise it.
 A live directory below the value at the start of a read shows that someone restored an older copy, so the read fails.
 A read that a newer write overtakes is no rollback, so the value is taken before the read and not after it.
 A write fails before it is sent if its generation is not above the value.
 The conditional write alone does not catch that case, because on S3 a restored copy with the same bytes has the same ETag.
-The value is kept in memory only, so a restarted process accepts an older directory that the archive confirms.
+The value is kept in memory only, so a restarted process no longer has it.
+In version 1 that process accepts any older directory that the archive confirms, and in version 2 only one without a record at the two generations after it.
+
+What a process knows about the archive also limits what it may export or accept.
+A record is written once and never replaced, so one that is gone or has other bytes shows that the evidence changed.
+
+- A process MUST NOT export a generation whose record it already confirmed or found.
+  It reads the record instead, because a second export would hide that the first one was lost.
+- If the store says that a record does not exist, and the process confirmed or found that record or a later one before it sent the request, the process MUST refuse every generation permanently.
+  The records of an epoch have no gaps, so the missing record existed and was lost.
+  Only what the process knew before the request counts, because another write can create the record while the request is in flight.
+- A process MUST refuse a directory that has the generation it confirmed last but another envelope, even if the archive now holds a record of that envelope.
+  This refusal is permanent, like the ones for a missing or different record below.
+  It also covers a directory one generation before or after the confirmed one if the later of the two is not a valid successor of the earlier.
+  The process compares the envelopes as soon as it has verified the live directory, before it reads the audit intent or the archive.
+  Either of those reads can fail, and the failure would hide the conflict.
+- A process MUST refuse a directory with the envelope it confirmed last but another signed audit intent, even if the archive now holds a record of both.
+  This refusal is permanent too.
+  The envelope names only the event ID of its intent, so an intent that names another administrator can fit the same envelope.
+  The process compares the intents once it has both, and an intent it has not read yet is no conflict.
+  A writer compares the intent of the generation it is about to replace before it writes anything.
 
 Every request for the live directory, its audit intent, an archive record or a verification key has a time limit of its own.
 A replay of a long epoch therefore has no fixed limit, but no single request can hang it.
@@ -231,6 +257,36 @@ After a conflict or an uncertain outcome the writer looks the subject up again.
 If the subject is still unbound and a later generation is live, the failed write can no longer land, and the writer tries again from that generation until its deadline.
 If the generation it tried to replace is still live, the write may yet land, and the writer refuses the request.
 A directory without room for another binding refuses new subjects and still resolves the ones it has.
+
+An epoch of [version 2](04-formats.md#595-version-2) directories follows all of these rules, and adds a check for a live directory that was restored from an old copy.
+Such a copy verifies and matches its own record, but it can lack a later binding or suspension.
+The archive gets a record only after its generation was live, so a record right after the live generation shows that the live directory went back.
+
+- A process MUST take the version of the epoch from its configuration, and MUST refuse a live directory of another version.
+- Before a version 2 reader uses a generation that its process has not confirmed, it MUST look in the archive for a record of the next generation.
+- If that record exists, the reader MUST read the live directory again and refuse it unless its generation has advanced.
+  A write can land between the two reads.
+  The later generation then gets the same check.
+- Before a version 2 writer replaces a generation, it MUST look for a record of the next one, and MUST NOT write if that record exists.
+  On S3 a restored copy with the same bytes has the same ETag, so the conditional write alone would extend it.
+- A version 2 writer MUST NOT initialize a directory if the archive holds a record of its first generation.
+  The live directory was then lost, and an empty one would drop every binding and suspension.
+  A process that found that record keeps refusing if the record disappears.
+- If one of these lookups finds no record, the process MUST also look for a record one generation further on before it uses, replaces or initializes a directory.
+  The archive can lose generation 6 and keep generation 7, which suspends an account.
+  If generation 5 is then restored, a writer that looked only for generation 6 would write a new one without the suspension.
+- If only the record further on exists, the process MUST look for the missing one again, and MUST refuse every generation permanently if it is still absent.
+  Other writers can commit both generations between the first two lookups.
+  The repeated lookup then finds the record, and the rules above apply to it.
+  A generation is archived before it is replaced, so a record that is still absent was lost.
+- A failed lookup says nothing about the record, so a version 2 process MUST NOT treat it as an absence.
+
+A process that confirmed a generation keeps using it without another lookup, so the operator restarts every pod after a restore of the live bucket.
+Once any archive operation finds a later record, the process drops its confirmation and refuses every generation before that record, even if the operation then fails.
+The lookups cover two generations, so a record further on goes unnoticed if the archive lost both.
+If both buckets went back to the same point, the archive has no later record to find.
+Only a process that confirmed or found a later generation before the restore still refuses the old directory.
+Section 4.6 covers the evidence that this case needs.
 
 ### 4.5. Account recovery bucket
 
@@ -327,10 +383,25 @@ The reader verifies the live directory and its audit intent, replays the epoch, 
 - Before an export, it MUST check that the archive has no record at the two generations after the new one.
   If the archive holds generations 1 to 4 and 7, and generation 5 is live, the first replay finds 5 and 6 absent and ends at 4.
   Exporting 5 would leave an epoch that every later replay refuses, because 7 comes right after the first absent generation.
+- Before an export and before it reports success, it MUST refuse if its process confirmed or found a generation later than the live one, or one that the archive no longer holds.
+  An earlier attempt can find a record at generation 7 and fail.
+  If that record is gone at the next attempt, generations 1 to 4 in the archive and a live generation 5 look sound, and they are not.
+- It MUST refuse if the archive holds another record than the one its process confirmed last, even if the live directory matches the new record.
+- After it verified the live directory and its intent, the reader MUST treat missing, invalid or conflicting evidence as permanent for its process, including cached confirmations.
+  An outage is not permanent, and neither is a live directory that is only older than the archive.
+  The reader reads the record its process confirmed last before it replays the epoch.
+  It compares each record with the live directory and with the generation its process confirmed last before it reads the next one.
+  At the first absent generation it checks what the replay already proves, and only then looks for a later record.
+  If one of those reads timed out first, a lost or conflicting record would look like an outage.
+  A later record proves the gap as soon as the store returns it, even if the lookup of its retention then fails.
+  The fence rules out that both records landed between the two reads.
 - It MUST export under the rules of Section 4.5, then replay the epoch again and require that the last record matches the live directory and its intent.
 - It MUST NOT write to the live bucket or start an epoch, even when the live directory is missing or old.
   Section 4.9 starts an epoch as a separate step.
   Restoring a missing or an old directory is not specified yet.
+
+A successful reconciliation confirms the live generation for its process, as a read does under Section 4.4.
+The process then refuses another envelope of that generation, even if both buckets hold it.
 
 The unexported generation can be a client change.
 The operator then confirms its client set through the configuration for the live directory, and leaves the change out of the list for the replay, because Section 4.6 refuses an epoch that ends before a listed change.
@@ -395,7 +466,7 @@ The writer can compare the evidence, but it cannot tell where it came from.
 - On every attempt, the writer MUST refuse to publish unless it verifies the live directory and replays the parent epoch with the same epoch and starting generation for the parent.
   Reconciliation checks this too, but an attempt that finds the new epoch live does not reconcile.
 - The writer MUST refuse to publish unless the live directory has the digest in the evidence, and the parent that reconciliation returns has its epoch, generation and digest.
-  It compares the live directory first, because reconciliation can export it.
+  It checks the epoch, generation and digest of the live directory first, because reconciliation can export it.
 - The writer MUST reconcile the live directory it read first, and MUST NOT read the live directory again before the live write.
   An earlier write can land between two reads, and the second would then fail on a directory of another version or epoch.
   With one read, the conditional write finds the change and the attempt ends in a conflict.

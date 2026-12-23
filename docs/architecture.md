@@ -374,6 +374,7 @@ It accepts a version 1 or 2 parent and requires version 2 for the new epoch, wit
 It only compares two signed directories, and trusts no retired or revoked key.
 A last step [publishes the new epoch](spec/03-bucket-layout.md#49-publication-of-a-recovered-epoch) over a sound live directory.
 It repeats the reconciliation and requires the exact parent that independent evidence names.
+On every run it also applies what its repository already knows about the parent epoch.
 It then records the audit intent, replaces the parent with a conditional write, exports the first record of the new epoch and replays that epoch.
 Running it again after a lost reply or an incomplete export completes the generation that landed.
 The same inputs still work if the first run exported a parent that changed the clients, even if that export lands during the second run.
@@ -405,8 +406,24 @@ The directory version cannot change within an epoch.
 [Archive records](spec/04-formats.md#510-account-archive-records) have the version of their directory, and a version 2 delta holds only the state record that changed.
 The archive code, including offline replay and reconciliation, handles one version per epoch.
 Its caller selects version 2 explicitly, and it refuses a directory or a record of the other version.
+A separate constructor gives a repository for version 2 directories, which can initialize, load, bind, change clients and re-sign.
+Each of these writes keeps every state record, and none can suspend or reactivate an account.
+Before that repository uses a generation it has not confirmed, or replaces one, it looks for the next one in the archive ([Spec 3](spec/03-bucket-layout.md#44-account-directory)).
+If the archive holds it and the live directory has not advanced, the live directory was restored from an old copy, and the repository refuses it.
+It also refuses to initialize a directory whose first generation is already archived.
+If the record it looks for is missing, it also looks one generation further on.
+A record there shows that the archive lost the one before it, unless other writers archived both in the meantime, so the repository looks for the missing one again.
+If that is still absent, the repository refuses every generation until a restart, because a new generation would hide the loss.
+In both versions, a repository never uses or replaces a generation below the highest one it has confirmed or found in the archive, even when the archive went back too.
+A record counts as soon as any archive operation finds it, even while the lookup of its retention still runs and even if the operation then fails.
+A repository never exports a record it already knew about, and permanently refuses a second envelope or signed intent at the generation it confirmed last, or an adjacent generation that doesn't chain to it.
+If a read finds no record where the repository knew one before the read began, the record was lost, and the repository refuses every generation until a restart.
+Reconciliation applies the same knowledge before it exports or succeeds, and evidence that is missing, invalid or in conflict makes the repository refuse every generation until a restart.
+A successful reconciliation confirms the live generation for the repository.
+Loads and reconciliation check what they already know before the next request, so an outage can't hide a proven loss or conflict.
+The repository does not enforce suspensions itself.
 Only tests select version 2.
-Only a published recovery writes a live version 2 directory.
+Only such a repository or a published recovery writes a live version 2 directory.
 Pods read and write version 1, in the live and the recovery bucket, and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).
@@ -469,20 +486,21 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
   So a confirmed suspension reaches every pod within 10 seconds of its commit, and a request that passed the check before that can finish.
 - Without a recent copy the check fails, and an older copy never stands in for a failed read.
   It also fails on a version 1 directory, which can't record a suspension.
-- The process shares one `accounts.Repository`, which keeps the highest generation that any read or write confirmed, and the archive's permanent refusal.
+- The process shares one `accounts.Repository`, which keeps the highest generation that any read or write confirmed or found in the archive, and the archive's permanent refusal.
   A load refuses an older live directory, and a write never extends one.
   The check rereads when its copy is older than that generation.
   A new check fails immediately after a permanent refusal, even with a recent copy.
   A check already waiting for a read can wait until its timer fires, but cannot use the result after refusal.
 - The reads for the check run on a context that lives as long as the process, so a request that gives up doesn't stop a long replay.
   Every store request in them has its own time limit, so a hung one can't block the check for good.
-- The check doesn't look for a later generation in the archive yet, so a cold pod can't tell that the live directory was restored to an older state.
+- With a version 2 repository, a cold pod finds a later generation in the archive and refuses a live directory that was restored to an older state.
+  A pod that already confirmed the restored generation looks again only before a write, so the operator restarts every pod after a restore.
 - `accounts.Resolver.Confirm` is the last step of a sign-in, between creating the credential and returning it ([Spec 9](spec/09-auth.md#65-confirming-a-sign-in)).
   It reads the directory again without the shared copy, and never binds a subject in any mode.
   It refuses a subject without an account, a suspended account, and an ID token or credential issued before the account's cutoff.
   Any failure to decide is an error of its own, and the caller returns no credential after either.
 - `serve` wires no checker and no confirmation yet, so no account can be suspended.
-  Loading a version 2 directory comes first, because until then both fail for every human.
+  It needs a version 2 repository first, because with a version 1 repository the checker refuses every human.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 

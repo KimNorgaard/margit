@@ -38,7 +38,8 @@ type ClientChange struct {
 // ArchiveOptions are the dependencies of an ArchiveStore.
 type ArchiveOptions struct {
 	// Store is the backup bucket, with credentials of its own. It must not be
-	// the live bucket, and it must not retry a Put.
+	// the live bucket, and it must not retry a Put. A Get that does more after the
+	// bucket returned the object must call RecordFound first.
 	Store interface {
 		objectstore.Getter
 		objectstore.Putter
@@ -84,8 +85,7 @@ func NewArchiveStore(o ArchiveOptions) (*ArchiveStore, error) {
 
 // NewArchiveStoreV2 is NewArchiveStore for an epoch of version 2 directories.
 // The caller selects the version, and no method infers it from the buckets. A
-// Repository still reads and writes version 1, so the result only serves direct
-// calls and ReconcileFenced until a recovery can start a version 2 epoch.
+// Repository from NewV2 needs such an archive, and one from New refuses it.
 func NewArchiveStoreV2(o ArchiveOptions) (*ArchiveStore, error) {
 	return newArchiveStoreVersion(o, schemaVersion2)
 }
@@ -286,11 +286,7 @@ func (v currentKeys) Verify(ctx context.Context, _ string, msg []byte, sigs []*m
 // the result with the live directory and independently retained evidence, as ADR
 // 0079 requires.
 func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
-	r, err := a.replayEpoch(ctx)
-	if err != nil {
-		return Generation{}, archiveOutcome(err)
-	}
-	return r.Generation(), nil
+	return a.replayToEnd(ctx, Generation{})
 }
 
 // ReconcileFenced replays the pinned epoch as ReplayFenced does and compares the
@@ -306,9 +302,13 @@ func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
 // follow it, and ErrArchiveConflict that the two differ at one generation. It
 // never writes to the live bucket and never starts an epoch.
 //
-// The version of a decides how the live directory is decoded, although the other
-// methods of repo use version 1. A live directory of another version is
-// ErrSchemaVersion.
+// What repo already knows counts too. ErrRollback means the live directory is
+// older than a generation that repo confirmed or found, and objectstore.ErrNotFound
+// that the archive lost such a generation. ErrArchiveConflict also means that the
+// archive holds another record than the one repo confirmed.
+//
+// The version of a decides how the live directory is decoded, whichever version
+// repo has. A live directory of another version is ErrSchemaVersion.
 //
 // The conditions of ReplayFenced apply until ReconcileFenced returns, and the
 // archive bucket must put a COMPLIANCE retention on new records. repo must have
@@ -322,47 +322,110 @@ func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
 // on. If the archive lost its last records and the live directory was rolled
 // back to match, the two still agree. Only evidence retained outside both
 // buckets shows that the history is complete, as ADR 0079 requires.
+//
+// repo remembers every record found on the way, even if ReconcileFenced fails, and
+// from then on refuses an older live directory. Once the live directory and its
+// intent are verified for the pin of a, any failure that isn't
+// ErrArchiveUnavailable makes repo refuse every generation for good. The one
+// exception is a live directory that is only old. Success counts as a
+// confirmation by repo, which then refuses another envelope of that generation.
 func (a *ArchiveStore) ReconcileFenced(ctx context.Context, repo *Repository) (Generation, error) {
+	highest, err := repo.state()
+	if err != nil {
+		return Generation{}, err
+	}
 	live, _, err := repo.readLive(ctx, a.version)
 	if err != nil {
 		return Generation{}, err
 	}
-	return a.reconcile(ctx, repo, live)
+	return a.reconcile(ctx, repo, live, highest)
 }
 
-// reconcile is ReconcileFenced for a live directory that the caller has read and
-// verified with the configuration of repo and the version of a. live has no
-// Intent yet.
-func (a *ArchiveStore) reconcile(ctx context.Context, repo *Repository, live Generation) (Generation, error) {
-	c := a.successorConfig(live.Directory.GetGeneration()-1, live.Directory)
+// reconcile is ReconcileFenced for a live directory that the caller has read,
+// verified with the configuration of repo and the version of a, and passed to
+// repo.checkLatest. live has no Intent yet. highest is what repo.state returned
+// before that read.
+func (a *ArchiveStore) reconcile(ctx context.Context, repo *Repository, live Generation, highest uint64) (Generation, error) {
+	gen := live.Directory.GetGeneration()
+	c := a.successorConfig(gen-1, live.Directory)
 	if err := a.checkPin(c, live.Directory, repo.o.Config.StartGeneration); err != nil {
+		return Generation{}, err
+	}
+
+	// Only after checkPin do the generations of a and repo mean the same.
+	if err := checkRollback(live.Directory, highest); err != nil {
 		return Generation{}, err
 	}
 	var err error
 	if live.Intent, err = repo.readIntent(ctx, live.Directory); err != nil {
 		return Generation{}, err
 	}
-	r, err := a.replayEpoch(ctx)
-	if err != nil {
-		return Generation{}, archiveOutcome(err)
+
+	// An archive outage would hide that the intent contradicts the confirmed one.
+	if err := repo.checkLatest(live); err != nil {
+		return Generation{}, err
+	}
+	last, err := a.reconcileArchive(withRepository(ctx, repo), repo, c, live)
+	if err := repo.settle(gen, err); err != nil {
+		return Generation{}, err
 	}
 
-	last := r.Generation()
-	if live.Directory.GetGeneration()-1 == last.Directory.GetGeneration() {
-		if last, err = a.exportSuccessor(ctx, r, c, live); err != nil {
-			return Generation{}, err
-		}
-	}
+	// An older live directory says nothing against the archive, so repo can use
+	// the last generation once that is live again.
 	if err := a.checkSame(last, live); err != nil {
+		return Generation{}, err
+	}
+	if err := repo.remember(live, sha512.Sum384(live.Envelope)); err != nil {
 		return Generation{}, err
 	}
 	return last, nil
 }
 
+// reconcileArchive compares the archive with live and with what repo knows, and
+// exports live if only its record is missing. It returns the last archived
+// generation, which is later than live if live is only old. c is the
+// configuration that live must match.
+func (a *ArchiveStore) reconcileArchive(ctx context.Context, repo *Repository, c Config, live Generation) (Generation, error) {
+	// A replaced archive can agree with a replaced live directory. The replay
+	// can't tell, and an outage in it would hide the difference, so this is first.
+	repo.mu.Lock()
+	confirmed := repo.latest
+	repo.mu.Unlock()
+	if confirmed.Directory != nil {
+		if err := a.Confirm(ctx, confirmed); err != nil {
+			return Generation{}, err
+		}
+	}
+
+	r, err := a.replayEpoch(ctx, live)
+	if err != nil {
+		return Generation{}, archiveOutcome(err)
+	}
+
+	// The replay refused a live directory more than one generation ahead.
+	last, gen := r.Generation(), live.Directory.GetGeneration()
+	end := last.Directory.GetGeneration()
+	if end < gen {
+		last, err = a.exportSuccessor(ctx, repo, r, c, live)
+	} else {
+		err = archiveOutcome(a.checkEnd(ctx, end+1))
+	}
+	if err != nil {
+		return Generation{}, err
+	}
+	if end > gen {
+		return last, nil
+	}
+	if err := a.checkSame(last, live); err != nil {
+		return Generation{}, err
+	}
+	return last, repo.checkArchiveEnd(gen)
+}
+
 // exportSuccessor exports live if it is a valid successor of the last record in
 // r, and returns the last generation of a new replay. c is the configuration that
 // live must match.
-func (a *ArchiveStore) exportSuccessor(ctx context.Context, r *Replay, c Config, live Generation) (Generation, error) {
+func (a *ArchiveStore) exportSuccessor(ctx context.Context, repo *Repository, r *Replay, c Config, live Generation) (Generation, error) {
 	gen := live.Directory.GetGeneration()
 	b, err := a.encode(live)
 	if err != nil {
@@ -375,10 +438,17 @@ func (a *ArchiveStore) exportSuccessor(ctx context.Context, r *Replay, c Config,
 		return Generation{}, archiveOutcome(fmt.Errorf("live generation %d after the archive: %w", gen, err))
 	}
 
-	// The first replay found no record at gen+1. This looks one further, as the
-	// replay after the export will, while a refusal can still leave no record.
-	if err := a.checkEnd(ctx, gen+1); err != nil {
-		return Generation{}, archiveOutcome(err)
+	// The replay after the export looks for a record at gen+2, so this does too,
+	// while a refusal can still leave no record.
+	for _, n := range []uint64{gen, gen + 1} {
+		if err := a.checkEnd(ctx, n); err != nil {
+			return Generation{}, archiveOutcome(err)
+		}
+	}
+
+	// Exporting a record that repo already knew about would hide that it was lost.
+	if err := repo.checkArchiveEnd(gen - 1); err != nil {
+		return Generation{}, err
 	}
 	if err := a.Export(ctx, live); err != nil {
 		return Generation{}, err
@@ -388,7 +458,22 @@ func (a *ArchiveStore) exportSuccessor(ctx context.Context, r *Replay, c Config,
 	if c != a.configAt(gen) {
 		exported.o.ClientChanges = append(slices.Clip(a.o.ClientChanges), ClientChange{Generation: gen, Clients: live.Directory.GetClients()})
 	}
-	return exported.ReplayFenced(ctx)
+	return exported.replayToEnd(ctx, live)
+}
+
+// checkLive returns an error if the archived generation g contradicts the verified
+// directory live, which must have the same record at the same generation, and
+// follow the generation before it.
+func (a *ArchiveStore) checkLive(g, live Generation) error {
+	switch gen := live.Directory.GetGeneration(); g.Directory.GetGeneration() {
+	case gen:
+		return a.checkSame(g, live)
+	case gen - 1:
+		if err := checkSuccessor(g.Directory, live.Directory, sha512.Sum384(g.Envelope)); err != nil {
+			return fmt.Errorf("live generation %d after the archive: %w", gen, err)
+		}
+	}
+	return nil
 }
 
 // checkSame returns an error unless the archive's last generation is the live
@@ -412,7 +497,29 @@ func (a *ArchiveStore) checkSame(last, live Generation) error {
 	return nil
 }
 
-func (a *ArchiveStore) replayEpoch(ctx context.Context) (*Replay, error) {
+// replayToEnd replays the epoch, checks its end and returns the last generation.
+// live is as in replayEpoch.
+func (a *ArchiveStore) replayToEnd(ctx context.Context, live Generation) (Generation, error) {
+	r, err := a.replayEpoch(ctx, live)
+	if err != nil {
+		return Generation{}, archiveOutcome(err)
+	}
+	last := r.Generation()
+	if err := a.checkEnd(ctx, last.Directory.GetGeneration()+1); err != nil {
+		return Generation{}, archiveOutcome(err)
+	}
+	return last, nil
+}
+
+// replayEpoch replays the epoch up to the first generation without a record. The
+// caller checks with checkEnd that the epoch really ends there.
+//
+// It returns an error as soon as the records contradict the verified directory
+// live, which is zero if there is none to compare, or the generation that the
+// Repository of ctx confirmed last. The next read can fail, and that would hide
+// the contradiction.
+func (a *ArchiveStore) replayEpoch(ctx context.Context, live Generation) (*Replay, error) {
+	repo, hasRepo := ctx.Value(repositoryKey{}).(*Repository)
 	start := a.o.Config.StartGeneration
 	b, err := a.readRetained(ctx, start)
 	if err != nil {
@@ -423,9 +530,21 @@ func (a *ArchiveStore) replayEpoch(ctx context.Context) (*Replay, error) {
 		return nil, fmt.Errorf("archive record of generation %d: %w", start, err)
 	}
 	for n := start + 1; ; n++ {
+		if err := a.checkLive(r.Generation(), live); err != nil {
+			return nil, err
+		}
+		if hasRepo && repo != nil {
+			if err := repo.checkLatest(r.Generation()); err != nil {
+				return nil, err
+			}
+		}
 		b, err := a.readRetained(ctx, n)
-		if errors.Is(err, objectstore.ErrNotFound) {
-			return r, a.checkEnd(ctx, n)
+		if absent(err) {
+			// Only the record of the live generation itself can still be unexported.
+			if gen := live.Directory.GetGeneration(); gen > n {
+				return nil, fmt.Errorf("%w: the archive ends at generation %d, and generation %d is live: %w", ErrSuccessor, n-1, gen, objectstore.ErrNotFound)
+			}
+			return r, nil
 		}
 		if err != nil {
 			return nil, err
@@ -439,18 +558,23 @@ func (a *ArchiveStore) replayEpoch(ctx context.Context) (*Replay, error) {
 // checkEnd refuses an epoch that ends before generation gen, which has no
 // record, if there is evidence of a later one. It finds a gap of one record. A
 // longer gap or a lost tail needs evidence from outside the archive.
+//
+// Every writer must be fenced since gen was found absent. Otherwise both records
+// can land in between, and that is no gap.
 func (a *ArchiveStore) checkEnd(ctx context.Context, gen uint64) error {
 	if ch := a.o.ClientChanges; len(ch) > 0 && ch[len(ch)-1].Generation >= gen {
 		return fmt.Errorf("%w: archive ends before generation %d, but the clients changed at %d", ErrMismatch, gen, ch[len(ch)-1].Generation)
 	}
 	_, err := a.readRetained(ctx, gen+1)
-	if errors.Is(err, objectstore.ErrNotFound) {
+	if absent(err) {
 		return nil
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errFound) {
 		return err
 	}
-	return fmt.Errorf("%w: archive record of generation %d, but %d exists", objectstore.ErrNotFound, gen, gen+1)
+
+	// The later record proves the gap even if the rest of its read failed.
+	return errors.Join(fmt.Errorf("%w: archive record of generation %d, but %d exists", objectstore.ErrNotFound, gen, gen+1), err)
 }
 
 // readRetained is read for a record that must still be under retention.
@@ -483,6 +607,7 @@ func (a *ArchiveStore) Export(ctx context.Context, g Generation) error {
 	_, err = a.o.Store.Put(pctx, a.key(gen), bytes.NewReader(want), int64(len(want)), objectstore.CreateOnly())
 	cancel()
 	if err == nil {
+		reportFound(ctx, gen)
 		return nil
 	}
 	conflict := errors.Is(err, objectstore.ErrPreconditionFailed)
@@ -493,9 +618,12 @@ func (a *ArchiveStore) Export(ctx context.Context, g Generation) error {
 	// writer may still be uploading its record when we read after a 409.
 	var response interface{ HTTPStatusCode() int }
 	racing := errors.As(err, &response) && response.HTTPStatusCode() == http.StatusConflict
+	if conflict && !racing {
+		reportFound(ctx, gen)
+	}
 	got, readErr := a.read(ctx, gen)
 	if readErr != nil {
-		if (!conflict || racing) && errors.Is(readErr, objectstore.ErrNotFound) {
+		if (!conflict || racing) && absent(readErr) {
 			return fmt.Errorf("%w: export generation %d: %w", ErrArchiveUnavailable, gen, err)
 		}
 		return archiveOutcome(readErr)
@@ -523,6 +651,19 @@ func (a *ArchiveStore) Confirm(ctx context.Context, g Generation) error {
 	return nil
 }
 
+// HasRecord reports whether the archive holds an object at the key of generation
+// gen, without checking what it is. Its errors are those of Archive. A record that
+// the Store refuses, such as one behind a delete marker, is an error and not an
+// absence. So is a missing record that the calling Repository already knew, which
+// is objectstore.ErrNotFound.
+func (a *ArchiveStore) HasRecord(ctx context.Context, gen uint64) (bool, error) {
+	_, err := a.read(ctx, gen)
+	if absent(err) {
+		return false, nil
+	}
+	return err == nil, archiveOutcome(err)
+}
+
 // encode returns the record of g, which must belong to the pinned epoch and have
 // its version. It doesn't check the clients, because the generation that changes
 // them is exported before the archive gets its new ClientChanges.
@@ -542,19 +683,100 @@ func (a *ArchiveStore) key(gen uint64) string {
 // read returns the record of generation gen, unverified and at most one byte
 // over MaxRecordSize.
 func (a *ArchiveStore) read(ctx context.Context, gen uint64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	// Another call can create and confirm the record while the request is in
+	// flight, so only what was known before it makes an absence a loss.
+	known := isKnown(ctx, gen)
+	rec := &recordRead{gen: gen}
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, recordKey{}, rec), requestTimeout)
 	defer cancel()
 	key := a.key(gen)
 	o, err := a.o.Store.Get(ctx, key, "")
 	if err != nil {
+		if errors.Is(err, ErrRetention) {
+			RecordFound(ctx)
+		}
+		switch {
+		case rec.found:
+			err = fmt.Errorf("%w: %w", errFound, err)
+		case known && errors.Is(err, objectstore.ErrNotFound):
+			err = fmt.Errorf("%w: %w", errLost, err)
+		}
 		return nil, fmt.Errorf("accounts: read archive record %s: %w", key, err)
 	}
 	defer func() { _ = o.Body.Close() }()
+
+	// The record exists even if its body can't be read or a later step fails.
+	RecordFound(ctx)
 	b, err := io.ReadAll(io.LimitReader(o.Body, MaxRecordSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("accounts: read archive record %s: %w", key, err)
+		return nil, fmt.Errorf("accounts: read archive record %s: %w: %w", key, errFound, err)
 	}
 	return b, nil
+}
+
+// These say what a failed read of a record still proves.
+var (
+	// errFound means that the record exists.
+	errFound = errors.New("record exists")
+
+	// errLost means that the record is gone. The Repository knew it, or a later
+	// one, before the request, and the records of an epoch have no gaps.
+	errLost = errors.New("record lost")
+)
+
+// absent reports whether err, from read, says that there is no record and nothing
+// shows that there ever was one.
+func absent(err error) bool {
+	return errors.Is(err, objectstore.ErrNotFound) && !errors.Is(err, errLost) && !errors.Is(err, errFound)
+}
+
+type (
+	repositoryKey struct{}
+	recordKey     struct{}
+
+	// recordRead is one request for the record of generation gen.
+	recordRead struct {
+		gen   uint64
+		found bool
+	}
+)
+
+// RecordFound reports that the bucket returned the record that an ArchiveStore
+// asked for with ctx. A Store calls it from Get before any further step that can
+// hang or fail, such as a lookup of the retention. The Repository then stops
+// using earlier generations at once. It confirms nothing about the record, and
+// does nothing with any other context.
+func RecordFound(ctx context.Context) {
+	if rec, ok := ctx.Value(recordKey{}).(*recordRead); ok {
+		rec.found = true
+		reportFound(ctx, rec.gen)
+	}
+}
+
+// withRepository returns a context that shares what r knows about the archive with
+// an ArchiveStore. r learns of each record as soon as the bucket shows that it
+// exists. That is before the rest of the operation, which can fail or take long,
+// and before the record is verified. The absence of a record that r already knew
+// is a loss. A context passes through decorators of the Archive.
+func withRepository(ctx context.Context, r *Repository) context.Context {
+	return context.WithValue(ctx, repositoryKey{}, r)
+}
+
+func reportFound(ctx context.Context, gen uint64) {
+	if r, ok := ctx.Value(repositoryKey{}).(*Repository); ok {
+		r.raise(gen)
+	}
+}
+
+// isKnown reports whether the Repository of ctx confirmed or found the record of
+// generation gen or a later one.
+func isKnown(ctx context.Context, gen uint64) bool {
+	r, ok := ctx.Value(repositoryKey{}).(*Repository)
+	if !ok {
+		return false
+	}
+	highest, _ := r.state()
+	return gen <= highest
 }
 
 // archiveOutcome wraps err in ErrArchiveUnavailable unless err shows that a
@@ -567,6 +789,7 @@ func archiveOutcome(err error) error {
 	for _, target := range []error{
 		objectstore.ErrNotFound, signing.ErrSignature, ErrConfig, ErrMismatch,
 		ErrRecord, ErrCorrupt, ErrSchemaVersion, ErrFull, ErrSuccessor, ErrIntentMismatch, ErrRetention,
+		ErrArchiveConflict,
 	} {
 		if errors.Is(err, target) {
 			return err

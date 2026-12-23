@@ -171,6 +171,10 @@ func TestReplayFencedGap(t *testing.T) {
 	o.ClientChanges = nil
 	setRecord(t, st.Store, 2, nil)
 	wantRefused(t, "gap", refuseReplay(t, o), objectstore.ErrNotFound)
+
+	// Finding the later record is enough, even if the rest of its read fails.
+	o.Store = &exportStore{retainedStore: st, cut: archiveKey(3)}
+	wantRefused(t, "failed after find", refuseReplay(t, o), objectstore.ErrNotFound)
 }
 
 func TestReplayFencedClientChanges(t *testing.T) {

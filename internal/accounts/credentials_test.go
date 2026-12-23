@@ -126,7 +126,50 @@ func TestCredentialCheckerAccepts(t *testing.T) {
 	}
 }
 
-// With a real Repository no check accepts anyone yet, whatever is live.
+// Once any call on a pod finds a later generation in the archive, the checker
+// stops using its recent copy, even if the live directory can't be read then.
+func TestCredentialCheckerSuccessorV2(t *testing.T) {
+	b, chain := stateBuckets(t)
+	last := chain[2]
+	setRecord(t, b.arch, last.gen.Directory.GetGeneration(), nil)
+	b.setLive(t, chain[1])
+	r := b.pod(t)
+	c := accounts.NewCredentialChecker(t.Context(), r)
+
+	// The last generation suspends alina.
+	wantAlina := func(name string, want bool) {
+		t.Helper()
+		if got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, "alina"), now()); err != nil || got != want {
+			t.Errorf("%s: got %t, %v, want %t", name, got, err, want)
+		}
+	}
+	wantAlina("active", true)
+	s, err := r.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.commit(t, last)
+	b.setLive(t, chain[1])
+	check := b.unchanged(t)
+	wantAlina("before the successor is found", true)
+	wantUndecided(t, "cold pod", accounts.NewCredentialChecker(t.Context(), b.pod(t)), accounts.ErrRollback)
+
+	// Both the reread of Replace and the next read of the checker fail.
+	errLiveDown := errors.New("live bucket down")
+	b.live.Add(fake.Rule{Op: fake.OpGet, Key: accounts.Key, Times: 2, Fault: fake.Fail(errLiveDown)})
+	if _, err := r.Replace(t.Context(), operator, s, bindTo("zoe")); !errors.Is(err, errLiveDown) {
+		t.Errorf("Replace: got %v, want %v", err, errLiveDown)
+	}
+	wantUndecided(t, "live bucket down", c, errLiveDown)
+	wantUndecided(t, "rolled back", c, accounts.ErrRollback)
+	check("rolled back")
+
+	b.setLive(t, last)
+	wantAlina("last generation live again", false)
+}
+
+// With a version 1 Repository no check accepts anyone, whatever is live.
 func TestCredentialCheckerRepository(t *testing.T) {
 	b := newBucket(t)
 	wantUndecided(t, "no directory", accounts.NewCredentialChecker(t.Context(), b.pod(t)), accounts.ErrMissing)

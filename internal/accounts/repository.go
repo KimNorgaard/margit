@@ -42,8 +42,10 @@ var (
 	// whether it landed. It may still land.
 	ErrUnknownOutcome = errors.New("accounts: outcome unknown")
 
-	// ErrRollback means the live directory is older than one that the
-	// Repository had already confirmed.
+	// ErrRollback means the live directory is older than a generation that the
+	// Repository had already confirmed or found in the archive.
+	// Initialize in version 2 also returns it for a missing directory whose first
+	// generation is archived.
 	ErrRollback = errors.New("accounts: directory generation went back")
 
 	// ErrArchive means the archive didn't confirm the live generation, so
@@ -72,6 +74,11 @@ var errProposal = errors.New("accounts: proposed client set contradicts archive 
 // live bucket. Its methods wrap ErrArchiveUnavailable for a transient failure.
 // After any other error the Repository refuses every generation until the
 // process restarts.
+//
+// The Repository passes a context from withRepository to every method, so a
+// decorator must pass its context on. An implementation that ignores it doesn't
+// tell the Repository about the records it found before a failure, and can't tell
+// a lost record from one that never existed.
 type Archive interface {
 	// CheckHistory reads the records from startGeneration through the
 	// predecessor of g. It returns an error unless every one exists, the first
@@ -103,6 +110,15 @@ type Archive interface {
 	Preflight(ctx context.Context, g Generation, next *margitv1.AccountDirectory) error
 }
 
+// recordFinder is the extra method that NewV2 needs from an Archive.
+type recordFinder interface {
+	// HasRecord reports whether the archive holds anything at the key of
+	// generation gen. It reads the archive on every call, and fails as the
+	// methods of Archive do. A missing record that the Repository already knew is
+	// an error.
+	HasRecord(ctx context.Context, gen uint64) (bool, error)
+}
+
 // Options are the dependencies of a Repository. All are required.
 type Options struct {
 	// Store holds the live directory and the audit log. It must not retry a Put.
@@ -126,19 +142,31 @@ type Options struct {
 // is safe for concurrent use.
 //
 // A process shares one Repository, because the Repository remembers the highest
-// generation it confirmed and the archive's refusal for all its callers.
+// generation it confirmed or found in the archive, and the archive's refusal, for
+// all its callers.
 type Repository struct {
 	o     Options
 	audit *audit.Writer
 
+	// schema is the only directory version that the Repository reads or writes.
+	schema uint32
+
+	// finder is nil in version 1, which has no check for a later generation.
+	finder recordFinder
+
 	mu sync.Mutex
 
-	// The latest generation this process saw confirmed in the archive. The
-	// archive verified its predecessors, but only matched the bytes of its own
-	// record.
-	confirmed  [sha512.Size384]byte
+	// latest is the latest generation this process saw confirmed in the archive.
+	// The archive verified its predecessors, but only matched the bytes of its own
+	// record. confirmed is the SHA-384 of its envelope, or zero once the archive
+	// turned out to hold a later generation.
+	confirmed [sha512.Size384]byte
+	latest    Generation
+
+	// generation is the highest one this process confirmed or found in the archive.
+	// It never goes down, and it is above that of latest while the later one isn't
+	// confirmed. No older live directory may be used or replaced.
 	generation uint64
-	latest     Generation
 
 	// rejected is the first archive error that wasn't transient. It is never
 	// cleared, because a new export would hide the loss of a record.
@@ -164,8 +192,8 @@ type Change struct {
 	Clients *margitv1.AccountClients
 }
 
-// New returns a Repository, or ErrConfig for an invalid configuration or a
-// missing archive.
+// New returns a Repository for version 1 directories, or ErrConfig for an invalid
+// configuration or a missing archive.
 func New(o Options) (*Repository, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
@@ -173,33 +201,83 @@ func New(o Options) (*Repository, error) {
 	if o.Archive == nil {
 		return nil, fmt.Errorf("%w: no archive", ErrConfig)
 	}
-	return &Repository{o: o, audit: audit.NewWriter(o.Store, o.Signer, o.Now)}, nil
+	return &Repository{o: o, audit: audit.NewWriter(o.Store, o.Signer, o.Now), schema: SchemaVersion}, nil
+}
+
+// NewV2 is New for version 2 directories. The caller selects the version, and no
+// method converts a directory or accepts one of the other version. The archive
+// must come from NewArchiveStoreV2. One without a HasRecord method is ErrConfig.
+//
+// Every write keeps the state records, and Replace can't suspend or reactivate
+// an account. The Repository doesn't enforce a suspension, so Lookup and
+// GetOrBind return the ID of a suspended account too.
+func NewV2(o Options) (*Repository, error) {
+	r, err := New(o)
+	if err != nil {
+		return nil, err
+	}
+	finder, ok := o.Archive.(recordFinder)
+	if !ok {
+		return nil, fmt.Errorf("%w: archive can't look for a later generation", ErrConfig)
+	}
+	r.schema, r.finder = schemaVersion2, finder
+	return r, nil
 }
 
 // Load reads and verifies the live directory. It exports a generation that this
 // process hasn't seen confirmed, which also finishes a write that stopped
 // before its export. It returns ErrMissing if there is no directory, and
-// ErrRollback if the directory is older than one that any call had confirmed
-// before this one began.
+// ErrRollback if the directory is older than one that any call had confirmed or
+// found in the archive before this one began.
+//
+// In version 2 it first looks in the archive for a generation after one that this
+// process hasn't seen confirmed, and returns ErrRollback if the live directory
+// doesn't catch up with it. If the archive lost the next generation but holds the
+// one after it, r refuses every generation for good.
 func (r *Repository) Load(ctx context.Context) (Snapshot, error) {
-	// A write that lands during the read makes its result old, but that is no
-	// rollback. So the bound is taken before the read.
-	highest, err := r.state()
+	ctx = withRepository(ctx, r)
+	g, version, err := r.readCurrent(ctx)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	g, version, err := r.readLive(ctx, SchemaVersion)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if err := checkRollback(g.Directory, highest); err != nil {
-		return Snapshot{}, err
+	if r.finder != nil && !r.isConfirmed(g.Envelope) {
+		// Each pass needs a later live generation, so this ends unless writers keep
+		// overtaking it until ctx is done.
+		for {
+			later, v, err := r.findLater(ctx, g.Directory.GetGeneration())
+			if err != nil {
+				return Snapshot{}, err
+			}
+			if later == nil {
+				break
+			}
+			g, version = *later, v
+		}
 	}
 	return r.confirm(ctx, g.Directory, g.Envelope, version)
 }
 
-// state returns the highest generation that the archive confirmed to this
-// process, and the archive's permanent refusal if there is one.
+// readCurrent is readLive for the version of r. It returns ErrRollback if the
+// directory is older than the highest generation that r knew before the read.
+func (r *Repository) readCurrent(ctx context.Context) (Generation, objectstore.Version, error) {
+	// A write that lands during the read makes its result old, but that is no
+	// rollback. So the bound is taken before the read.
+	highest, err := r.state()
+	if err != nil {
+		return Generation{}, "", err
+	}
+	g, version, err := r.readLive(ctx, r.schema)
+	if err != nil {
+		return Generation{}, "", err
+	}
+	if err := checkRollback(g.Directory, highest); err != nil {
+		return Generation{}, "", err
+	}
+	return g, version, nil
+}
+
+// state returns the highest generation that this process confirmed or found in
+// the archive, and the archive's permanent refusal if there is one.
 func (r *Repository) state() (highest uint64, rejected error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -213,9 +291,116 @@ func checkRollback(d *margitv1.AccountDirectory, highest uint64) error {
 	return nil
 }
 
+// checkArchiveEnd returns an error if r knows a generation after end, the last one
+// that the archive holds now. The archive then lost a record.
+func (r *Repository) checkArchiveEnd(end uint64) error {
+	highest, err := r.state()
+	if err == nil && highest > end {
+		err = fmt.Errorf("%w: the archive ends at generation %d, but it held generation %d before", objectstore.ErrNotFound, end, highest)
+	}
+	return err
+}
+
+// isConfirmed reports whether env is the envelope confirmed last.
+func (r *Repository) isConfirmed(env []byte) bool {
+	sum := sha512.Sum384(env)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.confirmed == sum
+}
+
+// findLater returns nil if the archive has no record at the two generations after
+// gen. Otherwise it reads the live directory once more and returns it, or
+// ErrRollback if it isn't later than gen or is older than another generation r
+// knows. A record is written only after its generation was live, so an older live
+// directory was put back. See docs/adr/0083-account-suspension.md.
+func (r *Repository) findLater(ctx context.Context, gen uint64) (*Generation, objectstore.Version, error) {
+	if r.finder == nil {
+		return nil, "", nil
+	}
+	found, err := r.isArchived(ctx, gen+1)
+	if err != nil || !found {
+		return nil, "", err
+	}
+
+	// The record already proves that gen is old, so readCurrent refuses gen and
+	// everything before it.
+	live, version, err := r.readCurrent(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return &live, version, nil
+}
+
+// isArchived reports whether the archive holds a record of generation gen. If it
+// holds only the one after gen, the record of gen was lost, and r refuses every
+// generation for good. A new record of gen would hide that loss.
+//
+// It misses a record further on, as ArchiveStore.checkEnd does.
+func (r *Repository) isArchived(ctx context.Context, gen uint64) (bool, error) {
+	found, err := r.hasRecord(ctx, gen)
+	if err != nil || found {
+		return found, err
+	}
+	next, err := r.hasRecord(ctx, gen+1)
+	if err != nil || !next {
+		return false, err
+	}
+
+	// Other writers may have archived both since the first lookup. A writer
+	// archives gen before it replaces it, so a second absence is a loss. r knows
+	// the later record by now, so hasRecord returns that loss as an error.
+	if _, err := r.hasRecord(ctx, gen); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// hasRecord reports whether the archive holds a record of generation gen, and
+// raises the highest known generation to gen if it does. The record of the latest
+// confirmed generation must also still match.
+func (r *Repository) hasRecord(ctx context.Context, gen uint64) (bool, error) {
+	r.mu.Lock()
+	latest := r.latest
+	r.mu.Unlock()
+
+	var (
+		found = true
+		err   error
+	)
+	if latest.Directory != nil && latest.Directory.GetGeneration() == gen {
+		err = r.o.Archive.Confirm(ctx, latest)
+	} else {
+		found, err = r.finder.HasRecord(ctx, gen)
+	}
+	if err := r.settle(gen, err); err != nil {
+		return false, err
+	}
+	if found {
+		r.raise(gen)
+	}
+	return found, nil
+}
+
+// raise raises the highest known generation to gen, which the archive holds, and
+// drops the cached confirmation of an earlier one. The raised generation also
+// keeps a confirmation still in progress from caching an earlier one again. It
+// leaves latest alone, so checkHistory can still extend it.
+//
+// Archive methods call it through withRepository, so r.mu must not be held during
+// an archive call.
+func (r *Repository) raise(gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.generation < gen {
+		r.confirmed, r.generation = [sha512.Size384]byte{}, gen
+	}
+}
+
 // readLive reads and verifies the live directory, without its intent. It refuses
-// a directory of another schema version. Only ReconcileFenced may pass one other
-// than SchemaVersion.
+// a directory of another schema version, and one that contradicts the latest
+// confirmed generation. Only ReconcileFenced may pass a schema other than
+// r.schema.
 func (r *Repository) readLive(ctx context.Context, schema uint32) (Generation, objectstore.Version, error) {
 	b, version, err := r.get(ctx)
 	if err != nil {
@@ -225,7 +410,13 @@ func (r *Repository) readLive(ctx context.Context, schema uint32) (Generation, o
 	if err != nil {
 		return Generation{}, "", err
 	}
-	return Generation{Directory: d, Envelope: b}, version, nil
+	g := Generation{Directory: d, Envelope: b}
+
+	// The caller's next reads can fail, which would hide a proven conflict.
+	if err := r.checkLatest(g); err != nil {
+		return Generation{}, "", err
+	}
+	return g, version, nil
 }
 
 // readIntent reads and verifies the audit intent of the verified directory d.
@@ -247,7 +438,14 @@ func (r *Repository) readIntent(ctx context.Context, d *margitv1.AccountDirector
 // If the initial history check rejects the generation, Initialize writes
 // nothing. A later archive error can leave the live directory committed,
 // so retain the recovery pin until the outcome is confirmed.
+//
+// In version 2 it returns ErrRollback if the archive holds the first generation,
+// because the live directory was then lost and needs a recovery. If the first
+// record is gone, and r knew it or a later one or the archive holds the second, r
+// refuses every generation for good.
 func (r *Repository) Initialize(ctx context.Context, a wal.Actor) (Snapshot, error) {
+	ctx = withRepository(ctx, r)
+
 	// The create-only write decides. This read only keeps a repeated
 	// initialization out of the audit log.
 	switch _, _, err := r.get(ctx); {
@@ -260,7 +458,7 @@ func (r *Repository) Initialize(ctx context.Context, a wal.Actor) (Snapshot, err
 	c := r.o.Config
 	event := ulid.New(r.o.Now())
 	d := &margitv1.AccountDirectory{
-		SchemaVersion: SchemaVersion,
+		SchemaVersion: r.schema,
 		WriterToken:   newWriterToken(),
 		DirectoryId:   c.DirectoryID,
 		Epoch:         c.Epoch,
@@ -279,32 +477,74 @@ func (r *Repository) Initialize(ctx context.Context, a wal.Actor) (Snapshot, err
 	if err := r.settle(d.GetGeneration(), err); err != nil {
 		return Snapshot{}, err
 	}
+	if err := r.checkNeverArchived(ctx, d.GetGeneration()); err != nil {
+		return Snapshot{}, err
+	}
 	env, err := r.sign(ctx, a, c, d)
 	if err != nil {
 		return Snapshot{}, err
 	}
 
 	// A signer that the verifier doesn't trust must not publish.
-	d, err = Decode(ctx, r.o.Verifier, c, env)
+	d, err = decodeVersion(ctx, r.o.Verifier, c, env, r.schema)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	return r.publish(ctx, c, d, env, objectstore.CreateOnly())
 }
 
+// checkNeverArchived returns an error if the archive holds generation first, which
+// Initialize is about to create after it found no live directory, or if the
+// archive lost it.
+func (r *Repository) checkNeverArchived(ctx context.Context, first uint64) error {
+	if r.finder == nil {
+		return nil
+	}
+	found, err := r.isArchived(ctx, first)
+	if err != nil || !found {
+		return err
+	}
+
+	// Another pod may have initialized since the first read.
+	switch _, _, err := r.get(ctx); {
+	case err == nil:
+		return fmt.Errorf("%w: already initialized", ErrConflict)
+	case !errors.Is(err, ErrMissing):
+		return err
+	}
+	return fmt.Errorf("%w: no live directory, and generation %d is already archived", ErrRollback, first)
+}
+
 // Replace writes the successor of cur that ch describes. A bind gets a new
 // account ID, and only provisioning policy may authorize it. After a client
 // change the caller needs a Repository with the new configuration. An invalid
-// change is ErrIntent, and a bind that doesn't fit is also ErrFull.
+// change is ErrIntent, and a bind that doesn't fit is also ErrFull. If cur has
+// another envelope or intent than r confirmed for its generation, r refuses every
+// generation for good.
+//
+// In version 2 it sends nothing if the archive holds the successor of cur. The
+// result is then ErrConflict, or ErrRollback if the live directory is no later
+// than cur or older than another generation r knows. If that successor is gone,
+// and r knew it or a later generation or the archive holds the one after it, r
+// refuses every generation for good. It does the same if the record of the latest
+// generation it confirmed is that successor and has changed.
 func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch Change) (Snapshot, error) {
+	ctx = withRepository(ctx, r)
+
 	// Decoding again refuses a zero Snapshot and one of another directory, and
 	// ignores changes the caller made to its copy.
 	gen := cur.gen
-	prev, err := Decode(ctx, r.o.Verifier, r.o.Config, gen.Envelope)
+	prev, err := decodeVersion(ctx, r.o.Verifier, r.o.Config, gen.Envelope, r.schema)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("current generation: %w", err)
 	}
 	gen.Directory = prev
+
+	// The snapshot may come from another Repository. Neither an invalid change nor
+	// an archive outage may hide that it contradicts this one.
+	if err := r.checkLatest(gen); err != nil {
+		return Snapshot{}, err
+	}
 	next, err := r.propose(gen, ch)
 	if err != nil {
 		return Snapshot{}, err
@@ -321,8 +561,8 @@ func (r *Repository) Replace(ctx context.Context, a wal.Actor, cur Snapshot, ch 
 	if err != nil {
 		return Snapshot{}, err
 	}
-	next, err = VerifySuccessor(ctx, r.o.Verifier,
-		Signed{Config: r.o.Config, Envelope: gen.Envelope}, Signed{Config: c, Envelope: env})
+	next, err = verifySuccessorVersion(ctx, r.o.Verifier,
+		Signed{Config: r.o.Config, Envelope: gen.Envelope}, Signed{Config: c, Envelope: env}, r.schema)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -343,13 +583,23 @@ func (r *Repository) preflight(ctx context.Context, g Generation, next *margitv1
 		return err
 	}
 
-	// The snapshot may come from another Repository.
+	// Preflight verified only g, and this process may not know its history.
 	sum := sha512.Sum384(g.Envelope)
 	if err := r.checkHistory(ctx, g, sum); err != nil {
 		return err
 	}
-	r.remember(g, sum)
-	return nil
+
+	// A restored copy of g can have the version of the original, so the CAS alone
+	// could extend it and drop what later generations bound or suspended.
+	gen := g.Directory.GetGeneration()
+	later, _, err := r.findLater(ctx, gen)
+	if err != nil {
+		return err
+	}
+	if later != nil {
+		return fmt.Errorf("%w: generation %d is live, not %d", ErrConflict, later.Directory.GetGeneration(), gen)
+	}
+	return r.remember(g, sum)
 }
 
 // propose returns the successor of g that ch describes, with a placeholder for
@@ -390,7 +640,7 @@ func (r *Repository) sign(ctx context.Context, a wal.Actor, c Config, d *margitv
 	// invalid is found here and leaves no event.
 	b, err := marshal(d)
 	if err == nil {
-		_, err = decodeDirectory(c, b, SchemaVersion)
+		_, err = decodeDirectory(c, b, r.schema)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrIntent, err)
@@ -420,7 +670,7 @@ func (r *Repository) sign(ctx context.Context, a wal.Actor, c Config, d *margitv
 	if d.GetMutation() == margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE {
 		d.InitEventId = event
 	}
-	return Encode(r.o.Signer, c, d)
+	return encodeVersion(r.o.Signer, c, d, r.schema)
 }
 
 // publish sends env, which holds d, once. It returns d only when the write
@@ -431,8 +681,9 @@ func (r *Repository) publish(ctx context.Context, c Config, d *margitv1.AccountD
 		return Snapshot{}, fmt.Errorf("accounts: write directory: %w", err)
 	}
 
-	// Another call may have rejected the archive since the preflight. The write
-	// starts at this check, so a later rejection is concurrent with it.
+	// Another call may have rejected the archive or found a later generation since
+	// the preflight. The write starts at this check, so whatever another call finds
+	// later is concurrent with it.
 	highest, err := r.state()
 	if err != nil {
 		return Snapshot{}, err
@@ -441,7 +692,7 @@ func (r *Repository) publish(ctx context.Context, c Config, d *margitv1.AccountD
 	// An object restored with the same bytes can have the same version, so the
 	// CAS alone could extend a directory that was rolled back.
 	if gen := d.GetGeneration(); gen <= highest {
-		return Snapshot{}, fmt.Errorf("%w: generation %d proposed, and %d was confirmed", ErrConflict, gen, highest)
+		return Snapshot{}, fmt.Errorf("%w: generation %d proposed, and %d was already confirmed or archived", ErrConflict, gen, highest)
 	}
 	pctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	version, err := r.o.Store.Put(pctx, Key, bytes.NewReader(env), int64(len(env)), cond)
@@ -471,14 +722,17 @@ func (r *Repository) resolve(ctx context.Context, c Config, gen uint64, env []by
 	if bytes.Equal(b, env) {
 		return version, nil
 	}
-	d, err := Decode(ctx, r.o.Verifier, c, b)
+	d, err := decodeVersion(ctx, r.o.Verifier, c, b, r.schema)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w, then %w", ErrUnknownOutcome, cause, err)
 	}
+
+	// The outcome of the write and a contradiction are separate facts.
+	refused := r.checkLatest(Generation{Directory: d, Envelope: b})
 	if d.GetGeneration() < gen {
-		return "", fmt.Errorf("%w: %w, and generation %d is live", ErrUnknownOutcome, cause, d.GetGeneration())
+		return "", errors.Join(fmt.Errorf("%w: %w, and generation %d is live", ErrUnknownOutcome, cause, d.GetGeneration()), refused)
 	}
-	return "", fmt.Errorf("%w: another write is live at generation %d", ErrConflict, d.GetGeneration())
+	return "", errors.Join(fmt.Errorf("%w: another write is live at generation %d", ErrConflict, d.GetGeneration()), refused)
 }
 
 // confirm returns the snapshot of a verified live directory once the archive
@@ -487,13 +741,13 @@ func (r *Repository) confirm(ctx context.Context, d *margitv1.AccountDirectory, 
 	sum := sha512.Sum384(env)
 	g := Generation{Directory: d, Envelope: env}
 	r.mu.Lock()
-	rejected := r.rejected
+	err := r.checkLatestLocked(g)
 	if r.confirmed == sum {
 		g.Intent = r.latest.Intent
 	}
 	r.mu.Unlock()
-	if rejected != nil {
-		return Snapshot{}, rejected
+	if err != nil {
+		return Snapshot{}, err
 	}
 	if g.Intent != nil {
 		return Snapshot{gen: g, version: version}, nil
@@ -508,35 +762,45 @@ func (r *Repository) confirm(ctx context.Context, d *margitv1.AccountDirectory, 
 		return Snapshot{}, err
 	}
 	// The audit read or history check may have overlapped a rejection.
-	if err := r.settle(d.GetGeneration(), nil); err != nil {
+	highest, err := r.state()
+	if err != nil {
 		return Snapshot{}, err
 	}
-	if err := r.settle(d.GetGeneration(), r.o.Archive.Export(ctx, g)); err != nil {
-		return Snapshot{}, err
+
+	// If this process already knows that the record exists, exporting it again
+	// would hide that it was lost.
+	if d.GetGeneration() > highest {
+		if err := r.settle(d.GetGeneration(), r.o.Archive.Export(ctx, g)); err != nil {
+			return Snapshot{}, err
+		}
 	}
 	if err := r.settle(d.GetGeneration(), r.o.Archive.Confirm(ctx, g)); err != nil {
 		return Snapshot{}, err
 	}
-	r.remember(g, sum)
+	if err := r.remember(g, sum); err != nil {
+		return Snapshot{}, err
+	}
 	return Snapshot{gen: g, version: version}, nil
 }
 
 // checkHistory checks the archive back to the latest generation this process
 // confirmed, or to the pinned start if g can't extend that one. sum is the
-// SHA-384 of the envelope of g.
+// SHA-384 of the envelope of g. It refuses a g that contradicts the latest one.
 func (r *Repository) checkHistory(ctx context.Context, g Generation, sum [sha512.Size384]byte) error {
 	gen, start := g.Directory.GetGeneration(), r.o.Config.StartGeneration
-	if gen == start {
-		return nil
-	}
 	r.mu.Lock()
+	err := r.checkLatestLocked(g)
 	known := r.confirmed == sum
 	previous := r.latest
-	behind := r.generation > 0 && r.generation < gen
 	r.mu.Unlock()
-	if known {
+	if err != nil {
+		return err
+	}
+	if known || gen == start {
 		return nil
 	}
+	from := previous.Directory.GetGeneration()
+	behind := from > 0 && from < gen
 
 	// A replay of a long epoch may never fit in a request deadline, so a pod
 	// that confirmed an earlier generation replays only the later ones.
@@ -546,16 +810,60 @@ func (r *Repository) checkHistory(ctx context.Context, g Generation, sum [sha512
 	return r.settle(gen, r.o.Archive.CheckHistory(ctx, g, start))
 }
 
-// remember caches g, which the archive confirmed with its history. sum is the
-// SHA-384 of the envelope of g.
-func (r *Repository) remember(g Generation, sum [sha512.Size384]byte) {
+// checkLatest rejects the archive for good if g contradicts the latest generation
+// this process confirmed. At the same generation the envelopes and the intents
+// must be equal, and at an adjacent one the later must be the successor of the
+// earlier. The archive never replaces a record, so both can't be genuine
+// otherwise. It returns every earlier rejection too. g must be verified against
+// the pin of r, which keeps both in one epoch. Its Intent is nil until the caller
+// has read it, and only the envelopes are compared then.
+func (r *Repository) checkLatest(g Generation) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.checkLatestLocked(g)
+}
 
-	// A slow confirmation can finish after that of a later generation.
+// checkLatestLocked is checkLatest for a caller that holds r.mu.
+func (r *Repository) checkLatestLocked(g Generation) error {
+	if r.rejected != nil || r.latest.Directory == nil {
+		return r.rejected
+	}
+	var err error
+	gen, latest := g.Directory.GetGeneration(), r.latest.Directory.GetGeneration()
+	switch gen {
+	case latest:
+		// The envelope names only the ID of its intent, so two signed intents with
+		// other administrators can fit the same one.
+		if !bytes.Equal(r.latest.Envelope, g.Envelope) || g.Intent != nil && !proto.Equal(r.latest.Intent, g.Intent) {
+			err = ErrArchiveConflict
+		}
+	case latest + 1:
+		err = checkSuccessor(r.latest.Directory, g.Directory, sha512.Sum384(r.latest.Envelope))
+	case latest - 1:
+		err = checkSuccessor(g.Directory, r.latest.Directory, sha512.Sum384(g.Envelope))
+	}
+	if err != nil {
+		r.rejected = fmt.Errorf("%w: generation %d contradicts generation %d, confirmed before: %w", ErrArchive, gen, latest, err)
+	}
+	return r.rejected
+}
+
+// remember caches g, which the archive confirmed with its history. sum is the
+// SHA-384 of the envelope of g. It fails if a concurrent call confirmed a
+// generation that contradicts g.
+func (r *Repository) remember(g Generation, sum [sha512.Size384]byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.checkLatestLocked(g); err != nil {
+		return err
+	}
+
+	// A slow confirmation can finish after a later generation is confirmed or
+	// found.
 	if gen := g.Directory.GetGeneration(); gen >= r.generation {
 		r.confirmed, r.generation, r.latest = sum, gen, g
 	}
+	return nil
 }
 
 // settle returns the outcome of an archive call for generation gen that

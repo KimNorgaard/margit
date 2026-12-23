@@ -854,6 +854,35 @@ func TestWarmReplayOutage(t *testing.T) {
 	}
 }
 
+// A record found by a replay ends the use of the older generation in version 1
+// too, although the export after the replay fails.
+func TestWarmReplayFound(t *testing.T) {
+	live, st := fake.New(now), fake.New(now)
+	signer, v := signingtest.Signer(), signingtest.Verifier(t, fake.New(now))
+	c := config(directory(initialize))
+	o := accounts.ArchiveOptions{Store: st, Verifier: v, Config: c}
+	opts := accounts.Options{Signer: signer, Verifier: v, Config: c}
+	w, warm := archivePod(t, live, opts, o), archivePod(t, live, opts, o)
+	s, err := w.Initialize(t.Context(), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	load(t, warm)
+	first := read(t, live, accounts.Key)
+	for _, sub := range []string{"alice", "bob"} {
+		if s, err = w.Replace(t.Context(), operator, s, bindTo(sub)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setRecord(t, st, 3, nil)
+	st.Add(fake.Rule{Op: fake.OpPut, Key: archiveKey(3), Times: 1, Fault: fake.Fail(errArchiveDown)})
+	_, err = warm.Load(t.Context())
+	wantUnavailable(t, "Load", err, errArchiveDown)
+	overwrite(t, live, accounts.Key, first)
+	wantLoadError(t, "rolled back", warm, accounts.ErrRollback)
+}
+
 func TestWarmReplayRejects(t *testing.T) {
 	for name, tt := range map[string]struct {
 		gen    uint64

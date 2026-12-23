@@ -300,8 +300,8 @@ func TestFullDirectoryV2(t *testing.T) {
 	}
 }
 
-// No live path reads, replaces or writes a version 2 directory, even one that is
-// valid and signed by a trusted key.
+// A Repository from New never reads, replaces or writes a version 2 directory,
+// even one that is valid and signed by a trusted key.
 func TestLiveRefusesVersion2(t *testing.T) {
 	all := directoryV2(resign)
 	for name, d := range map[string]*margitv1.AccountDirectory{

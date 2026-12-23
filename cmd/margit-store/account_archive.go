@@ -169,20 +169,35 @@ func (a *s3Archive) RetainedUntil() time.Time { return aws.ToTime(a.retainedUnti
 // requireRetention fails every GetObject of an object without a COMPLIANCE
 // retention that hasn't ended, or that a delete marker hides. RustFS leaves the
 // retention out of its GetObject replies, so a reply with neither header leads
-// to a second request, for the version whose bytes were read.
+// to a second request, for the version whose bytes were read. That request can
+// hang or fail, so accounts.RecordFound comes before it.
 func (a *s3Archive) requireRetention(stack *middleware.Stack) error {
 	return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("margitArchiveRetention",
 		func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
 			out, md, err := next.HandleInitialize(ctx, in)
-			if _, get := in.Parameters.(*awss3.GetObjectInput); get && deleteMarker(err) {
-				return out, md, errDeleteMarker
+			get, ok := in.Parameters.(*awss3.GetObjectInput)
+			if !ok {
+				return out, md, err
 			}
+			if err != nil {
+				if deleteMarker(err) {
+					return out, md, errDeleteMarker
+				}
+
+				// The SDK can fail to decode the headers of a successful reply.
+				var re *smithyhttp.ResponseError
+				if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusOK {
+					accounts.RecordFound(ctx)
+				}
+				return out, md, err
+			}
+			accounts.RecordFound(ctx)
 			o, ok := out.Result.(*awss3.GetObjectOutput)
-			if err != nil || !ok {
+			if !ok {
 				return out, md, err
 			}
 			mode, until := o.ObjectLockMode, aws.ToTime(o.ObjectLockRetainUntilDate)
-			if get, ok := in.Parameters.(*awss3.GetObjectInput); ok && versionOnly(md) {
+			if versionOnly(md) {
 				mode, until, err = a.versionRetention(ctx, get.Key, o.VersionId)
 			}
 			if err == nil && (mode != types.ObjectLockModeCompliance || !until.After(time.Now())) {

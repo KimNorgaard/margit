@@ -7,13 +7,12 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// Version 2 adds the state records of docs/adr/0083-account-suspension.md. A
-// live version 2 directory first needs the fenced recovery that starts its
-// epoch, so Encode and Decode refuse one.
+// Version 2 adds the state records of docs/adr/0083-account-suspension.md. Only
+// the functions with V2 in their name select it.
 const schemaVersion2 = 2
 
-// EncodeV2 is Encode for a version 2 directory. Only Recovery.Publish may write a
-// version 2 directory to Key.
+// EncodeV2 is Encode for a version 2 directory. Only a Repository from NewV2 and
+// Recovery.Publish may write one to Key.
 func EncodeV2(s Signer, c Config, d *margitv1.AccountDirectory) ([]byte, error) {
 	return encodeVersion(s, c, d, schemaVersion2)
 }
