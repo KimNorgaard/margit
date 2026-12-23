@@ -779,6 +779,139 @@ Rerunning Gitea's installer against a populated database could grant a session f
 An operator issues the first administrator token with bucket access and signing keys (`docs/deployment.md:829-838`).
 The forge needs to preserve that boundary if it stores profiles.
 
+## Lessons for ref policy
+
+These cases inform [ref policy](https://github.com/KimNorgaard/margit/issues/36), [approvals](https://github.com/KimNorgaard/margit/issues/39), [status checks](https://github.com/KimNorgaard/margit/issues/40), [CODEOWNERS](https://github.com/KimNorgaard/margit/issues/42), [commit signatures](https://github.com/KimNorgaard/margit/issues/37) and [pull requests](https://github.com/KimNorgaard/margit/issues/51).
+They extend the [pull request and review lessons](#lessons-for-pull-requests-and-reviews), which cover stale approvals, reviewer identity and conditions at merge time.
+The primary advisory summaries, merged changes and changed file paths were obtained and checked through GitHub.
+Verdicts describe commit `242d1f8`.
+The rules are cases for the ADR and its tests.
+
+### Overlapping and invalid rules
+
+In Gitea, protection for a specific branch didn't always override a wildcard rule ([#24045](https://github.com/go-gitea/gitea/pull/24045)).
+Another fix made the pull request view match an invalid glob among the required status contexts as literal text ([#28582](https://github.com/go-gitea/gitea/pull/28582)).
+Other, valid patterns are still evaluated.
+
+- Test a ref that matches both an exact and a wildcard rule, with the rules in either order.
+  Expect the same result.
+- Test an invalid pattern next to a valid one.
+  The invalid pattern must neither disable the valid requirement nor allow the update.
+
+**Not covered.**
+Admission checks only write access (`internal/admission/policy/policy.go:25-46`).
+`docs/planned-design.md:117-118` says repository policy can only add to the host baseline.
+It doesn't say how two matching rules combine or what an invalid pattern does.
+
+### Operations that skip a rule
+
+Gitea's approval gate for workflows from forks missed several review events, for example `pull_request_review_comment` ([GHSA-7w2r-xwp6-mh6c](https://github.com/go-gitea/gitea/security/advisories/GHSA-7w2r-xwp6-mh6c)).
+
+- Test each rule on every operation that can move a ref or change which rules apply.
+  Include push, merge, ref creation, ref deletion and a change of default branch.
+
+**Partly covered.**
+Every push passes admission (`internal/usecases/push/push.go:73`).
+A change of default branch needs the `admin` action (`internal/transport/storageapi/storageapi.go:240`) but doesn't pass admission (`internal/usecases/setdefaultbranch/setdefaultbranch.go:37`).
+`docs/planned-design.md:132` reads `CODEOWNERS` for a new ref from the default branch, so that change can also change who owns new refs.
+
+### Paths changed by a push
+
+Names that git prints in quoted form bypassed Gitea's protected file patterns on push and merge ([GHSA-w87g-xmrp-86v2](https://github.com/go-gitea/gitea/security/advisories/GHSA-w87g-xmrp-86v2)).
+A push that creates a branch has no old commit to compare with, which broke the detection of changed protected files ([#31778](https://github.com/go-gitea/gitea/pull/31778)).
+
+- Match patterns against raw path bytes.
+  Test names with quotes, backslashes, newlines and non-ASCII bytes.
+- Test a new ref, and a rename into and out of a protected path.
+- Refuse the update when the list of changed paths is incomplete.
+
+**Partly covered.**
+Compare reads NUL-terminated names and keeps the raw bytes of both paths of a rename (`internal/transport/storageapi/compare.go:153`, `internal/transport/storageapi/compare.go:206-213`).
+It returns at most 300 files and marks the rest as truncated (`internal/transport/storageapi/compare.go:22`, `internal/transport/storageapi/compare.go:175-176`), so its result can't serve as a complete list.
+Admission receives no paths or objects (`pkg/api/margit/v1/admission.proto:12-23`).
+The [planned design](planned-design.md#codeowners) doesn't say which commit a new ref is compared with.
+
+### CODEOWNERS matching
+
+Matching a `CODEOWNERS` pattern could take long enough to deny service ([GHSA-v96j-25gv-g2w9](https://github.com/go-gitea/gitea/security/advisories/GHSA-v96j-25gv-g2w9)).
+Patterns that start with `/` never matched, because git returns paths without a leading slash ([#37244](https://github.com/go-gitea/gitea/pull/37244)).
+Gitea also compared with the base branch instead of the merge base when it looked for owners ([#29783](https://github.com/go-gitea/gitea/pull/29783)).
+
+- Bound the file size, the number of patterns and the total matching time.
+  Go's [`regexp`](https://pkg.go.dev/regexp) takes time linear in the input, but the work still grows with patterns times paths.
+- Test a pattern with a leading slash, and a target branch that moves after the pull request opens.
+- Test a file that can't be parsed.
+  It must not remove an ownership requirement.
+
+**Partly covered.**
+`docs/planned-design.md:130-135` says which commit supplies the file and who approves a change to it.
+It defines no pattern syntax, limits or handling of an invalid file.
+Compare lists files from the merge base (`internal/transport/storageapi/compare.go:50`, `internal/transport/storageapi/compare.go:142`).
+
+### The person a rule judges
+
+Gitea's approval gate for workflows from forks checked who triggered the event instead of who wrote the pull request ([GHSA-xh39-mxw9-34pp](https://github.com/go-gitea/gitea/security/advisories/GHSA-xh39-mxw9-34pp)).
+When several teams could approve, Gitea might count the same user more than once, and the fix groups the reviews by user ID ([#7757](https://github.com/go-gitea/gitea/pull/7757)).
+[Who can approve](#who-can-approve) covers reviewer eligibility.
+
+- Test one account that is eligible through two teams.
+  Its approval must count once.
+- Test a merge by someone other than the opener.
+  The rule must still exclude the opener and everyone who introduced a commit.
+- Test a reviewer who pushes a commit to the source branch and then approves.
+- Test commits whose pusher has no known account.
+  They must not count as independently reviewed.
+
+**Partly covered.**
+[ADR 0076](adr/0076-pull-request-versions.md) counts each account once, excludes the opener and everyone who introduced a commit, and refuses when a required account is unknown (`docs/adr/0076-pull-request-versions.md:71-73`).
+It leaves the attribution of pushes to #39 (`docs/adr/0076-pull-request-versions.md:74`).
+Admission sees only the principal that sent the push (`pkg/api/margit/v1/admission.proto:17-18`).
+A WAL entry records the pusher's subject but no account ID (`pkg/api/margit/v1/wal.proto:28-35`).
+[ADR 0077](adr/0077-storage-accounts.md) forbids inferring an old actor's account from a later binding (`docs/adr/0077-storage-accounts.md:25`), so #39 has to say how pushes recorded this way count.
+
+### Who reports a check
+
+A skipped workflow could satisfy a required check, as [Conditions at merge time](#conditions-at-merge-time) describes.
+A check name alone doesn't show who reported it.
+
+- Test a required check posted by the author of the change with an ordinary write token.
+- Test two reporters that post different results under one name.
+
+**Not covered.**
+ADR 0076 requires checks from trusted reporters (`docs/adr/0076-pull-request-versions.md:82`) but doesn't define them.
+The WAL has no entry type for a check (`pkg/api/margit/v1/wal.proto:39-44`).
+Repository scopes grant only `read`, `write` and `admin` (`internal/authz/builtin/builtin.go:86-95`), so no scope sets a reporter apart from a developer.
+
+### Signature trust
+
+A Gitea Actions token could add a GPG key and make commits look signed by the instance ([GHSA-mf6p-vqpw-3r7x](https://github.com/go-gitea/gitea/security/advisories/GHSA-mf6p-vqpw-3r7x)).
+SSH-signed commits skipped the check that the signer is a trusted collaborator ([GHSA-549q-98gr-wv73](https://github.com/go-gitea/gitea/security/advisories/GHSA-549q-98gr-wv73)).
+
+- Run the same trust check after every signature format.
+  Test a valid signature by a key that isn't trusted for the repository, once per format.
+- Test that a CI or service token can't add a trusted key.
+- Keep user keys apart from margit's own signing keys.
+- Test a rule that requires signatures while no verifier for the format exists.
+  It must refuse the update.
+
+**Not covered for commits.**
+The commit API returns the names written in the commit and verifies no signature (`internal/transport/storageapi/commits.go:20`, `internal/transport/storageapi/commits.go:186-196`).
+`docs/planned-design.md:165-166` leaves open which keys count for which identity.
+
+**Covered for margit's own signatures.**
+The WAL verifier accepts only key IDs from its configuration (`internal/signing/verifier.go:43-52`, `internal/signing/verifier.go:86`).
+
+### Approval of CI runs
+
+In Gitea, a later approval revived cancelled jobs from a fork ([GHSA-93pj-3x56-5gc2](https://github.com/go-gitea/gitea/security/advisories/GHSA-93pj-3x56-5gc2)).
+Cancelling and rerunning a workflow avoided the approval ([GHSA-pvjf-7jrm-6w9g](https://github.com/go-gitea/gitea/security/advisories/GHSA-pvjf-7jrm-6w9g)), and so did cancelling a job through its concurrency group ([GHSA-v2w8-m4gr-qj65](https://github.com/go-gitea/gitea/security/advisories/GHSA-v2w8-m4gr-qj65)).
+
+- Test that a retry never reinstates a withdrawn approval or runs a cancelled merge.
+
+**Not applicable to CI runs.**
+margit runs no CI (`docs/features.md:131`).
+ADR 0076 decides the same question for approvals and merges (`docs/adr/0076-pull-request-versions.md:69`, `docs/adr/0076-pull-request-versions.md:95`), but neither is built.
+
 ## Adding lessons
 
 Collect lessons for one subsystem just before its ADR is written.
@@ -788,7 +921,6 @@ The table lists the subsystems whose lessons are still to be collected.
 | Subsystem | Sources |
 |---|---|
 | Repository rename and transfer (#33) | Gitea |
-| Ref policy, signatures, CODEOWNERS, status checks | Gitea |
 | SSH transport (#45), Git LFS (#48) | Gitea, Gogs and Forgejo security advisories |
 
 Forgejo's tracker mostly repeats Gitea's, so use only its advisories.
