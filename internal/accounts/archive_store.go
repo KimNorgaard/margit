@@ -63,13 +63,29 @@ type ArchiveOptions struct {
 // use. The caller sets the deadline of every call.
 type ArchiveStore struct {
 	o ArchiveOptions
+
+	// version is the schema version of every directory and record in the epoch.
+	version uint32
 }
 
 var _ Archive = (*ArchiveStore)(nil)
 
-// NewArchiveStore returns an ArchiveStore, or ErrConfig if the pin is invalid or
-// the client changes are invalid or out of order.
+// NewArchiveStore returns an ArchiveStore for an epoch of version 1 directories,
+// or ErrConfig if the pin is invalid or the client changes are invalid or out of
+// order. Its methods refuse a generation or record of another version.
 func NewArchiveStore(o ArchiveOptions) (*ArchiveStore, error) {
+	return newArchiveStoreVersion(o, RecordSchemaVersion)
+}
+
+// NewArchiveStoreV2 is NewArchiveStore for an epoch of version 2 directories.
+// The caller selects the version, and no method infers it from the buckets. A
+// Repository still reads and writes version 1, so the result only serves direct
+// calls and ReconcileFenced until a recovery can start a version 2 epoch.
+func NewArchiveStoreV2(o ArchiveOptions) (*ArchiveStore, error) {
+	return newArchiveStoreVersion(o, schemaVersion2)
+}
+
+func newArchiveStoreVersion(o ArchiveOptions, version uint32) (*ArchiveStore, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -83,7 +99,7 @@ func NewArchiveStore(o ArchiveOptions) (*ArchiveStore, error) {
 		}
 		last = ch.Generation
 	}
-	return &ArchiveStore{o: o}, nil
+	return &ArchiveStore{o: o, version: version}, nil
 }
 
 func (ch ClientChange) apply(c Config) Config {
@@ -118,7 +134,7 @@ func (a *ArchiveStore) confirmTrusted(ctx context.Context, g Generation) error {
 	if err := a.Confirm(ctx, g); err != nil {
 		return err
 	}
-	d, err := Decode(ctx, a.o.Verifier, a.configAt(g.Directory.GetGeneration()), g.Envelope)
+	d, err := decodeVersion(ctx, a.o.Verifier, a.configAt(g.Directory.GetGeneration()), g.Envelope, a.version)
 	if err == nil {
 		err = verifyIntent(ctx, a.o.Verifier, g.Intent, d)
 	}
@@ -128,10 +144,21 @@ func (a *ArchiveStore) confirmTrusted(ctx context.Context, g Generation) error {
 // Preflight rejects a proposed change that would contradict the archive
 // configuration before a live CAS can make the directory unusable.
 func (a *ArchiveStore) Preflight(ctx context.Context, g Generation, next *margitv1.AccountDirectory) error {
-	if err := a.successorConfig(g.Directory.GetGeneration(), next).match(next); err != nil {
+	if err := a.match(a.successorConfig(g.Directory.GetGeneration(), next), next); err != nil {
 		return fmt.Errorf("%w: %w", errProposal, err)
 	}
 	return a.confirmTrusted(ctx, g)
+}
+
+// match checks d against c and the version of the epoch.
+func (a *ArchiveStore) match(c Config, d *margitv1.AccountDirectory) error {
+	if err := c.match(d); err != nil {
+		return err
+	}
+	if v := d.GetSchemaVersion(); v != a.version {
+		return fmt.Errorf("%w: %d, archive has version %d", ErrSchemaVersion, v, a.version)
+	}
+	return nil
 }
 
 func (a *ArchiveStore) successorConfig(prev uint64, live *margitv1.AccountDirectory) Config {
@@ -159,16 +186,17 @@ func (a *ArchiveStore) CheckGap(ctx context.Context, from, g Generation, startGe
 	if err := a.confirmTrusted(ctx, from); err != nil {
 		return err
 	}
-	r := &Replay{v: a.o.Verifier, c: a.configAt(prev), gen: from, version: RecordSchemaVersion}
+	r := &Replay{v: a.o.Verifier, c: a.configAt(prev), gen: from, version: a.version}
 	return archiveOutcome(a.extend(ctx, r, live))
 }
 
-// checkPin checks live against c, and start against the pin.
+// checkPin checks live against c and the version of the epoch, and start against
+// the pin.
 func (a *ArchiveStore) checkPin(c Config, live *margitv1.AccountDirectory, start uint64) error {
 	if start != a.o.Config.StartGeneration {
 		return fmt.Errorf("%w: archive starts at generation %d, not %d", ErrConfig, a.o.Config.StartGeneration, start)
 	}
-	return c.match(live)
+	return a.match(c, live)
 }
 
 // replay replays the epoch from its start, with one GET and three envelope
@@ -186,7 +214,7 @@ func (a *ArchiveStore) replay(ctx context.Context, g Generation, start uint64) e
 	if err != nil {
 		return err
 	}
-	r, err := NewReplay(ctx, a.o.Verifier, a.o.Config, b)
+	r, err := newReplayVersion(ctx, a.o.Verifier, a.o.Config, b, a.version)
 	if err != nil {
 		return fmt.Errorf("archive record of generation %d: %w", start, err)
 	}
@@ -269,6 +297,10 @@ func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
 // follow it, and ErrArchiveConflict that the two differ at one generation. It
 // never writes to the live bucket and never starts an epoch.
 //
+// The version of a decides how the live directory is decoded, although the other
+// methods of repo use version 1. A live directory of another version is
+// ErrSchemaVersion.
+//
 // The conditions of ReplayFenced apply until ReconcileFenced returns, and the
 // archive bucket must put a COMPLIANCE retention on new records. repo must have
 // the pin of a, or the result is ErrConfig or ErrMismatch, and the clients the
@@ -282,7 +314,7 @@ func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
 // back to match, the two still agree. Only evidence retained outside both
 // buckets shows that the history is complete, as ADR 0079 requires.
 func (a *ArchiveStore) ReconcileFenced(ctx context.Context, repo *Repository) (Generation, error) {
-	live, _, err := repo.readLive(ctx)
+	live, _, err := repo.readLive(ctx, a.version)
 	if err != nil {
 		return Generation{}, err
 	}
@@ -335,7 +367,7 @@ func (a *ArchiveStore) exportSuccessor(ctx context.Context, r *Replay, c Config,
 		return Generation{}, err
 	}
 
-	exported := &ArchiveStore{o: a.o}
+	exported := &ArchiveStore{o: a.o, version: a.version}
 	if c != a.configAt(gen) {
 		exported.o.ClientChanges = append(slices.Clip(a.o.ClientChanges), ClientChange{Generation: gen, Clients: live.Directory.GetClients()})
 	}
@@ -369,7 +401,7 @@ func (a *ArchiveStore) replayEpoch(ctx context.Context) (*Replay, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := NewReplay(ctx, currentKeys{a.o.Verifier}, a.o.Config, b)
+	r, err := newReplayVersion(ctx, currentKeys{a.o.Verifier}, a.o.Config, b, a.version)
 	if err != nil {
 		return nil, fmt.Errorf("archive record of generation %d: %w", start, err)
 	}
@@ -474,15 +506,15 @@ func (a *ArchiveStore) Confirm(ctx context.Context, g Generation) error {
 	return nil
 }
 
-// encode returns the record of g, which must belong to the pinned epoch. It
-// doesn't check the clients, because the generation that changes them is
-// exported before the archive gets its new ClientChanges.
+// encode returns the record of g, which must belong to the pinned epoch and have
+// its version. It doesn't check the clients, because the generation that changes
+// them is exported before the archive gets its new ClientChanges.
 func (a *ArchiveStore) encode(g Generation) ([]byte, error) {
 	d, c := g.Directory, a.o.Config
 	if d.GetDirectoryId() != c.DirectoryID || d.GetEpoch() != c.Epoch || d.GetGeneration() < c.StartGeneration {
 		return nil, fmt.Errorf("%w: directory %q, epoch %q, generation %d", ErrMismatch, d.GetDirectoryId(), d.GetEpoch(), d.GetGeneration())
 	}
-	return EncodeRecord(g)
+	return encodeRecordVersion(g, a.version)
 }
 
 // key returns the key of generation gen in the pinned epoch.

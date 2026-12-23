@@ -174,8 +174,8 @@ func TestArchiveHistoryVersions(t *testing.T) {
 		d := successor(last.Directory, last.Envelope, m)
 		d.SchemaVersion, d.EventId, d.States = accounts.SchemaVersion2, id(60), states
 		live := archiveGeneration(t, signingtest.Signer(), d)
-		wantRefused(t, m.String()+": CheckHistory", a.CheckHistory(t.Context(), live, 1), accounts.ErrSuccessor)
-		wantRefused(t, m.String()+": CheckGap", a.CheckGap(t.Context(), last, live, 1), accounts.ErrSuccessor)
+		wantRefused(t, m.String()+": CheckHistory", a.CheckHistory(t.Context(), live, 1), accounts.ErrSchemaVersion)
+		wantRefused(t, m.String()+": CheckGap", a.CheckGap(t.Context(), last, live, 1), accounts.ErrSchemaVersion)
 	}
 }
 

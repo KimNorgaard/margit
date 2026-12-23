@@ -254,6 +254,11 @@ Without the fence, a record can land after the reader has decided where the epoc
 The reader starts at the pinned generation and replays each record under [Spec 4, section 5.10](04-formats.md#510-account-archive-records), with the client set in effect at that generation.
 The last record before the first confirmed absence is the result.
 
+Every directory and record of an epoch has one [schema version](04-formats.md#595-version-2).
+The operator states it together with the pin.
+A reader that took the version from the first record would let whoever wrote that record choose the rules it is checked by.
+
+- An offline reader MUST take the version of the epoch from its configuration, and MUST NOT infer it from a record or from the live directory.
 - An offline reader MUST accept only signatures by keys it trusts now, on the directory and on the intent.
   An endorsement of a revoked key does not count.
   Accepting history signed by a retired key outside that trust set needs independent evidence, and is not specified yet.
@@ -299,6 +304,8 @@ The reader verifies the live directory and its audit intent, replays the epoch, 
 
 - Before it replays the epoch, the reader MUST check that the live directory was verified against the same directory ID, epoch and starting generation that the replay uses.
   With another starting generation, the two sides would disagree on where the history begins.
+- The reader MUST refuse a live directory whose version is not the version of the epoch.
+  Only a recovery changes the version, and it starts a new epoch.
 - The reader MUST refuse every live directory other than the two that the table accepts, and MUST NOT write anything when it refuses one.
   An old live directory may come from a restore that dropped bindings, and one that is further ahead shows that records are missing.
 - Before an export, it MUST check that the new record passes the replay rules of Section 4.6 as the next one of the epoch.

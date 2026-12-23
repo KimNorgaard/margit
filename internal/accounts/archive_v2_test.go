@@ -225,7 +225,7 @@ func TestReplayVersions(t *testing.T) {
 		checkGeneration(t, tt.r.Generation(), tt.start.gen)
 	}
 
-	// The archive replays version 1 only.
+	// An archive replays version 1 unless the caller selects version 2.
 	st := &retainedStore{Store: fake.New(now), t: t}
 	for _, a := range v2 {
 		setRecord(t, st.Store, a.gen.Directory.GetGeneration(), a.record)

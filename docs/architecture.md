@@ -375,7 +375,9 @@ Sign-in does not yet read or write this directory.
 It checks that a suspension or a reactivation changes the record of exactly one account, and that no other change touches these records.
 The directory version cannot change within an epoch.
 [Archive records](spec/04-formats.md#510-account-archive-records) have the version of their directory, and a version 2 delta holds only the state record that changed.
-Only tests use the version 2 codecs and these checks.
+The archive code, including offline replay and reconciliation, handles one version per epoch.
+Its caller selects version 2 explicitly, and it refuses a directory or a record of the other version.
+Only tests select version 2.
 Pods read and write version 1, in the live and the recovery bucket, and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).

@@ -348,8 +348,8 @@ func TestLiveRefusesVersion2(t *testing.T) {
 	}
 }
 
-// The archive takes no version 2 generation, because it replays only version 1
-// and never rewrites a record.
+// A version 1 archive takes no version 2 generation, because it replays only
+// version 1 and never rewrites a record.
 func TestArchiveRefusesVersion2(t *testing.T) {
 	s, v := signingtest.Signer(), signingtest.Verifier(t, fake.New(now))
 	for _, m := range mutationsV2 {
