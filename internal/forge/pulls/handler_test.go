@@ -162,15 +162,15 @@ type api struct {
 	log     bytes.Buffer
 }
 
-// newAPI checks after the test that the log names nobody and holds no
-// credential or text from storage.
+// newAPI checks after the test that the log names no person or organization and
+// holds no credential or text from storage.
 func newAPI(t *testing.T, db *sql.DB) *api {
 	t.Helper()
 	f, c := newStorage(t)
 	a := &api{fakeStorage: f}
 	a.handler = pulls.NewHandler(db, c, secret, slog.New(slog.NewJSONHandler(&a.log, nil)))
 	t.Cleanup(func() {
-		for _, s := range []string{alice, bob, issuer, "mgt_", secret, "sentinel"} {
+		for _, s := range []string{alice, bob, issuer, "acme", "mgt_", secret, "sentinel"} {
 			if strings.Contains(a.log.String(), s) {
 				t.Errorf("%q in the log:\n%s", s, a.log.String())
 			}
@@ -557,6 +557,11 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 	a.want(a.request("mgt_bob", pullsPath+"/"+repo, ""), http.StatusServiceUnavailable)
 	if a.calls["compare"] != 0 {
 		t.Error("the branches were compared without a lookup of the key")
+	}
+	for _, route := range []string{"POST /-/forge/v1/repos/{org}/{repo}/pulls", "GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}"} {
+		if !strings.Contains(a.log.String(), `"route":"`+route+`"`) {
+			t.Errorf("no route %q in the log:\n%s", route, a.log.String())
+		}
 	}
 }
 

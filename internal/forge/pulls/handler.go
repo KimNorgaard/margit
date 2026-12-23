@@ -428,7 +428,7 @@ func body(pr PullRequest) pullBody {
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	ref, ok := errors.AsType[*refusal](err)
 	if !ok {
-		h.log.ErrorContext(r.Context(), "forge api", "method", r.Method, "path", r.URL.Path, "error", err)
+		h.log.ErrorContext(r.Context(), "forge api", "route", r.Pattern, "error", err)
 		ref = &refusal{http.StatusServiceUnavailable, "storage or the database is unavailable, try again later"}
 	}
 	switch ref.status {
@@ -446,7 +446,7 @@ func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v an
 	b, err := json.Marshal(v)
 	if err != nil {
 		// The error can quote the record.
-		h.log.ErrorContext(r.Context(), "forge api: can't encode the response", "path", r.URL.Path)
+		h.log.ErrorContext(r.Context(), "forge api: can't encode the response", "route", r.Pattern)
 		status, b = http.StatusInternalServerError, []byte(`{"message":"internal error"}`)
 	}
 	w.Header().Set("Content-Type", "application/json")
