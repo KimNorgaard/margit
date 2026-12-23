@@ -97,14 +97,14 @@ func (h *handler) writeAccountStatus(w http.ResponseWriter, r *http.Request, c *
 	case err == nil:
 		h.write(w, r, http.StatusOK, toAccountStatus(s))
 	case errors.Is(err, errBusy):
-		h.Log.WarnContext(r.Context(), "storage api: account change refused, no free slot", "path", r.URL.Path)
+		h.Log.WarnContext(r.Context(), "storage api: account change refused, no free slot", "route", r.Pattern)
 		h.busy(w, r, "too many account changes on this server, try again later")
 
 	// An unknown outcome can wrap a refusal of the administrator, and the change
 	// may still have landed. It can also follow a failed preflight, so the answer
 	// doesn't say that a write was sent.
 	case errors.Is(err, accounts.ErrUnknownOutcome):
-		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "path", r.URL.Path, "error", err)
+		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "route", r.Pattern, "error", err)
 		h.error(w, r, http.StatusServiceUnavailable, "the server could not establish the outcome, so check the account's current state and event ID")
 	case errors.Is(err, accounts.ErrActorRefused):
 		h.refusals.Unauthenticated(r.Context(), r.URL.Path, &authn.RefusedError{

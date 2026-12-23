@@ -321,8 +321,10 @@ func TestAccountAdminOverload(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			defer storageapi.SetReadWait(100 * time.Millisecond)()
 			a := &blockingAdministrator{make(chan struct{}, storageapi.MaxAccountChanges+len(accountRequests)), make(chan struct{})}
+			var log lockedBuffer
 			e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) {
 				c.Authn, c.AccountAdmin, c.Accounts = hostAdmins, a, &directory{}
+				c.Log = slog.New(slog.NewTextHandler(&log, nil))
 			})
 			release := sync.OnceFunc(func() { close(a.release) })
 			defer release()
@@ -348,6 +350,9 @@ func TestAccountAdminOverload(t *testing.T) {
 				checkRefusal(t, "no slot on "+path, r, http.StatusTooManyRequests)
 				if ra := r.header.Get("Retry-After"); ra != "10" || !r.close {
 					t.Errorf("%s: Retry-After %q, close %v, want 10 on a closed connection", path, ra, r.close)
+				}
+				if got, want := log.String(), `route="POST `+path+`"`; !strings.Contains(got, want) {
+					t.Errorf("%s: log %q, want %s", path, got, want)
 				}
 			}
 			if n := len(a.entered); n != 0 {
@@ -415,6 +420,9 @@ func TestAccountAdminLog(t *testing.T) {
 	e.do("POST", suspendPath, "human", suspendBody(alice))
 	if got := log.String(); !strings.Contains(got, "outcome unknown") || !strings.Contains(got, "boom") {
 		t.Errorf("unknown outcome: log %q", got)
+	}
+	if got, want := log.String(), `route="POST `+suspendPath+`"`; !strings.Contains(got, want) {
+		t.Errorf("unknown outcome: log %q, want %s", got, want)
 	}
 	a.err = accounts.ErrActorRefused
 	e.do("POST", suspendPath, "human", suspendBody(alice))
