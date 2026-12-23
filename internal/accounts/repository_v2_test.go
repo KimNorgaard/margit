@@ -239,6 +239,9 @@ func TestReplaceFullV2(t *testing.T) {
 	if !sameStates(s.Directory(), d) {
 		t.Error("the re-sign changed the state records")
 	}
+	if _, err := r.Replace(t.Context(), operator, s, suspension(states[1].GetAccountId())); err != nil {
+		t.Errorf("suspend: %v", err)
+	}
 }
 
 // A version 2 repository uses neither a version 1 directory nor a version 1

@@ -1,11 +1,14 @@
 package accounts
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -18,6 +21,15 @@ const MaxStateSize = 68
 // maxNotBefore is the last second whose varint takes five bytes, in the year
 // 3058. A negative or later one would exceed MaxStateSize.
 const maxNotBefore = 1<<35 - 1
+
+// cutoffMargin is how far after a reactivation its cutoff lies, because the clock
+// of the pod that issued a credential can be a minute ahead.
+const cutoffMargin = time.Minute
+
+// ErrState means a suspension or a reactivation doesn't apply to the current
+// state of the account. The account is already suspended, or the suspension to
+// lift isn't its latest change.
+var ErrState = errors.New("accounts: account state differs")
 
 // CheckStateCapacity returns ErrFull unless bindings leave room within
 // MaxBindingsSize for a state record of every account, so a full directory can
@@ -86,6 +98,46 @@ func searchStates(states []*margitv1.AccountState, accountID string) (int, bool)
 	return slices.BinarySearchFunc(states, accountID, func(s *margitv1.AccountState, id string) int {
 		return strings.Compare(s.GetAccountId(), id)
 	})
+}
+
+// applyStateChange suspends or reactivates the account that ch names in d, an
+// unsigned successor that still has the states of its predecessor. The record
+// gets the event ID of d. The caller validates d, which also finds an account
+// without a binding.
+func applyStateChange(d *margitv1.AccountDirectory, ch Change, now time.Time) error {
+	if v := d.GetSchemaVersion(); v != schemaVersion2 {
+		return fmt.Errorf("%w: %s in version %d", ErrIntent, ch.Mutation, v)
+	}
+	i, found := searchStates(d.GetStates(), ch.AccountID)
+	var old *margitv1.AccountState
+	if found {
+		old = d.GetStates()[i]
+	}
+	next := &margitv1.AccountState{
+		AccountId: ch.AccountID,
+		Suspended: ch.Mutation == margitv1.AccountMutation_ACCOUNT_MUTATION_SUSPEND,
+		NotBefore: old.GetNotBefore(),
+		EventId:   d.GetEventId(),
+	}
+	if next.GetSuspended() == old.GetSuspended() {
+		return fmt.Errorf("%w: %w: suspended is already %t", ErrIntent, ErrState, old.GetSuspended())
+	}
+	if !next.GetSuspended() {
+		// A delayed or repeated request must not lift a later suspension.
+		if old.GetEventId() != ch.Suspension {
+			return fmt.Errorf("%w: %w: another suspension is in effect", ErrIntent, ErrState)
+		}
+
+		// Unix rounds down, so this rounds up to a whole second.
+		cutoff := now.Add(cutoffMargin + time.Second - time.Nanosecond).Unix()
+		next.NotBefore = &timestamppb.Timestamp{Seconds: max(cutoff, old.GetNotBefore().GetSeconds())}
+	}
+	if found {
+		d.States[i] = next
+	} else {
+		d.States = slices.Insert(d.GetStates(), i, next)
+	}
+	return nil
 }
 
 // CheckStateTransition returns ErrSuccessor unless next is prev after the write

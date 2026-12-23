@@ -184,12 +184,19 @@ func (s Snapshot) Directory() *margitv1.AccountDirectory { return s.gen.Director
 
 // Change is one routine mutation of the directory.
 type Change struct {
-	// Mutation is a bind, a client change or a re-sign.
+	// Mutation is a bind, a client change or a re-sign, and in version 2 also a
+	// suspension or a reactivation.
 	Mutation margitv1.AccountMutation
 	// Subject is the verified sub to bind, and empty for other mutations.
 	Subject string
 	// Clients is the new client set, and nil for other mutations.
 	Clients *margitv1.AccountClients
+	// AccountID is the account to suspend or reactivate, and empty for other
+	// mutations.
+	AccountID string
+	// Suspension is the event ID of the suspension that a reactivation lifts, and
+	// empty for other mutations.
+	Suspension string
 }
 
 // New returns a Repository for version 1 directories, or ErrConfig for an invalid
@@ -208,9 +215,9 @@ func New(o Options) (*Repository, error) {
 // method converts a directory or accepts one of the other version. The archive
 // must come from NewArchiveStoreV2. One without a HasRecord method is ErrConfig.
 //
-// Every write keeps the state records, and Replace can't suspend or reactivate
-// an account. The Repository doesn't enforce a suspension, so Lookup and
-// GetOrBind return the ID of a suspended account too.
+// Only a suspension or a reactivation by Replace changes a state record. The
+// Repository doesn't enforce a suspension, so Lookup and GetOrBind return the ID
+// of a suspended account too.
 func NewV2(o Options) (*Repository, error) {
 	r, err := New(o)
 	if err != nil {
@@ -522,6 +529,11 @@ func (r *Repository) checkNeverArchived(ctx context.Context, first uint64) error
 // another envelope or intent than r confirmed for its generation, r refuses every
 // generation for good.
 //
+// A suspension or a reactivation needs a version 2 Repository and an actor with a
+// token ID. It is also ErrState if the state of the account in cur isn't the one
+// it changes. The caller authorizes the actor against cur, because Replace only
+// records who acted.
+//
 // In version 2 it sends nothing if the archive holds the successor of cur. The
 // result is then ErrConflict, or ErrRollback if the live directory is no later
 // than cur or older than another generation r knows. If that successor is gone,
@@ -606,7 +618,9 @@ func (r *Repository) preflight(ctx context.Context, g Generation, next *margitv1
 // the event ID.
 func (r *Repository) propose(g Generation, ch Change) (*margitv1.AccountDirectory, error) {
 	if (ch.Mutation == margitv1.AccountMutation_ACCOUNT_MUTATION_BIND) != (ch.Subject != "") ||
-		(ch.Mutation == margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS) != (ch.Clients != nil) {
+		(ch.Mutation == margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS) != (ch.Clients != nil) ||
+		(ch.Mutation == margitv1.AccountMutation_ACCOUNT_MUTATION_REACTIVATE) != (ch.Suspension != "") ||
+		changesState(ch.Mutation) != (ch.AccountID != "") {
 		return nil, fmt.Errorf("%w: fields don't fit %s", ErrIntent, ch.Mutation)
 	}
 	now := r.o.Now()
@@ -629,6 +643,11 @@ func (r *Repository) propose(g Generation, ch Change) (*margitv1.AccountDirector
 		d.Bindings = slices.Insert(d.GetBindings(), i, &margitv1.AccountBinding{
 			Subject: ch.Subject, AccountId: ulid.New(now), EventId: d.GetEventId(),
 		})
+	}
+	if changesState(ch.Mutation) {
+		if err := applyStateChange(d, ch, now); err != nil {
+			return nil, err
+		}
 	}
 	return d, nil
 }
@@ -658,6 +677,10 @@ func (r *Repository) sign(ctx context.Context, a wal.Actor, c Config, d *margitv
 		in.Issuer = d.GetIssuer()
 		in.Subject, in.AccountId = d.GetBindings()[i].GetSubject(), d.GetBindings()[i].GetAccountId()
 	}
+	j := slices.IndexFunc(d.GetStates(), func(s *margitv1.AccountState) bool { return s.GetEventId() == d.GetEventId() })
+	if j >= 0 {
+		in.AccountId = d.GetStates()[j].GetAccountId()
+	}
 	event, err := WriteIntent(ctx, r.audit, a, in)
 	if err != nil {
 		return nil, err
@@ -666,6 +689,9 @@ func (r *Repository) sign(ctx context.Context, a wal.Actor, c Config, d *margitv
 	d.EventId = event
 	if i >= 0 {
 		d.GetBindings()[i].EventId = event
+	}
+	if j >= 0 {
+		d.GetStates()[j].EventId = event
 	}
 	if d.GetMutation() == margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE {
 		d.InitEventId = event
