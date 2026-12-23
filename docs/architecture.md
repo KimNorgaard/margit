@@ -365,7 +365,9 @@ If the live bucket is lost, replay requires independently retained verification 
 It is only the first step of a recovery, because the archive can't show that its last records are missing.
 No command runs it yet, and reconciling its result with the live directory is not built.
 Sign-in does not yet read or write this directory.
-`internal/accounts` can also check [suspension records](spec/04-formats.md#594-account-state-records) and changes to them, but no directory holds them yet, so accounts cannot be suspended ([ADR 0083](adr/0083-account-suspension.md)).
+`internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
+Only tests use it.
+Pods read and write version 1 and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
 
 | Client | Credential |
 |---|---|

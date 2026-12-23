@@ -534,7 +534,8 @@ Publication, recovery and login are outside this section.
 `SignedAccountDirectory` carries the encoded directory and its two signatures.
 A reader MUST reject an envelope larger than 8 MiB before decoding it.
 The encoded bindings, including each field tag and length, occupy at most 7 MiB.
-The remaining fields, including the envelope framing and signatures, occupy at most 1 MiB.
+The remaining fields, including the envelope framing and signatures but excluding version 2 state records, occupy at most 1 MiB.
+Version 2 reserves the space for state records within the 7 MiB binding limit (section 5.9.5).
 The separate limits leave room for rotation and recovery even when the binding set is full.
 
 #### 5.9.1. Canonical encoding
@@ -611,9 +612,10 @@ Checking a pair of envelopes cannot establish that either generation was publish
 An `AccountState` record says whether one account is suspended and which of its credentials stay refused after it is reactivated.
 An account without a record is active.
 
-No directory carries these records yet.
-Version 1 has no field for them, so a version 1 reader rejects them as an unknown field under section 5.9.1.
-Directory version 2, which will hold them, is not specified yet.
+Version 2 holds these records in the `states` field (section 5.9.5).
+Version 1 does not have that field, although both versions share one protobuf message.
+A reader MUST reject a version 1 directory that has any element in `states`, even an empty one.
+Otherwise a pod that does not enforce suspension could accept a directory that suspends someone.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -632,7 +634,7 @@ A reader MUST reject a list of state records that breaks any of the following ru
 
 The upper bound on `not_before` falls in the year 3058 and limits its varint to 5 bytes.
 The largest record then takes 68 bytes as an element of a repeated field numbered 15 or lower, including the field tag and length.
-A directory that holds state records counts those 68 bytes for every binding toward the 7 MiB binding limit, whether or not the account has a record.
+Version 2 counts those 68 bytes for every binding toward the 7 MiB binding limit, whether or not the account has a record.
 Without that reservation, a full directory could not suspend anyone.
 
 A suspension or a reactivation changes the record of one account.
@@ -643,6 +645,35 @@ A reader checking such a change MUST reject it unless all of the following rules
 - A suspension applies to an active account and leaves `not_before` as it was.
 - A reactivation applies to a suspended account and sets `not_before` no earlier than the stored value.
   An earlier value would make refused credentials valid again.
+
+#### 5.9.5. Version 2
+
+Version 2 is version 1 with the state records of section 5.9.4 after the bindings.
+The records sit inside the signed payload, so nobody can remove a suspension without breaking both signatures.
+The envelope, the signed message, the canonical encoding and every rule of section 5.9.2 stay the same.
+
+`schema_version` is `2`, and the payload gains one field.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 14 | `states` | `repeated AccountState` | State records sorted by account ID, at most one per account. |
+
+A directory without state records omits it, and every account in it is active.
+
+Version 2 holds fewer accounts than version 1, because it reserves room for a record of each one.
+A version 1 directory near its limit therefore may not fit in version 2.
+
+- A reader MUST reject a version 2 directory whose encoded bindings, plus 68 bytes for each binding, exceed 7 MiB.
+- A reader MUST reject a version 2 directory in which a state record has the initialization event ID or the latest event ID.
+  None of the mutations in section 5.9.2 changes a state record, so a record with either ID names a write that did not produce it.
+- A reader MUST reject a version 2 directory written by a bind in which the account of the inserted binding has a state record.
+  That account did not exist before the bind, so no earlier write can have suspended it.
+
+No live directory uses version 2 yet.
+A pod that accepted one could not follow it back to the version 1 history that holds its bindings.
+Until the recovery that starts a version 2 epoch is specified, a pod MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
+
+That recovery, the mutations that suspend and reactivate an account, and the archive records of version 2 generations are not specified yet.
 
 ### 5.10. Account archive records
 
@@ -657,6 +688,7 @@ Exactly one of the following fields is present.
 - `delta` holds an encoded `AccountArchiveDelta` of at most 32 KiB.
   It contains every directory field except the bindings, the inserted binding for a bind, the original signatures and the SHA-384 digest of the resulting signed envelope.
   The directory header carries the preceding digest.
+  A version 1 record describes a version 1 directory, so a reader rejects a header with bindings or `states` in it.
 
 A replay reader MUST start at the pinned snapshot, or at a generation the same process already verified back to that snapshot, and verify each consecutive signed directory and its corresponding signed intent before advancing.
 A process that resumes this way holds the generation in memory, and first confirms its record in the archive and verifies it as a replay would ([Spec 3, Bucket layout](03-bucket-layout.md#44-account-directory)).
@@ -1220,7 +1252,8 @@ message SignedAccountDirectory {
 // AccountDirectory binds external subjects to storage accounts. Its encoding
 // is canonical, and a reader refuses unknown fields.
 message AccountDirectory {
-  // 1 in this release. A reader refuses versions it doesn't know.
+  // 1 in this release. Version 2 adds states, and no pod reads or writes it yet.
+  // A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so versions never repeat.
   bytes writer_token = 2;
@@ -1246,6 +1279,9 @@ message AccountDirectory {
   AccountEpochParent parent = 12;
   // Sorted by subject bytes, no duplicates.
   repeated AccountBinding bindings = 13;
+  // Sorted by account_id, at most one per account. Version 1 doesn't have this
+  // field, so a reader refuses a version 1 directory that sets it.
+  repeated AccountState states = 14;
 }
 
 enum AccountMutation {

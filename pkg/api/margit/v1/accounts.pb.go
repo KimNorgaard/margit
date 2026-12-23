@@ -142,7 +142,8 @@ func (x *SignedAccountDirectory) GetSignatures() []*Signature {
 // is canonical, and a reader refuses unknown fields.
 type AccountDirectory struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 in this release. A reader refuses versions it doesn't know.
+	// 1 in this release. Version 2 adds states, and no pod reads or writes it yet.
+	// A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 16 random bytes, new on every write, so versions never repeat.
 	WriterToken []byte `protobuf:"bytes,2,opt,name=writer_token,json=writerToken,proto3" json:"writer_token,omitempty"`
@@ -167,7 +168,10 @@ type AccountDirectory struct {
 	// Set only in a generation that a recovery wrote.
 	Parent *AccountEpochParent `protobuf:"bytes,12,opt,name=parent,proto3" json:"parent,omitempty"`
 	// Sorted by subject bytes, no duplicates.
-	Bindings      []*AccountBinding `protobuf:"bytes,13,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	Bindings []*AccountBinding `protobuf:"bytes,13,rep,name=bindings,proto3" json:"bindings,omitempty"`
+	// Sorted by account_id, at most one per account. Version 1 doesn't have this
+	// field, so a reader refuses a version 1 directory that sets it.
+	States        []*AccountState `protobuf:"bytes,14,rep,name=states,proto3" json:"states,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -289,6 +293,13 @@ func (x *AccountDirectory) GetParent() *AccountEpochParent {
 func (x *AccountDirectory) GetBindings() []*AccountBinding {
 	if x != nil {
 		return x.Bindings
+	}
+	return nil
+}
+
+func (x *AccountDirectory) GetStates() []*AccountState {
+	if x != nil {
+		return x.States
 	}
 	return nil
 }
@@ -568,7 +579,7 @@ const file_margit_v1_accounts_proto_rawDesc = "" +
 	"\tdirectory\x18\x01 \x01(\fR\tdirectory\x124\n" +
 	"\n" +
 	"signatures\x18\x02 \x03(\v2\x14.margit.v1.SignatureR\n" +
-	"signatures\"\x90\x04\n" +
+	"signatures\"\xc1\x04\n" +
 	"\x10AccountDirectory\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12!\n" +
 	"\fwriter_token\x18\x02 \x01(\fR\vwriterToken\x12!\n" +
@@ -585,7 +596,8 @@ const file_margit_v1_accounts_proto_rawDesc = "" +
 	" \x01(\x0e2\x1a.margit.v1.AccountMutationR\bmutation\x12'\n" +
 	"\x0fprevious_sha384\x18\v \x01(\fR\x0epreviousSha384\x125\n" +
 	"\x06parent\x18\f \x01(\v2\x1d.margit.v1.AccountEpochParentR\x06parent\x125\n" +
-	"\bbindings\x18\r \x03(\v2\x19.margit.v1.AccountBindingR\bbindings\"R\n" +
+	"\bbindings\x18\r \x03(\v2\x19.margit.v1.AccountBindingR\bbindings\x12/\n" +
+	"\x06states\x18\x0e \x03(\v2\x17.margit.v1.AccountStateR\x06states\"R\n" +
 	"\x0eAccountClients\x12\x18\n" +
 	"\abrowser\x18\x01 \x01(\tR\abrowser\x12\x10\n" +
 	"\x03cli\x18\x02 \x01(\tR\x03cli\x12\x14\n" +
@@ -647,12 +659,13 @@ var file_margit_v1_accounts_proto_depIdxs = []int32{
 	0, // 2: margit.v1.AccountDirectory.mutation:type_name -> margit.v1.AccountMutation
 	4, // 3: margit.v1.AccountDirectory.parent:type_name -> margit.v1.AccountEpochParent
 	5, // 4: margit.v1.AccountDirectory.bindings:type_name -> margit.v1.AccountBinding
-	8, // 5: margit.v1.AccountState.not_before:type_name -> google.protobuf.Timestamp
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	6, // 5: margit.v1.AccountDirectory.states:type_name -> margit.v1.AccountState
+	8, // 6: margit.v1.AccountState.not_before:type_name -> google.protobuf.Timestamp
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_accounts_proto_init() }

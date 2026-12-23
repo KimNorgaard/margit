@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -176,15 +177,21 @@ func TestCheckStateTransition(t *testing.T) {
 	}
 }
 
-// Version 1 has no field for state records, and adding one must not make a
-// reader accept them.
+// The message declares the field for version 2, which must not make version 1
+// accept it.
 func TestVersion1RefusesStates(t *testing.T) {
-	d := directory(resign)
-	c := config(d)
-	record := marshal(t, state(10, true, 0, 30))
-	payload := protowire.AppendBytes(protowire.AppendTag(marshal(t, d), 14, protowire.BytesType), record)
-	b := marshal(t, envelope(t, payload))
-	if _, err := accounts.Decode(t.Context(), verifierFunc(accept), c, b); !errors.Is(err, accounts.ErrCorrupt) {
-		t.Errorf("got %v, want ErrCorrupt", err)
+	for name, s := range map[string]*margitv1.AccountState{
+		"suspended":   state(10, true, 0, 30),
+		"reactivated": state(11, false, 100, 31),
+		"empty":       {},
+	} {
+		d := withStates(directory(resign), s)
+		if _, err := accounts.Encode(signingtest.Signer(), config(d), d); !errors.Is(err, accounts.ErrCorrupt) {
+			t.Errorf("%s: Encode: got %v, want ErrCorrupt", name, err)
+		}
+		b := marshal(t, envelope(t, marshal(t, d)))
+		if _, err := accounts.Decode(t.Context(), verifierFunc(accept), config(d), b); !errors.Is(err, accounts.ErrCorrupt) {
+			t.Errorf("%s: Decode: got %v, want ErrCorrupt", name, err)
+		}
 	}
 }

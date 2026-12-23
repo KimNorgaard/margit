@@ -19,7 +19,8 @@ message SignedAccountDirectory {
 // AccountDirectory binds external subjects to storage accounts. Its encoding
 // is canonical, and a reader refuses unknown fields.
 message AccountDirectory {
-  // 1 in this release. A reader refuses versions it doesn't know.
+  // 1 in this release. Version 2 adds states, and no pod reads or writes it yet.
+  // A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so versions never repeat.
   bytes writer_token = 2;
@@ -45,6 +46,9 @@ message AccountDirectory {
   AccountEpochParent parent = 12;
   // Sorted by subject bytes, no duplicates.
   repeated AccountBinding bindings = 13;
+  // Sorted by account_id, at most one per account. Version 1 doesn't have this
+  // field, so a reader refuses a version 1 directory that sets it.
+  repeated AccountState states = 14;
 }
 
 enum AccountMutation {
