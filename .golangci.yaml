@@ -127,6 +127,20 @@ linters:
           deny:
             - pkg: github.com/KimNorgaard/margit/internal/faultproxy
               desc: faultproxy is for tests only, see docs/adr/0005-fault-proxy.md
+        clocktest:
+          files:
+            - "!$test"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal/clocktest
+              desc: clocktest is for tests only
+        # Tests are covered too, because gosec is off for them.
+        unsafe:
+          files:
+            - "!**/internal/gitexec/sandbox_linux.go"
+            - "!**/internal/clocktest/clocktest.go"
+          deny:
+            - pkg: unsafe$
+              desc: only the git sandbox and clocktest may use unsafe
         # Only main picks seam implementations. Tests may use them, for fakes.
         seam-implementations:
           files:
@@ -165,8 +179,8 @@ linters:
     gocognit:
       min-complexity: 40
     gosec:
-      severity: medium
-      confidence: medium
+      severity: low
+      confidence: low
       config:
         # Maximum allowed permissions mode for os.Mkdir and os.MkdirAll
         G301: "0750"
@@ -237,10 +251,7 @@ linters:
       no-global: all
       context: scope
   exclusions:
-    generated: lax
-    presets:
-      - common-false-positives
-      - legacy
+    generated: strict
     rules:
       # Tests get every correctness linter. Only size, duplication and
       # security heuristics are relaxed.

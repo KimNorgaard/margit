@@ -105,7 +105,7 @@ func LoadKeys(dir string) (Keys, error) {
 // readKey reads at most one byte more than a key can hold, so a large file
 // fails NewKey without filling memory.
 func readKey(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: LoadKeys joins the operator's key directory and an entry it listed there.
 	if err != nil {
 		return nil, fmt.Errorf("token: %w", err)
 	}

@@ -23,9 +23,9 @@ const TokenLifetime = 8 * time.Hour
 var readIdle = 60 * time.Second
 
 const (
-	grantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
-	typeIDToken        = "urn:ietf:params:oauth:token-type:id_token"
-	typeAccessToken    = "urn:ietf:params:oauth:token-type:access_token"
+	grantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange" //nolint:gosec // G101: A public grant type name from RFC 8693.
+	typeIDToken        = "urn:ietf:params:oauth:token-type:id_token"       //nolint:gosec // G101: A public token type name from RFC 8693.
+	typeAccessToken    = "urn:ietf:params:oauth:token-type:access_token"   //nolint:gosec // G101: A public token type name from RFC 8693.
 
 	// maxForm caps a request body. The exchange takes bodies from
 	// unauthenticated clients.
