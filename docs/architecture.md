@@ -441,6 +441,12 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
 - Try again after a transient failure.
 - Keep Git access for service accounts running meanwhile, so `/readyz` can't wait for the load ([ADR 0079](adr/0079-storage-account-directory.md)).
 
+`accounts.Repository.WarmUp` does the first two for a version 2 directory, but `serve` doesn't run it yet.
+It waits up to 32 seconds between attempts and ends when the directory is confirmed, the process stops or the archive's evidence makes the repository refuse every generation.
+It also tries again after a missing or rolled-back directory, because an operator can repair that while the pod runs.
+If another call finds a later generation in the archive during a load, the repository may keep no confirmation, and the warm-up then tries again too.
+Its log names the kind of failure without the text of the store's error.
+
 `POST /-/api/v1/repos/{org}/{repo}/active-accounts` tells the forge which of up to 100 account IDs are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 
 - It needs the token of a human with an account and write access to the repository, and a client secret that only the forge has.
