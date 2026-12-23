@@ -820,8 +820,47 @@ margit-store account init -store=s3 -bucket=live \
 The command prints the directory ID, epoch, starting generation and issuer configuration before writing the directory.
 Keep the pin even on failure.
 A lost reply can leave a live directory without a confirmed archive.
-Stop and inspect both buckets and the signed audit intent before taking any further action.
 Do not rerun initialization with a new pin to repair a failed export.
+
+### Confirm an interrupted initialization
+
+`margit-store account confirm-init` finishes an initialization that failed or lost its reply after printing the pin.
+Use it only for a fresh installation whose directory is still at generation 1.
+Use the copy saved outside both buckets.
+The command checks consistency with the signed directory but cannot establish where the pin came from.
+
+1. Fence every writer of the live directory.
+   Stop the interrupted `account init`, and make sure that none of its delayed requests can still land.
+   Keep account sign-in and provisioning disabled.
+1. Run the command with the unchanged pin file and the same bucket, trust and OIDC flags as `account init`.
+   It takes no signing private keys.
+
+   ```sh
+   margit-store account confirm-init -store=s3 -bucket=live \
+     -pin-file=account.pin -trusted-key-ids="$TRUSTED_IDS" \
+     -oidc-issuer=https://id.example.org -oidc-client-id=storage \
+     -oidc-cli-client-id=cli -oidc-forge-client-id=forge \
+     -archive-bucket=account-backup -archive-region=eu-north-1 \
+     -archive-endpoint=https://backup.example.org \
+     -archive-credentials-file=/run/secrets/archive \
+     -confirm-fenced-writers -confirm-fresh-install \
+     -confirm-common-namespace -confirm-complete-client-set
+   ```
+
+1. Check the retention end date that the command prints.
+
+The command verifies the live directory and its signed audit intent against the pin before it writes to the archive.
+It exports the archive record if it is missing, then checks its bytes and its COMPLIANCE retention.
+It never writes to the live bucket, and running it again is safe.
+
+The command refuses these states.
+Keep the pin, leave accounts disabled and inspect both buckets and the audit intent.
+
+- The pin file has the wrong format or disagrees with the flags or the live directory.
+- The live directory is missing.
+  An audit intent alone doesn't prove that the directory was written.
+- The live directory is past generation 1.
+- The archive holds a different record, or the record has no valid COMPLIANCE retention.
 
 ## Operator tasks
 
