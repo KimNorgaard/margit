@@ -47,7 +47,7 @@ func diskFree(t *testing.T, dir string) int64 {
 	if err := syscall.Statfs(dir, &s); err != nil {
 		t.Fatal(err)
 	}
-	return int64(s.Bavail) * int64(s.Bsize) //nolint:gosec,unconvert,nolintlint // The types differ per OS.
+	return int64(s.Bavail) * int64(s.Bsize) //nolint:unconvert,nolintlint // The types differ per OS.
 }
 
 // commitRandom adds n MiB of random bytes, which git can't compress.

@@ -393,7 +393,7 @@ func (p *Proxy) forward(r *http.Request) (*reply, error) {
 	out.Header = r.Header.Clone()
 	out.Host = r.Host
 	out.ContentLength = r.ContentLength
-	resp, err := p.client.Do(out) //nolint:gosec // G704: the test chose the backend
+	resp, err := p.client.Do(out) // #nosec G704 -- The test passes the scheme and host to New. A request sets only the path and query, and the client follows no redirect.
 	if err != nil {
 		return nil, fmt.Errorf("faultproxy: forward: %w", err)
 	}
@@ -414,7 +414,7 @@ func write(w http.ResponseWriter, r *http.Request, rep *reply) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(rep.body)))
 	}
 	w.WriteHeader(rep.status)
-	_, _ = w.Write(rep.body) //nolint:gosec // G705: the store's reply, passed through
+	_, _ = w.Write(rep.body) // #nosec G705 -- The proxy must return the reply of the store the test chose, or the test's injected fault, without escaping. It runs only inside a test.
 }
 
 // s3Error is an S3-style error reply, so the SDK classifies an injected error

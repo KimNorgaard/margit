@@ -1,6 +1,6 @@
 # 0001. Project layout
 
-- Status: accepted, the Storage API types as protobuf in `pkg/api/` superseded by [0038](0038-storage-api-openapi.md)
+- Status: accepted, the Storage API types as protobuf in `pkg/api/` superseded by [0038](0038-storage-api-openapi.md), the gosec suppression syntax superseded by [0085](0085-gosec-exceptions.md)
 - Date: 2026-12-10
 - Feature: Project foundations (phase 0)
 

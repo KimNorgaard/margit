@@ -267,13 +267,13 @@ func (v *check) object(ctx context.Context, ref *margitv1.ObjectRef, spill bool)
 		defer f.Close() //nolint:errcheck // Its Close reports to the git check.
 		dst = io.MultiWriter(sum, f)
 	}
-	n, err := io.Copy(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1)) //nolint:gosec // A size above MaxInt64 can't match anyway.
-	v.bytes += uint64(n)                                                   //nolint:gosec // n is never negative.
+	n, err := io.Copy(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1)) // #nosec G115 -- From MaxInt64 up, the limit is zero or negative, so nothing is read and the size check fails.
+	v.bytes += uint64(n)                                                   // #nosec G115 -- n is a byte count from io.Copy and never negative.
 	if err != nil {
 		return "", err
 	}
 	switch {
-	case uint64(n) != ref.GetSize(): //nolint:gosec // n is never negative.
+	case uint64(n) != ref.GetSize(): // #nosec G115 -- n is a byte count from io.Copy and never negative.
 		return fmt.Sprintf("has %d bytes, want %d", n, ref.GetSize()), nil
 	case !bytes.Equal(sum.Sum(nil), ref.GetSha384()):
 		return "has the wrong SHA-384", nil

@@ -73,7 +73,7 @@ func loadPin(name, path string) (accounts.Config, error) {
 // errors name the flag that gave path and leave out the path, which can be a
 // secret given by mistake.
 func readSmallFile(name, path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // G304: Only local operator flags supply this path.
+	f, err := os.Open(path) // #nosec G304 -- Only local operator flags supply this path.
 	if err != nil {
 		var pe *os.PathError
 		if errors.As(err, &pe) {

@@ -35,7 +35,7 @@ func PassThrough(t *testing.T) *gitexec.Runner {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "sandbox")
 	script := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
-	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil { //nolint:gosec // The stand-in must be executable.
+	if err := os.WriteFile(exe, []byte(script), 0o700); /* #nosec G306 -- The stand-in must be executable, and only its owner gets access. */ err != nil {
 		t.Fatal(err)
 	}
 	return &gitexec.Runner{Exe: exe, MaxCPU: time.Hour, MaxMemory: 4 << 30}

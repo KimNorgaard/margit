@@ -104,7 +104,7 @@ func installSeccomp() error {
 			if target == next {
 				return 0
 			}
-			return uint8(len(prog) + target - allow - i - 1) //nolint:gosec // The program has about ten instructions.
+			return uint8(len(prog) + target - allow - i - 1) // #nosec G115 -- The targets follow prog, which has at most 10 instructions, so the jump is between 0 and 11.
 		}
 		filter = append(filter, unix.SockFilter{Code: in.code, K: in.k, Jt: offset(in.jt), Jf: offset(in.jf)})
 	}
@@ -112,9 +112,9 @@ func installSeccomp() error {
 		filter = append(filter, unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: ret[target]})
 	}
 
-	fprog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} //nolint:gosec // The program has about ten instructions.
+	fprog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} // #nosec G115 -- The filter has at most 13 instructions.
 	// Flags 0 limits the filter to the calling thread.
-	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&fprog))); errno != 0 { //nolint:gosec // G103: seccomp takes a pointer, and the kernel copies the filter during the call.
+	if _, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&fprog))); /* #nosec G103 -- seccomp takes a pointer, and the kernel copies the filter during the call. */ errno != 0 {
 		return errno
 	}
 	return nil
@@ -189,7 +189,7 @@ func (s *sandbox) landlock() error {
 	if abi >= 6 {
 		attr.Scoped = unix.LANDLOCK_SCOPE_SIGNAL | unix.LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
 	}
-	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0) //nolint:gosec // G103: Landlock takes a pointer, and the kernel copies attr during the call.
+	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0) // #nosec G103 -- Landlock takes a pointer, and the kernel copies attr during the call.
 	if errno != 0 {
 		return fmt.Errorf("create ruleset: %w", errno)
 	}
@@ -253,9 +253,8 @@ func addRule(ruleset int, path string, rights uint64) error {
 		return nil
 	}
 
-	//nolint:gosec // G115: A file descriptor fits in an int32.
-	attr := unix.LandlockPathBeneathAttr{Allowed_access: rights, Parent_fd: int32(fd)}
-	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(ruleset), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&attr)), 0, 0, 0); errno != 0 { //nolint:gosec // G103: Landlock takes a pointer, and the kernel copies attr during the call.
+	attr := unix.LandlockPathBeneathAttr{Allowed_access: rights, Parent_fd: int32(fd)} // #nosec G115 -- The kernel returns a file descriptor as a 32-bit int.
+	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(ruleset), unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&attr)), 0, 0, 0); /* #nosec G103 -- Landlock takes a pointer, and the kernel copies attr during the call. */ errno != 0 {
 		return fmt.Errorf("add rule %s: %w", path, errno)
 	}
 	return nil

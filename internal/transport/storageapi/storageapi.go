@@ -481,7 +481,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request, status int, conte
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
-	if _, err := w.Write(b); err != nil { //nolint:gosec,nolintlint // G705: JSON or text/plain, with nosniff and CSP sandbox. gosec reports it on some runs only.
+	if _, err := w.Write(b); /* #nosec G705 -- JSON or text/plain, with nosniff and CSP sandbox. gosec reports it on some runs only. */ err != nil {
 		h.Log.DebugContext(r.Context(), "write response", "error", err)
 	}
 }

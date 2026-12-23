@@ -200,7 +200,7 @@ func (d dockerHelper) run(ctx context.Context, op string, in []byte) ([]byte, er
 	if !helperName.MatchString(string(d)) {
 		return nil, fmt.Errorf("credential store %q: not a helper name", string(d))
 	}
-	cmd := exec.CommandContext(ctx, helperPrefix+string(d), op) //nolint:gosec // helperName limits the name, and op is a constant.
+	cmd := exec.CommandContext(ctx, helperPrefix+string(d), op) // #nosec G204 -- No shell runs here, helperName allows no path in the name, and every caller passes a constant op.
 	cmd.Stdin = bytes.NewReader(in)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

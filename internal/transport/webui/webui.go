@@ -990,7 +990,7 @@ func (h *handler) asset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
-	_, _ = w.Write(b) //nolint:gosec // G705: bytes come only from the embedded asset allowlist.
+	_, _ = w.Write(b) // #nosec G705 -- The bytes come only from the embedded asset allowlist.
 }
 
 // fail answers with the error page for err. The page shows nothing from

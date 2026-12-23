@@ -386,7 +386,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.S
 				r.partial = map[string]bool{}
 			}
 			r.partial[name] = true
-			need += int64(p.GetData().GetSize() + p.GetIndex().GetSize()) //nolint:gosec // At most maxPacks.
+			need += int64(p.GetData().GetSize() + p.GetIndex().GetSize()) // #nosec G115 -- packNames refuses packs whose sizes add up to more than maxPacks, 1 PiB.
 		}
 	}
 	c.reserve(r, need)
@@ -543,7 +543,7 @@ func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef
 	}
 	defer func() { _ = o.Body.Close() }()
 	// One byte past the size shows a body that is too long.
-	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref, point) //nolint:gosec // At most maxPacks.
+	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref, point) // #nosec G115 -- packNames refuses a size above maxPacks, 1 PiB.
 }
 
 // writeFile writes src to a temporary file next to dst and renames it into
@@ -563,7 +563,7 @@ func writeFile(dst string, src io.Reader, want *margitv1.ObjectRef, point string
 	if err != nil {
 		return fmt.Errorf("cache: write %s: %w", dst, err)
 	}
-	if want != nil && (uint64(n) != want.GetSize() || !bytes.Equal(h.Sum(nil), want.GetSha384())) { //nolint:gosec // n from io.Copy is never negative
+	if want != nil && (uint64(n) /* #nosec G115 -- n is a byte count from io.Copy and never negative. */ != want.GetSize() || !bytes.Equal(h.Sum(nil), want.GetSha384())) {
 		return fmt.Errorf("%w: %s", ErrCorrupt, want.GetKey())
 	}
 	failpoint.Hit(point)

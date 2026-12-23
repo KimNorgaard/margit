@@ -92,7 +92,7 @@ func Put(ctx context.Context, s store, key string, body []byte, mine Mine) error
 			half := resendWait << sent / 2
 			select {
 			case <-ctx.Done():
-			case <-time.After(half + rand.N(half)): //nolint:gosec // Jitter needs no secure randomness.
+			case <-time.After(half + rand.N(half)): // #nosec G404 -- Jitter needs no secure randomness.
 			}
 			continue
 		}

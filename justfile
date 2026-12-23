@@ -272,6 +272,7 @@ generate:
 # Lint Go and protobuf, and check that generated code is up to date.
 lint:
     golangci-lint run
+    go test -count=1 ./internal/nolint
     {{ buf }} lint
     tmp="$(mktemp -d)" && trap 'rm -rf "$tmp"' EXIT && {{ buf }} generate -o "$tmp" && diff -r -x '*.proto' "$tmp/pkg/api/margit" pkg/api/margit
     {{ oapi }} | diff - pkg/api/storageapi/v1/storageapi.gen.go
