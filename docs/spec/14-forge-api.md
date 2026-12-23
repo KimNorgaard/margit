@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list and read pull requests and their diffs on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list and read pull requests and their diffs, and comment on them, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request opened through this version of the API never counts for independent review.
 
@@ -51,14 +51,14 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST answer 401 unless the request has exactly one `Authorization` header with a Bearer token, also when the repository is public, because review records are about people.
 - A server MUST NOT accept a cookie as a credential, because a browser attaches it to a request that another site caused.
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
-- A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open a pull request in somebody else's name.
+- A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database read and comparison for a list or a single pull request, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database read and comparison for a single pull request or a list of pull requests or comments, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
 
 A diff needs no second check of the repository.
 Storage authorizes the comparison that the response consists of, and the recorded commit IDs fix what it compares.
 
-Opening a pull request also needs a person with write access.
+A POST also needs a person with write access.
 
 - A server MUST answer 403 unless the caller's `kind` is `human` and `account_id` is not null.
 - A server MUST check the caller's write access with an empty list on the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2), because a readable repository says nothing about writing.
@@ -67,10 +67,10 @@ Opening a pull request also needs a person with write access.
 
 ## 5. Idempotency
 
-A client that loses the reply to a POST doesn't know whether the pull request exists.
+A client that loses the reply to a POST doesn't know whether the pull request or the comment exists.
 So every POST carries an `Idempotency-Key` header, 1 to 255 visible ASCII characters that the client chooses, and the client sends the same request with the same key again.
 
-The key belongs to the caller's account and the repository.
+The key belongs to the caller's account and the repository, whichever route it was used on.
 Another person can use the same key, and a second login of the same account can finish a retry.
 
 - A server MUST refuse a POST that doesn't have exactly one `Idempotency-Key` header with 400.
@@ -78,10 +78,12 @@ Another person can use the same key, and a second login of the same account can 
 - A server MUST look the key up before it compares the branches, so that a retry succeeds after a branch was deleted or moved.
 - A server MUST look the key up again, after another check of write access, before it answers that the branches can't be compared, because another attempt can have opened the pull request since the first lookup.
 - A server MUST answer a retry with the status and body of the first success, even if the pull request has been closed since.
-- A server MUST refuse with 409 a request that uses a key again with another title or other branches.
-- A server MUST NOT acknowledge a pull request before PostgreSQL has committed it durably together with its key.
+- A server MUST refuse with 409 a request that uses a key again with other values, for another pull request or on another route.
+  For a comment this comes before the 404 of section 6.6, so a client that reuses a key learns that even if the version it names doesn't exist.
+  A path whose pull request ID isn't a ULID is an unknown path, and the server answers it with 404 without looking the key up.
+- A server MUST NOT acknowledge a pull request or a comment before PostgreSQL has committed it durably together with its key.
 
-After a 503 or a lost reply the pull request may exist, and the client sends the request again with the same key.
+After a 503 or a lost reply the pull request or the comment may exist, and the client sends the request again with the same key.
 An earlier attempt can still be running then, and the second lookup doesn't see it until it commits.
 A 422 about the branches is therefore final only when no other attempt with the key is running.
 
@@ -93,6 +95,8 @@ A 422 about the branches is therefore final only when no other attempt with the 
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls` | Read access | 200 and a page of pull requests |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}` | Read access | 200 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/diff` | Read access | 200 and a `Comparison`, or a patch for `Accept: text/plain` |
+| `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments` | An account and write access | 201 and a comment |
+| `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments` | Read access | 200 and a page of comments |
 
 ### 6.1. Opening
 
@@ -212,6 +216,44 @@ The recorded merge base is an ancestor of the source commit, so it is the only m
 
 If storage doesn't have the recorded commits, or can't compare them, the answer is 422.
 
+### 6.6. Comments
+
+A comment is about one version as a whole.
+The client names the version its user looked at, so a comment never moves to commits that its author didn't see.
+The version need not be the current one, and the pull request can be closed.
+
+The body of a POST has two fields, and both are required.
+
+| Field | Value |
+| --- | --- |
+| `version_id` | ID of a version of the pull request in the path |
+| `body` | At least 1 character, without NUL |
+
+A `version_id` that isn't a ULID and a `body` that breaks its rule are 422.
+Only the limit of 16 KiB on the whole request (section 3) bounds the length of the text, and JSON escapes count toward it.
+
+The response is the comment:
+
+```json
+{
+  "id": "01JW...",
+  "body": "Why is this a list?",
+  "created_at": "2026-12-23T12:00:00.123456Z"
+}
+```
+
+The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
+The response doesn't say who wrote the comment.
+The server records the author, but section 6.3 keeps account IDs and subjects out of every response.
+
+The list has one field, `comments`, which is empty when there are none.
+The order is ascending by ID, so the oldest comment comes first, and two from the same millisecond are in either order.
+The list takes `limit` and `cursor` and sends a `Link` header, with the rules of section 6.4.
+A comment gets its ID before it is committed, so a client that is following the links can miss one that is written meanwhile.
+Reading the list again from the start finds it.
+
+- A server MUST look the version of a comment up by the repository ID, the pull request ID and the version ID together, for a POST and for a list, and answer 404 unless all three belong together or section 5 requires 409, because a comment could otherwise be added to or read from another repository.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -222,7 +264,7 @@ If storage doesn't have the recorded commits, or can't compare them, the answer 
 | 404 | Unknown path, repository, pull request or version |
 | 409 | The key was used for another request |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5 or 6.1, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1 or 6.6, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -244,11 +286,12 @@ That is more than it can do with a browser session, which only reads ([Spec 9, A
 The forge serves plain HTTP, so TLS has to end in front of it.
 
 A pull request is a record of the forge and proves nothing to storage.
-Whoever can write to the forge's database can change who opened one, and for that reason storage never counts such a record as evidence.
+Whoever can write to the forge's database can change who opened one or what a comment says, and for that reason storage never counts such a record as evidence.
 
 ## 9. Not specified yet
 
-- New versions, closing and comments are not specified yet.
+- New versions and closing are not specified yet.
+- Replies, comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
 - Reviewer listings and assignments are not specified yet.
 

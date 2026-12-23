@@ -1744,10 +1744,11 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db
 
 Schema version 2 adds the `profiles` table, which stays empty until you turn on [profiles](#profiles).
 Version 3 adds the `pull_requests` and `pull_request_versions` tables, which stay empty until you turn on the [pull request API](#pull-request-api).
-Version 4 adds `idempotency_keys`, moves the keys of existing pull requests there, and adds `pull_request_comments`, which nothing uses yet.
+Version 4 adds `idempotency_keys`, moves the keys of existing pull requests there, and adds `pull_request_comments`, which stays empty until somebody comments through the API.
 Without the API, the role of `serve` needs no grants on these tables.
-With it, add the new [grant on `idempotency_keys`](#pull-request-api) after the migration.
-Without that grant, every attempt to open a pull request is 503, retries included, but listing and reading pull requests and diffs still work.
+With it, add the new [grants on `idempotency_keys` and `pull_request_comments`](#pull-request-api) after the migration.
+Without the first grant, every attempt to open a pull request or to comment is 503, retries included, but listing and reading still work.
+Without the second one, adding and listing comments is 503.
 Successful reads therefore don't show that the upgrade is complete.
 After the upgrade, a build that knows only an earlier version reports `incompatible collaboration schema`.
 With [profiles](#profiles) on, the profile page returns 503 and sign-ins create no profiles on pods whose build doesn't match the schema.
@@ -2031,11 +2032,12 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open, list and read pull requests and their diffs ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list and read pull requests and their diffs, and add and list comments on a version ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and the web UI doesn't show pull requests.
 
 These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
-There is no comment, approval, close or merge yet.
+There is no approval, close or merge yet.
+Comments can't be changed or removed through the API, and responses don't name their authors.
 A diff lists commits and changed files, or is a patch of at most 1 MiB for `Accept: text/plain`.
 
 | Flag of `margit-forge serve` | Default | Meaning |
@@ -2044,15 +2046,16 @@ A diff lists commits and changed files, or is a patch of at most 1 MiB for `Acce
 
 The API needs all of these:
 
-- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open a pull request.
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open a pull request or comment.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
-  While storage has no secret or another one, every attempt to open a pull request is 503.
+  While storage has no secret or another one, every attempt to open a pull request or to comment is 503.
 - The [forge database](#forge-database) at schema version 4.
 - These grants besides those for [profiles](#database-role):
 
   ```sql
   GRANT SELECT, INSERT ON margit_collaboration.pull_requests TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
+  GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.idempotency_keys TO forge_serve;
   ```
 
@@ -2061,7 +2064,7 @@ The forge refuses to start if it equals the session secret, the login key or the
 It reads the file only at startup.
 To rotate the secret, let storage accept the old and the new one, roll out the forge with the new one, and then remove the old one from storage.
 
-Generate an idempotency key once for each pull request, and keep it until the request has succeeded:
+Generate an idempotency key once for each pull request and each comment, and keep it until the request has succeeded:
 
 ```sh
 uuidgen > idempotency-key
@@ -2077,11 +2080,12 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 ```
 
 - After a 503 or a lost reply, send the same request with the same key again.
-  It returns the pull request if the first attempt created one.
+  It returns the pull request or comment if the first attempt created one.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening makes up to five Storage API calls, reading a pull request or a diff makes three, and listing makes two.
-  All but listing include a comparison, which takes one of storage's read slots.
+- Opening makes up to five Storage API calls, and reading a pull request makes four.
+  Reading a diff, commenting and each kind of list make three.
+  Opening and reading a pull request or a diff include a comparison, which takes one of storage's read slots.
   A pod runs 16 requests at once and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.

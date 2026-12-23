@@ -41,7 +41,8 @@ type CommentRequest struct {
 // checks write access. The idempotency key belongs to the author's account and
 // the repository, and Open uses the same keys. A retry for the same version and
 // body returns the comment as it was first recorded, even if the login differs
-// now. Any other use of the key returns ErrConflict.
+// now. Any other use of the key returns ErrConflict, also if the version isn't
+// in the repository.
 //
 // After any other error the comment may exist, because the reply to the commit
 // can be lost. Retrying with the same key is safe. If the schema doesn't match
@@ -61,7 +62,8 @@ func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, err
 			return fmt.Errorf("pulls: insert comment: %w", err)
 		}
 
-		// Without the version, the insert claimed no key and this is ErrNotFound.
+		// Without the version, the insert claimed no key. This is then ErrNotFound,
+		// or ErrConflict if an earlier request used the key.
 		res, err := k.result(ctx, tx)
 		if err != nil {
 			return err

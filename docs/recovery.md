@@ -542,8 +542,7 @@ Git and the repository browser run without it.
 
 The database holds the migration ledger, from schema version 2 the `profiles` table, from version 3 the `pull_requests` and `pull_request_versions` tables, and from version 4 the `pull_request_comments` and `idempotency_keys` tables.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
-The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and pull requests only with the [pull request API](deployment.md#pull-request-api) on.
-It writes no comments yet.
+The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and pull requests and comments only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
 
 The commands use three [libpq services](https://www.postgresql.org/docs/17/libpq-pgservice.html) that you manage outside margit:
@@ -719,8 +718,9 @@ Turn assignment off before you restore the bucket too, and leave it off until th
 
 With the pull request API, a pull request names a repository, an account and three commits.
 Remove `-reviewer-secret-file` from every forge pod before you restore the database, the bucket or one manifest, and wait until the old pods have stopped.
-A restored database lacks the pull requests opened after the dump, and a retry with an old key then opens a new one.
-A restored bucket can lack the commits or the account that a pull request names.
+A comment names an account and a version of a pull request.
+A restored database lacks the pull requests and comments made after the dump, and a retry with an old key then makes a new one.
+A restored bucket can lack the commits or the account that these records name.
 margit has no tool that compares them, so keep the API off until you have checked those records against storage.
 
 ADR 0078 requires a restore of either store, even of one manifest, to follow this order:

@@ -170,7 +170,7 @@ The last one is a client of storage and keeps its records in a database of its o
 | [Spec 11, Audit log](11-audit-log.md) | Actors in WAL entries, signed host-level audit events under `audit/<ulid>`, and what the log can and cannot prove. |
 | [Spec 12, Operations](12-operations.md) | The admin listener, liveness and readiness probes, and the Prometheus metrics with their labels. |
 | [Spec 13, Storage API](13-storage-api.md) | Paths, JSON encoding, errors, pagination, the per-route authorization check, and the organization and repository endpoints. |
-| [Spec 14, Forge API](14-forge-api.md) | Opening, listing and reading pull requests and their diffs on the forge, the checks it makes through storage, and idempotent retries. |
+| [Spec 14, Forge API](14-forge-api.md) | Opening, listing and reading pull requests and their diffs on the forge, comments on their versions, the checks it makes through storage, and idempotent retries. |
 
 ## 7. Not specified yet
 

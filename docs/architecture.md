@@ -779,7 +779,7 @@ The sign-in callback assigns the profile after storage has created the session a
 
 ## Forge pull requests
 
-`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads one by repository ID and pull request ID, and shows the diff of a version ([ADR 0076](adr/0076-pull-request-versions.md)).
+`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads one by repository ID and pull request ID, shows the diff of a version, and adds and lists comments on a version ([ADR 0076](adr/0076-pull-request-versions.md)).
 It serves them as JSON under `/-/forge/v1/` in `margit-forge` ([Spec 14](spec/14-forge-api.md)).
 The API is off unless the forge has a database and the reviewer secret that storage's active accounts route accepts.
 
@@ -798,6 +798,9 @@ To open a pull request, the handler makes these calls to storage with the caller
 - Listing pull requests makes the first two calls and one database query.
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
+- Adding a comment makes the first three calls, also for a retry, and then one database write.
+  It needs no comparison, because the comment names a recorded version.
+- Listing the comments of a version makes the first two calls and one database read.
 - Before it answers with a list or a pull request, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
@@ -805,7 +808,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   A patch doesn't name its merge base, and two tips can have several, so the handler sends the recorded one as `base`.
 - A repository ID that changes between the calls ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
-- Responses hold no account ID or subject, and they say that the pull request isn't eligible for independent review.
+- Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 
 The database code keeps these rules:
@@ -818,16 +821,18 @@ The database code keeps these rules:
   A different digest under the same key is a conflict and changes nothing.
 - The pull requests aren't registered in storage, so they never qualify for independent review.
 
-The package also stores comments on a version as a whole, but no API route uses them yet.
+Comments are on a version as a whole, and these rules apply to them:
 
 - A comment names its repository, pull request and version, and an unknown combination is refused.
   The version need not be the current one, and the pull request can be closed.
 - One statement inserts the key and the comment.
   The digest covers the operation, the pull request ID, the version ID and the body, so a key used to open a pull request is a conflict for a comment, and the other way round.
+  A used key is a conflict even if the version doesn't exist.
 - A retry returns the comment as it was first recorded.
 - Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
   A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
-- The code bounds neither the length of a comment nor their number, so the route that accepts comments must limit the body.
+- The database code bounds neither the length of a comment nor their number.
+  The route limits the request to 16 KiB, and nothing limits the number.
 
 ## Web UI
 

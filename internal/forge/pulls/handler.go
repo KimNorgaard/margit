@@ -38,7 +38,8 @@ const (
 	// hold a comparison of 16 MiB.
 	maxRequests = 16
 
-	// maxBody fits the longest title and refs with every character escaped.
+	// maxBody fits the longest title and refs with every character escaped. It
+	// is the only limit on the length of a comment.
 	maxBody  = 16 << 10
 	maxTitle = 256 // characters
 
@@ -79,6 +80,8 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, log *slog
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.listPulls))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
+	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/comments", h.route(h.listComments))
 	return h
 }
 
@@ -165,18 +168,10 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 	}
 
 	ctx := r.Context()
-	caller, repo, err := c.access(ctx)
+	req.Opener, req.RepositoryID, err = h.writer(ctx, c)
 	if err != nil {
 		return 0, nil, err
 	}
-	if caller.Kind != "human" || caller.AccountId == nil {
-		return 0, nil, &refusal{http.StatusForbidden, "only a person with an account can open a pull request"}
-	}
-	if err := h.checkWrite(ctx, c, repo.Id); err != nil {
-		return 0, nil, err
-	}
-	req.RepositoryID = repo.Id
-	req.Opener = Actor{AccountID: *caller.AccountId, Subject: caller.Subject}
 
 	// The lookup comes before the comparison, so a retry works after a branch
 	// was deleted.
@@ -306,6 +301,57 @@ func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
 	return http.StatusOK, cmp, nil
 }
 
+func (h *handler) addComment(r *http.Request, c call) (int, any, error) {
+	// The body comes first, as in openPull.
+	req, err := readComment(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx := r.Context()
+	req.Author, req.Version.RepositoryID, err = h.writer(ctx, c)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Version.PullRequestID = r.PathValue("id")
+	if !ulid.MatchString(req.Version.PullRequestID) {
+		return 0, nil, databaseError(ErrNotFound)
+	}
+	comment, err := AddComment(ctx, h.db, req)
+	return http.StatusCreated, newCommentBody(comment), databaseError(err)
+}
+
+func (h *handler) listComments(r *http.Request, c call) (int, any, error) {
+	after, limit, err := readPage(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx := r.Context()
+	_, repo, err := c.access(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	v := VersionRef{RepositoryID: repo.Id, PullRequestID: r.PathValue("id"), VersionID: r.PathValue("version")}
+	if !ulid.MatchString(v.PullRequestID) || !ulid.MatchString(v.VersionID) {
+		return 0, nil, databaseError(ErrNotFound)
+	}
+	comments, more, err := ListComments(ctx, h.db, v, after, limit)
+	if err != nil {
+		return 0, nil, databaseError(err)
+	}
+	if err := c.checkRead(ctx, repo.Id); err != nil {
+		return 0, nil, err
+	}
+	list := commentListBody{Comments: make([]commentBody, len(comments))}
+	for i, comment := range comments {
+		list.Comments[i] = newCommentBody(comment)
+	}
+	if more {
+		q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {comments[limit-1].ID}}
+		c.header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+	}
+	return http.StatusOK, list, nil
+}
+
 // diffError maps an error from comparing the recorded commits of a version. It
 // returns nil for nil.
 func diffError(err error) error {
@@ -369,6 +415,22 @@ func (c call) checkRead(ctx context.Context, repositoryID string) error {
 	return nil
 }
 
+// writer returns the caller and the ID of the repository. It refuses anyone but
+// a person with an account and write access.
+func (h *handler) writer(ctx context.Context, c call) (Actor, string, error) {
+	caller, repo, err := c.access(ctx)
+	if err != nil {
+		return Actor{}, "", err
+	}
+	if caller.Kind != "human" || caller.AccountId == nil {
+		return Actor{}, "", &refusal{http.StatusForbidden, "only a person with an account can do this"}
+	}
+	if err := h.checkWrite(ctx, c, repo.Id); err != nil {
+		return Actor{}, "", err
+	}
+	return Actor{AccountID: *caller.AccountId, Subject: caller.Subject}, repo.Id, nil
+}
+
 // checkWrite asks storage whether the caller may write to the repository, and
 // that its name still leads to repositoryID.
 func (h *handler) checkWrite(ctx context.Context, c call, repositoryID string) error {
@@ -413,23 +475,41 @@ func (c call) outdated(ctx context.Context, v Version) (bool, error) {
 	return cmp.HeadOid != v.SourceOID || cmp.BaseOid != v.TargetOID, nil
 }
 
-// readOpen reads and checks what the client sends to open a pull request.
-func readOpen(r *http.Request) (OpenRequest, error) {
+// readPost reads the JSON body of a POST into the struct that in points to, and
+// returns the idempotency key, which it doesn't check.
+func readPost(r *http.Request, in any) (key string, err error) {
 	keys := r.Header.Values("Idempotency-Key")
 	if len(keys) != 1 {
-		return OpenRequest{}, &refusal{http.StatusBadRequest, "exactly one Idempotency-Key header is required"}
+		return "", &refusal{http.StatusBadRequest, "exactly one Idempotency-Key header is required"}
 	}
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		return OpenRequest{}, &refusal{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
+		return "", &refusal{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
 	}
 	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
-		return OpenRequest{}, &refusal{http.StatusBadRequest, "can't read body"}
+		return "", &refusal{http.StatusBadRequest, "can't read body"}
 	}
 	if len(b) > maxBody {
-		return OpenRequest{}, &refusal{http.StatusRequestEntityTooLarge, "body too large"}
+		return "", &refusal{http.StatusRequestEntityTooLarge, "body too large"}
 	}
 
+	// Unmarshal takes null for an object and leaves in unchanged.
+	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' {
+		return "", &refusal{http.StatusBadRequest, "invalid JSON: the body must be an object"}
+	}
+	if err := json.Unmarshal(b, in, json.RejectUnknownMembers(true)); err != nil {
+		return "", &refusal{http.StatusBadRequest, "invalid JSON: " + strings.ToValidUTF8(err.Error(), "\uFFFD")}
+	}
+	return keys[0], nil
+}
+
+// invalid is the refusal for err, which wraps ErrInvalid.
+func invalid(err error) error {
+	return &refusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
+}
+
+// readOpen reads and checks what the client sends to open a pull request.
+func readOpen(r *http.Request) (OpenRequest, error) {
 	// ponytail: refs are JSON strings, so a branch whose name isn't UTF-8 can't
 	// be used. Add raw fields, as in the Storage API, if somebody needs one.
 	var in struct {
@@ -437,18 +517,14 @@ func readOpen(r *http.Request) (OpenRequest, error) {
 		SourceRef string `json:"source_ref"`
 		TargetRef string `json:"target_ref"`
 	}
-
-	// Unmarshal takes null for an object and leaves in unchanged.
-	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' {
-		return OpenRequest{}, &refusal{http.StatusBadRequest, "invalid JSON: the body must be an object"}
-	}
-	if err := json.Unmarshal(b, &in, json.RejectUnknownMembers(true)); err != nil {
-		return OpenRequest{}, &refusal{http.StatusBadRequest, "invalid JSON: " + strings.ToValidUTF8(err.Error(), "\uFFFD")}
+	key, err := readPost(r, &in)
+	if err != nil {
+		return OpenRequest{}, err
 	}
 
-	req := OpenRequest{IdempotencyKey: keys[0], Title: in.Title, SourceRef: in.SourceRef, TargetRef: in.TargetRef}
+	req := OpenRequest{IdempotencyKey: key, Title: in.Title, SourceRef: in.SourceRef, TargetRef: in.TargetRef}
 	if err := req.check(); err != nil {
-		return OpenRequest{}, &refusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
+		return OpenRequest{}, invalid(err)
 	}
 	if utf8.RuneCountInString(in.Title) > maxTitle {
 		return OpenRequest{}, &refusal{http.StatusUnprocessableEntity, fmt.Sprintf("the title is longer than %d characters", maxTitle)}
@@ -459,8 +535,29 @@ func readOpen(r *http.Request) (OpenRequest, error) {
 	return req, nil
 }
 
-// readPage reads the query of a list. before is "" for the first page.
-func readPage(r *http.Request) (before string, limit int, err error) {
+// readComment reads and checks what the client sends to comment on a version.
+// The pull request ID is in the path, and the caller checks it.
+func readComment(r *http.Request) (CommentRequest, error) {
+	var in struct {
+		VersionID string `json:"version_id"`
+		Body      string `json:"body"`
+	}
+	key, err := readPost(r, &in)
+	if err != nil {
+		return CommentRequest{}, err
+	}
+	if !ulid.MatchString(in.VersionID) {
+		return CommentRequest{}, &refusal{http.StatusUnprocessableEntity, "version_id must be the ID of a version"}
+	}
+	req := CommentRequest{Version: VersionRef{VersionID: in.VersionID}, IdempotencyKey: key, Body: in.Body}
+	if err := req.check(); err != nil {
+		return CommentRequest{}, invalid(err)
+	}
+	return req, nil
+}
+
+// readPage reads the query of a list. cursor is "" for the first page.
+func readPage(r *http.Request) (cursor string, limit int, err error) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return "", 0, &refusal{http.StatusBadRequest, "malformed query string"}
@@ -473,11 +570,11 @@ func readPage(r *http.Request) (before string, limit int, err error) {
 			return "", 0, &refusal{http.StatusUnprocessableEntity, fmt.Sprintf("limit must be an integer from 1 to %d", maxLimit)}
 		}
 	}
-	before = q.Get("cursor")
-	if before != "" && !ulid.MatchString(before) {
+	cursor = q.Get("cursor")
+	if cursor != "" && !ulid.MatchString(cursor) {
 		return "", 0, &refusal{http.StatusUnprocessableEntity, "invalid cursor"}
 	}
-	return before, limit, nil
+	return cursor, limit, nil
 }
 
 // status returns the status of an error response from storage, and 0 for any
@@ -577,6 +674,21 @@ func body(pr PullRequest) pullBody {
 			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, CreatedAt: v.CreatedAt.UTC(),
 		},
 	}
+}
+
+type commentListBody struct {
+	Comments []commentBody `json:"comments"`
+}
+
+type commentBody struct {
+	ID        string    `json:"id"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// newCommentBody leaves out the author for the same reason as body.
+func newCommentBody(c Comment) commentBody {
+	return commentBody{ID: c.ID, Body: c.Body, CreatedAt: c.CreatedAt.UTC()}
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
