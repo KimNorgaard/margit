@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -503,8 +504,91 @@ func TestCredentialsNotLogged(t *testing.T) {
 	}
 }
 
-// Refused tokens and denied requests are logged with the token's subject, ID
-// and path. Anonymous requests aren't.
+// The log names the route a request matched and never the path the client sent.
+// The wrapped writer has no read deadline, so closeUnread logs its failure too.
+func TestPathsNotLogged(t *testing.T) {
+	const marker = "private-7f3a"
+	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{Subject: "alice", TokenID: "T1"}, nil
+	})
+	revoked := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"})
+	})
+	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
+		return authn.Principal{}, errors.New("revocations unreadable")
+	})
+	for _, tc := range []struct {
+		name  string
+		authn authn.Authenticator
+		msg   string
+	}{
+		{"denied", alice, "request denied"},
+		{"revoked token", revoked, "credentials refused"},
+		{"authentication fails", broken, "smart http request failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log lockedBuffer
+			e := newEnv(t, access{
+				authn: tc.authn, authz: authz.DenyAll, admit: policy.New(authz.DenyAll), log: slog.New(slog.NewTextHandler(&log, nil)),
+				wrap: func(h http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						h.ServeHTTP(struct{ http.ResponseWriter }{w}, r)
+					})
+				},
+			})
+			e.do(http.MethodGet, "/acme/"+marker+"/info/refs?service=git-upload-pack", nil, nil)
+			e.do(http.MethodPost, "/acme/"+marker+"/git-upload-pack", post(), strings.NewReader(lsRefs))
+			e.do(http.MethodPost, "/acme/"+marker+"/git-receive-pack", nil, strings.NewReader("0000"))
+			e.do(http.MethodPost, "/acme/"+marker+"%0Aforged", nil, strings.NewReader("0000"))
+			got := log.String()
+			for _, want := range []string{
+				`msg="` + tc.msg + `" route="GET /{org}/{repo}/info/refs"`,
+				`msg="` + tc.msg + `" route="POST /{org}/{repo}/git-upload-pack"`,
+				`msg="` + tc.msg + `" route="POST /{org}/{repo}/git-receive-pack"`,
+				`msg="set read deadline" route="POST /{org}/{repo}/git-receive-pack"`,
+				`msg="set read deadline" route=unmatched`,
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("no %q in the log:\n%s", want, got)
+				}
+			}
+			if strings.Contains(got, marker) || strings.Contains(got, "forged") {
+				t.Errorf("the log holds the path:\n%s", got)
+			}
+		})
+	}
+}
+
+// The test decodes the JSON record, so it sees the value before the log
+// handler's own escaping.
+func TestErrorLineBreaksEscaped(t *testing.T) {
+	var log bytes.Buffer
+	h := smarthttp.New(smarthttp.Config{
+		Authn: authnFunc(func(*http.Request) (authn.Principal, error) {
+			return authn.Principal{}, errors.New("read a\r\nb\nc\rd: store down")
+		}),
+		Log: slog.New(slog.NewJSONHandler(&log, nil)), MaxPushes: 1, ReadSlots: make(chan struct{}, 1),
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", w.Code)
+	}
+	var rec struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(log.Bytes(), &rec); err != nil {
+		t.Fatalf("log %q: %v", log.String(), err)
+	}
+	if want := `read a\r\nb\nc\rd: store down`; rec.Error != want {
+		t.Errorf("error %q, want %q", rec.Error, want)
+	}
+}
+
+// Refused tokens and denied requests are logged with the token's subject and ID
+// and the route. A denied request also has the repository's ID if the name
+// resolved, even if the manifest can't be read. Anonymous requests aren't
+// logged.
 func TestRefusalsLogged(t *testing.T) {
 	alice := authnFunc(func(*http.Request) (authn.Principal, error) {
 		return authn.Principal{Subject: "alice", TokenID: "T1"}, nil
@@ -513,22 +597,28 @@ func TestRefusalsLogged(t *testing.T) {
 		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"})
 	})
 	for _, tc := range []struct {
-		name  string
-		authn authn.Authenticator
-		want  string
+		name       string
+		authn      authn.Authenticator
+		repo       string
+		unreadable bool
+		want       string
 	}{
-		{"anonymous", authn.Anonymous, ""},
-		{"revoked token", revoked, `level=WARN msg="credentials refused" path=PATH reason="is revoked" subject=alice token_id=T1`},
-		{"denied", alice, `level=WARN msg="request denied" path=PATH subject=alice token_id=T1`},
+		{"anonymous", authn.Anonymous, "widgets", false, ""},
+		{"revoked token", revoked, "widgets", false, `level=WARN msg="credentials refused" route="GET /{org}/{repo}/info/refs" reason="is revoked" subject=alice token_id=T1`},
+		{"denied", alice, "widgets", false, `level=WARN msg="request denied" route="GET /{org}/{repo}/info/refs" repo=REPO_ID subject=alice token_id=T1`},
+		{"denied, manifest unreadable", alice, "widgets", true, `level=WARN msg="request denied" route="GET /{org}/{repo}/info/refs" repo=REPO_ID subject=alice token_id=T1`},
+		{"denied, unknown name", alice, "ghost", false, `level=WARN msg="request denied" route="GET /{org}/{repo}/info/refs" subject=alice token_id=T1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log lockedBuffer
 			logger := slog.New(slog.NewTextHandler(&log, nil))
 			e := newEnv(t, access{authn: tc.authn, authz: authz.DenyAll, admit: policy.New(authz.DenyAll), log: logger})
-			const path = "/acme/widgets/info/refs"
-			e.do(http.MethodGet, path+"?service=git-upload-pack", nil, nil)
+			if tc.unreadable {
+				e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/manifest", Fault: fake.Fail(errors.New("store down"))})
+			}
+			e.do(http.MethodGet, "/acme/"+tc.repo+"/info/refs?service=git-upload-pack", nil, nil)
 			got := log.String()
-			want := strings.ReplaceAll(tc.want, "PATH", path)
+			want := strings.ReplaceAll(tc.want, "REPO_ID", e.id)
 			if want == "" && got != "" || !strings.Contains(got, want) || strings.Count(got, "\n") != min(len(want), 1) {
 				t.Errorf("log %q, want %q", got, want)
 			}
@@ -1172,6 +1262,9 @@ func TestTurnedPrivate(t *testing.T) {
 			}
 			if got := strings.Contains(log.String(), "request denied"); got != (tc.want == http.StatusForbidden) {
 				t.Errorf("denial logged: %v", got)
+			}
+			if tc.want == http.StatusForbidden && !strings.Contains(log.String(), " repo="+e.id+" subject=alice") {
+				t.Errorf("the denial doesn't name repository %s:\n%s", e.id, log.String())
 			}
 			if tc.want == http.StatusOK {
 				if !strings.Contains(string(got), secret) {

@@ -391,6 +391,9 @@ func TestActiveAccountsNoLeaks(t *testing.T) {
 	if !strings.Contains(logged, "reviewer client credential") || !strings.Contains(logged, "boom") {
 		t.Fatalf("the refused client or the failure isn't logged:\n%s", logged)
 	}
+	if !strings.Contains(logged, " repo="+a.repoID+" subject=") {
+		t.Errorf("the denial of a caller without an account doesn't name repository %s:\n%s", a.repoID, logged)
+	}
 	out.WriteString(logged)
 	for _, s := range []string{bearer, secret(1), secret(3)} {
 		if strings.Contains(out.String(), s) {

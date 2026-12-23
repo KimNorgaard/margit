@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,6 +68,80 @@ func TestRoutesWrapped(t *testing.T) {
 				t.Errorf("%q: status %d, checks %v, want 401 after one check of %v", rt.pattern, w.Code, checked, rt.act)
 			}
 		}
+	}
+}
+
+// stubAuthn answers every request with p and err.
+type stubAuthn struct {
+	p   authn.Principal
+	err error
+}
+
+func (s stubAuthn) Authenticate(*http.Request) (authn.Principal, error) { return s.p, s.err }
+
+// TestPathsNotLogged refuses and fails a request to every route, and checks
+// that each log line names the route's pattern and nothing from the path. The
+// recorder has no read deadline, so closeUnread logs a line for each request.
+func TestPathsNotLogged(t *testing.T) {
+	const marker = "7f3a"
+	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{seq}", marker, "{id}", marker)
+	alice := authn.Principal{Subject: "alice", TokenID: "T1"}
+	revoked := &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"}
+	for name, a := range map[string]stubAuthn{
+		"fails":   {err: errors.New("revocations unreadable")},
+		"refused": {err: fmt.Errorf("%w: %w", authn.ErrUnauthenticated, revoked)},
+		"denied":  {p: alice},
+	} {
+		send := func(method, path string) string {
+			var log strings.Builder
+			s := fake.New(nil)
+			h := New(Config{Store: s, Guard: wal.NewGuard(s, nil), Names: names.NewCache(s), Authn: a, Authz: authz.DenyAll, Log: slog.New(slog.NewTextHandler(&log, nil)), ReadSlots: make(chan struct{}, 1)})
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
+			return log.String()
+		}
+		check := func(route, got string) {
+			t.Helper()
+			for line := range strings.Lines(got) {
+				if !strings.Contains(line, "route="+route+" ") {
+					t.Errorf("%s: line %q, want route=%s", name, line, route)
+				}
+			}
+			if got == "" || strings.Contains(got, marker) || strings.Contains(got, "forged") {
+				t.Errorf("%s: %s: log %q, want lines without the path", name, route, got)
+			}
+		}
+		for _, rt := range routes {
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			got := send(method, fill.Replace(path))
+			check(fmt.Sprintf("%q", rt.pattern), got)
+
+			// A list checks each item and denies none here, because it is empty.
+			if name != "fails" && (name != "denied" || rt.kind != perItem) && !strings.Contains(got, "subject=alice token_id=T1") {
+				t.Errorf("%s: %q: log %q, want the subject and token ID", name, rt.pattern, got)
+			}
+		}
+		check(unmatched, send(http.MethodPost, "/-/api/v1/"+marker+"%0Aforged"))
+	}
+}
+
+// TestErrorLineBreaksEscaped decodes the JSON record, so it sees the value
+// before the log handler's own escaping.
+func TestErrorLineBreaksEscaped(t *testing.T) {
+	var log strings.Builder
+	h := &handler{Config: Config{Log: slog.New(slog.NewJSONHandler(&log, nil))}}
+	w := httptest.NewRecorder()
+	h.fail(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/api/v1/caller", nil), errors.New("read a\r\nb\nc\rd: store down"))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", w.Code)
+	}
+	var rec struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(log.String()), &rec); err != nil {
+		t.Fatalf("log %q: %v", log.String(), err)
+	}
+	if want := `read a\r\nb\nc\rd: store down`; rec.Error != want {
+		t.Errorf("error %q, want %q", rec.Error, want)
 	}
 }
 

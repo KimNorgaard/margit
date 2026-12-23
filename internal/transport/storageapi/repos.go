@@ -216,7 +216,7 @@ func (h *handler) useCaseError(w http.ResponseWriter, r *http.Request, err error
 	// An unknown outcome can wrap the error of its read-back, such as a 404,
 	// and the change may still have landed.
 	case errors.Is(err, createorg.ErrUnknownOutcome), errors.Is(err, createrepo.ErrUnknownOutcome), errors.Is(err, wal.ErrUnknownOutcome):
-		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "path", r.URL.Path, "error", err)
+		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "route", r.Pattern, "error", err)
 		h.error(w, r, http.StatusServiceUnavailable, "the outcome is unknown, read the organization or repository back")
 	case errors.Is(err, names.ErrName), errors.Is(err, refname.ErrInvalid), errors.Is(err, manifest.ErrVisibility):
 		h.error(w, r, http.StatusUnprocessableEntity, err.Error())

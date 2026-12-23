@@ -643,7 +643,11 @@ A pod logs a warning for each request it refuses:
 - `credentials refused` gives the reason, and the subject and token ID when margit signed the token.
 - `request denied` gives the subject and token ID of a valid token without access.
 
-Both carry `path` and `request_id`.
+Both carry `route` and `request_id`.
+`route` is the pattern of the matched route, such as `GET /{org}/{repo}/info/refs`.
+It doesn't name the organization or repository, because the client chooses the path.
+`request denied` also carries `repo`, the [repository's ID](recovery.md#find-the-repository-id), if the pod had resolved it.
+It is missing for a name that doesn't exist and for routes that look up no repository before the check, such as `verify` and `usage`.
 Anonymous requests aren't logged, because git sends its first request without credentials.
 Git and the Storage API each log at most 60 such lines a minute for credentials that don't verify, and 60 for tokens that margit signed, of which 10 for each token.
 The first line of a later minute has `suppressed`, the number of lines left out before it for all tokens or credentials of its kind.

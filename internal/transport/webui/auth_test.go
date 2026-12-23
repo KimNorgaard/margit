@@ -807,6 +807,39 @@ func TestLogoutUncertain(t *testing.T) {
 	}
 }
 
+// TestPathsNotLogged checks that each log line of a refused or failed page names
+// the route that matched, and nothing from the URL.
+func TestPathsNotLogged(t *testing.T) {
+	const marker = "private-7f3a"
+	e := newAuthEnv(t)
+	signedIn := browser{}
+	e.signIn(t, signedIn)
+	e.store.public.status = http.StatusInternalServerError
+	e.store.exchangeStatus = http.StatusServiceUnavailable
+	target := "/acme/" + marker + "/blob/" + marker + "%0Aforged?ref=refs/heads/" + marker
+	for _, tc := range []struct {
+		b      browser
+		status int
+		msg    string
+	}{
+		{browser{}, http.StatusBadGateway, "page failed"},
+		{browser{sessionCookie: "malformed"}, http.StatusUnauthorized, "sign-in or session refused"},
+		{signedIn, http.StatusServiceUnavailable, "sign-in or session failed"},
+	} {
+		e.logs.Reset()
+		if w, _ := tc.b.get(t, e.pods[0], target); w.Code != tc.status {
+			t.Errorf("%s: status %d, want %d", tc.msg, w.Code, tc.status)
+		}
+		got := e.logs.String()
+		if want := `"msg":"` + tc.msg + `","route":"GET /{org}/{repo}/blob/{path...}"`; !strings.Contains(got, want) {
+			t.Errorf("log %q, want %q", got, want)
+		}
+		if strings.Contains(got, marker) || strings.Contains(got, "forged") {
+			t.Errorf("%s: the log holds the URL: %q", tc.msg, got)
+		}
+	}
+}
+
 // TestNoLeaks runs successful and failing requests and looks for credentials
 // and identity data in the logs, the pages and the URLs that storage gets. It
 // looks for identity data in the response headers too, which hold the cookies.
@@ -863,7 +896,7 @@ func TestNoLeaks(t *testing.T) {
 	e.store.private.status = 500
 	get("/acme/secret")
 
-	if !strings.Contains(e.logs.String(), `"path":"/-/callback"`) {
+	if !strings.Contains(e.logs.String(), `"route":"GET /-/callback"`) {
 		t.Errorf("no callback in the logs:\n%s", e.logs.String())
 	}
 	var urls strings.Builder

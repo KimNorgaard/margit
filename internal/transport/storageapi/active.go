@@ -52,12 +52,12 @@ func (h *handler) getActiveAccounts(w http.ResponseWriter, r *http.Request, c *c
 		return
 	}
 	if !h.reviewerClient(r) {
-		h.refusals.Unauthenticated(r.Context(), r.URL.Path, errReviewerClient)
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, errReviewerClient)
 		code := invalidReviewerClient
 		h.write(w, r, http.StatusForbidden, &storageapiv1.Error{Code: &code, Message: "invalid client credentials", RequestId: requestid.FromContext(r.Context())})
 		return
 	}
-	if !h.hasAccount(w, r, c.principal) {
+	if !h.hasAccount(w, r, c) {
 		return
 	}
 
@@ -102,11 +102,11 @@ func (h *handler) reviewerClient(r *http.Request) bool {
 	return match == 1
 }
 
-// hasAccount checks that p is a human with an account. It answers the request
-// and returns false when the request may not go on.
-func (h *handler) hasAccount(w http.ResponseWriter, r *http.Request, p authn.Principal) bool {
+// hasAccount checks that the caller is a human with an account. It answers the
+// request and returns false when the request may not go on.
+func (h *handler) hasAccount(w http.ResponseWriter, r *http.Request, c *call) bool {
 	var id *string
-	if authn.IsHuman(p.Subject) {
+	if authn.IsHuman(c.principal.Subject) {
 		// Without a directory nobody has an account, but that is a failure of the
 		// server and no answer about the caller.
 		if h.Accounts == nil || h.AccountStates == nil {
@@ -114,7 +114,7 @@ func (h *handler) hasAccount(w http.ResponseWriter, r *http.Request, p authn.Pri
 			return false
 		}
 		var err error
-		id, err = h.accountID(r.Context(), p.Subject)
+		id, err = h.accountID(r.Context(), c.principal.Subject)
 		if errors.Is(err, errBusy) {
 			h.Log.WarnContext(r.Context(), "storage api: active accounts refused, no free account lookup")
 			h.busy(w, r, "too many account lookups on this server, try again later")
@@ -126,7 +126,7 @@ func (h *handler) hasAccount(w http.ResponseWriter, r *http.Request, p authn.Pri
 		}
 	}
 	if id == nil {
-		h.refusals.Denied(r.Context(), r.URL.Path, p)
+		h.refusals.Denied(r.Context(), r.Pattern, c.repoID, c.principal)
 		h.error(w, r, http.StatusForbidden, "forbidden")
 		return false
 	}

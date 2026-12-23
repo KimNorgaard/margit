@@ -368,6 +368,49 @@ func TestSessionRoutes(t *testing.T) {
 	}
 }
 
+// The log names the route a request matched and never the path the client sent.
+// The plain recorder has no read deadline, so closeUnread logs its failure too.
+func TestPathsNotLogged(t *testing.T) {
+	const marker = "private-7f3a"
+	x := newExchange(t, nil)
+	s := newSessions(t, b64(1))
+	s.err = errors.New("store down")
+	for _, tc := range []struct {
+		name, method, target, body string
+		handler                    http.Handler
+		log                        *bytes.Buffer
+		want                       []string
+	}{
+		{"auth route", http.MethodGet, "/-/auth/config?x=" + marker, "{}", x.handler, x.log, []string{`msg="set read deadline" route="GET /-/auth/config"`}},
+		{"no auth route", http.MethodPost, "/-/auth/" + marker + "%0Aforged", "{}", x.handler, x.log, []string{`msg="set read deadline" route=unmatched`}},
+		{"session route", http.MethodGet, "/-/sessions/token?x=" + marker, "{}", s.handler, &s.log, []string{
+			`msg="browser session request refused" route=/-/sessions/token status=405`, `msg="set read deadline" route=/-/sessions/token`,
+		}},
+		{"no session route", http.MethodPost, "/-/sessions/" + marker + "%0Aforged", "{}", s.handler, &s.log, []string{
+			`msg="browser session request refused" route=unmatched status=404`, `msg="set read deadline" route=unmatched`,
+		}},
+	} {
+		tc.log.Reset()
+		r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, strings.NewReader(tc.body))
+		tc.handler.ServeHTTP(httptest.NewRecorder(), r)
+		got := tc.log.String()
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: log %q, want %q", tc.name, got, want)
+			}
+		}
+		if strings.Contains(got, marker) || strings.Contains(got, "forged") {
+			t.Errorf("%s: the log holds the path: %q", tc.name, got)
+		}
+	}
+
+	s.log.Reset()
+	s.post(t, "/-/sessions/end", s.body(t, "/-/sessions/end"))
+	if got, want := s.log.String(), `msg="browser session request failed" route=/-/sessions/end error="store down"`; !strings.Contains(got, want) {
+		t.Errorf("failed request: log %q, want %q", got, want)
+	}
+}
+
 func TestParseSessionSecret(t *testing.T) {
 	b, err := ParseSessionSecret(b64(0xff))
 	if err != nil || !bytes.Equal(b, bytes.Repeat([]byte{0xff}, 32)) {

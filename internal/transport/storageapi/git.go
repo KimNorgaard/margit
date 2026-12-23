@@ -73,19 +73,19 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 	case err == nil:
 		return true
 	case errors.Is(err, errBusy):
-		h.Log.WarnContext(r.Context(), "storage api: read refused, no free read slot", "path", r.URL.Path)
+		h.Log.WarnContext(r.Context(), "storage api: read refused, no free read slot", "route", r.Pattern, "repo", c.repoID)
 		h.busy(w, r, "too many reads on this server, try again later")
 	case errors.Is(err, errTurnedPrivate):
 		h.unauthorized(w, r)
 	case errors.As(err, &se):
 		if se.status == http.StatusForbidden {
-			h.refusals.Denied(r.Context(), r.URL.Path, c.principal)
+			h.refusals.Denied(r.Context(), r.Pattern, c.repoID, c.principal)
 		}
 		h.error(w, r, se.status, se.Error())
 	case errors.Is(err, errRecheck):
 		h.fail(w, r, err)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		h.Log.WarnContext(r.Context(), "storage api: git timed out", "path", r.URL.Path, "error", err)
+		h.Log.WarnContext(r.Context(), "storage api: git timed out", "route", r.Pattern, "repo", c.repoID, "error", err)
 		h.error(w, r, http.StatusServiceUnavailable, "the repository took too long to read, try again")
 	default:
 		h.fail(w, r, err)

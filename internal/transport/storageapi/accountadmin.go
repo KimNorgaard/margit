@@ -107,12 +107,12 @@ func (h *handler) writeAccountStatus(w http.ResponseWriter, r *http.Request, c *
 		h.Log.WarnContext(r.Context(), "storage api: outcome unknown", "route", r.Pattern, "error", err)
 		h.error(w, r, http.StatusServiceUnavailable, "the server could not establish the outcome, so check the account's current state and event ID")
 	case errors.Is(err, accounts.ErrActorRefused):
-		h.refusals.Unauthenticated(r.Context(), r.URL.Path, &authn.RefusedError{
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, &authn.RefusedError{
 			Subject: c.principal.Subject, TokenID: c.principal.TokenID, Reason: "refused by the account directory",
 		})
 		h.unauthorized(w, r)
 	case errors.Is(err, accounts.ErrSelfReactivation):
-		h.refusals.Denied(r.Context(), r.URL.Path, c.principal)
+		h.refusals.Denied(r.Context(), r.Pattern, "", c.principal)
 		h.error(w, r, http.StatusForbidden, "administrators can't reactivate their own account")
 	case errors.Is(err, accounts.ErrUnbound):
 		h.error(w, r, http.StatusNotFound, "the subject has no account")

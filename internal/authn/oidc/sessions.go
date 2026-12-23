@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
@@ -76,16 +77,17 @@ func decode32(s string) ([]byte, bool) {
 }
 
 // serve authenticates the forge before it reads the query or the body, so
-// every route is behind the one check.
+// every route is behind the one check. It sets r.Pattern as a ServeMux would,
+// for the log.
 func (s *sessions) serve(w http.ResponseWriter, r *http.Request) {
 	var route func(http.ResponseWriter, *http.Request)
 	switch r.URL.Path {
 	case sessionsPath:
-		route = s.create
+		route, r.Pattern = s.create, sessionsPath
 	case sessionsPath + "/token":
-		route = s.token
+		route, r.Pattern = s.token, sessionsPath+"/token"
 	case sessionsPath + "/end":
-		route = s.end
+		route, r.Pattern = s.end, sessionsPath+"/end"
 	default:
 		s.refuse(w, r, http.StatusNotFound, "not found", errors.New("unknown path"))
 		return
@@ -242,13 +244,13 @@ func (s *sessions) fail(w http.ResponseWriter, r *http.Request, msg string, err 
 		s.refuse(w, r, http.StatusUnauthorized, msg, err)
 		return
 	}
-	s.Log.ErrorContext(r.Context(), "browser session request failed", "path", r.URL.Path, "error", err)
+	s.Log.ErrorContext(r.Context(), "browser session request failed", "route", r.Pattern, "error", err)
 	s.error(w, r, http.StatusServiceUnavailable, "temporarily unavailable")
 }
 
 // refuse logs the reason and answers without it.
 func (s *sessions) refuse(w http.ResponseWriter, r *http.Request, status int, msg string, reason error) {
-	s.Log.InfoContext(r.Context(), "browser session request refused", "path", r.URL.Path, "status", status, "reason", reason)
+	s.Log.InfoContext(r.Context(), "browser session request refused", "route", cmp.Or(r.Pattern, unmatched), "status", status, "reason", reason)
 	s.error(w, r, status, msg)
 }
 

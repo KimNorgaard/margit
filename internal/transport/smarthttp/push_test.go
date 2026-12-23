@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	mathrand "math/rand/v2"
 	"net/http"
 	"os"
@@ -766,9 +767,13 @@ func TestPushEntryHoldsNoCredential(t *testing.T) {
 }
 
 // A pre-receive hook that git can't run, as one removed after startup, makes
-// git accept the push without the hook. The client must not see it succeed.
+// git accept the push without the hook. The client must not see it succeed, and
+// the log names the repository.
 func TestPushHookMissing(t *testing.T) {
-	e := newEnv(t, allow)
+	var log lockedBuffer
+	a := allow
+	a.log = slog.New(slog.NewTextHandler(&log, nil))
+	e := newEnv(t, a)
 	w := newWork(t, e.url+"/acme/widgets")
 	commitFile(t, w, "a", []byte("a"))
 	if err := os.Remove(filepath.Join(e.run, "hooks", "pre-receive")); err != nil {
@@ -780,5 +785,9 @@ func TestPushHookMissing(t *testing.T) {
 	}
 	if got := e.refs(); len(got) != 0 {
 		t.Fatalf("refs = %v, want none", got)
+	}
+	want := `route="POST /{org}/{repo}/git-receive-pack" repo=` + e.id + ` error="receive-pack exited without calling the pre-receive hook"`
+	if got := log.String(); !strings.Contains(got, want) {
+		t.Errorf("log %q, want %q", got, want)
 	}
 }
