@@ -1,12 +1,14 @@
 package token
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -14,18 +16,31 @@ import (
 // decoding.
 const maxHeader = 8 << 10
 
+// AccountChecker decides whether the account behind a human credential still
+// accepts it. See docs/adr/0083-account-suspension.md.
+type AccountChecker interface {
+	// Accepts reports whether a credential of subject, issued at issued, is
+	// still good. subject names its issuer, as in the token. False refuses the
+	// credential, and an error means there is no decision.
+	Accepts(ctx context.Context, subject string, issued time.Time) (bool, error)
+}
+
 // Authenticator authenticates requests by their access token.
 type Authenticator struct {
 	Keys        Keys
 	Revocations *RevocationCache
-	Now         func() time.Time
+
+	// Accounts checks human tokens after Revocations. Nil turns the check off.
+	Accounts AccountChecker
+
+	Now func() time.Time
 }
 
 // Authenticate returns the anonymous principal for a request without an
 // Authorization header, and the token's principal for a Bearer token or a
 // Basic password that passes every check. Anything else fails with
-// authn.ErrUnauthenticated. An error reading the revocations fails with
-// another error.
+// authn.ErrUnauthenticated. An error reading the revocations or checking the
+// account fails with another error.
 func (a *Authenticator) Authenticate(r *http.Request) (authn.Principal, error) {
 	h := r.Header.Values("Authorization")
 	if len(h) == 0 {
@@ -58,7 +73,27 @@ func (a *Authenticator) Authenticate(r *http.Request) (authn.Principal, error) {
 	if revoked {
 		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, refusedToken(t, "is revoked"))
 	}
+	accepted, err := accountAccepts(r.Context(), a.Accounts, t)
+	if err != nil {
+		return authn.Principal{}, err
+	}
+	if !accepted {
+		return authn.Principal{}, fmt.Errorf("%w: %w", authn.ErrUnauthenticated, refusedToken(t, "is refused by its account"))
+	}
 	return authn.Principal{Subject: t.GetSubject(), Groups: t.GetGroups(), Scopes: t.GetScopes(), TokenID: t.GetId()}, nil
+}
+
+// accountAccepts asks c about t. Without c, and for a subject that isn't
+// human, it accepts t.
+func accountAccepts(ctx context.Context, c AccountChecker, t *margitv1.AccessToken) (bool, error) {
+	if c == nil || !authn.IsHuman(t.GetSubject()) {
+		return true, nil
+	}
+	accepted, err := c.Accepts(ctx, t.GetSubject(), ulid.Time(t.GetId()))
+	if err != nil {
+		return false, fmt.Errorf("token: check account: %w", err)
+	}
+	return accepted, nil
 }
 
 func refusedToken(t *margitv1.AccessToken, reason string) error {

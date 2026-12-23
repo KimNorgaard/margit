@@ -416,6 +416,10 @@ A change that enables accounts in `serve` therefore has to meet these requiremen
   Service-account tokens live up to 366 days, because Flux and Tekton read them from Secrets and can't refresh them.
 - Revocations live in one object, `auth/revocations`, which pods revalidate once their copy is 10 seconds old.
   A pod that can't read it refuses every token, so a revoked token never outlives a store outage.
+- After the revocations, `token.Authenticator` and the session exchange can ask a `token.AccountChecker` about a human credential, by its exact subject and issue time ([ADR 0083](adr/0083-account-suspension.md)).
+  A refusal is handled like a revoked credential, and an error is a failure that never lets the credential through.
+  Service accounts, anonymous requests and logout never use the check.
+  `serve` wires no checker yet, so no account can be suspended.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 

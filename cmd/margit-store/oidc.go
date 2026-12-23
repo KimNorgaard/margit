@@ -228,7 +228,7 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 
 // sessionsHandler returns the /-/sessions endpoints.
 func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) http.Handler {
-	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Audit: aw, Now: time.Now}
+	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Accounts: nil, Audit: aw, Now: time.Now}
 	return oidc.NewSessionsHandler(oidc.SessionsConfig{
 		Provider: p,
 		ClientID: f.forgeClientID,

@@ -273,7 +273,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	authorizer := builtin.New()
-	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Now: time.Now}
+	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Accounts: nil, Now: time.Now}
 	guard, walWriter := newWAL(st, signer, c, reg, log)
 	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
 		func() float64 { return float64(dirSize(cacheDir)) })

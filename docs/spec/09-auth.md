@@ -147,6 +147,7 @@ Each session token carries the same ID and subject and expires at the earlier of
 When it creates the session, the issuer maps each repository scope to `:read` on the same target, including wildcards, sorts and deduplicates the result and omits groups and `host:admin`.
 Before issuing a session token a pod MUST verify the record and secret digest, check token and subject revocations and read the logout marker by an uncached GET.
 The digest is SHA-256 of the 32 random bytes held in the session cookie.
+When the account check of Section 6.3 is on, it runs after the revocations and before the marker.
 Only a definitive missing marker permits issuance for a live session.
 The marker stops exchanges begun after logout, including on pods with warm revocation caches.
 An overlapping exchange can finish, and a token already issued still works until expiry or revocation.
@@ -188,11 +189,14 @@ Checking the MAC first stops untrusted or malformed protobuf bytes from reaching
 1. Check the token against the pod's revocation cache (Section 6).
    If the token is revoked, reject it as invalid.
    If the revocation list cannot be read or carries an unknown schema version, return an internal authentication error (HTTP 500) rather than HTTP 401.
+1. If the account check is on and `subject` names a human, check the account (Section 6.3).
+   If the check refuses the token, reject it as invalid.
+   If the check can't decide, return an internal authentication error (HTTP 500).
 
 Allowing up to 1 minute of forward skew on the ULID issue time tolerates minor clock differences between an issuing host and a verifying pod without rejecting newly minted tokens.
 Expiration in step 10 has no skew leeway.
 
-Every invalid outcome in steps 1 through 14 produces HTTP 401 on Smart HTTP endpoints without telling the caller which step failed.
+Every invalid outcome in steps 1 through 15 produces HTTP 401 on Smart HTTP endpoints without telling the caller which step failed.
 The verifier does not validate scope syntax on the decoded `AccessToken`.
 Scope syntax is validated when tokens are issued and when the OIDC scope map is loaded, and any unparseable scope string grants nothing during authorization.
 
@@ -316,6 +320,23 @@ A revocation written to the bucket therefore reaches every pod within 10 seconds
 
 A token matches the cached revocation list if its `id` is present in `token_ids`, or if its `subject` has an entry in `subjects` and its ULID issue time is strictly less than `before`.
 If `subjects` contains multiple entries for the same `subject`, the latest `before` applies.
+
+### 6.3. Account check
+
+A subject revocation is a cutoff in time, so a person whose tokens were revoked can sign in and get new ones.
+Suspending a person needs a check that keeps refusing them, whatever credential they bring ([ADR 0083](../adr/0083-account-suspension.md)).
+The account check is that step.
+It is optional, and no server can turn it on yet (Section 12).
+
+When it is on, a pod runs the check for each access token and each session exchange that has passed the revocation check, if the subject names a human (Section 3).
+The check gets the exact subject, issuer key included, and the credential's issue time.
+A session and its tokens count from the start of the session, so an exchange never makes an old session look new.
+
+- When the check refuses a credential, a pod MUST answer as for a revoked one, with HTTP 401.
+- When the check can't decide, a pod MUST fail the request with HTTP 500, or 503 on the session routes, and MUST NOT accept the credential.
+  A 401 would make the forge drop a session that may still be good.
+- A pod MUST NOT run the check for a service account or an anonymous request, so automation and public reads keep working when account state is unavailable.
+- A pod MUST NOT run the check when it ends a session, so a suspended person can still log out.
 
 ## 7. OIDC
 
@@ -881,8 +902,8 @@ flowchart TD
 
     route -->|"no"| r404
     route -->|"yes"| auth
-    auth -->|"invalid or revoked"| r401
-    auth -->|"revocation error"| r500
+    auth -->|"invalid, revoked or refused by the account check"| r401
+    auth -->|"revocation or account check error"| r500
     auth -->|"ok or anonymous"| lookup
     lookup -->|"missing or unreadable as private"| authz
     authz -->|"error"| r500
@@ -950,8 +971,8 @@ The table below lists Smart HTTP outcomes in evaluation order.
 | Situation | Status | Headers and body |
 | --- | --- | --- |
 | Route or repository name invalid | 404 | Plain-text body `404 page not found` |
-| Credentials present and fail (any token check, revoked, multiple `Authorization` headers, header over 8192 bytes, unsupported scheme, or empty header) | 401 | `WWW-Authenticate: Basic realm="margit"`, plain-text body `Unauthorized` |
-| Internal authentication error (revocations unreadable or unknown schema version) | 500 | Plain-text body `Internal Server Error` |
+| Credentials present and fail (any token check, revoked, refused by the account check, multiple `Authorization` headers, header over 8192 bytes, unsupported scheme, or empty header) | 401 | `WWW-Authenticate: Basic realm="margit"`, plain-text body `Unauthorized` |
+| Internal authentication error (revocations unreadable or unknown schema version, or an account check that can't decide) | 500 | Plain-text body `Internal Server Error` |
 | Authorizer error | 500 | Plain-text body `Internal Server Error` |
 | Denied, anonymous caller | 401 | `WWW-Authenticate: Basic realm="margit"`, plain-text body `Unauthorized` |
 | Denied, named principal | 403 | Plain-text body `Forbidden` |
@@ -1019,6 +1040,7 @@ A compromised forge can read whatever its visitors can read while they use it.
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
+- Account suspension state, the setting that turns the account check on and the check at sign-in are not specified yet.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
@@ -1053,3 +1075,4 @@ This document relies on the specifications and companion documents below.
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
+- [ADR 0083](../adr/0083-account-suspension.md).

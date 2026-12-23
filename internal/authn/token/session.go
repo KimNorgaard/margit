@@ -46,14 +46,19 @@ const (
 // Sessions creates browser sessions, exchanges them for access tokens and
 // ends them. See docs/adr/0075-browser-sessions.md. Its methods fail with
 // ErrInvalid when the session or an argument is refused, and with another
-// error when the store or the audit log fails.
+// error when the store, the audit log or the account check fails.
 type Sessions struct {
 	Store       getPutter
 	Keys        Keys
 	IssueKey    Key
 	Revocations *RevocationCache
-	Audit       *audit.Writer
-	Now         func() time.Time
+
+	// Accounts checks human sessions in Exchange, after Revocations. Nil turns
+	// the check off. End never uses it, so a suspended person can log out.
+	Accounts AccountChecker
+
+	Audit *audit.Writer
+	Now   func() time.Time
 }
 
 // Create records and stores a new session of subject, and returns its ID and
@@ -140,6 +145,13 @@ func (s *Sessions) Exchange(ctx context.Context, id string, digest []byte) (stri
 	}
 	if revoked {
 		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is revoked"))
+	}
+	accepted, err := accountAccepts(ctx, s.Accounts, t)
+	if err != nil {
+		return "", err
+	}
+	if !accepted {
+		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is refused by its account"))
 	}
 
 	// The marker is read last and never cached, so an exchange that starts

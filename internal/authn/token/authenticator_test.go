@@ -1,6 +1,7 @@
 package token
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -179,6 +180,108 @@ func TestAuthenticateRevocationsUnreadable(t *testing.T) {
 	// The Storage API logs this error.
 	if leaks(err.Error(), tok) {
 		t.Errorf("error %q holds part of the token", err)
+	}
+}
+
+type accountState struct {
+	suspended bool
+	notBefore time.Time
+}
+
+// fakeAccounts is an AccountChecker over states by subject. A subject without
+// a state is active.
+type fakeAccounts struct {
+	states map[string]accountState
+	err    error
+}
+
+// Accepts answers true with err, so a caller that ignores the error lets the
+// credential through and fails its test.
+func (f fakeAccounts) Accepts(_ context.Context, subject string, issued time.Time) (bool, error) {
+	s := f.states[subject]
+	return f.err != nil || !s.suspended && !issued.Before(s.notBefore), f.err
+}
+
+type accountCase struct {
+	accounts AccountChecker
+	refused  bool
+	err      error
+}
+
+// accountCases are the outcomes of the account check for a credential of
+// sessionSubject issued at now.
+func accountCases() map[string]accountCase {
+	issued := now.Truncate(time.Millisecond)
+	only := func(subject string, s accountState) fakeAccounts {
+		return fakeAccounts{states: map[string]accountState{subject: s}}
+	}
+	return map[string]accountCase{
+		"disabled":              {nil, false, nil},
+		"active":                {fakeAccounts{}, false, nil},
+		"suspended":             {only(sessionSubject, accountState{suspended: true}), true, nil},
+		"issued at the cutoff":  {only(sessionSubject, accountState{notBefore: issued}), false, nil},
+		"issued before it":      {only(sessionSubject, accountState{notBefore: issued.Add(time.Millisecond)}), true, nil},
+		"other issuer's alice":  {only("oidc-ffffffffffffffffffffffffffffffff:alice", accountState{suspended: true}), false, nil},
+		"state can't be loaded": {fakeAccounts{err: errStore}, false, errStore},
+	}
+}
+
+func TestAuthenticateAccount(t *testing.T) {
+	a, _, k := authenticator(t)
+	tok, id, err := Issue(k, Claims{Subject: sessionSubject}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range accountCases() {
+		a.Accounts = tc.accounts
+		p, err := a.Authenticate(request(t, "Bearer "+tok))
+		switch {
+		case tc.err != nil:
+			// No decision is neither a refusal nor a principal.
+			if !errors.Is(err, tc.err) || errors.Is(err, authn.ErrUnauthenticated) || !p.Anonymous() {
+				t.Errorf("%s: %+v, %v, want %v", name, p, err, tc.err)
+			}
+		case tc.refused:
+			e, ok := errors.AsType[*authn.RefusedError](err)
+			if !errors.Is(err, authn.ErrUnauthenticated) || !ok || *e != (authn.RefusedError{Subject: sessionSubject, TokenID: id, Reason: "is refused by its account"}) || !p.Anonymous() {
+				t.Errorf("%s: %+v, %v, want a refusal for the log", name, p, err)
+			}
+		case err != nil || p.Subject != sessionSubject:
+			t.Errorf("%s: %+v, %v, want %s", name, p, err, sessionSubject)
+		}
+	}
+}
+
+// Service accounts and anonymous clients work while no account can be checked.
+func TestAuthenticateAccountBypass(t *testing.T) {
+	a, _, k := authenticator(t)
+	a.Accounts = fakeAccounts{err: errStore}
+	tok, _, err := Issue(k, alice, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := a.Authenticate(request(t, "Bearer "+tok)); err != nil || p.Subject != alice.Subject {
+		t.Errorf("service account: %+v, %v", p, err)
+	}
+	if p, err := a.Authenticate(request(t)); err != nil || !p.Anonymous() {
+		t.Errorf("no header: %+v, %v, want anonymous", p, err)
+	}
+}
+
+// A revoked token is refused before the account check, so it gets no 500 when
+// the check fails.
+func TestAuthenticateRevokedBeforeAccount(t *testing.T) {
+	a, s, k := authenticator(t)
+	a.Accounts = fakeAccounts{err: errStore}
+	tok, id, err := Issue(k, Claims{Subject: sessionSubject}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeID(t.Context(), s, id, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Authenticate(request(t, "Bearer "+tok)); !errors.Is(err, authn.ErrUnauthenticated) {
+		t.Errorf("got %v, want ErrUnauthenticated", err)
 	}
 }
 
