@@ -1,6 +1,6 @@
-// Package pulls stores and closes pull requests, and stores their immutable
-// versions and the comments on them. It serves the Forge API routes for them
-// (Spec 14).
+// Package pulls stores, refreshes and closes pull requests, and stores their
+// immutable versions and the comments on them. It serves the Forge API routes
+// for them (Spec 14).
 // See docs/adr/0076-pull-request-versions.md and
 // docs/adr/0078-forge-persistence.md.
 package pulls
@@ -96,10 +96,10 @@ type OpenRequest struct {
 // it compare the branches and call Open.
 //
 // The idempotency key belongs to the opener's account and the repository, and
-// AddComment and Close use the same keys. A concurrent request can use it after
-// Replay missed. If that was for the same title and refs, Open returns the pull
-// request as it was first opened, even if the OIDs or the login differ now.
-// Otherwise it returns ErrConflict.
+// AddComment, Close and Refresh use the same keys. A concurrent request can use
+// it after Replay missed. If that was for the same title and refs, Open returns
+// the pull request as it was first opened, even if the OIDs or the login differ
+// now. Otherwise it returns ErrConflict.
 //
 // After any other error the pull request may exist, because the reply to the
 // commit can be lost. Retrying with the same key is safe. If the schema doesn't
@@ -174,8 +174,8 @@ type keyUse struct {
 	digest                       []byte
 }
 
-// keyResult names what the first request with a key created or closed. commentID
-// is null unless that was a comment.
+// keyResult names what the first request with a key created or closed. For a
+// refresh that is the new version. commentID is null unless it was a comment.
 type keyResult struct {
 	pullRequestID, versionID string
 	commentID                sql.NullString

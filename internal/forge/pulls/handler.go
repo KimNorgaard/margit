@@ -80,6 +80,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, log *slog
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.listPulls))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/close", h.route(h.closePull))
+	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions", h.route(h.refreshPull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/comments", h.route(h.listComments))
@@ -292,6 +293,73 @@ func (h *handler) closePull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, databaseError(closeErr)
 	}
 	return http.StatusOK, body(pr), nil
+}
+
+// refreshPull adds a version with the commits that the branches of the current
+// one point at now.
+func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
+	// The body comes first, as in openPull. It is the same as that of a close.
+	in, err := readClose(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	req := RefreshRequest{Version: in.Version, IdempotencyKey: in.IdempotencyKey}
+	ctx := r.Context()
+	req.Author, req.Version.RepositoryID, err = h.writer(ctx, c)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Version.PullRequestID = r.PathValue("id")
+	if !ulid.MatchString(req.Version.PullRequestID) {
+		return 0, nil, databaseError(ErrNotFound)
+	}
+
+	// The lookup comes before the comparison, as in openPull.
+	pr, done, err := StartRefresh(ctx, h.db, req)
+	if err != nil || done {
+		return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+	}
+
+	branches := OpenRequest{SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef}
+	cmpErr := c.compare(ctx, &branches)
+	ref, refused := errors.AsType[*refusal](cmpErr)
+	refused = refused && ref.status == http.StatusUnprocessableEntity
+	if cmpErr != nil && !refused {
+		return 0, nil, cmpErr
+	}
+
+	// The caller can have lost access during the comparison, as in openPull.
+	if err := h.checkWrite(ctx, c, req.Version.RepositoryID); err != nil {
+		return 0, nil, err
+	}
+	if refused {
+		// Another request can have refreshed or closed the pull request since the
+		// first lookup, before a branch was deleted.
+		pr, done, err = StartRefresh(ctx, h.db, req)
+		if err != nil || done {
+			return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+		}
+
+		// The refusal tells the caller about the branches of the pull request.
+		if err := c.checkRead(ctx, req.Version.RepositoryID); err != nil {
+			return 0, nil, err
+		}
+		return 0, nil, cmpErr
+	}
+	req.SourceOID, req.TargetOID, req.MergeBaseOID = branches.SourceOID, branches.TargetOID, branches.MergeBaseOID
+	pr, err = Refresh(ctx, h.db, req)
+	return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+}
+
+// refreshed is created for a refresh. ErrClosed and ErrStale tell the caller
+// about the pull request, so they need the same check as a success.
+func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest, err error) (int, any, error) {
+	if errors.Is(err, ErrClosed) || errors.Is(err, ErrStale) {
+		if err := c.checkRead(ctx, repositoryID); err != nil {
+			return 0, nil, err
+		}
+	}
+	return c.created(ctx, repositoryID, body(pr), err)
 }
 
 // getDiff compares the recorded commits of a version, as JSON or, for Accept:
@@ -600,8 +668,8 @@ func readComment(r *http.Request) (CommentRequest, error) {
 	return req, nil
 }
 
-// readClose reads and checks what the client sends to close a pull request. The
-// pull request ID is in the path, and the caller checks it.
+// readClose reads and checks what the client sends to close or refresh a pull
+// request. The pull request ID is in the path, and the caller checks it.
 func readClose(r *http.Request) (CloseRequest, error) {
 	var in struct {
 		VersionID string `json:"version_id"`

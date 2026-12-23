@@ -35,10 +35,10 @@ type CloseRequest struct {
 //
 // On every request, retries included, the caller authenticates the person and
 // checks write access. The idempotency key belongs to the closer's account and
-// the repository, and Open and AddComment use the same keys. A retry for the
-// same version returns the first result and keeps the recorded closer, even if
-// the login differs now. Any other use of the key returns ErrConflict, before
-// the errors above, and changes nothing.
+// the repository, and Open, AddComment and Refresh use the same keys. A retry
+// for the same version returns the first result and keeps the recorded closer,
+// even if the login differs now. Any other use of the key returns ErrConflict,
+// before the errors above, and changes nothing.
 //
 // After any other error the pull request may be closed, because the reply to the
 // commit can be lost. Retrying with the same key is safe. If the schema doesn't
@@ -88,8 +88,8 @@ func (r CloseRequest) digest() []byte {
 
 // closePull changes the pull request and inserts the key, or does neither if the
 // pull request isn't open at that version. If only the key is taken, the caller
-// rolls back. A concurrent close waits for the row and then finds it closed. The
-// comment on insertPull describes concurrent requests with one key.
+// rolls back. A concurrent close or refresh waits for the row and then finds it
+// changed. The comment on insertPull describes concurrent requests with one key.
 //
 // The documented database role can't read the closer columns, so RETURNING must
 // leave them out.

@@ -721,8 +721,8 @@ Turn assignment off before you restore the bucket too, and leave it off until th
 With the pull request API, a pull request names a repository, an account and three commits.
 Remove `-reviewer-secret-file` from every forge pod before you restore the database, the bucket or one manifest, and wait until the old pods have stopped.
 A comment names an account and a version of a pull request.
-A restored database lacks the pull requests and comments made after the dump, and a retry with an old key then makes a new one.
-A pull request that was closed after the dump is open again.
+A restored database lacks the pull requests, versions and comments made after the dump, and a retry with an old key then makes a new one.
+A pull request that was closed after the dump is open again, and one that was refreshed has its earlier version as the current one.
 A restored bucket can lack the commits or the account that these records name.
 margit has no tool that compares them, so keep the API off until you have checked those records against storage.
 

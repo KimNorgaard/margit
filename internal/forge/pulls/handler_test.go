@@ -36,6 +36,9 @@ const (
 	commentJSON = `{"version_id":"` + repo + `","body":"Why?"}`
 	closePath   = pullsPath + "/" + repo + "/close"
 	closeJSON   = `{"version_id":"` + repo + `"}`
+
+	// A refresh has the body of a close.
+	refreshPath = pullsPath + "/" + repo + "/versions"
 )
 
 // readPaths has one path of each route that reads.
@@ -991,9 +994,10 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAPI(t, nil)
-			requests := make([]*http.Request, 0, 3+len(readPaths))
+			requests := make([]*http.Request, 0, 4+len(readPaths))
 			requests = append(requests, a.request("mgt_alice", pullsPath, openBody),
-				a.request("mgt_alice", commentPath, commentJSON), a.request("mgt_alice", closePath, closeJSON))
+				a.request("mgt_alice", commentPath, commentJSON), a.request("mgt_alice", closePath, closeJSON),
+				a.request("mgt_alice", refreshPath, closeJSON))
 			for _, path := range readPaths {
 				requests = append(requests, a.request("mgt_alice", path, ""))
 			}
@@ -1014,6 +1018,7 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 		a.want(a.request(tok, pullsPath, openBody), http.StatusForbidden)
 		a.want(a.request(tok, commentPath, commentJSON), http.StatusForbidden)
 		a.want(a.request(tok, closePath, closeJSON), http.StatusForbidden)
+		a.want(a.request(tok, refreshPath, closeJSON), http.StatusForbidden)
 	}
 }
 
@@ -1161,6 +1166,7 @@ func TestHandlerStorageFails(t *testing.T) {
 			a.want(a.request("mgt_alice", pullsPath, openBody), tt.status)
 			a.want(a.request("mgt_alice", commentPath, commentJSON), tt.status)
 			a.want(a.request("mgt_alice", closePath, closeJSON), tt.status)
+			a.want(a.request("mgt_alice", refreshPath, closeJSON), tt.status)
 			if tt.step != "active" {
 				for _, path := range readPaths {
 					a.want(a.request("mgt_alice", path, ""), tt.status)
@@ -1196,6 +1202,7 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 	comment.Header.Set("Idempotency-Key", "sentinel-key")
 	a.want(comment, http.StatusServiceUnavailable)
 	a.want(a.request("mgt_alice", closePath, closeJSON), http.StatusServiceUnavailable)
+	a.want(a.request("mgt_alice", refreshPath, closeJSON), http.StatusServiceUnavailable)
 	if a.calls["compare"] != 0 {
 		t.Error("a comparison was made without an answer from the database")
 	}
@@ -1204,6 +1211,7 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}",
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments",
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/close",
+		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions",
 		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments",
 	} {
 		if !strings.Contains(a.log.String(), `"route":"`+route+`"`) {
