@@ -28,6 +28,12 @@ func Check(ref []byte) error {
 	return nil
 }
 
+// Valid reports whether Check accepts ref, for callers whose errors must not
+// repeat a name of any length.
+func Valid(ref []byte) bool {
+	return bytes.HasPrefix(ref, []byte(refsPrefix)) && brokenRule(ref) == ""
+}
+
 // CheckBranch returns ErrInvalid unless ref is refs/heads/<name> and <name>
 // passes git check-ref-format --branch. Names need not be UTF-8, as in git.
 func CheckBranch(ref []byte) error {

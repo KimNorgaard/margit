@@ -144,6 +144,9 @@ func TestCheck(t *testing.T) {
 		if !ok && !errors.Is(err, refname.ErrInvalid) {
 			t.Errorf("Check(%q) = %v, want ErrInvalid", ref, err)
 		}
+		if got := refname.Valid([]byte(ref)); got != ok {
+			t.Errorf("Valid(%q) = %v, want %v", ref, got, ok)
+		}
 	}
 }
 
