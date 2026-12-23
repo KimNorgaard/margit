@@ -91,6 +91,16 @@ func countKeys(t *testing.T, st *fake.Store, prefix string) int {
 // loadPinned loads the directory as a pod with the pin of b would.
 func loadPinned(t *testing.T, b accountBootstrap) accounts.Snapshot {
 	t.Helper()
+	s, err := pinnedRepository(t, b).Load(t.Context())
+	if err != nil {
+		t.Fatalf("load with the printed pin: %v", err)
+	}
+	return s
+}
+
+// pinnedRepository returns the repository of a new pod with the pin of b.
+func pinnedRepository(t *testing.T, b accountBootstrap) *accounts.Repository {
+	t.Helper()
 	archive, err := accounts.NewArchiveStore(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
 	if err != nil {
 		t.Fatal(err)
@@ -99,11 +109,7 @@ func loadPinned(t *testing.T, b accountBootstrap) accounts.Snapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := repo.Load(t.Context())
-	if err != nil {
-		t.Fatalf("load with the printed pin: %v", err)
-	}
-	return s
+	return repo
 }
 
 func checkPin(t *testing.T, out string, c accounts.Config) {

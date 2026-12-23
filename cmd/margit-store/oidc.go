@@ -155,6 +155,10 @@ type authSetup struct {
 
 	// sessionSecrets are the forge's accepted secrets.
 	sessionSecrets [][]byte
+
+	// accounts decides on every sign-in. Nil turns the account checks off, and no
+	// flag sets it yet.
+	accounts oidc.AccountPolicy
 }
 
 // readOIDCFiles reads the secrets and the scope map and finds the issuing
@@ -221,6 +225,7 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 		GroupsClaim:   f.groupsClaim,
 		ScopeMap:      f.scopeMap,
 		RevokedBefore: revs.SubjectBefore,
+		Accounts:      f.accounts,
 		Now:           time.Now,
 		HTTPClient:    client,
 	})
