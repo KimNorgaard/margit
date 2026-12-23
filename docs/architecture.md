@@ -379,6 +379,10 @@ It then records the audit intent, replaces the parent with a conditional write, 
 Running it again after a lost reply or an incomplete export completes the generation that landed.
 The same inputs still work if the first run exported a parent that changed the clients, even if that export lands during the second run.
 It reads the first record of the new epoch before it exports one, so it never writes over a delete marker that the store reports.
+If that archive holds a conflicting record or reports a delete marker, the repository refuses every later run, even after a repair, until an investigation and a restart.
+An outage doesn't have that effect.
+The repository still remembers a record that it exported or found before the outage, and refuses every later run if that record is gone.
+Once it has confirmed the first record of the new epoch, it also refuses every later run if the live directory or its intent was replaced, even if the archive holds a matching record.
 It refuses a missing or an old live directory.
 No command runs any of these steps yet, and changing the pin on the pods is not built.
 Sign-in in `serve` does not yet read or write this directory.
@@ -428,10 +432,14 @@ If that is still absent, the repository refuses every generation until a restart
 In both versions, a repository never uses or replaces a generation below the highest one it has confirmed or found in the archive, even when the archive went back too.
 A record counts as soon as any archive operation finds it, even while the lookup of its retention still runs and even if the operation then fails.
 A repository never exports a record it already knew about, and permanently refuses a second envelope or signed intent at the generation it confirmed last, or an adjacent generation that doesn't chain to it.
+In version 2 it reads the key of a record before every export, writes only if the store says that the key does not exist, and refuses every generation until a restart if a delete marker hides the record.
+That read also compares the record with the expected bytes, so a match needs no second read, and a difference makes the repository refuse every generation until a restart.
 If a read finds no record where the repository knew one before the read began, the record was lost, and the repository refuses every generation until a restart.
 Reconciliation applies the same knowledge before it exports or succeeds, and evidence that is missing, invalid or in conflict makes the repository refuse every generation until a restart.
 A successful reconciliation confirms the live generation for the repository.
 Loads and reconciliation check what they already know before the next request, so an outage can't hide a proven loss or conflict.
+During a load, reconciliation or recovery, replay compares the predecessor's envelope digest with the one in the verified directory before it reads a key to verify the record.
+Reconciliation checks the first missing record against the list of client changes before it tries to verify a live successor for export.
 The repository does not enforce suspensions itself.
 Only tests select version 2.
 Only such a repository or a published recovery writes a live version 2 directory.

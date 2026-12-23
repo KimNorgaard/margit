@@ -772,6 +772,79 @@ func TestNextGenerationUnavailableV2(t *testing.T) {
 	load(t, warm)
 }
 
+// A version 1 directory fails the version check, but its trusted signatures
+// still prove that someone replaced a confirmed version 2 generation.
+func TestConflictingVersionV2(t *testing.T) {
+	v1 := newBucket(t)
+	_, other := v1.initialized(t)
+	env := read(t, v1.st, accounts.Key)
+	for _, name := range []string{"load", "reconcile", "snapshot", "reread"} {
+		t.Run(name, func(t *testing.T) {
+			b := newBucketsV2(t, v1.opts.Config)
+			st := &interrupted{Store: b.live}
+			b.opts.Store = st
+			r := b.pod(t)
+			s, err := r.Initialize(t.Context(), operator)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := read(t, b.live, accounts.Key)
+			replace := func() { overwrite(t, b.live, accounts.Key, env) }
+
+			switch name {
+			case "load":
+				replace()
+				_, err = r.Load(t.Context())
+			case "reconcile":
+				replace()
+				_, err = openArchive(t, accounts.NewArchiveStoreV2, b.archive).ReconcileFenced(t.Context(), r)
+			case "snapshot":
+				_, err = r.Replace(t.Context(), operator, other, bindTo("alice"))
+			case "reread":
+				st.before = replace
+				_, err = r.Replace(t.Context(), operator, s, bindTo("alice"))
+				wantRefused(t, name, err, accounts.ErrUnknownOutcome)
+			}
+			wantRefused(t, name, err, accounts.ErrSchemaVersion)
+			checkRejected(t, name, err, accounts.ErrArchiveConflict)
+			overwrite(t, b.live, accounts.Key, original)
+			_, err = r.Load(t.Context())
+			checkRejected(t, "after repair", err, accounts.ErrArchiveConflict)
+			load(t, b.pod(t))
+		})
+	}
+}
+
+// A signed successor can name the right predecessor and still contradict it.
+// A different directory or epoch has its own history.
+func TestConflictingIssuerV2(t *testing.T) {
+	b, chain := stateBuckets(t)
+	r := b.pod(t)
+	last := chain[2].gen
+	load(t, r)
+	d := successor(last.Directory, last.Envelope, resign)
+	d.EventId = id(80)
+	d.Issuer += "/"
+	for _, change := range []func(*margitv1.AccountDirectory){
+		func(d *margitv1.AccountDirectory) { d.Epoch = id(90) },
+		func(d *margitv1.AccountDirectory) { d.DirectoryId = id(90) },
+	} {
+		other := proto.CloneOf(d)
+		change(other)
+		overwrite(t, b.live, accounts.Key, archiveGeneration(t, signingtest.Signer(), other).Envelope)
+		wantLoadError(t, "unrelated", r, accounts.ErrMismatch)
+		overwrite(t, b.live, accounts.Key, last.Envelope)
+		load(t, r)
+	}
+
+	overwrite(t, b.live, accounts.Key, archiveGeneration(t, signingtest.Signer(), d).Envelope)
+	_, err := r.Load(t.Context())
+	checkRejected(t, "changed issuer", err, accounts.ErrSuccessor)
+	overwrite(t, b.live, accounts.Key, last.Envelope)
+	_, err = r.Load(t.Context())
+	checkRejected(t, "after repair", err, accounts.ErrSuccessor)
+}
+
 // Another live envelope of the confirmed generation is refused for good, even if
 // the next read of either bucket would fail.
 func TestLatestReplacedOutageV2(t *testing.T) {
@@ -949,13 +1022,25 @@ func TestReplayFoundV2(t *testing.T) {
 	}
 }
 
+// loseExport makes the next export of g fail with a 412. Another pod archives g
+// right after the lookup before that export, and the read after the 412 fails.
+func (b *bucketsV2) loseExport(t *testing.T, g archivedGen) {
+	t.Helper()
+	gen := g.gen.Directory.GetGeneration()
+	setRecord(t, b.arch, gen, nil)
+	b.archive.Store = &overtaken{Store: b.arch, key: archiveKey(gen), after: func() {
+		setRecord(t, b.arch, gen, g.record)
+		b.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(gen), Times: 1, Fault: fake.Fail(errArchiveDown)})
+	}}
+}
+
 // A 412 on export proves that the live generation is archived, even if its record
 // can't be read then.
 func TestExportConflictFoundV2(t *testing.T) {
 	b, chain := stateBuckets(t)
 	third := chain[2].gen.Directory.GetGeneration()
+	b.loseExport(t, chain[2])
 	r := b.pod(t)
-	b.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(third), Times: 1, Fault: fake.Fail(errArchiveDown)})
 	_, err := r.Load(t.Context())
 	wantUnavailable(t, "Load", err, errArchiveDown)
 
@@ -969,8 +1054,8 @@ func TestExportConflictFoundV2(t *testing.T) {
 func TestExportFoundLostV2(t *testing.T) {
 	b, chain := stateBuckets(t)
 	third := chain[2].gen.Directory.GetGeneration()
+	b.loseExport(t, chain[2])
 	r := b.pod(t)
-	b.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(third), Times: 1, Fault: fake.Fail(errArchiveDown)})
 	_, err := r.Load(t.Context())
 	wantUnavailable(t, "Load", err, errArchiveDown)
 
@@ -981,6 +1066,204 @@ func TestExportFoundLostV2(t *testing.T) {
 	}
 	if read(t, b.arch, archiveKey(third)) != nil {
 		t.Error("exported a lost record again")
+	}
+}
+
+// markerStore makes the archive of b count writes and accept a create-only write
+// on top of a delete marker, which then no longer hides the key, as on S3.
+func (b *bucketsV2) markerStore(t *testing.T) *exportStore {
+	t.Helper()
+	st := &exportStore{retainedStore: &retainedStore{Store: b.arch, t: t}}
+	st.after = func() { st.hidden = "" }
+	b.archive.Store = st
+	return st
+}
+
+// A cold pod exports the live generation only if the archive says that it has no
+// record of it.
+func TestLoadReadsBeforeExportV2(t *testing.T) {
+	b, chain := stateBuckets(t)
+	third := chain[2].gen.Directory.GetGeneration()
+	st := b.markerStore(t)
+	load(t, b.pod(t))
+	if st.puts != 0 {
+		t.Errorf("archived: %d writes, want 0", st.puts)
+	}
+
+	setRecord(t, b.arch, third, nil)
+	b.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(third), Times: 1, Fault: fake.Fail(errArchiveDown)})
+	r := b.pod(t)
+	_, err := r.Load(t.Context())
+	wantUnavailable(t, "failed read", err, errArchiveDown)
+	if st.puts != 0 {
+		t.Errorf("failed read: %d writes, want 0", st.puts)
+	}
+
+	load(t, r)
+	if st.puts != 1 {
+		t.Errorf("absent: %d writes, want 1", st.puts)
+	}
+}
+
+// The read before the export also confirms a matching record, so the pod gets the
+// full record only once.
+func TestLoadReadsRecordOnceV2(t *testing.T) {
+	b, chain := stateBuckets(t)
+	key := archiveKey(chain[2].gen.Directory.GetGeneration())
+	st := &getCounter{Store: b.arch, gets: map[string]int{}}
+	b.archive.Store = st
+	load(t, b.pod(t))
+	if st.gets[key] != 1 {
+		t.Errorf("%d reads of the live generation's record, want 1", st.gets[key])
+	}
+}
+
+// The first read of another record is enough to refuse the archive for good, even
+// if every later read would fail.
+func TestLoadConflictOutageV2(t *testing.T) {
+	b, chain := stateBuckets(t)
+	third := chain[2].gen.Directory.GetGeneration()
+	setRecord(t, b.arch, third, resigned(t, chain[2]).record)
+	b.arch.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(third), Skip: 1, Times: 1, Fault: fake.Fail(errArchiveDown)})
+	r := b.pod(t)
+	check := b.unchanged(t)
+	_, err := r.Load(t.Context())
+	checkRejected(t, "Load", err, accounts.ErrArchiveConflict)
+	check("conflicting record")
+
+	setRecord(t, b.arch, third, chain[2].record)
+	_, err = r.Load(t.Context())
+	checkRejected(t, "Load after repair", err, accounts.ErrArchiveConflict)
+}
+
+// One Load has read the record of the live generation but not yet used the reply
+// when another Load of the same pod confirms that generation.
+func TestConcurrentLoadsV2(t *testing.T) {
+	// start returns a cold pod whose first read of the last record overlaps
+	// during. The archive holds first at that time, or no record if it is nil.
+	start := func(t *testing.T, b *bucketsV2, gen uint64, first []byte, during func(r *accounts.Repository)) (*accounts.Repository, error) {
+		t.Helper()
+		setRecord(t, b.arch, gen, first)
+		st := &overtaken{Store: b.arch, key: archiveKey(gen)}
+		b.archive.Store = st
+		r := b.pod(t)
+		st.after = func() { during(r) }
+		_, err := r.Load(t.Context())
+		if st.after != nil {
+			t.Fatal("Load didn't read the record")
+		}
+		return r, err
+	}
+
+	// The other Load finds the right record and caches its confirmation. The
+	// conflict still counts.
+	t.Run("conflict", func(t *testing.T) {
+		b, chain := stateBuckets(t)
+		third := chain[2].gen.Directory.GetGeneration()
+		r, err := start(t, b, third, resigned(t, chain[2]).record, func(r *accounts.Repository) {
+			setRecord(t, b.arch, third, chain[2].record)
+			load(t, r)
+		})
+		checkRejected(t, "Load", err, accounts.ErrArchiveConflict)
+		_, err = r.Load(t.Context())
+		checkRejected(t, "cached generation", err, accounts.ErrArchiveConflict)
+	})
+
+	// The other Load exports the record, so its absence in the reply is no loss, and
+	// a second export would fail.
+	t.Run("exported", func(t *testing.T) {
+		b, chain := stateBuckets(t)
+		third := chain[2].gen.Directory.GetGeneration()
+		b.arch.Add(fake.Rule{Op: fake.OpPut, Key: archiveKey(third), Skip: 1, Fault: fake.Fail(errArchiveDown)})
+		r, err := start(t, b, third, nil, func(r *accounts.Repository) { load(t, r) })
+		if err != nil {
+			t.Errorf("Load: %v", err)
+		}
+		load(t, r)
+	})
+
+	// The exported record is gone again before the first Load continues.
+	t.Run("lost", func(t *testing.T) {
+		b, chain := stateBuckets(t)
+		third := chain[2].gen.Directory.GetGeneration()
+		r, err := start(t, b, third, nil, func(r *accounts.Repository) {
+			load(t, r)
+			setRecord(t, b.arch, third, nil)
+		})
+		checkRejected(t, "Load", err, objectstore.ErrNotFound)
+		_, err = r.Load(t.Context())
+		checkRejected(t, "cached generation", err, objectstore.ErrNotFound)
+		if read(t, b.arch, archiveKey(third)) != nil {
+			t.Error("exported a lost record again")
+		}
+	})
+}
+
+// A cold pod refuses a live generation whose record is behind a delete marker. A
+// new export would hide the deletion.
+func TestLoadHiddenRecordV2(t *testing.T) {
+	b, chain := stateBuckets(t)
+	third := chain[2].gen.Directory.GetGeneration()
+	setRecord(t, b.arch, third, nil)
+	st := b.markerStore(t)
+	st.hidden = archiveKey(third)
+	r := b.pod(t)
+	_, err := r.Load(t.Context())
+	checkRejected(t, "Load", err, accounts.ErrRetention)
+	if st.puts != 0 {
+		t.Error("wrote on top of a delete marker")
+	}
+
+	st.hidden = ""
+	setRecord(t, b.arch, third, chain[2].record)
+	_, err = r.Load(t.Context())
+	checkRejected(t, "Load after repair", err, accounts.ErrRetention)
+}
+
+// The delete marker appears after the lookups that precede the live write, so
+// only the read before the export can find it.
+func TestWriteHiddenRecordV2(t *testing.T) {
+	// hideOnWrite hides the record of gen as soon as the pod writes its intent.
+	hideOnWrite := func(t *testing.T, b *bucketsV2, gen uint64) *exportStore {
+		t.Helper()
+		st := b.markerStore(t)
+		b.opts.Store = &exportStore{
+			retainedStore: &retainedStore{Store: b.live, t: t},
+			after:         func() { st.hidden = archiveKey(gen) },
+		}
+		return st
+	}
+	for name, do := range map[string]func(t *testing.T) (*accounts.Repository, *exportStore, error){
+		"Initialize": func(t *testing.T) (*accounts.Repository, *exportStore, error) {
+			t.Helper()
+			b := newBucketsV2(t, config(directoryV2(initialize)))
+			st := hideOnWrite(t, b, 1)
+			r := b.pod(t)
+			_, err := r.Initialize(t.Context(), operator)
+			return r, st, err
+		},
+		"Replace": func(t *testing.T) (*accounts.Repository, *exportStore, error) {
+			t.Helper()
+			b, chain := stateBuckets(t)
+			st := hideOnWrite(t, b, chain[2].gen.Directory.GetGeneration()+1)
+			r := b.pod(t)
+			s, err := r.Load(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.Replace(t.Context(), operator, s, bindTo("zoe"))
+			return r, st, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, st, err := do(t)
+			checkRejected(t, name, err, accounts.ErrRetention)
+			if st.puts != 0 {
+				t.Error("wrote on top of a delete marker")
+			}
+			_, err = r.Load(t.Context())
+			checkRejected(t, "Load", err, accounts.ErrRetention)
+		})
 	}
 }
 
