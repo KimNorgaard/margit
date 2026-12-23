@@ -531,13 +531,15 @@ func (m *Maintainer) foldable(id string) uint64 {
 // due reports whether m needs compaction with entries up to foldTo foldable,
 // counting its packs only when repack is set. Entries run without a gap up to
 // m's seq, so those at or below foldTo are the first len(entries) - (seq -
-// foldTo).
+// foldTo), or none when seq - foldTo is larger.
 func due(m *margitv1.Manifest, foldTo uint64, repack bool) bool {
 	if repack && len(m.GetPacks()) >= compact.RepackAt && compact.Rollup(m.GetPacks()) != nil {
 		return true
 	}
-	if foldTo >= m.GetSeq() {
-		return len(m.GetEntries()) >= FoldAt
-	}
-	return len(m.GetEntries())-int(m.GetSeq()-foldTo) >= FoldAt //nolint:gosec // seq - foldTo is below seq, and entries number at most seq.
+	entries := uint64(len(m.GetEntries()))
+	young := m.GetSeq() - min(foldTo, m.GetSeq())
+
+	// After a compaction young can be far above entries, so neither
+	// entries - young nor young + FoldAt is safe to compute.
+	return entries >= FoldAt && young <= entries-FoldAt
 }
