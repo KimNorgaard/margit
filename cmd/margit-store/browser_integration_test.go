@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -51,10 +52,23 @@ func newBrowserStore(t *testing.T) *fake.Store {
 	return st
 }
 
-// storagePod serves the sign-in routes and the Storage API over st, with one
-// revocation cache for all, as serve does. change edits the API's
-// configuration.
+// storagePod serves the sign-in routes and the Storage API over st without
+// account checks at sign-in. change edits the API's configuration.
 func storagePod(t *testing.T, idp *forgeIdP, st *fake.Store, change ...func(*storageapi.Config)) *httptest.Server {
+	t.Helper()
+	return policyPod(t, idp, st, podOptions{log: slog.New(slog.DiscardHandler), change: change})
+}
+
+type podOptions struct {
+	// accounts decides on sign-ins. Nil turns the checks off.
+	accounts oidc.AccountPolicy
+	log      *slog.Logger
+	change   []func(*storageapi.Config)
+}
+
+// policyPod is storagePod with options. All routes share one revocation cache,
+// as in serve.
+func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httptest.Server {
 	t.Helper()
 	args := set(oidcArgs(t, "http://127.0.0.1:1"), "oidc-issuer", idp.URL)
 	args = append(args, "-oidc-forge-client-id=forge", "-session-secret-file="+writeFile(t, "secret", forgeSecret(1)))
@@ -70,22 +84,22 @@ func storagePod(t *testing.T, idp *forgeIdP, st *fake.Store, change ...func(*sto
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.accounts = o.accounts
 	revs := token.NewRevocationCache(st, time.Now)
 	p, err := f.provider(t.Context(), revs, idp.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.DiscardHandler)
 	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
 	cfg := storageapi.Config{
 		Store: st, Guard: wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), Names: names.NewCache(st), Audit: aw,
 		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Now: time.Now}, Authz: builtin.New(),
-		Log: log, ReadSlots: make(chan struct{}, 1),
+		Log: o.log, ReadSlots: make(chan struct{}, 1),
 	}
-	for _, f := range change {
+	for _, f := range o.change {
 		f(&cfg)
 	}
-	auth, sessions := f.authHandler(p, aw, log), f.sessionsHandler(p, st, revs, aw, log)
+	auth, sessions := f.authHandler(p, aw, o.log), f.sessionsHandler(p, st, revs, aw, o.log)
 	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withSessions(withAuth(http.NotFoundHandler(), auth), sessions), storageapi.New(cfg))))
 	t.Cleanup(srv.Close)
 	return srv
