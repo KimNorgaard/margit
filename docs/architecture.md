@@ -652,6 +652,7 @@ All run on the same listener.
 Smart HTTP and the Storage API use the same access tokens and the same authorizer.
 The session routes accept only the forge's client secret, which gives no access to repositories.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
+Compare returns the two commits it resolved from one manifest, so a client can pin a later request to them ([Spec 13](spec/13-storage-api.md#86-compare)).
 Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
 It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).

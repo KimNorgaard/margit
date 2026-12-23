@@ -2297,6 +2297,14 @@
         "type": "object",
         "description": "What head adds to base since their merge base.",
         "properties": {
+          "base_oid": {
+            "type": "string",
+            "description": "The commit base resolved to. Object ID in lowercase hex."
+          },
+          "head_oid": {
+            "type": "string",
+            "description": "The commit head resolved to, in the same manifest as base. Object ID in lowercase hex."
+          },
           "merge_base": {
             "type": "string",
             "description": "Object ID in lowercase hex."
@@ -2331,6 +2339,8 @@
           }
         },
         "required": [
+          "base_oid",
+          "head_oid",
           "merge_base",
           "ahead_by",
           "behind_by",

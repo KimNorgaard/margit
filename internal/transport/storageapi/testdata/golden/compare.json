@@ -1,5 +1,6 @@
 {
   "ahead_by": 1,
+  "base_oid": "1448986a82d2617316bc0540ef9606adaad19972",
   "behind_by": 0,
   "commits": [
     {
@@ -69,6 +70,7 @@
       "status": "deleted"
     }
   ],
+  "head_oid": "1bb609847a0c6f24816f588a7bd12d3faf931aad",
   "merge_base": "1448986a82d2617316bc0540ef9606adaad19972",
   "truncated": false
 }

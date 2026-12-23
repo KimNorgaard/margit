@@ -487,6 +487,68 @@ func TestBlobPreviewErrors(t *testing.T) {
 	}
 }
 
+func TestCompare(t *testing.T) {
+	base, head, other := strings.Repeat("a", 40), strings.Repeat("b1", 20), strings.Repeat("c", 40)
+	tips := func(b, h string) string {
+		return `{"base_oid":"` + b + `","head_oid":"` + h + `","merge_base":"` + base + `","ahead_by":1,"behind_by":0,"commits":[],"files":[],"truncated":true}`
+	}
+	for name, tt := range map[string]struct {
+		base, head, query, resp string
+		fails                   bool
+	}{
+		"full refs":      {base: "refs/heads/main", head: "refs/heads/x&y", query: "base=refs%2Fheads%2Fmain&head=refs%2Fheads%2Fx%26y", resp: tips(base, head)},
+		"commit IDs":     {base: base, head: head, query: "base=" + base + "&head=" + head, resp: tips(base, head)},
+		"default branch": {head: head, query: "base=&head=" + head, resp: tips(base, head)},
+
+		"other base":      {base: base, head: head, resp: tips(other, head), fails: true},
+		"other head":      {base: base, head: head, resp: tips(base, other), fails: true},
+		"swapped":         {base: base, head: head, resp: tips(head, base), fails: true},
+		"older server":    {base: base, head: head, resp: `{"merge_base":"` + base + `","ahead_by":1,"behind_by":0,"commits":[],"files":[],"truncated":false}`, fails: true},
+		"no base":         {base: "refs/heads/main", head: "refs/heads/x", resp: `{"head_oid":"` + head + `"}`, fails: true},
+		"no head":         {base: "refs/heads/main", head: "refs/heads/x", resp: `{"base_oid":"` + base + `"}`, fails: true},
+		"null head":       {base: "refs/heads/main", head: "refs/heads/x", resp: `{"base_oid":"` + base + `","head_oid":null}`, fails: true},
+		"short base":      {base: "refs/heads/main", head: "refs/heads/x", resp: tips(base[1:], head), fails: true},
+		"upper case head": {base: "refs/heads/main", head: "refs/heads/x", resp: tips(base, strings.ToUpper(head)), fails: true},
+		"newline in head": {base: "refs/heads/main", head: "refs/heads/x", resp: tips(base, head+`\n`), fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, rec, _ := serve(t, http.StatusOK, tt.resp, nil)
+			got, err := c.Compare(t.Context(), "acme", "app", tt.base, tt.head)
+			if tt.fails {
+				if err == nil || got != nil {
+					t.Fatalf("got %+v, err %v, want an error", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "/-/api/v1/repos/acme/app/compare?" + tt.query; rec.method != http.MethodGet || rec.path != want {
+				t.Errorf("request %s %s, want GET %s", rec.method, rec.path, want)
+			}
+			if got.BaseOid != base || got.HeadOid != head || got.MergeBase != base || got.AheadBy != 1 || !got.Truncated {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestCompareErrors(t *testing.T) {
+	c, _, n := serve(t, http.StatusNotFound, `{"message":"ref not found"}`, nil)
+	if _, err := c.Compare(t.Context(), "acme", "..", "refs/heads/a", "refs/heads/b"); !errors.Is(err, ErrName) || n.Load() != 0 {
+		t.Errorf("repository ..: err %v after %d requests, want ErrName after none", err, n.Load())
+	}
+	var e *Error
+	if _, err := c.Compare(t.Context(), "acme", "app", "refs/heads/a", "refs/heads/b"); !errors.As(err, &e) || e.StatusCode != http.StatusNotFound {
+		t.Errorf("err %v, want a 404 *Error", err)
+	}
+
+	c, _, _ = serve(t, http.StatusOK, strings.Repeat(" ", commitsLimit+1), nil)
+	if _, err := c.Compare(t.Context(), "acme", "app", "refs/heads/a", "refs/heads/b"); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("err %v, want ErrTooLarge", err)
+	}
+}
+
 func TestComparePatch(t *testing.T) {
 	for name, tt := range map[string]struct {
 		declared, size, read int64

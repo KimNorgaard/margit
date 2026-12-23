@@ -663,8 +663,7 @@ Commenting on an outdated file also failed ([#13041](https://github.com/go-gitea
   Show when the original diff is unavailable or incomplete.
 
 **Partly covered.**
-Compare reports the merge base, raw paths and truncation (`docs/spec/13-storage-api.md:282-298`).
-It does not return the resolved tips.
+Compare reports the resolved tips, the merge base, raw paths and truncation ([Spec 13](spec/13-storage-api.md#86-compare)).
 `docs/ui.md:74-75` describes comment anchors, but the forge does not yet store them.
 
 ### Conditions at merge time

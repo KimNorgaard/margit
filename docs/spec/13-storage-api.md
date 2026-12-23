@@ -463,7 +463,16 @@ An object that isn't a commit, an annotated tag included, is 404.
 Compare takes `base` and `head`, each a revision as in section 8.1, and shows what `head` adds to `base` since their merge base.
 Commits with no common ancestor are 404.
 
-`Comparison` has `merge_base`, `ahead_by`, `behind_by`, `commits`, `files` and `truncated`.
+`Comparison` has `base_oid`, `head_oid`, `merge_base`, `ahead_by`, `behind_by`, `commits`, `files` and `truncated`.
+`base_oid` and `head_oid` are the commits that `base` and `head` resolved to, both in the one manifest the server reads the objects at.
+A branch can move right after the response, so a client that wants the same comparison again, or its patch, sends these two IDs and not the branch names.
+The other fields describe the comparison of these two commits.
+
+A server older than `base_oid` and `head_oid` leaves them out.
+A client that relies on them MUST refuse a comparison in which either one is missing or isn't a 40-character lowercase hex object ID, because it can't tell which commits were compared.
+It MUST also refuse one that differs from the commit ID the client sent for that side, because the comparison is then of other commits.
+The ID of an annotated tag resolves to the commit it tags (section 8.1), so such a client sends commit IDs or full ref names.
+
 `ahead_by` counts the commits in `head` that aren't in `base`, and `behind_by` the commits in `base` that aren't in `head`.
 `commits` holds the commits ahead, newest first, at most 250 and at most 8 MiB of them.
 `files` holds the files that differ between the merge base and `head`, in path order, at most 300, with renames found.
