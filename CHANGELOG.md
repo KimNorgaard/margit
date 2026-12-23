@@ -12,6 +12,17 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - If you created the optional forge database with an earlier build of `main`, [back it up](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#back-up-the-database) with that build and then run `margit-forge database migrate`.
   The new schema version adds a `profiles` table, and earlier builds refuse the database afterwards.
   Git and the repository browser don't use this database.
+- Check whether your identity provider's ID tokens hold a claim whose name differs from `sub` only in case, such as `SUB`.
+  Older builds of `margit-store` and `margit-forge` could read the subject from that claim.
+  Both now read only `sub`.
+  The OIDC library still rejects some non-string variants, such as a group list named `SUB`.
+  Give such claims a distinct name.
+    - If the tokens have no `sub`, sign-in fails after the upgrade.
+      Configure the provider to send `sub` before you upgrade.
+    - If the tokens have both claims with different values, users can get a different margit subject at their next sign-in.
+      To keep a user locked out, disable access at the identity provider and revoke both subjects.
+      Revocation alone allows a fresh sign-in after the cutoff.
+      Tokens and sessions issued before the upgrade keep the old subject for up to 8 hours, unless you revoke it.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

@@ -1,6 +1,43 @@
 package oidc
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
+
+// FuzzExactSubject checks that the subject is the string named exactly sub, or
+// empty, whatever other members the claims hold.
+func FuzzExactSubject(f *testing.F) {
+	for _, s := range []string{
+		`{"sub":"alice"}`,
+		`{"sub":"alice","SUB":"mallory"}`,
+		`{"SUB":"mallory","sub":"alice"}`,
+		`{"sub":"alice","\u017fub":"mallory"}`,
+		`{"SUB":"mallory"}`,
+		`{"sub":"","SUB":"mallory"}`,
+		`{"sub":null}`,
+		`{"sub":1}`,
+		`{"sub":"alice","sub":"bob"}`,
+		`{}`,
+		`null`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		var all map[string]json.RawMessage
+		var values map[string]any
+		if json.Unmarshal(b, &all) != nil || json.Unmarshal(b, &values) != nil {
+			return
+		}
+		want, ok := values["sub"].(string)
+		if !ok {
+			want = ""
+		}
+		if got := exactSubject(all); got != want {
+			t.Fatalf("subject %q, want %q", got, want)
+		}
+	})
+}
 
 // FuzzParseJWKS checks that a key set either fails or holds at least one key,
 // and that no key is empty.

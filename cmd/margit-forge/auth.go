@@ -189,7 +189,7 @@ func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier str
 	if !ok {
 		return "", fmt.Errorf("%w: no id_token in the token response", webui.ErrSignInRefused)
 	}
-	if err := p.verifier.verify(ctx, raw, nonce); err != nil {
+	if _, err := p.verifier.verify(ctx, raw, nonce); err != nil {
 		return "", err
 	}
 	return raw, nil

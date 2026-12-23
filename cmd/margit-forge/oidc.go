@@ -150,21 +150,23 @@ func checkHTTPS(name, s string) error {
 	return nil
 }
 
-// verify returns errIDToken for a token that fails a check. An unreachable IdP
-// wraps errUnavailable, and an ended request returns the context's error.
-func (v *idTokenVerifier) verify(ctx context.Context, raw, nonce string) error {
+// verify returns the sub claim of a valid token, and errIDToken for a token
+// that fails a check. An unreachable IdP wraps errUnavailable, and an ended
+// request returns the context's error.
+func (v *idTokenVerifier) verify(ctx context.Context, raw, nonce string) (subject string, err error) {
 	now := v.now()
 	var unavailable error
 	t, err := v.oidc.Verify(context.WithValue(ctx, unavailableKey{}, &unavailable), raw)
+	var all map[string]json.RawMessage
 	switch {
 	case unavailable != nil:
-		return unavailable
+		return "", unavailable
 	case ctx.Err() != nil:
-		return ctx.Err()
-	case err != nil || !validType(raw) || !v.validClaims(t, nonce, now):
-		return errIDToken
+		return "", ctx.Err()
+	case err != nil || !validType(raw) || t.Claims(&all) != nil || !v.validClaims(t, all, nonce, now):
+		return "", errIDToken
 	}
-	return nil
+	return exactSubject(all), nil
 }
 
 // validType refuses JOSE types other than an ID token's. The signature has
@@ -192,19 +194,29 @@ func validType(raw string) bool {
 
 // idTokenClaims are the claims go-oidc doesn't check or expose.
 type idTokenClaims struct {
-	Subject string           `json:"sub"`
-	AZP     *string          `json:"azp"`
-	NBF     *json.Number     `json:"nbf"`
-	Email   string           `json:"email"`
-	Events  *json.RawMessage `json:"events"`
-	Scope   *json.RawMessage `json:"scope"`
-	SCP     *json.RawMessage `json:"scp"`
+	AZP    *string          `json:"azp"`
+	NBF    *json.Number     `json:"nbf"`
+	Email  string           `json:"email"`
+	Events *json.RawMessage `json:"events"`
+	Scope  *json.RawMessage `json:"scope"`
+	SCP    *json.RawMessage `json:"scp"`
 }
 
-func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, nonce string, now time.Time) bool {
+// exactSubject returns the claim named exactly sub, or "" if it is missing or
+// not a string. encoding/json matches struct fields in any case, so a struct,
+// go-oidc's IDToken included, can hold the value of SUB instead.
+func exactSubject(all map[string]json.RawMessage) string {
+	var sub string
+	if err := json.Unmarshal(all["sub"], &sub); err != nil {
+		return ""
+	}
+	return sub
+}
+
+// validClaims checks the claims of t, which all holds by exact name.
+func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, all map[string]json.RawMessage, nonce string, now time.Time) bool {
 	var c idTokenClaims
-	var all map[string]json.RawMessage
-	if t.Claims(&c) != nil || t.Claims(&all) != nil {
+	if t.Claims(&c) != nil {
 		return false
 	}
 
@@ -225,7 +237,7 @@ func (v *idTokenVerifier) validClaims(t *gooidc.IDToken, nonce string, now time.
 		return false
 	case len(t.Audience) > 1 && c.AZP == nil:
 		return false
-	case c.Subject == "":
+	case exactSubject(all) == "":
 		return false
 	// A missing iat reads as the zero time, so it fails here.
 	case t.IssuedAt.Before(now.Add(-maxTokenAge)) || t.IssuedAt.After(now.Add(maxTokenSkew)):

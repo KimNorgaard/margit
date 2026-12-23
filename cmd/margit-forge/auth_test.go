@@ -287,7 +287,7 @@ func (p *fakeIdP) jwk() map[string]any {
 }
 
 // sign returns a token with an RS256 signature, whatever header says.
-func (p *fakeIdP) sign(header string, claims map[string]any) (string, error) {
+func (p *fakeIdP) sign(header string, claims any) (string, error) {
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
