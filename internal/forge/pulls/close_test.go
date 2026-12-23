@@ -355,12 +355,13 @@ func TestDocumentedGrants(t *testing.T) {
 
 	pr := mustOpen(t, serve, request())
 	mustComment(t, serve, comment(pr))
-	mustClose(t, serve, closing(pr))
+	mustClose(t, serve, closing(mustRefresh(t, serve, refreshing(pr))))
 	for name, query := range map[string]string{
 		"read the closer":               `SELECT closer_subject FROM margit_collaboration.pull_requests`,
 		"insert a state":                `INSERT INTO margit_collaboration.pull_requests (state) VALUES ('closed')`,
 		"insert an account of a closer": `INSERT INTO margit_collaboration.pull_requests (closer_account_id) VALUES ('x')`,
 		"insert a subject of a closer":  `INSERT INTO margit_collaboration.pull_requests (closer_subject) VALUES ('x')`,
+		"change a version":              `UPDATE margit_collaboration.pull_request_versions SET source_oid = target_oid`,
 		"change a title":                `UPDATE margit_collaboration.pull_requests SET title = 'x'`,
 	} {
 		_, err := serve.ExecContext(t.Context(), query)
@@ -436,6 +437,7 @@ func TestHandlerClose(t *testing.T) {
 	}
 }
 
+// A refresh takes the same body.
 func TestHandlerRefusesClose(t *testing.T) {
 	a := newAPI(t, nil)
 	key := func(values ...string) http.Header { return http.Header{"Idempotency-Key": values} }
@@ -457,9 +459,11 @@ func TestHandlerRefusesClose(t *testing.T) {
 		"null as version":   {`{"version_id":null}`, nil, http.StatusUnprocessableEntity},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := a.request("mgt_alice", closePath, tt.body)
-			maps.Copy(r.Header, tt.header)
-			a.want(r, tt.status)
+			for _, path := range []string{closePath, refreshPath} {
+				r := a.request("mgt_alice", path, tt.body)
+				maps.Copy(r.Header, tt.header)
+				a.want(r, tt.status)
+			}
 		})
 	}
 	if len(a.calls) != 0 {

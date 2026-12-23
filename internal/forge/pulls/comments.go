@@ -39,10 +39,10 @@ type CommentRequest struct {
 //
 // On every request, retries included, the caller authenticates the author and
 // checks write access. The idempotency key belongs to the author's account and
-// the repository, and Open and Close use the same keys. A retry for the same
-// version and body returns the comment as it was first recorded, even if the
-// login differs now. Any other use of the key returns ErrConflict, also if the
-// version isn't in the repository.
+// the repository, and Open, Close and Refresh use the same keys. A retry for the
+// same version and body returns the comment as it was first recorded, even if
+// the login differs now. Any other use of the key returns ErrConflict, also if
+// the version isn't in the repository.
 //
 // After any other error the comment may exist, because the reply to the commit
 // can be lost. Retrying with the same key is safe. If the schema doesn't match

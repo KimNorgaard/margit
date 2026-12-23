@@ -730,10 +730,10 @@ Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077
 - OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
-  Its row holds the SHA-384 digest of the request and names the result, which is a comment if `comment_id` is set, and otherwise the version that was opened or closed.
+  Its row holds the SHA-384 digest of the request and names the result, which is a comment if `comment_id` is set, and otherwise the version that was opened, added or closed.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
   The role that writes them must get only `SELECT` and `INSERT` on those tables.
-  On `pull_requests` it needs `UPDATE` of `state` and the closer columns, and of no other column.
+  On `pull_requests` it needs `UPDATE` of `state`, `current_version_id` and the closer columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
 
 Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write` transaction.
@@ -796,7 +796,7 @@ The sign-in callback assigns the profile after storage has created the session a
 
 ## Forge pull requests
 
-`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads and closes one by repository ID and pull request ID, shows the diff of a version, and adds and lists comments on a version ([ADR 0076](adr/0076-pull-request-versions.md)).
+`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads, refreshes and closes one by repository ID and pull request ID, shows the diff of a version, and adds and lists comments on a version ([ADR 0076](adr/0076-pull-request-versions.md)).
 It serves them as JSON under `/-/forge/v1/` in `margit-forge` ([Spec 14](spec/14-forge-api.md)).
 The API is off unless the forge has a database and the reviewer secret that storage's active accounts route accepts.
 
@@ -820,8 +820,11 @@ To open a pull request, the handler makes these calls to storage with the caller
   It needs no comparison, because the comment names a recorded version.
 - Closing a pull request also makes the first three calls, for a retry too, then one database write, and then the last call.
   It compares no branches and moves no ref.
+- Refreshing a pull request makes the same six calls as opening one, and the same four for a retry.
+  The lookup of the key also reads the version that the caller expects to be current, and the comparison is of that version's branches.
+  If the pull request is closed or has another current version by then, the handler answers 409 without a comparison.
 - Listing the comments of a version makes the first two calls and one database read.
-- Before it answers with a pull request, a comment, a list, or a conflict because a pull request is closed or has another current version, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
+- Before it answers with a pull request, a comment, a list, a conflict because a pull request is closed or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
   For a POST that succeeded the record is already committed then, so a refusal withholds only the response, and a retry returns the record once the caller has access again.
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
@@ -850,6 +853,20 @@ Closing has rules of its own:
 - The digest covers the operation, the pull request ID and the version ID.
 - A retry never changes the recorded closer, even from another login of the account.
   The time of the close isn't stored.
+
+Refreshing adds a version, with these rules:
+
+- One statement makes the new version the current one, inserts it and inserts the key, but only if the pull request is open and its current version is the one the caller named.
+  Refreshes and closes of one pull request wait for each other, so only one of them succeeds at a version.
+- The statement copies the refs from the version the caller named and changes neither the opener nor an earlier version.
+  The new version records its own author's account ID and subject.
+- The digest covers the operation, the pull request ID and the version the caller named, and leaves out the OIDs.
+  The key's row names the new version, so a retry returns that one, as open, whatever happened since.
+- If the key was used for another request, the transaction rolls back.
+- The lookup before the comparison reads the state of the pull request first and the key second.
+  In the other order, a retry could miss the key of an attempt that commits in between and report its version as a conflict.
+- The commits can be the same as before.
+  The new version isn't registered in storage.
 
 Comments are on a version as a whole, and these rules apply to them:
 

@@ -18,9 +18,10 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   It replaces the grant on the whole `pull_requests` table with grants on single columns.
   The old grant lets the role insert pull requests that are already closed, with a forged closer.
   The block also grants `UPDATE` on `state` and the two closer columns, and without it closing a pull request is 503.
+  It grants `UPDATE` on `current_version_id` too, and without it refreshing a pull request is 503.
   Run it again if you ran it with an earlier build that already had version 5.
   It grants `SELECT` and `INSERT` on `idempotency_keys` and `pull_request_comments`, which are new in version 4.
-  Without the grant on `idempotency_keys`, every attempt to open or close a pull request or to comment is 503, retries included, but reads still work and don't reveal the missing grant.
+  Without the grant on `idempotency_keys`, every attempt to open, refresh or close a pull request or to comment is 503, retries included, but reads still work and don't reveal the missing grant.
   Without the one on `pull_request_comments`, adding and listing comments is 503.
   A build refuses a database with another schema version than its own.
   With profiles on, the profile page therefore returns 503 and sign-ins create no profiles on forge pods whose build doesn't match the database.

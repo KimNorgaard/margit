@@ -13,7 +13,7 @@ The optional forge adds review and merging to the repository browser and the pul
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram shows the complete Forge API, of which only [pull requests with one version, closing them, their diffs and comments on that version](architecture.md#forge-pull-requests) exist.
+The diagram shows the complete Forge API, of which only [pull requests with their versions, closing them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
 
 ```mermaid
 flowchart TB
@@ -172,7 +172,7 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
-| Forge API | Forge | New versions, reviews, replies and line comments, besides opening, listing, reading and closing pull requests, their diffs, and comments on a version |
+| Forge API | Forge | Reviews, replies and line comments, besides opening, listing, reading, refreshing and closing pull requests, their diffs, and comments on a version |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.
@@ -187,7 +187,7 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
-- Besides the [profiles](architecture.md#forge-profiles) and the [pull requests with one version and comments on it](architecture.md#forge-pull-requests) it has today, the forge stores later versions, replies, line comments and operation records in PostgreSQL.
+- Besides the [profiles](architecture.md#forge-profiles) and the [pull requests with their versions and comments](architecture.md#forge-pull-requests) it has today, the forge stores replies, line comments and operation records in PostgreSQL.
   Today's pull requests aren't registered in storage, so they never qualify for independent review.
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.

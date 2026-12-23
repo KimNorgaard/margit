@@ -355,6 +355,12 @@ func TestRefusesOtherSchema(t *testing.T) {
 	if _, err := pulls.Close(t.Context(), db, closing(pr)); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("Close: got %v, want ErrIncompatible", err)
 	}
+	if _, _, err := pulls.StartRefresh(t.Context(), db, refreshing(pr)); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("StartRefresh: got %v, want ErrIncompatible", err)
+	}
+	if _, err := pulls.Refresh(t.Context(), db, refreshing(pr)); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("Refresh: got %v, want ErrIncompatible", err)
+	}
 	if _, _, err := pulls.ListComments(t.Context(), db, comment(pr).Version, "", 1); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("ListComments: got %v, want ErrIncompatible", err)
 	}
