@@ -32,9 +32,12 @@ var (
 
 // archive stores whole generations in a bucket of its own.
 type archive struct {
-	verifier accounts.Verifier
-	st       *fake.Store
-	down     bool
+	verifier interface {
+		accounts.Verifier
+		audit.Verifier
+	}
+	st   *fake.Store
+	down bool
 	// lossy makes Export report success without a write.
 	lossy bool
 }
@@ -82,32 +85,77 @@ func (a *archive) get(ctx context.Context, gen uint64) ([]byte, error) {
 	return b, nil
 }
 
-// CheckHistory follows the digests from g back to startGeneration.
-func (a *archive) CheckHistory(ctx context.Context, g accounts.Generation, startGeneration uint64) error {
+// walk follows the digests from g back to generation first, and returns that
+// generation without its intent.
+func (a *archive) walk(ctx context.Context, g accounts.Generation, first, startGeneration uint64) (accounts.Generation, error) {
 	d, current := g.Directory, g.Envelope
-	for d.GetGeneration() > startGeneration {
+	for d.GetGeneration() > first {
 		gen := d.GetGeneration() - 1
 		b, err := a.get(ctx, gen)
 		if err != nil {
-			return err
+			return accounts.Generation{}, err
 		}
 		env, prev, err := recordEnvelope(b)
 		if err != nil {
-			return err
+			return accounts.Generation{}, err
 		}
 		sum := sha512.Sum384(env)
 		if !bytes.Equal(sum[:], d.GetPreviousSha384()) || prev.GetGeneration() != gen {
-			return errRecord
+			return accounts.Generation{}, errRecord
 		}
 		pc, nc := config(prev), config(d)
 		pc.StartGeneration, nc.StartGeneration = startGeneration, startGeneration
 		if _, err := accounts.VerifySuccessor(ctx, a.verifier, accounts.Signed{Config: pc, Envelope: env}, accounts.Signed{Config: nc, Envelope: current}); err != nil {
-			return fmt.Errorf("%w: %w", errRecord, err)
+			return accounts.Generation{}, fmt.Errorf("%w: %w", errRecord, err)
 		}
 		d, current = prev, env
 	}
-	if m := d.GetMutation(); m != initialize && m != recovery {
+	return accounts.Generation{Directory: d, Envelope: current}, nil
+}
+
+func (a *archive) CheckHistory(ctx context.Context, g accounts.Generation, startGeneration uint64) error {
+	first, err := a.walk(ctx, g, startGeneration, startGeneration)
+	if err != nil {
+		return err
+	}
+	if m := first.Directory.GetMutation(); m != initialize && m != recovery {
 		return errRecord
+	}
+	return nil
+}
+
+func (a *archive) CheckGap(ctx context.Context, from, g accounts.Generation, startGeneration uint64) error {
+	if err := a.Preflight(ctx, from, g.Directory); err != nil {
+		return err
+	}
+	first, err := a.walk(ctx, g, from.Directory.GetGeneration(), startGeneration)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(first.Envelope, from.Envelope) {
+		return errRecord
+	}
+	return nil
+}
+
+func (a *archive) Preflight(ctx context.Context, g accounts.Generation, _ *margitv1.AccountDirectory) error {
+	if err := a.Confirm(ctx, g); err != nil {
+		return err
+	}
+	d, err := accounts.Decode(ctx, a.verifier, config(g.Directory), g.Envelope)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRecord, err)
+	}
+	event := g.Intent.GetEvent()
+	if err := a.verifier.Verify(ctx, signing.ScopeAudit, audit.Message(event), g.Intent.GetSignatures()); err != nil {
+		return fmt.Errorf("%w: %w", errRecord, err)
+	}
+	e := &margitv1.AuditEvent{}
+	if err := proto.Unmarshal(event, e); err != nil {
+		return fmt.Errorf("%w: %w", errRecord, err)
+	}
+	if err := accounts.MatchIntent(e, d); err != nil {
+		return fmt.Errorf("%w: %w", errRecord, err)
 	}
 	return nil
 }

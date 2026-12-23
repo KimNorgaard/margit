@@ -340,6 +340,8 @@ It looks up the account of an exact issuer and subject, and can bind a new one f
 Pods that race to bind one subject all return the account ID that won.
 The [recovery bucket](spec/03-bucket-layout.md#45-account-recovery-bucket) holds immutable snapshots and deltas.
 A cold start checks the complete history up to the live generation.
+A pod that missed later generations rereads the record of the last one it confirmed, verifies it with the archive's trusted keys and client history, and checks only the history after it.
+It keeps that generation in memory only, so a restart checks the complete history again.
 Keep the historical client configuration for every change in the epoch.
 Sign-in does not yet read or write this directory.
 

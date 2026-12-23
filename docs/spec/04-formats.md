@@ -619,7 +619,8 @@ Exactly one of the following fields is present.
   It contains every directory field except the bindings, the inserted binding for a bind, the original signatures and the SHA-384 digest of the resulting signed envelope.
   The directory header carries the preceding digest.
 
-A replay reader MUST start at the pinned snapshot and verify each consecutive signed directory and its corresponding signed intent before advancing.
+A replay reader MUST start at the pinned snapshot, or at a generation the same process already verified back to that snapshot, and verify each consecutive signed directory and its corresponding signed intent before advancing.
+A process that resumes this way holds the generation in memory, and first confirms its record in the archive and verifies it as a replay would ([Spec 3, Bucket layout](03-bucket-layout.md#44-account-directory)).
 For each delta, verify the previous envelope digest and retain every previous binding.
 Insert the new binding, if present, in subject order.
 Encode the directory and its original signatures and compare the resulting envelope digest.
