@@ -393,6 +393,55 @@ func TestSessionRevoked(t *testing.T) {
 	}
 }
 
+// The account check decides about an exchange by the start of the session, and
+// never stops a logout.
+func TestSessionAccount(t *testing.T) {
+	for name, tc := range accountCases() {
+		t.Run(name, func(t *testing.T) {
+			st, at := sessionStore(t), now
+			s := newPod(st, key(t, 1), func() time.Time { return at })
+			id, digest := createSession(t, s), digestOf("secret")
+			s.Accounts = tc.accounts
+			at = now.Add(time.Hour)
+			tok, err := s.Exchange(t.Context(), id, digest)
+			switch {
+			case tc.err != nil:
+				if !errors.Is(err, tc.err) || errors.Is(err, ErrInvalid) || tok != "" {
+					t.Errorf("exchange: %q, %v, want %v", tok, err, tc.err)
+				}
+			case tc.refused:
+				if !errors.Is(err, ErrInvalid) || tok != "" {
+					t.Errorf("exchange: %q, %v, want ErrInvalid", tok, err)
+				}
+			case err != nil || tok == "":
+				t.Errorf("exchange: %q, %v, want a token", tok, err)
+			}
+
+			if err := s.End(t.Context(), id, digest); err != nil {
+				t.Errorf("logout: %v", err)
+			}
+			if got := matching(t, st, endedKeys); len(got) != 1 {
+				t.Errorf("markers %q, want one", got)
+			}
+		})
+	}
+}
+
+// A revoked session is refused before the account check, so the forge doesn't
+// get a 503 for it when the check fails.
+func TestSessionRevokedBeforeAccount(t *testing.T) {
+	st := sessionStore(t)
+	s := newPod(st, key(t, 1), clock)
+	s.Accounts = fakeAccounts{err: errStore}
+	id := createSession(t, s)
+	if err := RevokeID(t.Context(), st, id, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exchange(t.Context(), id, digestOf("secret")); !errors.Is(err, ErrInvalid) {
+		t.Errorf("got %v, want ErrInvalid", err)
+	}
+}
+
 // Logout on one pod ends the session on another at once, although that pod
 // has just used it.
 func TestSessionEnd(t *testing.T) {
