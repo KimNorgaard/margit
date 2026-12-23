@@ -320,7 +320,13 @@ func TestSessionAudit(t *testing.T) {
 func TestAccountDirectoryAudit(t *testing.T) {
 	e := newAuditEnv(t)
 	w := audit.NewWriter(e.s, signingtest.Signer(), time.Now)
-	for _, m := range []margitv1.AccountMutation{margitv1.AccountMutation_ACCOUNT_MUTATION_BIND, margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN} {
+	const (
+		bind       = margitv1.AccountMutation_ACCOUNT_MUTATION_BIND
+		resign     = margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN
+		suspend    = margitv1.AccountMutation_ACCOUNT_MUTATION_SUSPEND
+		reactivate = margitv1.AccountMutation_ACCOUNT_MUTATION_REACTIVATE
+	)
+	for _, m := range []margitv1.AccountMutation{bind, resign, suspend, reactivate} {
 		i := &margitv1.AccountDirectoryIntent{
 			DirectoryId: ulid.New(auditBase), Epoch: ulid.New(auditBase), Generation: 7,
 			WriterToken: []byte(strings.Repeat("\xab", 16)), Mutation: m,
@@ -329,10 +335,14 @@ func TestAccountDirectoryAudit(t *testing.T) {
 			DirectoryId: i.GetDirectoryId(), Epoch: i.GetEpoch(), Generation: 7,
 			WriterToken: strings.Repeat("ab", 16), Mutation: m.String(),
 		}
-		if m == margitv1.AccountMutation_ACCOUNT_MUTATION_BIND {
-			issuer, sub, id := "https://issuer.example", "Alice", ulid.New(auditBase)
-			i.Issuer, i.Subject, i.AccountId = issuer, sub, id
-			want.Issuer, want.Subject, want.AccountId = &issuer, &sub, &id
+		if m == bind {
+			issuer, sub := "https://issuer.example", "Alice"
+			i.Issuer, i.Subject = issuer, sub
+			want.Issuer, want.Subject = &issuer, &sub
+		}
+		if m != resign {
+			id := ulid.New(auditBase)
+			i.AccountId, want.AccountId = id, &id
 		}
 		ev := &margitv1.AuditEvent{Actor: "operator", Body: &margitv1.AuditEvent_AccountDirectoryIntent{AccountDirectoryIntent: i}}
 		if err := w.Write(t.Context(), ev); err != nil {

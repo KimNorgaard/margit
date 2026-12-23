@@ -2186,7 +2186,7 @@
       },
       "AuditAccountDirectoryIntent": {
         "type": "object",
-        "description": "A proposed directory change. Only a bind includes issuer, subject and account_id.",
+        "description": "A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.",
         "properties": {
           "directory_id": {
             "type": "string"

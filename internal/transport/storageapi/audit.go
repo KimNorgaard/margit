@@ -117,8 +117,13 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 			DirectoryId: i.GetDirectoryId(), Epoch: i.GetEpoch(), Generation: i.GetGeneration(),
 			WriterToken: hex.EncodeToString(i.GetWriterToken()), Mutation: i.GetMutation().String(),
 		}
-		if i != nil && i.GetMutation() == margitv1.AccountMutation_ACCOUNT_MUTATION_BIND {
-			intent.Issuer, intent.Subject, intent.AccountId = &i.Issuer, &i.Subject, &i.AccountId
+		m := i.GetMutation()
+		bind := m == margitv1.AccountMutation_ACCOUNT_MUTATION_BIND
+		if i != nil && bind {
+			intent.Issuer, intent.Subject = &i.Issuer, &i.Subject
+		}
+		if i != nil && (bind || m == margitv1.AccountMutation_ACCOUNT_MUTATION_SUSPEND || m == margitv1.AccountMutation_ACCOUNT_MUTATION_REACTIVATE) {
+			intent.AccountId = &i.AccountId
 		}
 		out.AccountDirectoryIntent = intent
 	case *margitv1.AuditEvent_SessionGrant:
