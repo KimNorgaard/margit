@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -194,10 +195,61 @@ func TestVerifySubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		subject, err := v.verify(t.Context(), raw, "n")
+		id, err := v.verify(t.Context(), raw, "n")
 		checkVerdict(t, tt.members, err, tt.want != "")
-		if subject != tt.want {
-			t.Errorf("%s: subject %q, want %q", tt.members, subject, tt.want)
+		if id.Subject != tt.want {
+			t.Errorf("%s: subject %q, want %q", tt.members, id.Subject, tt.want)
+		}
+	}
+}
+
+// TestVerifyIdentity checks that a valid token gives the exact subject and only
+// the configured claim, and that a refused token gives nothing.
+func TestVerifyIdentity(t *testing.T) {
+	p := newIdP(t)
+	c := newTestClock()
+	v := testVerifier(t, p, c.now)
+	now := c.now().Unix()
+	type m = map[string]any
+	for _, tt := range []struct {
+		claim, members string
+		want           m
+	}{
+		{"", `"email":"a@example.com","email_verified":true,"name":"A"`, nil},
+		{"preferred_username", `"preferred_username":"Älice B","email":"a@example.com","email_verified":true,"name":"A"`, m{"preferred_username": "Älice B"}},
+		{"preferred_username", `"preferred_username":""`, m{"preferred_username": ""}},
+		{"preferred_username", `"name":"A"`, m{}},
+		{"preferred_username", `"Preferred_Username":"bob"`, m{}},
+		{"preferred_username", `"preferred_username":"a","PREFERRED_USERNAME":"bob"`, m{"preferred_username": "a"}},
+		{"preferred_username", `"preferred_username":null`, m{}},
+		{"preferred_username", `"preferred_username":1`, m{}},
+		{"preferred_username", `"preferred_username":true`, m{}},
+		{"preferred_username", `"preferred_username":["a"]`, m{}},
+		{"preferred_username", `"preferred_username":{"a":"b"}`, m{}},
+		{"email", `"email":"a@example.com","email_verified":true,"name":"A"`, m{"email": "a@example.com", "email_verified": true}},
+		{"email", `"email":"a@example.com","email_verified":false`, m{"email": "a@example.com", "email_verified": false}},
+		{"email", `"email":"a@example.com"`, m{"email": "a@example.com"}},
+		{"email", `"email":"a@example.com","email_verified":"true"`, m{"email": "a@example.com"}},
+		{"email", `"email":"a@example.com","email_verified":1`, m{"email": "a@example.com"}},
+		{"email", `"email":"a@example.com","email_verified":null`, m{"email": "a@example.com"}},
+		{"email", `"email":"a@example.com","EMAIL":"b@example.com","EMAIL_VERIFIED":true`, m{"email": "a@example.com"}},
+	} {
+		v.handleClaim = tt.claim
+		for _, aud := range []string{"forge", "cli"} {
+			claims := fmt.Sprintf(`{"iss":%q,"aud":%q,"iat":%d,"exp":%d,"nonce":"n","sub":"Alice|ö:1 ","SUB":"mallory",%s}`, p.URL, aud, now, now+3600, tt.members)
+			raw, err := p.sign(rs256Header, jsontext.Value(claims))
+			if err != nil {
+				t.Fatal(err)
+			}
+			name, want := aud+" "+tt.claim+" "+tt.members, webui.Identity{}
+			if aud == "forge" {
+				want = webui.Identity{Subject: "Alice|ö:1 ", Claims: tt.want}
+			}
+			id, err := v.verify(t.Context(), raw, "n")
+			checkVerdict(t, name, err, aud == "forge")
+			if !reflect.DeepEqual(id, want) {
+				t.Errorf("%s: identity %#v, want %#v", name, id, want)
+			}
 		}
 	}
 }
@@ -464,6 +516,51 @@ func FuzzExactSubject(f *testing.F) {
 		}
 		if got := exactSubject(all); got != want {
 			t.Fatalf("subject %q, want %q", got, want)
+		}
+	})
+}
+
+// FuzzVerifiedIdentity checks that the identity holds the exact subject and the
+// configured claim, and nothing else from the token.
+func FuzzVerifiedIdentity(f *testing.F) {
+	for _, s := range []struct{ claim, claims string }{
+		{"", `{"sub":"alice","email":"a@example.com","email_verified":true}`},
+		{"email", `{"sub":"alice","email":"a@example.com","email_verified":true,"name":"A"}`},
+		{"email", `{"sub":"alice","email":"a@example.com","email_verified":"true"}`},
+		{"email", `{"sub":"alice","email":"a@example.com","email_verified":null}`},
+		{"email", `{"sub":"alice","EMAIL":"b@example.com","EMAIL_VERIFIED":true}`},
+		{"email", `{"email":"a@example.com","email":null,"email_verified":true,"email_verified":false}`},
+		{"email_verified", `{"sub":"alice","email_verified":true}`},
+		{"preferred_username", `{"SUB":"mallory","sub":"alice","preferred_username":"\u00c4lice","Preferred_Username":"bob"}`},
+		{"preferred_username", `{"sub":"alice","preferred_username":["a"]}`},
+		{"preferred_username", `{"sub":"alice","preferred_username":"\ud800"}`},
+		{"sub", `{"sub":"alice","\u017fub":"mallory"}`},
+		{"name", `{}`},
+		{"name", `null`},
+	} {
+		f.Add(s.claim, []byte(s.claims))
+	}
+	f.Fuzz(func(t *testing.T, claim string, b []byte) {
+		var all map[string]jsonv1.RawMessage
+		var values map[string]any
+		if jsonv1.Unmarshal(b, &all) != nil || jsonv1.Unmarshal(b, &values) != nil {
+			return
+		}
+		var want webui.Identity
+		if subject, ok := values["sub"].(string); ok {
+			want.Subject = subject
+		}
+		if claim != "" {
+			want.Claims = map[string]any{}
+			if s, ok := values[claim].(string); ok {
+				want.Claims[claim] = s
+			}
+			if verified, ok := values["email_verified"].(bool); ok && claim == "email" {
+				want.Claims["email_verified"] = verified
+			}
+		}
+		if got := verifiedIdentity(all, claim); !reflect.DeepEqual(got, want) {
+			t.Fatalf("claim %q: identity %#v, want %#v", claim, got, want)
 		}
 	})
 }

@@ -29,6 +29,10 @@ type authConfig struct {
 	sessionSecretFile  string
 	loginKeyFile       string
 	csrfKeyFile        string
+
+	// handleClaim names the ID token claim that Redeem returns for profile
+	// handles, or is empty for none. No flag sets it yet.
+	handleClaim string
 }
 
 func addAuthFlags(fs *flag.FlagSet, c *authConfig) {
@@ -174,25 +178,27 @@ func (p *identityProvider) authCodeURL(state, nonce, verifier string) string {
 
 // redeem implements webui.Auth.Redeem. An oauth2 error can hold the token
 // endpoint's response, so none of its text is passed on.
-func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier string) (string, error) {
+func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier string) (string, webui.Identity, error) {
+	var none webui.Identity
 	t, err := p.oauth2.Exchange(context.WithValue(ctx, oauth2.HTTPClient, p.client), code, oauth2.VerifierOption(verifier))
 	var refused *oauth2.RetrieveError
 	switch {
 	case errors.As(err, &refused):
-		return "", fmt.Errorf("%w: the token endpoint answered with status %d", webui.ErrSignInRefused, refused.Response.StatusCode)
+		return "", none, fmt.Errorf("%w: the token endpoint answered with status %d", webui.ErrSignInRefused, refused.Response.StatusCode)
 	case errors.Is(err, errUnavailable):
-		return "", errUnavailable
+		return "", none, errUnavailable
 	case err != nil:
-		return "", errors.New("the token endpoint sent an invalid response")
+		return "", none, errors.New("the token endpoint sent an invalid response")
 	}
 	raw, ok := t.Extra("id_token").(string)
 	if !ok {
-		return "", fmt.Errorf("%w: no id_token in the token response", webui.ErrSignInRefused)
+		return "", none, fmt.Errorf("%w: no id_token in the token response", webui.ErrSignInRefused)
 	}
-	if _, err := p.verifier.verify(ctx, raw, nonce); err != nil {
-		return "", err
+	id, err := p.verifier.verify(ctx, raw, nonce)
+	if err != nil {
+		return "", none, err
 	}
-	return raw, nil
+	return raw, id, nil
 }
 
 // readKey reads 32 random bytes in unpadded base64url, with an optional
