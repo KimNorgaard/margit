@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -45,14 +46,16 @@ var (
 
 // s3Archive is the backup bucket for the account directory, on AWS S3 or the
 // S3-compatible store at an explicit endpoint. The store can put the session
-// token of a request in its reply, so no error quotes a reply.
+// token of a request in its reply, so no error quotes a reply. It is safe for
+// concurrent use, except for RetainedUntil.
 type s3Archive struct {
 	hiddenStore
 	client *awss3.Client
 	bucket string
 
-	// retainedUntil comes from the last successful Get.
-	retainedUntil time.Time
+	// retainedUntil comes from the last successful Get. It is atomic because
+	// every Get stores it, including concurrent ones that never read it.
+	retainedUntil atomic.Pointer[time.Time]
 }
 
 // newArchive returns the archive that c names. The aws.Config is built by hand,
@@ -158,8 +161,10 @@ func checkDefaultRetention(c *types.ObjectLockConfiguration) error {
 	return nil
 }
 
-// RetainedUntil implements archiveStore.
-func (a *s3Archive) RetainedUntil() time.Time { return a.retainedUntil }
+// RetainedUntil implements archiveStore. The caller must exclude every other Get
+// from its own Get until this returns, as a fenced replay does. Otherwise the
+// time can belong to another object, which the atomic field doesn't prevent.
+func (a *s3Archive) RetainedUntil() time.Time { return aws.ToTime(a.retainedUntil.Load()) }
 
 // requireRetention fails every GetObject of an object without a COMPLIANCE
 // retention that hasn't ended, or that a delete marker hides. RustFS leaves the
@@ -187,7 +192,7 @@ func (a *s3Archive) requireRetention(stack *middleware.Stack) error {
 				_ = o.Body.Close()
 				return out, md, err
 			}
-			a.retainedUntil = until
+			a.retainedUntil.Store(&until)
 			return out, md, nil
 		}), middleware.Before)
 }
