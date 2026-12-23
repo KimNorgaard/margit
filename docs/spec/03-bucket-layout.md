@@ -291,7 +291,8 @@ If the last records are hidden that way or lost, the replay ends early and nothi
 A live generation may also have been committed without its export.
 An operator MUST reconcile the result with the live directory and independently retained evidence before restoring a directory or allowing new bindings.
 Section 4.7 specifies the comparison with the live directory.
-The comparison with independently retained evidence and the check of a recovered epoch against its parent are not specified yet.
+Section 4.8 specifies the check of a recovered epoch against its parent.
+The comparison with independently retained evidence is not specified yet.
 
 ### 4.7. Reconciliation with the live directory
 
@@ -340,6 +341,42 @@ When the live directory is one generation ahead, a lost last record looks the sa
 If the archive lost its last records and the live directory was restored from an equally old copy, the two agree on a history without the later bindings.
 Only evidence retained outside both buckets, such as an independent record of the last generation and its digest, can rule out these cases.
 New bindings stay disabled until the operator has compared that evidence with the result.
+
+### 4.8. The first generation of a recovered epoch
+
+A recovery continues the directory in a new epoch.
+Its first generation is a full snapshot, so a replay of the new epoch never reads the old one.
+If the recovery dropped a binding or a suspension, nothing in the new epoch would show it.
+The same person could then get a second account ID, or a suspended one could sign in again.
+The check in this section compares the new generation with its parent, the generation it continues, before anyone publishes it.
+
+The parent is the generation that a successful reconciliation returned, after the operator has compared it with independently retained evidence.
+The fence of Section 4.6 stays in place.
+The parent has version 1 or 2, and the new generation has version 2.
+This is the only way a version 1 directory moves to version 2.
+The check reads the two signed directories and their configurations, and writes nothing.
+
+- The reader MUST take the version of the parent from the configuration of its epoch, and MUST refuse a new generation that does not have version 2.
+- It MUST verify each signed directory against the configuration of its own epoch, and MUST accept only signatures by keys it trusts now.
+  Accepting a parent signed by a retired or compromised key needs independent evidence, and is not specified yet.
+- It MUST refuse a new generation unless it is a recovery that names the epoch, the generation and the SHA-384 digest of the parent.
+  The digest covers the whole signed envelope, so the link fits only one signed copy of the parent.
+- It MUST refuse a new generation whose directory ID, initialization event ID, issuer or client set differs from the parent's.
+  A client change has its own mutation and its own audit intent, so it needs a separate generation.
+- It MUST refuse a new generation unless its bindings and state records are exactly those of the parent.
+  A version 1 parent has no state records, so the new generation has none either.
+- It MUST refuse a parent whose bindings do not fit within the [version 2 limit](04-formats.md#595-version-2).
+  A recovery that dropped bindings to make room would release their account IDs.
+- It MUST refuse a new generation that reuses the writer token or the latest event ID of the parent.
+- It MUST refuse a new generation whose epoch is that of the parent, or the one the parent itself names as its parent epoch.
+  The recovery bucket already holds records of those epochs.
+
+The check knows only one earlier generation.
+It cannot find a writer token, an event ID or an epoch reused from further back, so a writer generates a fresh one of each.
+It does not read the audit intent of the new generation, which a replay of the new epoch verifies with its first record.
+
+Publishing the new generation, exporting it and changing the pin are not specified yet.
+Until they are, pods refuse a version 2 directory under [Spec 4, section 5.9.5](04-formats.md#595-version-2).
 
 ## 5. Discovery
 

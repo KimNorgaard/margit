@@ -369,7 +369,10 @@ Before the export it checks that the epoch would still end cleanly with the new 
 It refuses every other state, including a missing or older live directory, and never writes to the live bucket.
 Both steps need every writer fenced.
 They look for records only at the two generations after the last one, so evidence retained outside both buckets must still show that the history is complete.
-No command runs either step yet, and restoring a directory in a new epoch is not built.
+A third step [checks the first generation of a new epoch](spec/03-bucket-layout.md#48-the-first-generation-of-a-recovered-epoch) against the generation it continues.
+It accepts a version 1 or 2 parent and requires version 2 for the new epoch, with the same clients, bindings and suspension records.
+It only compares two signed directories, and trusts no retired or revoked key.
+No command runs any of these steps yet, and publishing a recovered directory and changing the pin are not built.
 Sign-in does not yet read or write this directory.
 `internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
 It checks that a suspension or a reactivation changes the record of exactly one account, and that no other change touches these records.

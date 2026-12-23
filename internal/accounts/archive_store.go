@@ -273,9 +273,10 @@ func (v currentKeys) Verify(ctx context.Context, _ string, msg []byte, sigs []*m
 //
 // The result alone never permits a restore or new bindings. A lost or hidden
 // last record looks like the end of the epoch, a live generation can be missing
-// its export, and the parent of a recovered epoch isn't checked. The caller
-// must still reconcile the result with the live directory and independently
-// retained evidence, as ADR 0079 requires.
+// its export, and the parent of a recovered epoch isn't checked, which takes
+// VerifyRecoveryFromV1 or VerifyRecoveryFromV2. The caller must still reconcile
+// the result with the live directory and independently retained evidence, as ADR
+// 0079 requires.
 func (a *ArchiveStore) ReplayFenced(ctx context.Context) (Generation, error) {
 	r, err := a.replayEpoch(ctx)
 	if err != nil {
