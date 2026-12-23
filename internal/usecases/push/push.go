@@ -45,6 +45,9 @@ type Request struct {
 	Admit admission.Admitter
 	// Principal sent the push.
 	Principal authn.Principal
+	// AccountID is the account ID that authentication returned with Principal,
+	// or empty. Only the WAL entry gets it, and admission doesn't.
+	AccountID string
 	Org, Repo string
 	RepoID    string
 	Snapshot  manifest.Snapshot
@@ -107,7 +110,7 @@ func Commit(ctx context.Context, req Request) error {
 		return err
 	}
 	defer closePack()
-	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx)}
+	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx), AccountID: req.AccountID}
 	_, err = req.WAL.Push(ctx, a, req.RepoID, snap, changes, pack, recheck(req, updates, dropped))
 	return err
 }

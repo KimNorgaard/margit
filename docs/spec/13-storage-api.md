@@ -549,6 +549,7 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 Exactly one of `push`, `create_repository`, `set_default_branch` and `set_visibility` is set, and none is set for an entry body this server doesn't know.
 `ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
+`WALEntry` leaves out the `actor_account_id` of the stored entry.
 Branch names in `create_repository` and `set_default_branch` have each run of bytes that aren't valid UTF-8 replaced by one U+FFFD.
 
 ## 10. Audit log

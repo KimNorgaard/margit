@@ -440,7 +440,7 @@ func TestSetVisibilityConflict(t *testing.T) {
 }
 
 func TestActor(t *testing.T) {
-	a := wal.Actor{Subject: "serviceaccount:ci", TokenID: "01JF0000000000000000000002", RequestID: "01JF0000000000000000000003"}
+	a := wal.Actor{Subject: "oidc-key:alice", TokenID: "01JF0000000000000000000002", RequestID: "01JF0000000000000000000003", AccountID: "01JF0000000000000000000004"}
 	tests := map[string]func(*wal.Writer, *fake.Store) error{
 		"create": func(w *wal.Writer, _ *fake.Store) error {
 			_, err := w.Create(t.Context(), a, repo, "acme", "app", mainBranch)
@@ -466,7 +466,7 @@ func TestActor(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, e := entryAt(t, s)
-			if e.GetActor() != a.Subject || e.GetActorTokenId() != a.TokenID || e.GetRequestId() != a.RequestID {
+			if e.GetActor() != a.Subject || e.GetActorTokenId() != a.TokenID || e.GetRequestId() != a.RequestID || e.GetActorAccountId() != a.AccountID {
 				t.Errorf("entry = %v, want the actor %+v", e, a)
 			}
 		})

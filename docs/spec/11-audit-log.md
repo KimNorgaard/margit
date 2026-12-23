@@ -52,6 +52,9 @@ A pod MUST generate the request ID itself and MUST NOT take it from the client, 
 A record MUST NOT hold an access token, a secret, or any other credential.
 Tokens appear only by their ID.
 
+A WAL entry can also name the actor's human account in `actor_account_id` ([Spec 4, Data formats](04-formats.md), section 4.2).
+An audit event has no such field.
+
 ## 3. Audit events
 
 ### 3.1. SignedAuditEvent

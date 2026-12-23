@@ -518,6 +518,57 @@ func TestUpdateRepo(t *testing.T) {
 	}
 }
 
+// accountTokens is tokens with the account ID that authentication returns for
+// each token.
+type accountTokens struct {
+	tokens
+	accounts map[string]string
+}
+
+func (a accountTokens) Authenticate(r *http.Request) (authn.Principal, string, error) {
+	p, _, err := a.tokens.Authenticate(r)
+	if err != nil {
+		return p, "", err
+	}
+	return p, a.accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], nil
+}
+
+// Each repository change signs the account that authenticated the request, and
+// no response shows it. The directory binds alice, so a lookup by subject would
+// find an account for the unchecked token too.
+func TestEntryAccount(t *testing.T) {
+	admin := authn.Principal{Subject: alice, Scopes: []string{"acme/*:admin"}}
+	e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) {
+		c.Authn = accountTokens{tokens{"checked": admin, "unchecked": admin}, map[string]string{"checked": aliceID}}
+		c.Accounts = &directory{}
+	})
+	e.org("acme")
+	for token, want := range map[string]string{"checked": aliceID, "unchecked": ""} {
+		check := func(change string, r response, id string) {
+			t.Helper()
+			entry := lastEntry(t, e.s, id)
+			if entry.GetActor() != alice || entry.GetActorAccountId() != want {
+				t.Errorf("%s, %s: entry by %q with account %q, want %q", token, change, entry.GetActor(), entry.GetActorAccountId(), want)
+			}
+			wal := e.do("GET", "/-/api/v1/repos/acme/"+token+"/wal", token, "")
+			if wal.status != http.StatusOK || bytes.Contains(wal.body, []byte(aliceID)) || bytes.Contains(r.body, []byte(aliceID)) {
+				t.Errorf("%s, %s: status %d, or a response holds the account: %s, %s", token, change, wal.status, r.body, wal.body)
+			}
+		}
+		var repo storageapiv1.Repository
+		r := e.do("POST", "/-/api/v1/orgs/acme/repos", token, `{"name": "`+token+`"}`)
+		r.decode(t, http.StatusCreated, &repo)
+		check("create", r, repo.Id)
+
+		pushBranch(t, e, repo.Id, "refs/heads/trunk")
+		for _, body := range []string{`{"default_branch": "refs/heads/trunk"}`, `{"visibility": "public"}`} {
+			r := e.do("PATCH", "/-/api/v1/repos/acme/"+token, token, body)
+			r.decode(t, http.StatusOK, &repo)
+			check(body, r, repo.Id)
+		}
+	}
+}
+
 func TestUpdateRepoUnsetVisibility(t *testing.T) {
 	e := newEnv(t, builtin.New())
 	e.org("acme")

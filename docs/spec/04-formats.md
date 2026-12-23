@@ -291,7 +291,7 @@ Key trust, verification rules, and rotation for WAL signatures are specified in 
 ### 4.2. Entry
 
 `Entry` is the signed message encoded inside `SignedEntry.entry`.
-It carries eight header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, and `review_sha384`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, `review_sha384`, and `actor_account_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -303,6 +303,7 @@ It carries eight header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_
 | 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
 | 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty in this specification. |
+| 9 | `actor_account_id` | `string` | ULID of the actor's human account, empty when authentication found none. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
@@ -323,6 +324,18 @@ The WAL is the repository's audit log, so every entry says who caused it ([ADR 0
 The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
 Entries written before these fields existed leave them empty, and a reader MUST NOT treat an empty `actor` as an error.
 An entry MUST NOT hold a token, a secret, or any other credential.
+
+A subject names a login, and `actor_account_id` names the person's account behind it ([ADR 0086](../adr/0086-approval-attestations.md)).
+The account check that accepts the credential finds the account ([Spec 9, Authentication and authorization](09-auth.md), section 6.3), and the pod signs that ID into the entry of the push, repository creation or settings change that the request makes.
+A subject can get an account after the request, so a later lookup could name an account that nobody checked.
+
+- A writer MUST set `actor_account_id` to the account ID that the account check of the same request returned, and MUST leave it empty when the check returned none or did not run.
+- A writer that retries on a newer manifest MUST sign the same `actor_account_id` again, without another lookup.
+- A reader MUST take an empty `actor_account_id` as an unknown account and MUST NOT infer one from `actor`.
+
+The field is empty for service accounts, anonymous callers, operator commands, people without an account and pods with accounts off.
+It is also empty in entries written before the field existed, and those entries stay valid.
+A pod that doesn't know the field skips it when it reads an entry and leaves it out of the entries it writes, so an entry from such a pod also has an unknown account.
 
 The manifest is unsigned, so on its own it proves nothing about the refs it lists.
 `state_sha384` ties it to the signed log.
@@ -960,6 +973,10 @@ message Entry {
   // SHA-384 of Manifest.review. Empty in every entry so far. See
   // docs/adr/0087-review-storage.md.
   bytes review_sha384 = 8;
+  // The ID of the human account that authentication found for the actor. Empty
+  // if it found none, and in entries written before margit recorded it. Never
+  // infer it from actor. See docs/adr/0086-approval-attestations.md.
+  string actor_account_id = 9;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;

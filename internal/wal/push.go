@@ -105,6 +105,10 @@ type Actor struct {
 	TokenID string
 	// RequestID is the ID of the HTTP request.
 	RequestID string
+	// AccountID is the account ID that authentication returned with the
+	// principal. Never look one up to fill an empty one. Only WAL entries
+	// record it.
+	AccountID string
 }
 
 // Writer commits WAL entries. See docs/adr/0010-wal-write-path.md.
@@ -313,7 +317,7 @@ func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap m
 func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
-	e.Actor, e.ActorTokenId, e.RequestId = a.Subject, a.TokenID, a.RequestID
+	e.Actor, e.ActorTokenId, e.RequestId, e.ActorAccountId = a.Subject, a.TokenID, a.RequestID, a.AccountID
 	if e.StateSha384, err = StateHash(next); err != nil {
 		return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}

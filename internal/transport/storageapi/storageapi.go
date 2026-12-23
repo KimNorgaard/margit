@@ -210,6 +210,8 @@ const (
 // call is what the wrapper learned about a request before the handler runs.
 type call struct {
 	principal authn.Principal
+	// accountID is the account ID that authentication returned with principal.
+	accountID string
 	org, repo string
 
 	// repoID and snap are set for a repository route.
@@ -218,7 +220,7 @@ type call struct {
 }
 
 func (c *call) actor(r *http.Request) wal.Actor {
-	return wal.Actor{Subject: c.principal.Subject, TokenID: c.principal.TokenID, RequestID: requestid.FromContext(r.Context())}
+	return wal.Actor{Subject: c.principal.Subject, TokenID: c.principal.TokenID, RequestID: requestid.FromContext(r.Context()), AccountID: c.accountID}
 }
 
 // routes is the only place a handler is registered.
@@ -321,7 +323,7 @@ func (h *handler) wrap(rt route) http.Handler {
 			h.error(w, r, http.StatusNotFound, "not found")
 			return
 		}
-		p, _, err := h.Authn.Authenticate(r)
+		p, accountID, err := h.Authn.Authenticate(r)
 		if errors.Is(err, authn.ErrUnauthenticated) {
 			h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 			h.unauthorized(w, r)
@@ -330,7 +332,7 @@ func (h *handler) wrap(rt route) http.Handler {
 			h.fail(w, r, err)
 			return
 		}
-		c.principal = p
+		c.principal, c.accountID = p, accountID
 		if rt.caller == signedIn && p.Anonymous() {
 			h.unauthorized(w, r)
 			return

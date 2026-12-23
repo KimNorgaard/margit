@@ -207,7 +207,7 @@ A freeze, and a split view in which each pod sees only its own history, stay und
 Yes, against confidentiality only.
 
 Bucket read access reads every repository, private ones included, and every object no ref reaches.
-It also reads WAL metadata (subjects, token IDs, request IDs), browser session records (subjects, scopes, secret digests) and the host audit log.
+It also reads WAL metadata (subjects, account IDs, token IDs, request IDs), browser session records (subjects, scopes, secret digests) and the host audit log.
 
 Bucket read access alone can't become write access or a credential.
 The bucket holds no secret: signing and token keys, webhook secrets, the OIDC client secret and the store credentials all live outside it.
