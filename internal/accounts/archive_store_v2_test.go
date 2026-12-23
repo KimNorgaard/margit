@@ -2,6 +2,7 @@ package accounts_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -101,6 +102,100 @@ func TestArchiveStoreV2(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkGeneration(t, got, chain[len(chain)-1].gen)
+}
+
+type checkingArchive struct {
+	*accounts.ArchiveStore
+	check func(context.Context) error
+}
+
+func (a checkingArchive) Export(ctx context.Context, g accounts.Generation) error {
+	return a.ExportMissing(ctx, g, a.check)
+}
+
+// Only a record that was never there is written, and only after the check.
+func TestExportMissing(t *testing.T) {
+	chain := stateChain(t)
+	g := chain[1]
+	gen := g.gen.Directory.GetGeneration()
+	errCheck := errors.New("no default retention")
+	for name, tt := range map[string]struct {
+		record []byte
+		during []byte // A record another writer adds during the check.
+		fault  error  // The error of the first read.
+		check  error
+		want   error
+
+		checks, puts int
+	}{
+		"exact record":            {record: g.record, check: errCheck},
+		"other record":            {record: chain[2].record, want: accounts.ErrArchiveConflict},
+		"hidden record":           {fault: accounts.ErrRetention, want: accounts.ErrRetention},
+		"outage":                  {fault: errArchiveDown, want: errArchiveDown},
+		"missing, check fails":    {check: errCheck, want: errCheck, checks: 1},
+		"missing, check succeeds": {checks: 1, puts: 1},
+		"appeared during check":   {during: g.record, checks: 1},
+		"conflict during check":   {during: chain[2].record, checks: 1, want: accounts.ErrArchiveConflict},
+	} {
+		st, o := epochArchive(t, chain)
+		setRecord(t, st.Store, gen, tt.record)
+		if tt.fault != nil {
+			st.Add(fake.Rule{Op: fake.OpGet, Key: archiveKey(gen), Times: 1, Fault: fake.Fail(tt.fault)})
+		}
+		checks := 0
+		err := openArchive(t, accounts.NewArchiveStoreV2, o).ExportMissing(t.Context(), g.gen, func(context.Context) error {
+			checks++
+			if tt.during != nil {
+				setRecord(t, st.Store, gen, tt.during)
+			}
+			return tt.check
+		})
+		if !errors.Is(err, tt.want) {
+			t.Errorf("%s: got %v, want %v", name, err, tt.want)
+		}
+		if checks != tt.checks || st.puts != tt.puts {
+			t.Errorf("%s: %d checks and %d writes, want %d and %d", name, checks, st.puts, tt.checks, tt.puts)
+		}
+		if tt.puts > 0 && !bytes.Equal(getRecord(t, st.Store, gen), g.record) {
+			t.Errorf("%s: stored another record", name)
+		}
+	}
+
+	for _, when := range []string{"during check", "during reread"} {
+		t.Run("lost "+when, func(t *testing.T) {
+			b, chain := stateBuckets(t)
+			last := chain[2]
+			gen := last.gen.Directory.GetGeneration()
+			setRecord(t, b.arch, gen, nil)
+			st := &overtaken{Store: b.arch, key: archiveKey(gen)}
+			b.archive.Store = st
+			a := &checkingArchive{ArchiveStore: openArchive(t, accounts.NewArchiveStoreV2, b.archive)}
+			b.opts.Archive = a
+			r, err := accounts.NewV2(b.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A second load confirms the record before it disappears.
+			lose := func() {
+				setRecord(t, b.arch, gen, last.record)
+				load(t, r)
+				setRecord(t, b.arch, gen, nil)
+			}
+			a.check = func(context.Context) error {
+				if when == "during check" {
+					lose()
+				} else {
+					st.after = lose
+				}
+				return nil
+			}
+			wantLoadError(t, "record lost", r, accounts.ErrRecordLost)
+			wantLoadError(t, "cached generation", r, accounts.ErrRecordLost)
+			if read(t, b.arch, st.key) != nil {
+				t.Error("exported a lost record again")
+			}
+		})
+	}
 }
 
 func TestNewArchiveStoreV2Rejects(t *testing.T) {

@@ -85,7 +85,7 @@ The directory operations do not issue tokens or sessions.
 A lookup by principal subject MUST match the issuer key against the directory's issuer before it looks for the `<sub>`, because two issuers can give the same `sub` to different people.
 A human of any other issuer has no account.
 The Storage API returns the caller's own account ID ([Spec 13, Storage API](13-storage-api.md), section 4.1).
-Sign-in does not yet provision accounts.
+Whether a sign-in binds a person without an account depends on the pod's settings (Section 7.8).
 
 ## 4. Access tokens
 
@@ -326,7 +326,7 @@ If `subjects` contains multiple entries for the same `subject`, the latest `befo
 A subject revocation is a cutoff in time, so a person whose tokens were revoked can sign in and get new ones.
 Suspending a person needs a check that keeps refusing them, whatever credential they bring ([ADR 0083](../adr/0083-account-suspension.md)).
 The account check is that step.
-It is optional, and no server can turn it on yet (Section 12).
+It is optional, and off unless the pod has an account directory (Section 7.8).
 
 When it is on, a pod runs the check for each access token and each session exchange that has passed the revocation check, if the subject names a human (Section 3).
 The check gets the exact subject, issuer key included, and the credential's issue time.
@@ -382,14 +382,12 @@ The read itself goes on until it ends or the pod stops.
 The first read on a pod replays the history of the directory, which can take longer than 10 seconds, and a replay that is cut off keeps nothing.
 Each store request in a read has a time limit of its own ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.4), so a hung one fails the read and the next check starts another.
 
-No pod accepts a version 2 directory from the bucket yet, so today the check could only fail.
-
 ### 6.5. Confirming a sign-in
 
 An administrator can suspend a person while a pod is creating a credential for them.
 The account check would refuse that credential within 10 seconds, but the person should not get it at all ([ADR 0083](../adr/0083-account-suspension.md)).
 A sign-in therefore ends with a confirmation, which the pod runs once the credential exists and before it returns the credential.
-No sign-in runs it yet (Section 12).
+It runs as the second check of Section 7.7 on a pod with an account directory (Section 7.8).
 
 The confirmation gets the configured issuer, the `sub` claim verbatim, the ID token's `iat` and the credential's issue time.
 It needs both times.
@@ -452,14 +450,16 @@ The group-to-scope map is a JSON object mapping non-empty group names to arrays 
 Empty arrays and an empty object `{}` are valid.
 Startup MUST refuse duplicate keys, `null` values or array elements, non-string array elements, trailing data after the JSON object, and any scope string that fails the syntax in Section 8.2.
 
-At startup, the pod runs OIDC discovery against the configured issuer.
+At startup, a pod with OIDC enabled runs discovery against the configured issuer unless its account pin disagrees with the OIDC settings (Section 7.8).
 The issuer, `authorization_endpoint`, `token_endpoint`, and `jwks_uri` MUST all use `https` with a non-empty host.
 The discovery document's `issuer` MUST equal the configured issuer exactly, or the pod refuses to start.
-If discovery fails or the issuer is unreachable, the pod MUST refuse to start.
+When discovery is required, the pod MUST refuse to start if discovery fails or the issuer is unreachable.
 Every HTTP request from a pod to the IdP uses a 10-second timeout and follows no redirects.
 
 OIDC routes under `/-/auth/` are active only when OIDC is configured and ignore the `Authorization` header, so an invalid access token does not cause HTTP 401 on authentication endpoints.
-`GET /-/auth/config` returns HTTP 200 with `Content-Type: application/json`, `Cache-Control: no-store`, and a JSON object containing `client_id` (the CLI client ID), `issuer`, and `scopes` (the array of configured OIDC scopes) so CLI clients can discover OIDC parameters from the server.
+After successful discovery, `GET /-/auth/config` returns HTTP 200 with `Content-Type: application/json`, `Cache-Control: no-store`, and a JSON object containing `client_id` (the CLI client ID), `issuer`, and `scopes` (the array of configured OIDC scopes).
+If the account pin disagrees with the OIDC settings, `GET /-/auth/config` MUST return HTTP 500 with `Cache-Control: no-store` and only `{"error":"server_error"}` as JSON.
+The CLI would otherwise contact an unverified issuer before the pod could refuse the token exchange.
 
 ### 7.2. ID token verification
 
@@ -585,7 +585,8 @@ sequenceDiagram
     Pod->>Browser: 200 HTML page showing token once + clear cookie
 ```
 
-On `GET /-/auth/login`, the pod generates `state`, `nonce`, and `code_verifier`, each from 32 random bytes encoded as unpadded base64url (43 characters).
+On `GET /-/auth/login`, a pod whose account pin disagrees with its OIDC settings replies with a 500 HTML error page before setting a cookie (Section 7.8).
+Otherwise the pod generates `state`, `nonce`, and `code_verifier`, each from 32 random bytes encoded as unpadded base64url (43 characters).
 It builds a `LoginState` protobuf message with `schema_version` set to `1` and `expires_at` set to the current time plus 10 minutes, seals it with the pod's issuing key, and sets `Cache-Control: no-store` together with the `__Host-margit-login` cookie.
 If sealing fails, the pod replies with a 500 HTML error page.
 Otherwise it replies with HTTP 302 to the IdP's `authorization_endpoint` with query parameters `response_type=code`, `client_id` (the browser client ID), `redirect_uri` (`<public-url>/-/auth/callback`), `scope` (configured OIDC scopes joined by spaces), `state`, `code_challenge` (unpadded base64url of SHA-256 of `code_verifier`), `code_challenge_method=S256`, and `nonce`.
@@ -636,8 +637,10 @@ On `GET /-/auth/callback`, the pod runs the following steps in order.
 1. If the cookie fails verification, log the failure and reply with a 400 HTML error page.
 1. Compare the query `state` against the cookie's `state` in constant time.
    If they do not match, reply with a 400 HTML error page and leave the cookie in place so a stray or forged callback cannot erase an in-progress login.
-1. Once `state` matches, clear the cookie (`Set-Cookie` with the same name and attributes, empty value, and `Max-Age=0`) regardless of what happens in later steps.
+1. Once `state` matches, the pod MUST clear the cookie (`Set-Cookie` with the same name and attributes, empty value, and `Max-Age=0`) regardless of the outcome.
+   This also applies when another pod started the login and accounts have since closed.
 1. If the `error` query parameter is present or `code` is empty, reply with a 400 HTML error page without calling `token_endpoint`.
+1. If the account pin disagrees with the OIDC settings (Section 7.8), reply with a 500 HTML error page without exchanging the code.
 1. Exchange `code` at `token_endpoint` with `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and client authentication using the browser client ID and client secret.
    Any exchange failure replies with a 400 HTML error page, even when the IdP is unreachable.
 1. If the token response contains no `id_token` string, reply with a 400 HTML error page.
@@ -903,9 +906,9 @@ There is no page for another person's profile and no list of profiles.
 ### 7.7. Account checks at sign-in
 
 The identity provider says who a person is.
-Whether that person may use this installation is a separate question, which the [account directory](03-bucket-layout.md#44-account-directory) will answer ([ADR 0080](../adr/0080-account-provisioning.md), [ADR 0083](../adr/0083-account-suspension.md)).
+Whether that person may use this installation is a separate question, which the [account directory](03-bucket-layout.md#44-account-directory) answers ([ADR 0080](../adr/0080-account-provisioning.md), [ADR 0083](../adr/0083-account-suspension.md)).
 A pod can therefore put two checks around the creation of a credential, admission before it and confirmation after it.
-They are optional, and no setting turns them on yet (Section 12).
+They are optional, and off unless the pod has an account directory (Section 7.8).
 Without them, a valid ID token is enough to sign in.
 
 Both checks get the configured issuer, the `sub` claim verbatim, the request ID and the ID token's `iat` without its fraction (Section 7.2).
@@ -929,6 +932,39 @@ Such an event shows that a credential was created, and does not prove that anyon
 
 Exchanging a session for a token and ending a session are not sign-ins and run neither check.
 A CLI refresh (Section 7.5) ends in a token exchange with a new ID token, so it runs both.
+
+### 7.8. Turning accounts on
+
+Accounts are off by default.
+The operator turns them on with the pin of a [version 2](04-formats.md#595-version-2) account directory and the settings of its [recovery bucket](03-bucket-layout.md#45-account-recovery-bucket).
+A pod without the pin runs none of the checks, so it still accepts a suspended person.
+The operator therefore gives every pod the same settings.
+Before turning accounts on or changing the provisioning mode, the operator drains the sign-ins and stops every pod with the old settings, because such a pod could still bind a person or return a credential that the new settings refuse.
+Before a downgrade that removes these checks, the operator fences sign-ins and disables every still-suspended subject at its identity provider.
+The operator carries forward revocation cutoffs for every affected subject, including reactivated accounts and all linked identities.
+If the older release cannot enforce those cutoffs for every token and session, traffic stays fenced until all affected credentials expire ([ADR 0083](../adr/0083-account-suspension.md)).
+
+The provisioning mode decides what admission does with a `<sub>` that has no binding ([ADR 0080](../adr/0080-account-provisioning.md)).
+
+| Mode | Bound `<sub>` | `<sub>` without a binding |
+| --- | --- | --- |
+| `restricted`, the default | Admitted | Refused |
+| `automatic` | Admitted | Bound to a new account and admitted |
+| `disabled` | Admitted | Refused |
+
+An operator can also bind a subject before sign-in in `restricted` or `automatic` mode ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.4).
+Admission does not look at suspensions, so confirmation refuses a suspended account in every mode.
+
+- A pod with the pin MUST run the check of Section 6.3, both checks of Section 7.7 and the caller's account lookup ([Spec 13, Storage API](13-storage-api.md), section 4.1) against one shared state of the directory, because a rollback or a loss that one of them finds has to stop the others.
+- A pod MUST refuse to start if the pin is malformed, if any setting is missing or unknown, or if an account setting is given without the pin.
+  An ignored setting would leave the checks off without a sign of it.
+- If the pin names another issuer or other client IDs than the pod's OIDC settings, the pod MUST start, MUST answer every sign-in, human credential and account lookup as if there were no decision, and MUST NOT read or write the directory or the recovery bucket.
+  A stale configuration could otherwise bind a person under the wrong issuer.
+  Service accounts, anonymous requests and the end of a session work as usual, because they don't depend on the directory.
+  The pod doesn't contact the identity provider, so its browser login route answers with the 500 error page instead of a redirect.
+- A pod MUST NOT bind a `<sub>` during a sign-in unless the mode is `automatic`.
+- A pod MUST start to load the directory when it starts, apart from any request, and MUST NOT make its readiness or the requests of service accounts wait for it.
+  An outage of the directory or the recovery bucket then stops people and not automation.
 
 ## 8. Authorization
 
@@ -1128,7 +1164,8 @@ The session routes under `/-/sessions` take the forge's secret there and have th
 
 | Situation | Status | Headers and body |
 | --- | --- | --- |
-| `GET /-/auth/config` | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, JSON config object |
+| `GET /-/auth/config` after discovery | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, JSON config object |
+| `GET /-/auth/config` when the account pin disagrees with the OIDC settings | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
 | `POST /-/auth/token` with query string, wrong media type, body over 16384 bytes, malformed form body, duplicate or unknown parameter, missing `grant_type`, empty `subject_token`, or wrong `subject_token_type` | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_request"}` |
 | `POST /-/auth/token` with a present `grant_type` other than token exchange | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"unsupported_grant_type"}` |
 | `POST /-/auth/token` with an invalid ID token or token-issuing failure | 400 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"invalid_grant"}` |
@@ -1136,10 +1173,10 @@ The session routes under `/-/sessions` take the forge's secret there and have th
 | `POST /-/auth/token` with IdP or JWKS unavailable, revocations error, audit write failure, no decision from an account check, or aborted request | 500 | `Content-Type: application/json`, `Cache-Control: no-store`, `{"error":"server_error"}` |
 | `POST /-/auth/token` valid exchange | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, RFC 8693 JSON token response |
 | `GET /-/auth/login` normal redirect | 302 | `Cache-Control: no-store`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
-| `GET /-/auth/login` cookie sealing failure | 500 | HTML error page with callback security headers |
+| `GET /-/auth/login` with an account pin mismatch or cookie sealing failure | 500 | HTML error page with callback security headers |
 | `GET /-/auth/callback` with missing or invalid cookie, mismatched `state`, IdP `error` or empty `code`, code-exchange failure, missing `id_token`, invalid ID token, or issuing failure | 400 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared once `state` matches) |
 | `GET /-/auth/callback` refused by an account check (Section 7.7) | 403 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
-| `GET /-/auth/callback` with JWKS unavailable, revocations error, audit write failure, no decision from an account check, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
+| `GET /-/auth/callback` with an account pin mismatch before code exchange, JWKS unavailable, revocations error, audit write failure, no decision from an account check, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
 | `GET /-/auth/callback` valid login | 200 | HTML page displaying the token once with callback security headers (cookie cleared) |
 
 ## 11. Security considerations
@@ -1184,16 +1221,12 @@ A compromised forge can read whatever its visitors can read while they use it.
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- The setting that turns on credential checks is not specified yet.
-  [Spec 13, Storage API](13-storage-api.md), section 4.3, covers the requests that suspend and reactivate an account.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Ref policy and additional admission steps are not specified yet.
   Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
-- The setting that turns on the account checks at sign-in is not specified yet.
-  It will come with [directory version 2](04-formats.md#595-version-2), which holds the suspension records that confirmation reads.
 
 ## References
 

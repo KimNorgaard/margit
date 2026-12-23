@@ -63,7 +63,6 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 	e.provider = e.is.provider(t, cfg)
 	e.handler = NewHandler(HandlerConfig{
 		Provider:     e.provider,
-		Issuer:       e.is.URL,
 		WebClientID:  "web",
 		ClientSecret: "secret",
 		CLIClientID:  "cli",
@@ -171,7 +170,7 @@ func pageHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 
 func cleared(w *httptest.ResponseRecorder) bool {
 	for _, c := range w.Result().Cookies() {
-		if c.Name == loginCookie && c.MaxAge < 0 && c.Path == "/" && c.Secure && c.HttpOnly {
+		if c.Name == loginCookie && c.Value == "" && c.MaxAge < 0 && c.Path == "/" && c.Secure && c.HttpOnly && c.SameSite == http.SameSiteLaxMode {
 			return true
 		}
 	}

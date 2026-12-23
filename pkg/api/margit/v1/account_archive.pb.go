@@ -27,8 +27,8 @@ const (
 // set. See docs/adr/0079-storage-account-directory.md.
 type AccountArchiveRecord struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The schema version of the directory in this record. No pod reads or writes
-	// version 2 yet. A reader refuses versions it doesn't know.
+	// The schema version of the directory in this record. Every record of
+	// an epoch has the same one. A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// The exact SignedAccountDirectory object. Set for an initialization or a
 	// recovery, which start an epoch.

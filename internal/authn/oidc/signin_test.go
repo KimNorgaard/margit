@@ -238,6 +238,76 @@ func TestSessionRefusalInClient(t *testing.T) {
 	}
 }
 
+// A closed Provider refuses every login and gives the CLI no issuer.
+// Existing sessions still go through their own checks.
+func TestClosed(t *testing.T) {
+	reason := errors.New("accounts are closed")
+	if _, err := Closed(reason).Verify(t.Context(), "x", "cli", ""); !errors.Is(err, reason) || errors.Is(err, ErrInvalid) {
+		t.Errorf("Verify: %v, want %v", err, reason)
+	}
+
+	b := newBrowser(t, nil)
+	c, q := b.login(t)
+	*b.provider = *Closed(reason)
+	state := url.QueryEscape(q.Get("state"))
+	for name, tc := range map[string]struct {
+		cookie *http.Cookie
+		query  string
+		status int
+		clear  bool
+	}{
+		"no cookie":      {nil, "code=c1&state=" + state, http.StatusBadRequest, false},
+		"wrong state":    {c, "code=c1&state=other", http.StatusBadRequest, false},
+		"IdP error":      {c, "error=access_denied&state=" + state, http.StatusBadRequest, true},
+		"matching state": {c, "code=c1&state=" + state, http.StatusInternalServerError, true},
+	} {
+		w := b.callback(t, tc.cookie, tc.query)
+		if !tc.clear && w.Header().Get("Set-Cookie") != "" {
+			t.Errorf("%s: callback changed the login cookie", name)
+		}
+		if w.Code != tc.status || cleared(w) != tc.clear || holdsCredential(w.Body.String()) {
+			t.Errorf("%s: callback: %d, cleared %v, want %d, cleared %v\n%s", name, w.Code, cleared(w), tc.status, tc.clear, w.Body)
+		}
+	}
+	w := httptest.NewRecorder()
+	b.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/auth/login", nil))
+	pageHeaders(t, w)
+	if w.Code != http.StatusInternalServerError || w.Header().Get("Location") != "" || w.Header().Get("Set-Cookie") != "" {
+		t.Errorf("login: %d, want 500 without a redirect or cookie", w.Code)
+	}
+	if b.posts.Load() != 0 || b.issued != 0 {
+		t.Errorf("%d codes redeemed and %d tokens issued, want none", b.posts.Load(), b.issued)
+	}
+	if !strings.Contains(b.log.String(), reason.Error()) {
+		t.Errorf("log %q, want the reason", b.log.String())
+	}
+
+	x := newExchange(t, nil)
+	*x.provider = *Closed(reason)
+	form := exchangeForm(sign(t, keys[0], "", x.is.claimsFor()))
+	if w := x.post(t, "/-/auth/token", urlencoded, form); w.Code != http.StatusInternalServerError || x.issued != 0 || !strings.Contains(w.Body.String(), "server_error") {
+		t.Errorf("exchange: %d %s, %d tokens issued", w.Code, w.Body, x.issued)
+	}
+	w = httptest.NewRecorder()
+	x.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/auth/config", nil))
+	if w.Code != http.StatusInternalServerError || strings.TrimSpace(w.Body.String()) != `{"error":"server_error"}` ||
+		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
+		t.Errorf("config: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+
+	s := newSessions(t, b64(1))
+	*s.provider = *Closed(reason)
+	refused(t, "create", s.post(t, sessionsPath, s.body(t, sessionsPath)), http.StatusServiceUnavailable)
+	if s.calls != 0 {
+		t.Error("create: started a session")
+	}
+	for _, route := range []string{"/-/sessions/token", "/-/sessions/end"} {
+		if w := s.post(t, route, s.body(t, route)); w.Code >= 300 {
+			t.Errorf("%s: %d %s", route, w.Code, w.Body)
+		}
+	}
+}
+
 // Using and ending a session aren't sign-ins.
 func TestSessionRoutesSkipPolicy(t *testing.T) {
 	e := newSessions(t, b64(1))

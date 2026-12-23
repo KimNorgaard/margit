@@ -285,10 +285,50 @@ func readArchiveCredentials(ctx context.Context, path string) (aws.Credentials, 
 	return sc.Credentials, nil
 }
 
-// newLiveStore returns the live store, and refuses the access key of the live
-// bucket for the archive. It can't tell that two different keys belong to one
-// principal. Its errors, and those of the store, leave out the SDK's.
+// newLiveStore returns the live store of an account command, and refuses the
+// access key of the live bucket for the archive. It can't tell that two different
+// keys belong to one principal. Its errors, and those of the store, leave out the
+// SDK's.
+//
+// A provider that rotates could later return the access key of the archive, so
+// the store keeps the credentials that were compared.
 func newLiveStore(ctx context.Context, live storeConfig, archiveKeyID string) (liveStore, error) {
+	return openLiveStore(ctx, live, archiveKeyID, func(_ aws.CredentialsProvider, compared aws.Credentials) aws.CredentialsProvider {
+		return credentials.StaticCredentialsProvider{Value: compared}
+	})
+}
+
+// newServingStore is newLiveStore for a process that outlives its credentials.
+// The store renews them, and compares the access key for every request.
+func newServingStore(ctx context.Context, live storeConfig, archiveKeyID string) (liveStore, error) {
+	return openLiveStore(ctx, live, archiveKeyID, func(p aws.CredentialsProvider, _ aws.Credentials) aws.CredentialsProvider {
+		return separateCredentials{p, archiveKeyID}
+	})
+}
+
+var errSharedCredentials = errors.New("-archive-credentials-file holds the access key of the live bucket, and the archive needs credentials of its own")
+
+// separateCredentials refuses the access key of the archive.
+type separateCredentials struct {
+	next         aws.CredentialsProvider
+	archiveKeyID string
+}
+
+// Retrieve implements aws.CredentialsProvider. next caches the credentials.
+func (p separateCredentials) Retrieve(ctx context.Context) (aws.Credentials, error) {
+	creds, err := p.next.Retrieve(ctx)
+	if err != nil {
+		return aws.Credentials{}, err
+	}
+	if creds.AccessKeyID == p.archiveKeyID {
+		return aws.Credentials{}, errSharedCredentials
+	}
+	return creds, nil
+}
+
+// openLiveStore opens the live store. For S3, provide returns the provider that
+// the store uses, from the configured one and the credentials that were compared.
+func openLiveStore(ctx context.Context, live storeConfig, archiveKeyID string, provide func(aws.CredentialsProvider, aws.Credentials) aws.CredentialsProvider) (liveStore, error) {
 	if live.store != storeS3 {
 		// The error quotes GOOGLE_APPLICATION_CREDENTIALS, which holds the key
 		// itself if an operator sets it to the JSON instead of a path.
@@ -309,12 +349,9 @@ func newLiveStore(ctx context.Context, live storeConfig, archiveKeyID string) (l
 		return nil, fmt.Errorf("retrieve the credentials of the live bucket: %w", hideError(err))
 	}
 	if creds.AccessKeyID == archiveKeyID {
-		return nil, errors.New("-archive-credentials-file holds the access key of the live bucket, and the archive needs credentials of its own")
+		return nil, errSharedCredentials
 	}
-
-	// A provider that rotates could later return the access key of the archive,
-	// so the store keeps the credentials that were compared.
-	cfg.Credentials = credentials.StaticCredentialsProvider{Value: creds}
+	cfg.Credentials = provide(cfg.Credentials, creds)
 	return hiddenStore{newS3Store(cfg, live, nil)}, nil
 }
 

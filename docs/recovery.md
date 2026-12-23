@@ -266,7 +266,12 @@ Writing the wrong ID gives readers of `acme/widgets` another repository, so comp
 ## Restore a bucket
 
 Restore to a new, empty bucket, so nothing of the old state mixes in.
+If you ever initialized accounts, a copy of `auth/accounts` can verify even when it lacks a binding or suspension.
+Use the account steps below even if you intend to restore both buckets to the same point ([ADR 0079](adr/0079-storage-account-directory.md)).
 
+1. If you initialized accounts, [fence account writers](#run-the-recovery) and set `-account-provisioning=disabled` before restoring either bucket.
+   Drain sign-ins, stop account commands and replication jobs, revoke old archive credentials and rule out delayed writes to either bucket.
+   Keep the fence through account recovery.
 1. Stop all pods.
 1. Pick a backup and copy it:
 
@@ -282,7 +287,18 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
 1. Replace the token keys, which makes every access token invalid.
    `auth/revocations` is as old as the last backup, so a token revoked after it would work again.
    If you know every token revoked since then, you can keep the keys and revoke those tokens with `margit-store token revoke` on the new bucket, before any pod serves it.
-1. Point `-bucket` at the new bucket, and start the pods with the same signing keys and `-trusted-key-ids`.
+1. Point `-bucket` at the new bucket and keep the signing keys and trust settings.
+   If you never initialized accounts, start the pods.
+   Otherwise, before starting them, [recover the account directory](#recover-the-account-directory) on the new bucket.
+
+    - Reconcile the restored directory and its signed audit intent with the archive and the [last generation proved outside both buckets](#before-you-start).
+      Review any suspension intent without a matching generation.
+    - Keep accounts closed and provisioning disabled if the directory is missing or stale, the evidence is incomplete or a discrepancy remains.
+      Never run `account init` or omit the account flags to reopen access.
+    - Save the new pin outside both buckets before you let `account recover` publish a fresh epoch.
+      Once the command confirms the first archive record, save the new evidence outside both buckets.
+      Restart every pod with the new pin and wait for every pod to confirm the new generation before reopening traffic or provisioning.
+
 1. Verify every repository, as in [Check the bucket](#check-the-bucket).
 1. Set up [versioning](#versioning), where the store allows it, and the backup for the new bucket.
 
@@ -294,12 +310,12 @@ Pushes after the backup are lost, and their event IDs repeat, as in [Restore a m
 It accepts a version 2 epoch from `account init` or an earlier `account recover`, or a version 1 epoch from the `account init` of an older build.
 Every binding, suspension and client ID stays the same.
 
-The live directory never returns to version 1, and pods of this release can't load version 2.
-They don't use the account directory yet, so Git and the web UI keep working during and after the recovery.
+The live directory never returns to version 1.
+Pods with [accounts on](deployment.md#enable-accounts) load only version 2, and only the epoch in their pin.
 
-The write fence has to stay until every pod has the new pin, and changing the pin on the pods is not built.
-After a recovery with this release, every job that the [fence](#run-the-recovery) covers therefore stays stopped.
-Don't start a recovery if you can't do without those jobs.
+The recovery starts with a [fence](#run-the-recovery) that shuts every person out of every pod.
+Nobody can sign in or use a human token or a browser session until pods with the new pin take over.
+Service accounts and anonymous reads keep working.
 
 ### What the command refuses
 
@@ -328,6 +344,43 @@ The evidence must cover every attempt that could have exported the record until 
 An empty archive listing or a log without an entry for the record doesn't show that.
 Without such evidence, stop and investigate, because the command would write the record again and hide a loss.
 
+### Keep the evidence current
+
+A recovery needs evidence of the last generation, and every change of the directory makes a new one.
+
+| Mode or command | When the evidence goes stale |
+|---|---|
+| Sign-in in `restricted` or `disabled` mode | No change to the directory |
+| Sign-in in `automatic` mode | With every new binding, and the pod doesn't report the new evidence |
+| [`account add`](deployment.md#add-an-account-before-its-first-sign-in) | With every new binding, even in `restricted` mode. Save the evidence it prints only on exit status 0. |
+| `account recover` | With the new epoch, and the command prints the new evidence |
+
+An administrator who can't write to either bucket keeps the evidence.
+Store it outside both buckets, where entries can be added but not changed or deleted.
+If `account add` fails, follow its [failure procedure](deployment.md#add-an-account-before-its-first-sign-in) before restarting any pod that can export a record.
+Record a new entry after every switch away from `automatic`, and on a schedule while the mode is `automatic`:
+
+1. Compute the digest of `auth/accounts` with the [commands for generation 1](deployment.md#initialize-the-account-directory), and read-only credentials.
+1. Restart one pod that has accounts on, and wait until it logs `account directory confirmed`.
+   The log line has the number of the generation.
+1. Compute the digest again.
+   If it changed, the number may belong to another generation, so start over.
+1. Compare the result with the last entry of the same epoch.
+   A lower number, or the same number with another digest, means that the directory was rolled back or replaced.
+   Record nothing, close accounts and investigate.
+1. Add an entry with the epoch from the pin, the number, the digest and the time, and keep every earlier entry.
+
+These steps were not run against a real store.
+
+An entry is complete only until the next change.
+In `automatic` mode there can be later accounts that no entry shows, however short the schedule is.
+If the buckets are lost or rolled back in that state, nothing outside them proves which generation was the last.
+Then don't recover and don't allow new accounts, even if a value read from the buckets now would make the command run.
+The comparison with the last entry can also miss a rollback of both buckets if new accounts have since passed the old number.
+
+To keep that period short, use `automatic` only while people enroll, then [switch to `restricted`](deployment.md#change-the-provisioning-mode) and record an entry.
+Before a planned recovery, switch to `disabled` and record an entry while the directory is healthy.
+
 ### Before you start
 
 You need these items, and the first three must come from a place outside both buckets:
@@ -335,6 +388,7 @@ You need these items, and the first three must come from a place outside both bu
 - The pin of the current epoch, here `parent.pin`, as `account init` or `account recover` printed it.
 - The evidence of the last generation, which is its epoch, its number and the SHA-384 of the whole `auth/accounts` object.
   [Initialize the account directory](deployment.md#initialize-the-account-directory) shows how to record it after an initialization, and `account add` and `account recover` print it.
+  After any use of `automatic` mode you need a [later entry](#keep-the-evidence-current).
 - The history of client ID changes, if the client IDs changed within the current epoch.
   No command changes them yet, so there is normally none.
 - The signing private keys, the trust settings and the OIDC flags of the pods.
@@ -350,16 +404,20 @@ This example continues a version 2 directory that `account init` created.
 For a [version 1 directory](deployment.md#move-a-version-1-directory-to-version-2) from an older build, use `-parent-schema-version=1` in step 2.
 That section also has the capacity checks to run before the fence and again under it.
 
-1. Fence every writer of the account directory and its archive, and keep the whole fence until every pod has the new pin:
+1. Fence every writer of the account directory and its archive, and shut every person out.
+   Keep the whole fence until the step that ends it:
 
-    - Leave account sign-in and provisioning disabled.
+    - [Close accounts](deployment.md#close-accounts) on every pod, or stop the pod.
+      A closed pod can't write the directory or its archive, and refuses every human credential.
+      If accounts have never been enabled, use the pin from `account init` to close them.
+    - Never turn accounts off instead.
+      A pod without the account flags accepts the tokens and sessions of suspended people, and those from before an account's cutoff.
     - Stop every other `margit-store account` command.
     - Stop every job that can change `auth/accounts`, the account events under `audit/` or the account archive.
       A restore, replication or sync job counts if its scope includes any of them.
       Other jobs can keep running, such as the one that sets [retention on audit events](#versioning).
-      The pods can keep running too, because they don't write the account directory yet.
-    - Revoke archive credentials other than the ones for this run.
-    - Make sure that no delayed request of a stopped command can still land.
+    - Revoke archive credentials other than the ones for this run, including those of the pods.
+    - Make sure that every old pod has exited, and that no delayed request of a stopped pod or command can still land.
 
 1. Set the flags that both steps share, with your evidence in the three `-parent-` values:
 
@@ -404,12 +462,18 @@ That section also has the capacity checks to run before the fence and again unde
 
 1. Check the retention end date in the message against your recovery requirements.
 1. Save `new.evidence` outside both buckets, next to the pin.
-   It holds the epoch, the generation and the digest that the next recovery needs.
+   It holds the epoch, the generation and the digest of the last generation, until the directory changes again.
+   [Keep it current](#keep-the-evidence-current) from here on.
 1. Keep the old pin and its evidence, the client history, and every key that signed a record.
-1. Keep the whole fence from step 1, including the jobs it stopped, until every pod has the new pin.
-   Changing the pin on the pods is not built, so with this release the fence stays in place.
+1. Start new pods with `new.pin` as `-account-pin-file`, new archive credentials and the real OIDC client IDs.
+   Give all of them the same flags, and send them no traffic yet.
+   Leave the closed pods running for the service accounts.
+1. Wait until every new pod logs `account directory confirmed` with the generation in `new.evidence`.
+1. End the fence, which allows the stopped jobs to run again.
+1. Send the traffic to the new pods, and stop the closed ones.
+   Make sure that no pod without the new pin is left or can come back, such as from an old ReplicaSet.
 
-For a later recovery, use `new.pin` as `-parent-pin-file`, the values in `new.evidence` and `-parent-schema-version=2`.
+For a later recovery, use `new.pin` as `-parent-pin-file`, the values of the last evidence entry and `-parent-schema-version=2`.
 Print another new pin for it.
 
 If the client IDs changed within the current epoch, pass all changes in order with `-client-changes-file`, except in the case below.

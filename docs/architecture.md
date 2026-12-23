@@ -359,12 +359,14 @@ A cold start checks the complete history up to the live generation.
 A pod that missed later generations rereads the record of the last one it confirmed, verifies it with the archive's trusted keys and client history, and checks only the history after it.
 It keeps that generation in memory only, so a restart checks the complete history again.
 Keep the historical client configuration for every change in the epoch.
-`margit-store account add` calls the resolver for an operator request on a version 2 directory, and takes the mode from a required flag.
+
+`-account-provisioning` selects the mode in `serve` and defaults to `restricted`.
+`margit-store account add` calls the resolver for an operator request on a version 2 directory, and requires the same flag explicitly.
 It needs the pin of the epoch, and it prints the account ID only after the archive confirmed the binding.
 With the ID it prints the epoch, number and digest of the live generation, which a later recovery needs as evidence.
 The output counts only if the command exits with status 0.
 After any failure once it has begun to read the directory, it tells the operator to check independent evidence before another run, because a new process doesn't know which records this one found.
-No setting of `serve` selects the mode or turns the resolver on for sign-in yet.
+
 An [offline replay](spec/03-bucket-layout.md#46-offline-replay-of-an-epoch) can rebuild the last archived generation of a fenced epoch from the recovery bucket.
 If the live bucket is lost, replay requires independently retained verification keys and client history.
 It is only the first step of a recovery, because the archive can't show that its last records are missing.
@@ -393,8 +395,7 @@ It refuses a missing or an old live directory.
 It takes both pins and the evidence from the operator, never from a bucket, and generates a new pin only in a separate step that contacts no bucket.
 With `-check-capacity-file` it only checks whether a downloaded version 1 directory matches the evidence, is signed by trusted keys and fits in version 2.
 It verifies the signatures before it decodes the directory, reads only the public keys from the live bucket, and writes and signs nothing.
-Changing the pin on the pods is not built.
-Sign-in in `serve` does not yet read or write this directory.
+A pod reads its pin at startup, so a new pin needs a restart.
 
 The three sign-in flows (storage login, CLI exchange and browser session) share one optional account policy, `oidc.AccountPolicy`.
 Its two hooks fail closed ([Spec 9](spec/09-auth.md#77-account-checks-at-sign-in)):
@@ -411,7 +412,27 @@ Only a refusal by the resolver refuses the login.
 Every other error, such as an issuer that isn't the directory's or an unavailable directory, archive or audit log, means there is no decision.
 A new binding's audit intent has the ID that the pod gave the HTTP request.
 
-`serve` doesn't set this policy yet, because `Confirm` needs the suspension records of directory version 2.
+`serve` turns accounts on with `-account-pin-file` ([Spec 9](spec/09-auth.md#78-turning-accounts-on)).
+
+- One version 2 `accounts.Repository` serves the sign-in policy, the caller route, and the credential checker that tokens and sessions share.
+- If the pin doesn't match the issuer and the client IDs of the `-oidc-` flags, there is no repository.
+  `closedAccounts` takes its place in the policy, the caller route and the credential checker, and never reaches a decision about a person.
+  `oidc.Closed` replaces the discovered provider, so a wrong issuer can't stop startup.
+  Only a discovered provider supplies the issuer for `GET /-/auth/config`.
+  A closed pod returns 500 there, before the CLI can start a device login with the wrong issuer or client.
+  A browser callback still checks the login cookie and clears it on a matching state, but the pod never exchanges the code.
+  Service accounts, anonymous requests and logout need neither discovery nor the directory.
+- Opening it sends no request, so an outage of either bucket's account objects can't stop startup.
+- Its live store renews its credentials like the pod's other store client, and refuses the access key of the archive for every request.
+  The archive credentials are read once at startup.
+  Errors of both stores leave out the SDK's text, which can hold secrets.
+- Before a bind, or an export of a generation without a record, the pod checks that the archive still has a default retention.
+  A failure counts as an outage and nothing is written.
+  Otherwise the bind would go live, its record would be refused, and the pod would refuse every account until a restart.
+  Before exporting, the pod reads the record key again because another request can confirm the record during the bucket check.
+- A pod that finds an existing record checks its bytes and the COMPLIANCE retention of that object version.
+  It needs no check of the bucket default and never writes the record again, because that could hide a loss after the read.
+  The pod can reuse the confirmation for identical directory bytes, but checks the record again before replacing the directory.
 
 `internal/accounts` also has a codec for [directory version 2](spec/04-formats.md#595-version-2), which holds [suspension records](spec/04-formats.md#594-account-state-records).
 It checks that a suspension or a reactivation changes the record of exactly one account, and that no other change touches these records.
@@ -454,26 +475,23 @@ Only such a repository or a published recovery writes a live version 2 directory
 `margit-store account init` creates a new directory in version 2, and no command creates one in version 1.
 `margit-store account confirm-init` finishes an interrupted initialization.
 It expects version 2 unless the operator states version 1, for a directory that an older build initialized.
-A version 1 directory then needs a recovery, which moves it to version 2.
+Only a published recovery moves a version 1 directory to version 2.
 Neither command enables accounts.
-`serve` opens no directory of either version yet, so accounts cannot be suspended ([ADR 0083](adr/0083-account-suspension.md)).
+With accounts enabled, `serve` reads and writes only version 2.
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).
 For a human it looks the account up in the current confirmed directory and never binds one.
 Without an account the ID is null, and a directory that can't be read or confirmed is an error.
 A request with a body gets the same body checks as on every other route, and any field in it is refused.
-`serve` can't enable accounts yet, so the ID is null for every human.
+With accounts off, the ID is null for every human.
 
 At most 4 lookups run at once per pod, and a lookup has no time limit beyond its request and the limit on each store request.
 A cold start can take longer than 30 seconds, because it reads and verifies one archive record per generation in order.
 The pod keeps nothing from a check that is cut off, so requests that give up early never warm it.
-A change that enables accounts in `serve` therefore has to meet these requirements:
+So `serve` loads the directory at startup with `accounts.Repository.WarmUp`, on a context that lives as long as the process.
+Git access for service accounts runs meanwhile, and `/readyz` doesn't wait for the load ([ADR 0079](adr/0079-storage-account-directory.md)).
 
-- Load the directory at startup, on a context that lives as long as the process and not on a request's.
-- Try again after a transient failure.
-- Keep Git access for service accounts running meanwhile, so `/readyz` can't wait for the load ([ADR 0079](adr/0079-storage-account-directory.md)).
-
-`accounts.Repository.WarmUp` does the first two for a version 2 directory, but `serve` doesn't run it yet.
+The warm-up tries again after a transient failure.
 It waits up to 32 seconds between attempts and ends when the directory is confirmed, the process stops or the archive's evidence makes the repository refuse every generation.
 It also tries again after a missing or rolled-back directory, because an operator can repair that while the pod runs.
 If another call finds a later generation in the archive during a load, the repository may keep no confirmation, and the warm-up then tries again too.
@@ -549,8 +567,8 @@ Its log names the kind of failure without the text of the store's error.
   It reads the directory again without the shared copy, and never binds a subject in any mode.
   It refuses a subject without an account, a suspended account, and an ID token or credential issued before the account's cutoff.
   Any failure to decide is an error of its own, and the caller returns no credential after either.
-- `serve` wires no checker and no confirmation yet, so no account can be suspended.
-  It needs a version 2 repository first, because with a version 1 repository the checker refuses every human.
+- `serve` runs the check and the confirmation only with `-account-pin-file`.
+  A pod without it accepts a suspended person, so every pod needs the same account flags.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 
@@ -697,14 +715,14 @@ The sign-in callback assigns the profile after storage has created the session a
 - The three steps share a limit of two seconds.
   When storage or PostgreSQL is unavailable, the user is signed in without a profile, and the next sign-in tries again.
 - The log says which step failed, but holds no subject, account ID, claim, handle or database error text.
-- Storage can't enable accounts yet, so it names no account and the forge creates no profile until it can.
+- While storage has accounts off, it names no account and the forge creates no profile.
 
 `GET /-/profile` shows a signed-in user their own handle ([Spec 9](spec/09-auth.md#767-profile-page)).
 
 - Every request exchanges the session and asks the caller route for the account.
   Nothing else in the request selects an account.
 - A revoked caller can still get their handle until the storage pods see the revocation, which takes up to 10 seconds plus one bucket GET ([Spec 9](spec/09-auth.md#62-pod-cache-and-revalidation)).
-  Suspension isn't built yet, and will take effect within 10 seconds of a confirmed suspension ([ADR 0083](adr/0083-account-suspension.md)).
+  A suspension takes effect within 10 seconds of its commit, but no command or route creates one yet ([ADR 0083](adr/0083-account-suspension.md)).
   A request that storage authenticated before then can finish.
 - The page looks up the profile in a read-only transaction and never creates one.
 - The steps share the same limit of two seconds.

@@ -151,7 +151,7 @@ func (x *SignedAccountDirectory) GetSignatures() []*Signature {
 // is canonical, and a reader refuses unknown fields.
 type AccountDirectory struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 2 in a new directory. Version 1, which older builds created, has no states.
+	// New directories and serving pods use version 2. Version 1 has no states.
 	// A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 16 random bytes, new on every write, so versions never repeat.

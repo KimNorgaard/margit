@@ -149,7 +149,7 @@ The built-in authorizer allows `ReadSelf` for every signed-in caller, so a token
 | Human whose account lookup finds no free slot | 429 |
 | Verified subject of any other form | 500 |
 
-No server can enable accounts yet, so `account_id` is null for every human today.
+Accounts are off unless the operator turns them on ([Spec 9, Authentication and authorization](09-auth.md), section 7.8).
 
 - A server MUST take the caller from the credential alone and ignore any subject, account ID or name in the query or a header, because a route that accepted one would let a caller look up other users.
   The route needs no body and defines no body fields.
@@ -167,7 +167,7 @@ No server can enable accounts yet, so `account_id` is null for every human today
   A lookup ends when it has an answer, when a store request fails, or when the client goes away.
 
 The same happens when the client gives up before the replay is done.
-So a server with accounts enabled has to start the replay itself when it starts, apart from any request, and a client can't be relied on to wait for it (section 17).
+So a server with accounts enabled starts the replay itself when it starts, apart from any request, because a client can't be relied on to wait for it ([Spec 9, Authentication and authorization](09-auth.md), section 7.8).
 
 A binding made after a response changes the next one, so a client asks again for each action that depends on the account.
 A client MUST NOT treat a `kind` it doesn't know as a human, because later versions can add kinds.
@@ -296,7 +296,7 @@ A 409 can report a reactivation that overtook the second request, and the accoun
 margit spends at most 30 seconds on a change once it has a slot.
 A pod that has confirmed no generation yet may need longer to replay the directory's history, and then answers 500 without a change.
 A pod that runs an older version answers 404, as for a subject without an account, so an operator upgrades every pod before anyone relies on these routes.
-No server can enable accounts yet, so today both routes answer an administrator's valid request with 501.
+No server can change the state of an account yet, even with accounts turned on ([Spec 9, Authentication and authorization](09-auth.md), section 7.8), so today both routes answer an administrator's valid request with 501.
 
 ## 5. Organizations
 
@@ -837,10 +837,8 @@ Its holder also needs an ID token issued to the forge, or the ID and secret of a
 
 ## 17. Not specified yet
 
-- Enabling accounts on a server, with the replay at startup that section 4.1 calls for, is not specified yet.
 - The settings for the client secret and the account state of the active accounts route are not specified yet.
-- The settings that turn on the suspension routes and the check of each credential against its account are not specified yet.
-  With the check on, a suspended human gets 401 from every route, the caller route included.
+- The setting that turns on the suspension routes is not specified yet.
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References
