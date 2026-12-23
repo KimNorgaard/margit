@@ -91,6 +91,21 @@ func (e TreeEntryType) Valid() bool {
 	}
 }
 
+// ActiveAccounts The active ones of the accounts in a request.
+type ActiveAccounts struct {
+	// AccountIds The active accounts, in the order of the request.
+	AccountIds []string `json:"account_ids"`
+
+	// RepositoryId The ULID of the repository that the caller's write access was checked on.
+	RepositoryId string `json:"repository_id"`
+}
+
+// ActiveAccountsRequest The body of an active accounts request.
+type ActiveAccountsRequest struct {
+	// AccountIds 0 to 100 account IDs, each a ULID and each at most once.
+	AccountIds []string `json:"account_ids"`
+}
+
 // AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.
 type AuditAccountDirectoryIntent struct {
 	AccountId   *string `json:"account_id,omitempty"`
@@ -280,7 +295,9 @@ type CreateRepositoryRequest struct {
 
 // Error The body of every error response.
 type Error struct {
-	Message string `json:"message"`
+	// Code Tells apart errors with the same status. Absent unless the operation documents a code.
+	Code    *string `json:"code,omitempty"`
+	Message string  `json:"message"`
 
 	// RequestId The ID the server assigned to the request, also in X-Request-Id.
 	RequestId string `json:"request_id"`
@@ -743,6 +760,9 @@ type CreateRepositoryJSONRequestBody = CreateRepositoryRequest
 
 // UpdateRepositoryJSONRequestBody defines body for UpdateRepository for application/json ContentType.
 type UpdateRepositoryJSONRequestBody = UpdateRepositoryRequest
+
+// GetActiveAccountsJSONRequestBody defines body for GetActiveAccounts for application/json ContentType.
+type GetActiveAccountsJSONRequestBody = ActiveAccountsRequest
 
 // RevokeJSONRequestBody defines body for Revoke for application/json ContentType.
 type RevokeJSONRequestBody = RevokeRequest

@@ -141,6 +141,13 @@ type Config struct {
 	// Accounts finds the caller's account. nil means accounts are disabled,
 	// and every human caller then has a null account ID.
 	Accounts accountLookup
+	// AccountStates finds the active ones of a list of accounts. nil makes the
+	// active accounts route fail.
+	AccountStates accountStates
+	// ReviewerSecrets are the credentials that the active accounts route
+	// accepts from the forge, 32 bytes each. There are two while the secret
+	// rotates, and without any the route refuses every request.
+	ReviewerSecrets [][]byte
 	// Tokens issues and revokes access tokens.
 	Tokens tokens
 	WAL    *wal.Writer
@@ -220,6 +227,7 @@ var routes = []route{
 	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo, anyone},
 	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo, anyone},
+	{"POST /-/api/v1/repos/{org}/{repo}/active-accounts", authz.Write, repository, (*handler).getActiveAccounts, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree, anyone},

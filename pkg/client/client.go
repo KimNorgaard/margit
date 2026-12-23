@@ -40,6 +40,10 @@ type Error struct {
 	StatusCode int
 	Message    string
 	RequestID  string
+
+	// Code tells apart errors with the same status, such as
+	// CodeInvalidReviewerClient. It is empty for most errors.
+	Code string
 }
 
 func (e *Error) Error() string {
@@ -55,6 +59,10 @@ type Client struct {
 	token     func(context.Context) (string, error)
 	hc        *http.Client
 	userAgent string
+
+	// reviewerClient is the forge's credential for one ActiveAccounts call. It
+	// is set only on the copy of the client that makes the call.
+	reviewerClient string
 }
 
 // New returns a client for baseURL, such as https://git.example.com.
@@ -126,6 +134,20 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) (http
 // send sends one request and returns a 2xx response, whose body the caller
 // closes. Any other status is an *Error.
 func (c *Client) send(ctx context.Context, method, path, accept string, in any) (*http.Response, error) {
+	resp, err := c.roundTrip(ctx, method, path, accept, in)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer func() { _ = resp.Body.Close() }()
+		return nil, responseError(resp)
+	}
+	return resp, nil
+}
+
+// roundTrip sends one request and returns the response whatever its status.
+// The caller closes the body.
+func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in any) (*http.Response, error) {
 	var body io.Reader
 	if in != nil {
 		// The generated request types mark optional fields as pointers with
@@ -153,14 +175,13 @@ func (c *Client) send(ctx context.Context, method, path, accept string, in any) 
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
+	if c.reviewerClient != "" {
+		req.Header.Set("Margit-Reviewer-Client", c.reviewerClient)
+	}
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("client: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		defer func() { _ = resp.Body.Close() }()
-		return nil, responseError(resp)
 	}
 	return resp, nil
 }
@@ -175,6 +196,9 @@ func responseError(resp *http.Response) error {
 	if err == nil && json.Unmarshal(b, &body) == nil && body.Message != "" {
 		e.Message = body.Message
 		e.RequestID = body.RequestId
+		if body.Code != nil {
+			e.Code = *body.Code
+		}
 	}
 	return e
 }

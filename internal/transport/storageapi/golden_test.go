@@ -117,6 +117,10 @@ func TestGolden(t *testing.T) {
 	c := newCallerEnv(t, builtin.New(), &directory{})
 	check("get_caller", http.StatusOK, c.do("GET", callerPath, "alice", ""))
 	check("get_caller_service", http.StatusOK, c.do("GET", callerPath, "ci", ""))
+
+	active := newActiveEnv(t, nil)
+	check("active_accounts", http.StatusOK, active.post(activePath, "writer", idList(activeID, suspendedID), secret(1)))
+	check("error_reviewer_client", http.StatusForbidden, active.post(activePath, "writer", idList(activeID)))
 }
 
 // fractionTokens answers a revocation with a time that has a fraction.
