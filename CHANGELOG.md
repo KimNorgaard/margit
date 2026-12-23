@@ -12,6 +12,14 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - If you created the optional forge database with an earlier build of `main`, [back it up](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#back-up-the-database) with that build and then run `margit-forge database migrate`.
   The new schema version adds a `profiles` table, and earlier builds refuse the database afterwards.
   Git and the repository browser don't use this database.
+- If you ran `margit-store account init` with an earlier build of `main`, your account directory has version 1.
+  `account init` now creates version 2, which pods need before accounts can be enabled.
+  Don't run `account init` again.
+  Keep the pin and [move the directory to version 2](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#move-a-version-1-directory-to-version-2) with `account recover`.
+  Follow the order of those steps, which check the size of the directory before you stop its writers.
+  If the old `account init` was interrupted, they first check its archive record, and then finish it with `account confirm-init` and the new flag `-schema-version=1`.
+  Earlier builds refuse a version 2 directory.
+  Git and existing sign-ins don't use the directory.
 - Check whether your identity provider's ID tokens hold a claim whose name differs from `sub` only in case, such as `SUB`.
   Older builds of `margit-store` and `margit-forge` could read the subject from that claim.
   Both now read only `sub`.

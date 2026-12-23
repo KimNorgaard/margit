@@ -386,6 +386,8 @@ Once it has confirmed the first record of the new epoch, it also refuses every l
 It refuses a missing or an old live directory.
 [`margit-store account recover`](recovery.md#recover-the-account-directory) runs these steps.
 It takes both pins and the evidence from the operator, never from a bucket, and generates a new pin only in a separate step that contacts no bucket.
+With `-check-capacity-file` it only checks whether a downloaded version 1 directory matches the evidence, is signed by trusted keys and fits in version 2.
+It verifies the signatures before it decodes the directory, reads only the public keys from the live bucket, and writes and signs nothing.
 Changing the pin on the pods is not built.
 Sign-in in `serve` does not yet read or write this directory.
 
@@ -443,9 +445,13 @@ Loads and reconciliation check what they already know before the next request, s
 During a load, reconciliation or recovery, replay compares the predecessor's envelope digest with the one in the verified directory before it reads a key to verify the record.
 Reconciliation checks the first missing record against the list of client changes before it tries to verify a live successor for export.
 The repository does not enforce suspensions itself.
-Only `margit-store account recover` selects version 2, for the new epoch and for a parent that the operator says has it.
-Only a published recovery writes a live version 2 directory.
-Pods read and write version 1, in the live and the recovery bucket, and refuse a live version 2 directory, so accounts cannot be suspended yet ([ADR 0083](adr/0083-account-suspension.md)).
+Only such a repository or a published recovery writes a live version 2 directory.
+`margit-store account init` creates a new directory in version 2, and no command creates one in version 1.
+`margit-store account confirm-init` finishes an interrupted initialization.
+It expects version 2 unless the operator states version 1, for a directory that an older build initialized.
+A version 1 directory then needs a recovery, which moves it to version 2.
+Neither command enables accounts.
+`serve` opens no directory of either version yet, so accounts cannot be suspended ([ADR 0083](adr/0083-account-suspension.md)).
 
 `GET /-/api/v1/caller` tells a signed-in caller its kind, subject and account ID ([ADR 0081](adr/0081-caller-identity.md)).
 For a human it looks the account up in the current confirmed directory and never binds one.

@@ -44,16 +44,23 @@ type accountRecoverConfig struct {
 
 	// newPinFile is empty in the step that only prints a new pin.
 	newPinFile string
+
+	// capacityFile is set only for the capacity check, which otherwise uses only
+	// parent, the live bucket and the key IDs.
+	capacityFile string
 }
 
 // recoverAccounts continues the account directory in a new epoch, or prints the
-// pin for that if there is no -new-pin-file. See
-// docs/adr/0079-storage-account-directory.md and
+// pin for that if there is no -new-pin-file. With -check-capacity-file it only
+// runs checkCapacity. See docs/adr/0079-storage-account-directory.md and
 // docs/adr/0083-account-suspension.md.
 func recoverAccounts(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	c, err := parseAccountRecover(args, stderr)
 	if err != nil {
 		return err
+	}
+	if c.capacityFile != "" {
+		return checkCapacity(ctx, c, stderr)
 	}
 	if err := c.loadParent(); err != nil {
 		return err
@@ -101,12 +108,13 @@ func parseAccountRecover(args []string, stderr io.Writer) (accountRecoverConfig,
 	check := addAccountFlags(fs, &c.accountInitConfig)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.parentPinFile, "parent-pin-file", "", "`file` with the unchanged pin of the epoch to continue, saved outside both buckets (required)")
-	fs.UintVar(&c.parent.schemaVersion, "parent-schema-version", 0, "schema version of the epoch to continue, 1 if account init started it and 2 if account recover did (required)")
+	fs.UintVar(&c.parent.schemaVersion, "parent-schema-version", 0, "schema version of the epoch to continue, 1 if account init of an older build started it, 2 if account recover or account init of this build did (required)")
 	fs.StringVar(&c.parent.last.Epoch, "parent-epoch", "", "epoch of the last generation, from evidence saved outside both buckets (required)")
 	fs.Uint64Var(&c.parent.last.Generation, "parent-generation", 0, "number of the last generation, from the same evidence (required)")
 	fs.StringVar(&digest, "parent-sha384", "", "lowercase hex SHA-384 of the whole last auth/accounts object, from the same evidence (required)")
 	fs.StringVar(&c.changesFile, "client-changes-file", "", "JSON `file` with every change of the client IDs within the epoch to continue, if there was one; leave out a change by the last generation only if evidence kept outside both buckets proves that its archive record was never exported, because the command can write a lost record again and hide the loss if the change isn't listed")
 	fs.StringVar(&c.newPinFile, "new-pin-file", "", "`file` with the unchanged new pin; without this flag the command only prints a new pin")
+	fs.StringVar(&c.capacityFile, capacityFlag, "", "only check whether trusted keys signed this downloaded version 1 auth/accounts `file` and whether it fits in version 2; reads the public keys at auth/signing-keys in -bucket, and writes and signs nothing; needs -store, -bucket, -trusted-key-ids, -parent-schema-version=1, -parent-epoch, -parent-generation and -parent-sha384, takes -revoked-key-ids, -s3-endpoint and -s3-path-style too, and allows no other flag")
 	fs.BoolVar(&fenced, "confirm-fenced-writers", false, "confirm that provisioning is off and that nothing else can write the account directory, its audit evidence under audit/ or its archive, including delayed writes and old archive credentials (required with -new-pin-file)")
 	fs.BoolVar(&independent, "confirm-independent-evidence", false, "confirm that the -parent values were recorded outside both buckets before this recovery (required with -new-pin-file)")
 	fs.BoolVar(&saved, "confirm-new-pin-saved", false, "confirm that the new pin is saved outside both buckets (required with -new-pin-file)")
@@ -122,6 +130,19 @@ func parseAccountRecover(args []string, stderr io.Writer) (accountRecoverConfig,
 	if fs.NArg() > 0 {
 		return fail("account recover takes only flags")
 	}
+	sum, err := hex.DecodeString(digest)
+	if err != nil || len(sum) != sha512.Size384 || hex.EncodeToString(sum) != digest {
+		return fail("-parent-sha384 must be 96 lowercase hex digits")
+	}
+	c.parent.last.Sha384 = sum
+	capacityOnly, msg := capacityMode(fs, &c)
+	if msg != "" {
+		return fail(msg)
+	}
+	if capacityOnly {
+		return c, nil
+	}
+
 	if msg := check(); msg != "" {
 		return fail(msg)
 	}
@@ -131,11 +152,6 @@ func parseAccountRecover(args []string, stderr io.Writer) (accountRecoverConfig,
 	if v := c.parent.schemaVersion; v != 1 && v != 2 {
 		return fail("-parent-schema-version must be 1 or 2")
 	}
-	sum, err := hex.DecodeString(digest)
-	if err != nil || len(sum) != sha512.Size384 || hex.EncodeToString(sum) != digest {
-		return fail("-parent-sha384 must be 96 lowercase hex digits")
-	}
-	c.parent.last.Sha384 = sum
 
 	// A forgotten or empty -new-pin-file must not look like a finished recovery.
 	if c.newPinFile == "" && (fenced || independent || saved) {

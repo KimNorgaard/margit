@@ -89,13 +89,12 @@ func loadRecover(t *testing.T, args []string) accountRecoverConfig {
 func TestAccountRecover(t *testing.T) {
 	live := fake.New(nil)
 	b, archive := newBootstrap(t, live)
-	var initPin strings.Builder
-	if err := b.run(t.Context(), &initPin, io.Discard); err != nil {
+	if err := initV1(t, &b); err != nil {
 		t.Fatal(err)
 	}
 	advance(t, b, archive)
 
-	pin, evidence, gen := initPin.String(), liveEvidence(t, live, b.config.Epoch, 2), uint64(3)
+	pin, evidence, gen := formatPin(b.config), liveEvidence(t, live, b.config.Epoch, 2), uint64(3)
 	for _, version := range []string{"1", "2"} {
 		args := recoverArgs(t, pin, version, evidence)
 		newPin := printNewPin(t, args)
@@ -171,14 +170,13 @@ func newRecoveryFrom(t *testing.T, gen uint64) *recovery {
 	t.Helper()
 	live := fake.New(nil)
 	b, archive := newBootstrap(t, live)
-	var pin strings.Builder
-	if err := b.run(t.Context(), &pin, io.Discard); err != nil {
+	if err := initV1(t, &b); err != nil {
 		t.Fatal(err)
 	}
 	if gen == 2 {
 		advance(t, b, archive)
 	}
-	args := recoverArgs(t, pin.String(), "1", liveEvidence(t, live, b.config.Epoch, gen))
+	args := recoverArgs(t, formatPin(b.config), "1", liveEvidence(t, live, b.config.Epoch, gen))
 	c := loadRecover(t, publishArgs(t, args, printNewPin(t, args)))
 	b.config = c.accounts
 	return &recovery{b: b, parent: c.parent, live: live, archive: archive, args: args}
@@ -423,15 +421,14 @@ func changedClients(t *testing.T) (b accountBootstrap, live, archive *fake.Store
 	t.Helper()
 	live = fake.New(nil)
 	b, archive = newBootstrap(t, live)
-	var pin strings.Builder
-	if err := b.run(t.Context(), &pin, io.Discard); err != nil {
+	if err := initV1(t, &b); err != nil {
 		t.Fatal(err)
 	}
 	advanceWith(t, b, archive, accounts.Change{
 		Mutation: margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS,
 		Clients:  &margitv1.AccountClients{Browser: "browser2", Cli: "cli", Forge: "forge"},
 	})
-	return b, live, archive, recoverArgs(t, pin.String(), "1", liveEvidence(t, live, b.config.Epoch, 2), "-oidc-client-id=browser2")
+	return b, live, archive, recoverArgs(t, formatPin(b.config), "1", liveEvidence(t, live, b.config.Epoch, 2), "-oidc-client-id=browser2")
 }
 
 const listedChange = `[{"generation": 2, "browser": "browser2", "cli": "cli", "forge": "forge"}]`
