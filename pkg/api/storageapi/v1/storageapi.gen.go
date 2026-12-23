@@ -91,7 +91,7 @@ func (e TreeEntryType) Valid() bool {
 	}
 }
 
-// AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer, subject and account_id.
+// AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.
 type AuditAccountDirectoryIntent struct {
 	AccountId   *string `json:"account_id,omitempty"`
 	DirectoryId string  `json:"directory_id"`
@@ -109,7 +109,7 @@ type AuditAccountDirectoryIntent struct {
 
 // AuditEvent One host-level event of the audit log, after its signatures were verified, or an object under audit/ that isn't a valid event. At most one body is present, and none for a corrupt object or a body this server doesn't know.
 type AuditEvent struct {
-	// AccountDirectoryIntent A proposed directory change. Only a bind includes issuer, subject and account_id.
+	// AccountDirectoryIntent A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.
 	AccountDirectoryIntent *AuditAccountDirectoryIntent `json:"account_directory_intent,omitempty"`
 
 	// Actor The subject of the principal that acted, operator for a margit-store command, or pod:<hostname> for an action a pod takes on its own.
