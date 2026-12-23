@@ -800,23 +800,25 @@ To open a pull request, the handler makes these calls to storage with the caller
 1. The active accounts route, with an empty list and the reviewer secret, checks write access and returns the repository ID again.
 1. After a lookup of the idempotency key finds nothing, one comparison gives both tips and the merge base.
 1. The active accounts route checks write access and the repository ID once more, because a comparison names no repository.
+1. After the commit, the repository route checks read access and the repository ID before the handler answers.
 
-- A retry makes the first three calls and returns the recorded result without a comparison, so it works after a branch was deleted.
-- If the branches can't be compared, the handler still makes the last call and then looks the key up again, because another attempt can have committed in the meantime.
+- A retry makes the first three calls and the last one, and returns the recorded result without a comparison, so it works after a branch was deleted.
+- If the branches can't be compared, the handler still checks write access again and then looks the key up again, because another attempt can have committed in the meantime.
 - Reading a pull request makes the first two calls and compares the branches again.
   The version is outdated if either tip differs from the recorded one, or if storage finds no branch or no merge base.
 - Listing pull requests makes the first two calls and one database query.
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
-- Adding a comment makes the first three calls, also for a retry, and then one database write.
+- Adding a comment makes the first three calls, also for a retry, then one database write, and then the last call.
   It needs no comparison, because the comment names a recorded version.
 - Listing the comments of a version makes the first two calls and one database read.
-- Before it answers with a list or a pull request, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
+- Before it answers with a pull request, a comment or a list, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
+  For a POST the record is already committed then, so a refusal withholds only the response, and a retry returns the record once the caller has access again.
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
 - With `Accept: text/plain` a diff is storage's patch from the recorded merge base to the recorded source commit, whole or refused with 422 over 1 MiB.
   A patch doesn't name its merge base, and two tips can have several, so the handler sends the recorded one as `base`.
-- A repository ID that changes between the calls ends the request before anything is stored.
+- A repository ID that changes between the calls before the write ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.

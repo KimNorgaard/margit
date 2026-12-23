@@ -2079,12 +2079,14 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   https://forge.example.com/-/forge/v1/repos/acme/app/pulls
 ```
 
-- After a 503 or a lost reply, send the same request with the same key again.
-  It returns the pull request or comment if the first attempt created one.
+- After a 429, a 503 or a lost reply, send the same request with the same key again.
+  A 429 and a 503 can come after the record was stored, and both have a `Retry-After` header with the seconds to wait first.
+  The retry returns the pull request or comment if the first attempt created one.
+  A caller who loses access during a request can get a 401, 403 or 404 after the record was stored, and the same retry returns it once they have access again.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening makes up to five Storage API calls, and reading a pull request makes four.
-  Reading a diff, commenting and each kind of list make three.
+- Opening makes up to six Storage API calls, and reading a pull request or commenting makes four.
+  Reading a diff and each kind of list make three.
   Opening and reading a pull request or a diff include a comparison, which takes one of storage's read slots.
   A pod runs 16 requests at once and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.

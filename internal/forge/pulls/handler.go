@@ -177,7 +177,7 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 	// was deleted.
 	pr, err := Replay(ctx, h.db, req)
 	if !errors.Is(err, ErrNotFound) {
-		return http.StatusCreated, body(pr), databaseError(err)
+		return c.created(ctx, req.RepositoryID, body(pr), err)
 	}
 
 	cmpErr := c.compare(ctx, &req)
@@ -199,10 +199,10 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 		if errors.Is(err, ErrNotFound) {
 			return 0, nil, cmpErr
 		}
-		return http.StatusCreated, body(pr), databaseError(err)
+		return c.created(ctx, req.RepositoryID, body(pr), err)
 	}
 	pr, err = Open(ctx, h.db, req)
-	return http.StatusCreated, body(pr), databaseError(err)
+	return c.created(ctx, req.RepositoryID, body(pr), err)
 }
 
 // listPulls returns what the database records. It leaves outdated out, because
@@ -317,7 +317,7 @@ func (h *handler) addComment(r *http.Request, c call) (int, any, error) {
 		return 0, nil, databaseError(ErrNotFound)
 	}
 	comment, err := AddComment(ctx, h.db, req)
-	return http.StatusCreated, newCommentBody(comment), databaseError(err)
+	return c.created(ctx, req.Version.RepositoryID, newCommentBody(comment), err)
 }
 
 func (h *handler) listComments(r *http.Request, c call) (int, any, error) {
@@ -413,6 +413,19 @@ func (c call) checkRead(ctx context.Context, repositoryID string) error {
 		return errTwoRepositories
 	}
 	return nil
+}
+
+// created answers a POST with v, unless the database failed with err or the
+// caller can't read the repository anymore. The record stays after a refusal, so
+// a retry returns it once the caller has access again.
+func (c call) created(ctx context.Context, repositoryID string, v any, err error) (int, any, error) {
+	if err != nil {
+		return 0, nil, databaseError(err)
+	}
+	if err := c.checkRead(ctx, repositoryID); err != nil {
+		return 0, nil, err
+	}
+	return http.StatusCreated, v, nil
 }
 
 // writer returns the caller and the ID of the repository. It refuses anyone but

@@ -605,6 +605,19 @@ func (h queryHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 
 func (queryHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// lostAccess has the ways in which a caller can lose the repository during a
+// request, and the status that follows.
+var lostAccess = map[string]struct {
+	change func(*api)
+	status int
+}{
+	"turned private":   {func(a *api) { a.answers["repo"] = refuse(http.StatusForbidden, "") }, http.StatusForbidden},
+	"token revoked":    {func(a *api) { clear(a.callers) }, http.StatusUnauthorized},
+	"name gone":        {func(a *api) { delete(a.repos, "app") }, http.StatusNotFound},
+	"other repository": {func(a *api) { a.repos["app"] = otherRepo }, http.StatusServiceUnavailable},
+	"storage fails":    {func(a *api) { a.answers["repo"] = refuse(http.StatusInternalServerError, "") }, http.StatusServiceUnavailable},
+}
+
 // The caller loses access after the first check, while the database or the
 // comparison answers. The comparison itself still succeeds.
 func TestHandlerReadLosesAccess(t *testing.T) {
@@ -619,16 +632,7 @@ func TestHandlerReadLosesAccess(t *testing.T) {
 		setup.want(setup.comment("mgt_alice", key, id, version, "Why?"), http.StatusCreated)
 	}
 
-	for name, tt := range map[string]struct {
-		change func(*api)
-		status int
-	}{
-		"turned private":   {func(a *api) { a.answers["repo"] = refuse(http.StatusForbidden, "") }, http.StatusForbidden},
-		"token revoked":    {func(a *api) { delete(a.callers, "mgt_bob") }, http.StatusUnauthorized},
-		"name gone":        {func(a *api) { delete(a.repos, "app") }, http.StatusNotFound},
-		"other repository": {func(a *api) { a.repos["app"] = otherRepo }, http.StatusServiceUnavailable},
-		"storage fails":    {func(a *api) { a.answers["repo"] = refuse(http.StatusInternalServerError, "") }, http.StatusServiceUnavailable},
-	} {
+	for name, tt := range lostAccess {
 		for route, path := range map[string]string{"list": list, "pull": pull, "comments": comments} {
 			t.Run(name+"/"+route+" during query", func(t *testing.T) {
 				var a *api
@@ -660,6 +664,79 @@ func TestHandlerReadLosesAccess(t *testing.T) {
 				t.Errorf("%d comparisons, want 1", a.calls["compare"])
 			}
 		})
+	}
+}
+
+// The caller loses access while the database returns what a POST or its retry
+// created. The response withholds it, and a retry with access returns it.
+func TestHandlerPostLosesAccess(t *testing.T) {
+	db, cfg := newDatabase(t)
+	setup := newAPI(t, db)
+	_, id, diff := setup.open(pullsPath, "setup")
+	_, version := commentsOf(diff)
+	open := func(a *api, key string) *http.Request {
+		r := a.request("mgt_alice", pullsPath, openBody)
+		r.Header.Set("Idempotency-Key", key)
+		return r
+	}
+	comment := func(a *api, key string) *http.Request {
+		return a.comment("mgt_alice", key, id, version, "Why?")
+	}
+
+	for name, tt := range lostAccess {
+		for route, post := range map[string]struct {
+			request func(a *api, key string) *http.Request
+			before  func(a *api, key string)
+		}{
+			"open":          {open, nil},
+			"open retry":    {open, func(_ *api, key string) { setup.want(open(setup, key), http.StatusCreated) }},
+			"comment":       {comment, nil},
+			"comment retry": {comment, func(_ *api, key string) { setup.want(comment(setup, key), http.StatusCreated) }},
+
+			// Another attempt commits after the first lookup, and the branch is gone.
+			"open concurrent retry": {open, func(a *api, key string) {
+				a.answers["compare"] = func(w http.ResponseWriter, r *http.Request) {
+					setup.want(open(setup, key), http.StatusCreated)
+					refuse(http.StatusNotFound, "")(w, r)
+				}
+			}},
+		} {
+			t.Run(name+"/"+route, func(t *testing.T) {
+				var a *api
+				queried := false
+				traced := cfg.Copy()
+				traced.Tracer = queryHook(func(sql string) {
+					// Only the queries that read the record back match, and they come after
+					// the last check of write access.
+					if strings.Contains(sql, "FROM margit_collaboration.pull_requests p") || strings.Contains(sql, "FROM margit_collaboration.pull_request_comments") {
+						a.mu.Lock()
+						defer a.mu.Unlock()
+						queried = true
+						tt.change(a)
+					}
+				})
+				a = newAPI(t, connect(t, traced))
+				key := t.Name()
+				if post.before != nil {
+					post.before(a, key)
+				}
+				a.want(post.request(a, key), tt.status)
+				if !queried {
+					t.Error("the request didn't read the record back")
+				}
+
+				// The record was committed before the refusal.
+				var recorded string
+				if err := db.QueryRowContext(t.Context(), `
+SELECT coalesce(comment_id, pull_request_id) FROM margit_collaboration.idempotency_keys
+WHERE idempotency_key = $1`, key).Scan(&recorded); err != nil {
+					t.Fatal(err)
+				}
+				if got := setup.want(post.request(setup, key), http.StatusCreated); got["id"] != recorded {
+					t.Errorf("retry with access: got ID %v, want %s", got["id"], recorded)
+				}
+			})
+		}
 	}
 }
 
