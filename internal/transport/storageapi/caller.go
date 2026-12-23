@@ -49,7 +49,7 @@ func (h *handler) getCaller(w http.ResponseWriter, r *http.Request, c *call) {
 	id, err := h.accountID(r.Context(), subject)
 	switch {
 	case errors.Is(err, errBusy):
-		h.Log.WarnContext(r.Context(), "storage api: caller refused, no free account lookup", "path", r.URL.Path)
+		h.Log.WarnContext(r.Context(), "storage api: caller refused, no free account lookup")
 		h.busy(w, r, "too many account lookups on this server, try again later")
 	case err != nil:
 		h.fail(w, r, err)
