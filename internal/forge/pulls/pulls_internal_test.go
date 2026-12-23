@@ -45,6 +45,15 @@ func TestOpenDigest(t *testing.T) {
 	}
 }
 
+// As in TestOpenDigest.
+func TestCloseDigest(t *testing.T) {
+	want := sha512.Sum384([]byte("close\x00pull\x00version"))
+	got := CloseRequest{Version: VersionRef{RepositoryID: "repository", PullRequestID: "pull", VersionID: "version"}}.digest()
+	if !bytes.Equal(got, want[:]) {
+		t.Errorf("got %x, want %x", got, want)
+	}
+}
+
 func TestNewID(t *testing.T) {
 	// The form that the tables require.
 	form := regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)

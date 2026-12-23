@@ -722,6 +722,7 @@ With the pull request API, a pull request names a repository, an account and thr
 Remove `-reviewer-secret-file` from every forge pod before you restore the database, the bucket or one manifest, and wait until the old pods have stopped.
 A comment names an account and a version of a pull request.
 A restored database lacks the pull requests and comments made after the dump, and a retry with an old key then makes a new one.
+A pull request that was closed after the dump is open again.
 A restored bucket can lack the commits or the account that these records name.
 margit has no tool that compares them, so keep the API off until you have checked those records against storage.
 

@@ -193,7 +193,7 @@ An absent or null list, more than 100 IDs, an ID that isn't a ULID and a repeate
 `ActiveAccounts` has `repository_id`, the ID of the repository whose write access was checked, and `account_ids`, the active ones in the order of the request.
 The client compares `repository_id` with the repository it means to act on, because a name could lead to another repository by then.
 An empty list checks the caller and reads no account state.
-The forge sends one before it opens a pull request or records a comment ([Spec 14, Forge API](14-forge-api.md), section 4).
+The forge sends one before it opens or closes a pull request or records a comment ([Spec 14, Forge API](14-forge-api.md), section 4).
 
 After the steps 1 to 4 of section 4, and before it reads the body, the server checks these in order.
 

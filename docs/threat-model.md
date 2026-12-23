@@ -16,7 +16,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Webhooks.
 - The CLI's handling of credentials on the user's machine.
 - Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns and the profile page shows ([ADR 0082](adr/0082-forge-profiles.md)).
-- Opening, listing and reading pull requests and their diffs, and comments on them, through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
+- Opening, listing, reading and closing pull requests, their diffs, and comments on them, through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
 
 Out of scope:
 
@@ -168,7 +168,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B9 | Browser to forge | Sign-in, logout and repository pages |
 | B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
-| B12 | API client to forge | Opening, listing and reading pull requests and their diffs, and adding and listing comments, with an access token |
+| B12 | API client to forge | Opening, listing, reading and closing pull requests, reading their diffs, and adding and listing comments, with an access token |
 
 ## The audit plan's questions
 
@@ -407,12 +407,12 @@ Controls without a path are in `internal/forge/pulls/handler.go`, and tests with
 
 | ID | STRIDE | Threat | Control | Test | Status |
 |---|---|---|---|---|---|
-| T12.1 | S, E | Another site makes a visitor's browser open a pull request or comment | `bearer`: only an `Authorization: Bearer` header counts, and no cookie is read. No response allows another origin | `TestHandlerRefusesCredentials` | Controlled |
-| T12.2 | S | A writer opens a pull request or comments in somebody else's name | `(*handler).writer`: the opener or author comes only from storage's caller route. `readPost` refuses unknown fields | `TestHandlerOpenAndGet`, `TestHandlerComment`, `TestHandlerRefusesInput`, `TestHandlerRefusesComment` | Controlled |
-| T12.3 | I, E | A caller without access opens, retries, lists or reads a pull request, its diff or its comments | `openPull`, `listPulls`, `getPull`, `getDiff`, `addComment`, `listComments`: storage checks read access on every request, and write access before the key is looked up. Opening checks write access again after the comparison. `call.checkRead` checks read access and the repository ID again before a pull request, a comment or a list of either is sent, also in the response to a POST or its retry. Records are found by the repository ID that storage returned | `TestHandlerComment`, `TestHandlerCommentReplay`, `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet`, `TestHandlerList`, `TestHandlerReadLosesAccess`, `TestHandlerPostLosesAccess`, `TestHandlerDiff` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
+| T12.1 | S, E | Another site makes a visitor's browser open or close a pull request or comment | `bearer`: only an `Authorization: Bearer` header counts, and no cookie is read. No response allows another origin | `TestHandlerRefusesCredentials` | Controlled |
+| T12.2 | S | A writer opens or closes a pull request or comments in somebody else's name | `(*handler).writer`: the opener, closer or author comes only from storage's caller route. `readPost` refuses unknown fields | `TestHandlerOpenAndGet`, `TestHandlerClose`, `TestHandlerComment`, `TestHandlerRefusesInput`, `TestHandlerRefusesClose`, `TestHandlerRefusesComment` | Controlled |
+| T12.3 | I, E | A caller without access opens, closes, retries, lists or reads a pull request, its diff or its comments | `openPull`, `listPulls`, `getPull`, `getDiff`, `addComment`, `closePull`, `listComments`: storage checks read access on every request, and write access before the key is looked up. Opening checks write access again after the comparison. `call.checkRead` checks read access and the repository ID again before a pull request, a comment, a list of either or a 409 about the state of a pull request is sent, also in the response to a POST or its retry. Records are found by the repository ID that storage returned | `TestHandlerClose`, `TestHandlerComment`, `TestHandlerCommentReplay`, `TestHandlerReplay`, `TestHandlerCompareFails`, `TestHandlerOpenAndGet`, `TestHandlerList`, `TestHandlerReadLosesAccess`, `TestHandlerPostLosesAccess`, `TestHandlerDiff` | Controlled. A revocation reaches storage within 10 seconds plus one GET (T1.3) |
 | T12.4 | I | A token, the reviewer secret or a person's subject reaches a log, a response or another host | `storageError`, `databaseError`, `body` and `newCommentBody` drop them. `pkg/client` follows no redirect, and `cmd/margit-forge` accepts only an `https` storage URL | `TestHandlerStorageFails`, `TestHandlerWithoutDatabase`, `cmd/margit-forge` `TestCheckURL` | Controlled in margit. An ingress that logs `Authorization` headers records tokens |
 | T12.5 | E | The forge is compromised and uses the tokens of its API callers | None. The forge drops a token after its request | None | Accepted: a compromised forge can act as every caller whose token it sees, until the token expires or is revoked |
-| T12.6 | T | Somebody with write access to the database changes who opened a pull request, or a comment | None in the forge. Storage takes no evidence from it, and each response says that the pull request isn't eligible for independent review | `TestHandlerOpenAndGet` | Accepted ([ADR 0076](adr/0076-pull-request-versions.md)) |
+| T12.6 | T | Somebody with write access to the database changes who opened or closed a pull request, its state, or a comment | None in the forge. Storage takes no evidence from it, and each response says that the pull request isn't eligible for independent review | `TestHandlerOpenAndGet` | Accepted ([ADR 0076](adr/0076-pull-request-versions.md)) |
 | T12.7 | D | Request floods, or a writer who fills the database | `route`: 16 requests at once, then 503. `readPost` bounds the body, `readOpen` the title and the refs, and `readPage` a page. The number of pull requests and comments has no limit | `TestHandlerBusy`, `TestHandlerRefusesInput`, `TestHandlerRefusesComment`, `TestHandlerRefusesPage` | Accepted: per-address limits belong at the ingress, and a limit per person waits for "Quotas and limits" in [features.md](features.md#later) |
 
 ## Accepted risks

@@ -1745,16 +1745,18 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db
 Schema version 2 adds the `profiles` table, which stays empty until you turn on [profiles](#profiles).
 Version 3 adds the `pull_requests` and `pull_request_versions` tables, which stay empty until you turn on the [pull request API](#pull-request-api).
 Version 4 adds `idempotency_keys`, moves the keys of existing pull requests there, and adds `pull_request_comments`, which stays empty until somebody comments through the API.
-Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_requests`, which nothing writes yet.
-They stay null on every existing pull request, including those you closed by hand.
+Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_requests`, which record who closes a pull request through the API.
+They stay null on every pull request that was closed before, including those you closed by hand.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after a migration from version 4 or earlier, before you start the new `serve` pods.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
   The migration doesn't change grants.
-- Without the grant on `idempotency_keys`, every attempt to open a pull request or to comment is 503, retries included, but listing and reading still work.
+- Without the grant on `idempotency_keys`, every attempt to open or close a pull request or to comment is 503, retries included, but listing and reading still work.
   Without the one on `pull_request_comments`, adding and listing comments is 503.
+  Without `UPDATE` on `state` and the closer columns, only closing is 503.
+  An earlier build with version 5 had a block without that grant, so run the block again if you used it.
   Successful reads therefore don't show that the upgrade is complete.
 
 After the upgrade, a build that knows only an earlier version reports `incompatible collaboration schema`.
@@ -2039,11 +2041,12 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open, list and read pull requests and their diffs, and add and list comments on a version ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list, read and close pull requests, read their diffs, and add and list comments on a version ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and the web UI doesn't show pull requests.
 
 These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
-There is no approval, close or merge yet.
+There is no approval or merge yet.
+Any person with an account and write access can close a pull request, and nothing opens it again.
 Comments can't be changed or removed through the API, and responses don't name their authors.
 A diff lists commits and changed files, or is a patch of at most 1 MiB for `Accept: text/plain`.
 
@@ -2053,9 +2056,9 @@ A diff lists commits and changed files, or is a patch of at most 1 MiB for `Acce
 
 The API needs all of these:
 
-- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open a pull request or comment.
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open or close a pull request or comment.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
-  While storage has no secret or another one, every attempt to open a pull request or to comment is 503.
+  While storage has no secret or another one, every attempt to open or close a pull request or to comment is 503.
 - The [forge database](#forge-database) at schema version 5.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
@@ -2065,7 +2068,8 @@ The API needs all of these:
   REVOKE SELECT, INSERT ON margit_collaboration.pull_requests FROM forge_serve;
   GRANT
     SELECT (repository_id, id, opener_account_id, opener_subject, title, state, current_version_id, created_at),
-    INSERT (repository_id, id, opener_account_id, opener_subject, title, current_version_id)
+    INSERT (repository_id, id, opener_account_id, opener_subject, title, current_version_id),
+    UPDATE (state, closer_account_id, closer_subject)
     ON margit_collaboration.pull_requests TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
@@ -2074,6 +2078,9 @@ The API needs all of these:
   ```
 
   The role can't insert `state` or the closer columns, so every pull request it creates is open and has no closer.
+  Only closing needs the `UPDATE`, which sets those three columns together.
+  The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
+  The role can't read the closer columns, and the API never returns them.
   The `REVOKE` is needed because a column grant doesn't narrow a grant on the whole table.
   It has no effect on a new role.
   It doesn't remove privileges that the role gets from another role, from `PUBLIC` or from another grantor, so check that this query returns `f`:
@@ -2087,7 +2094,7 @@ The forge refuses to start if it equals the session secret, the login key or the
 It reads the file only at startup.
 To rotate the secret, let storage accept the old and the new one, roll out the forge with the new one, and then remove the old one from storage.
 
-Generate an idempotency key once for each pull request and each comment, and keep it until the request has succeeded:
+Generate an idempotency key once for each pull request, each comment and each close, and keep it until the request has succeeded:
 
 ```sh
 uuidgen > idempotency-key
@@ -2103,12 +2110,12 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 ```
 
 - After a 429, a 503 or a lost reply, send the same request with the same key again.
-  A 429 and a 503 can come after the record was stored, and both have a `Retry-After` header with the seconds to wait first.
-  The retry returns the pull request or comment if the first attempt created one.
-  A caller who loses access during a request can get a 401, 403 or 404 after the record was stored, and the same retry returns it once they have access again.
+  A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.
+  The retry returns the first result if the first attempt succeeded.
+  A caller who loses access during a request can get a 401, 403 or 404 after the change was stored, and the same retry returns the result once they have access again.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening makes up to six Storage API calls, and reading a pull request or commenting makes four.
+- Opening makes up to six Storage API calls, and reading or closing a pull request or commenting makes four.
   Reading a diff and each kind of list make three.
   Opening and reading a pull request or a diff include a comparison, which takes one of storage's read slots.
   A pod runs 16 requests at once and answers 503 to more.

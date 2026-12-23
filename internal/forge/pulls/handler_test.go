@@ -34,6 +34,8 @@ const (
 	noComments  = pullsPath + "/" + repo + "/versions/" + repo + "/comments"
 	commentPath = pullsPath + "/" + repo + "/comments"
 	commentJSON = `{"version_id":"` + repo + `","body":"Why?"}`
+	closePath   = pullsPath + "/" + repo + "/close"
+	closeJSON   = `{"version_id":"` + repo + `"}`
 )
 
 // readPaths has one path of each route that reads.
@@ -668,7 +670,8 @@ func TestHandlerReadLosesAccess(t *testing.T) {
 }
 
 // The caller loses access while the database returns what a POST or its retry
-// created. The response withholds it, and a retry with access returns it.
+// created or closed, or why it can't be closed. The response withholds it, and a
+// retry with access returns it.
 func TestHandlerPostLosesAccess(t *testing.T) {
 	db, cfg := newDatabase(t)
 	setup := newAPI(t, db)
@@ -683,6 +686,13 @@ func TestHandlerPostLosesAccess(t *testing.T) {
 		return a.comment("mgt_alice", key, id, version, "Why?")
 	}
 
+	// Each key closes a pull request of its own, which the first call opens.
+	closing := func(a *api, key string) *http.Request {
+		_, id, diff := setup.open(pullsPath, key+"/setup")
+		_, version := commentsOf(diff)
+		return a.close("mgt_alice", key, id, version)
+	}
+
 	for name, tt := range lostAccess {
 		for route, post := range map[string]struct {
 			request func(a *api, key string) *http.Request
@@ -692,6 +702,17 @@ func TestHandlerPostLosesAccess(t *testing.T) {
 			"open retry":    {open, func(_ *api, key string) { setup.want(open(setup, key), http.StatusCreated) }},
 			"comment":       {comment, nil},
 			"comment retry": {comment, func(_ *api, key string) { setup.want(comment(setup, key), http.StatusCreated) }},
+			"close":         {closing, nil},
+			"close retry":   {closing, func(_ *api, key string) { setup.want(closing(setup, key), http.StatusOK) }},
+			"conflict, closed": {closing, func(_ *api, key string) {
+				first := closing(setup, key)
+				first.Header.Set("Idempotency-Key", key+"/first")
+				setup.want(first, http.StatusOK)
+			}},
+			"conflict, stale": {closing, func(_ *api, key string) {
+				_, id, _ := setup.open(pullsPath, key+"/setup")
+				addVersion(t, db, id)
+			}},
 
 			// Another attempt commits after the first lookup, and the branch is gone.
 			"open concurrent retry": {open, func(a *api, key string) {
@@ -725,6 +746,11 @@ func TestHandlerPostLosesAccess(t *testing.T) {
 					t.Error("the request didn't read the record back")
 				}
 
+				if strings.HasPrefix(route, "conflict") {
+					setup.want(post.request(setup, key), http.StatusConflict)
+					return
+				}
+
 				// The record was committed before the refusal.
 				var recorded string
 				if err := db.QueryRowContext(t.Context(), `
@@ -732,7 +758,11 @@ SELECT coalesce(comment_id, pull_request_id) FROM margit_collaboration.idempoten
 WHERE idempotency_key = $1`, key).Scan(&recorded); err != nil {
 					t.Fatal(err)
 				}
-				if got := setup.want(post.request(setup, key), http.StatusCreated); got["id"] != recorded {
+				success := http.StatusCreated
+				if strings.HasPrefix(route, "close") {
+					success = http.StatusOK
+				}
+				if got := setup.want(post.request(setup, key), success); got["id"] != recorded {
 					t.Errorf("retry with access: got ID %v, want %s", got["id"], recorded)
 				}
 			})
@@ -961,8 +991,9 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAPI(t, nil)
-			requests := make([]*http.Request, 0, 2+len(readPaths))
-			requests = append(requests, a.request("mgt_alice", pullsPath, openBody), a.request("mgt_alice", commentPath, commentJSON))
+			requests := make([]*http.Request, 0, 3+len(readPaths))
+			requests = append(requests, a.request("mgt_alice", pullsPath, openBody),
+				a.request("mgt_alice", commentPath, commentJSON), a.request("mgt_alice", closePath, closeJSON))
 			for _, path := range readPaths {
 				requests = append(requests, a.request("mgt_alice", path, ""))
 			}
@@ -982,6 +1013,7 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	for _, tok := range []string{"mgt_bob", "mgt_unbound", "mgt_ci", "mgt_robot"} {
 		a.want(a.request(tok, pullsPath, openBody), http.StatusForbidden)
 		a.want(a.request(tok, commentPath, commentJSON), http.StatusForbidden)
+		a.want(a.request(tok, closePath, closeJSON), http.StatusForbidden)
 	}
 }
 
@@ -1061,6 +1093,10 @@ func TestHandlerRefusesComment(t *testing.T) {
 		"NUL":               {text(`a\u0000b`), nil, http.StatusUnprocessableEntity},
 		"no fields":         {"{}", nil, http.StatusUnprocessableEntity},
 		"malformed version": {strings.Replace(commentJSON, repo, "x", 1), nil, http.StatusUnprocessableEntity},
+		"number as version": {`{"version_id":123,"body":"x"}`, nil, http.StatusBadRequest},
+		"null as version":   {`{"version_id":null,"body":"x"}`, nil, http.StatusUnprocessableEntity},
+		"number as text":    {`{"version_id":"` + repo + `","body":123}`, nil, http.StatusBadRequest},
+		"null as text":      {`{"version_id":"` + repo + `","body":null}`, nil, http.StatusUnprocessableEntity},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := a.request("mgt_alice", commentPath, tt.body)
@@ -1124,6 +1160,7 @@ func TestHandlerStorageFails(t *testing.T) {
 			a.answers[tt.step] = tt.answer
 			a.want(a.request("mgt_alice", pullsPath, openBody), tt.status)
 			a.want(a.request("mgt_alice", commentPath, commentJSON), tt.status)
+			a.want(a.request("mgt_alice", closePath, closeJSON), tt.status)
 			if tt.step != "active" {
 				for _, path := range readPaths {
 					a.want(a.request("mgt_alice", path, ""), tt.status)
@@ -1158,6 +1195,7 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 	comment := a.request("mgt_alice", commentPath, strings.Replace(commentJSON, "Why?", "sentinel text", 1))
 	comment.Header.Set("Idempotency-Key", "sentinel-key")
 	a.want(comment, http.StatusServiceUnavailable)
+	a.want(a.request("mgt_alice", closePath, closeJSON), http.StatusServiceUnavailable)
 	if a.calls["compare"] != 0 {
 		t.Error("a comparison was made without an answer from the database")
 	}
@@ -1165,6 +1203,7 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls",
 		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}",
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments",
+		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/close",
 		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments",
 	} {
 		if !strings.Contains(a.log.String(), `"route":"`+route+`"`) {

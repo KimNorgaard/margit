@@ -181,3 +181,43 @@ func FuzzReadComment(f *testing.F) {
 		}
 	})
 }
+
+// FuzzReadClose is FuzzReadComment for the one field of a close.
+func FuzzReadClose(f *testing.F) {
+	const good = `{"version_id":"01JR0000000000000000000000"}`
+	for _, body := range []string{
+		good, " \n" + good + "\n", good + "{}", "", "null", "[]", "{}",
+		strings.Replace(good, "{", `{"version_id":"x",`, 1),
+		strings.Replace(good, "{", `{"state":"open",`, 1),
+		strings.Replace(good, "01JR", "81JR", 1),
+	} {
+		f.Add([]byte(body))
+	}
+	statuses := []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := readClose(&http.Request{
+			Header: http.Header{"Idempotency-Key": {"key-1"}, "Content-Type": {"application/json"}},
+			Body:   io.NopCloser(bytes.NewReader(b)),
+		})
+		if err != nil {
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok || !slices.Contains(statuses, ref.status) || !utf8.ValidString(ref.message) {
+				t.Fatalf("error %#v", err)
+			}
+			return
+		}
+		var sent map[string]string
+		if err := json.Unmarshal(b, &sent); err != nil {
+			t.Fatalf("accepted %q: %v", b, err)
+		}
+		if got := map[string]string{"version_id": req.Version.VersionID}; !maps.Equal(got, sent) {
+			t.Fatalf("got %q, want %q", got, sent)
+		}
+		if want := (CloseRequest{Version: VersionRef{VersionID: req.Version.VersionID}, IdempotencyKey: "key-1"}); req != want {
+			t.Fatalf("got %+v, want %+v", req, want)
+		}
+		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) {
+			t.Fatalf("accepted %+v from %d bytes", req, len(b))
+		}
+	})
+}

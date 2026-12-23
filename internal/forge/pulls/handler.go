@@ -79,6 +79,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, log *slog
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.openPull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.listPulls))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
+	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/close", h.route(h.closePull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/comments", h.route(h.listComments))
@@ -261,6 +262,36 @@ func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	b := body(pr)
 	b.Version.Outdated = &outdated
 	return http.StatusOK, b, nil
+}
+
+func (h *handler) closePull(r *http.Request, c call) (int, any, error) {
+	// The body comes first, as in openPull.
+	req, err := readClose(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx := r.Context()
+	req.Closer, req.Version.RepositoryID, err = h.writer(ctx, c)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Version.PullRequestID = r.PathValue("id")
+	if !ulid.MatchString(req.Version.PullRequestID) {
+		return 0, nil, databaseError(ErrNotFound)
+	}
+	pr, closeErr := Close(ctx, h.db, req)
+
+	// ErrClosed and ErrStale tell the caller about the pull request, as a success
+	// does. The close stays after a refusal, as in created.
+	if closeErr == nil || errors.Is(closeErr, ErrClosed) || errors.Is(closeErr, ErrStale) {
+		if err := c.checkRead(ctx, req.Version.RepositoryID); err != nil {
+			return 0, nil, err
+		}
+	}
+	if closeErr != nil {
+		return 0, nil, databaseError(closeErr)
+	}
+	return http.StatusOK, body(pr), nil
 }
 
 // getDiff compares the recorded commits of a version, as JSON or, for Accept:
@@ -569,6 +600,25 @@ func readComment(r *http.Request) (CommentRequest, error) {
 	return req, nil
 }
 
+// readClose reads and checks what the client sends to close a pull request. The
+// pull request ID is in the path, and the caller checks it.
+func readClose(r *http.Request) (CloseRequest, error) {
+	var in struct {
+		VersionID string `json:"version_id"`
+	}
+	key, err := readPost(r, &in)
+	if err != nil {
+		return CloseRequest{}, err
+	}
+	if !ulid.MatchString(in.VersionID) {
+		return CloseRequest{}, &refusal{http.StatusUnprocessableEntity, "version_id must be the ID of a version"}
+	}
+	if err := checkKey(key); err != nil {
+		return CloseRequest{}, invalid(err)
+	}
+	return CloseRequest{Version: VersionRef{VersionID: in.VersionID}, IdempotencyKey: key}, nil
+}
+
 // readPage reads the query of a list. cursor is "" for the first page.
 func readPage(r *http.Request) (cursor string, limit int, err error) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -633,6 +683,10 @@ func databaseError(err error) error {
 		return &refusal{http.StatusNotFound, "pull request or version not found"}
 	case errors.Is(err, ErrConflict):
 		return &refusal{http.StatusConflict, "the Idempotency-Key was used for another request"}
+	case errors.Is(err, ErrClosed):
+		return &refusal{http.StatusConflict, "the pull request is already closed"}
+	case errors.Is(err, ErrStale):
+		return &refusal{http.StatusConflict, "version_id is not the current version of the pull request"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("pulls: the database took too long")
 	}
