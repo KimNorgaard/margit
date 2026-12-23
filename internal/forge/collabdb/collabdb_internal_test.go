@@ -132,7 +132,11 @@ func TestUnavailableIsNotMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, f := range map[string]func(context.Context, *sql.DB) error{
-		"Bootstrap": Bootstrap, "Migrate": Migrate, "Check": Check,
+		"Bootstrap": Bootstrap,
+		"Migrate":   Migrate,
+		"Check":     Check,
+		"Read":      func(ctx context.Context, db *sql.DB) error { return Read(ctx, db, noQuery) },
+		"Write":     func(ctx context.Context, db *sql.DB) error { return Write(ctx, db, noQuery) },
 	} {
 		err := f(t.Context(), db)
 		if err == nil {

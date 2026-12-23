@@ -487,7 +487,6 @@ The check never creates a replacement database.
 The ledger covers migration history, not manual changes to tables.
 
 Version 2 adds the `profiles` table ([ADR 0082](adr/0082-forge-profiles.md)).
-No code reads or writes it yet.
 
 | Column | Constraint |
 |---|---|
@@ -502,8 +501,29 @@ No code reads or writes it yet.
 - The table doesn't know the reserved handles or whether a default handle belongs to its account.
   The code that assigns handles must check both.
 
+Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write` transaction.
+
+- Each transaction shares the migrator's advisory lock and then makes the schema check.
+  Reads and writes run concurrently, and a migration waits until they end.
+- The transaction is READ COMMITTED, so the check sees a migration that committed while it waited for the lock.
+  If the schema doesn't match this build, the transaction fails before it reads or changes a collaboration record.
+- A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
+
 The browser and Git paths do not call the migrator.
 Only the [forge database commands](deployment.md#forge-database) open PostgreSQL connections.
+
+## Forge profiles
+
+`internal/forge/profiles` gives each storage account one profile with a permanent handle ([ADR 0082](adr/0082-forge-profiles.md)).
+Sign-in does not call it yet.
+
+- One transaction inserts the profile and reads it back by account ID.
+  If another account holds the handle made from the claim, it inserts the default handle, and fails if that is taken too.
+- The unique constraints on account ID and handle decide between concurrent sign-ins.
+  The losing transaction waits for the winner to commit and then reads what it wrote.
+- An existing profile is returned as it is, so changed claims or settings never rename it.
+  Repeating the call after a lost commit reply returns the committed handle.
+- An account without a profile, a schema that doesn't match this build and an unavailable database are distinct errors.
 
 ## Web UI
 

@@ -1,4 +1,4 @@
-// Package profiles picks the readable handle of a forge profile.
+// Package profiles picks and stores the readable handle of a forge profile.
 // A handle is a label. It never proves identity or grants permission.
 // See docs/adr/0082-forge-profiles.md.
 package profiles
