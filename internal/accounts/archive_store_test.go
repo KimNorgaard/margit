@@ -25,7 +25,11 @@ var errArchiveDown = errors.New("archive down")
 // archiveGeneration signs d and its intent with s.
 func archiveGeneration(t *testing.T, s accounts.Signer, d *margitv1.AccountDirectory) accounts.Generation {
 	t.Helper()
-	env, err := accounts.Encode(s, config(d), d)
+	encode := accounts.Encode
+	if d.GetSchemaVersion() == accounts.SchemaVersion2 {
+		encode = accounts.EncodeV2
+	}
+	env, err := encode(s, config(d), d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,8 +45,13 @@ func archiveGeneration(t *testing.T, s accounts.Signer, d *margitv1.AccountDirec
 			in.Issuer, in.Subject, in.AccountId = d.GetIssuer(), b.GetSubject(), b.GetAccountId()
 		}
 	}
+	for _, st := range d.GetStates() {
+		if st.GetEventId() == d.GetEventId() {
+			in.AccountId = st.GetAccountId()
+		}
+	}
 	event := marshal(t, &margitv1.AuditEvent{
-		Id: d.GetEventId(), Actor: "operator",
+		Id: d.GetEventId(), Actor: operator.Subject, ActorTokenId: operator.TokenID,
 		Body: &margitv1.AuditEvent_AccountDirectoryIntent{AccountDirectoryIntent: in},
 	})
 	sigs, err := s.Sign(audit.Message(event))

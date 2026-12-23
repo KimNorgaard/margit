@@ -593,7 +593,8 @@ No binding uses the latest event for any other mutation.
 A valid signature on each directory alone cannot establish that the second preserves the first.
 A reader checking a transition MUST verify both signed envelopes against their respective configurations and check the following rules.
 
-- The directory ID, epoch, pinned starting generation, initialization event ID and issuer stay the same.
+- The schema version, directory ID, epoch, pinned starting generation, initialization event ID and issuer stay the same.
+  Only a recovery can change the version, because it starts an epoch.
 - The generation advances by one without wrapping.
   The preceding digest covers the entire previous signed envelope, including its signatures.
   The writer token and latest event ID each differ from the previous generation's.
@@ -663,17 +664,39 @@ A directory without state records omits it, and every account in it is active.
 Version 2 holds fewer accounts than version 1, because it reserves room for a record of each one.
 A version 1 directory near its limit therefore may not fit in version 2.
 
+Version 2 also adds two mutations.
+`ACCOUNT_MUTATION_SUSPEND` suspends one account, and `ACCOUNT_MUTATION_REACTIVATE` lifts the suspension of one.
+The account is the one whose state record has the latest event ID, so the signed directory names exactly what the write changed.
+The header follows the rules for re-signing in section 5.9.2.
+
+- A reader MUST reject a version 1 directory whose mutation is a suspension or a reactivation.
+  Version 1 has no state record that such a write could change.
 - A reader MUST reject a version 2 directory whose encoded bindings, plus 68 bytes for each binding, exceed 7 MiB.
-- A reader MUST reject a version 2 directory in which a state record has the initialization event ID or the latest event ID.
-  None of the mutations in section 5.9.2 changes a state record, so a record with either ID names a write that did not produce it.
+- A reader MUST reject a version 2 directory in which a state record has the initialization event ID.
+  Initialization creates no accounts, so it cannot have changed one.
+- A reader MUST reject a version 2 directory written by a suspension or a reactivation unless exactly one state record has the latest event ID.
+- A reader MUST reject that record unless `suspended` is true after a suspension and false after a reactivation.
+- A reader MUST reject a version 2 directory written by any other mutation in which a state record has the latest event ID.
+  Such a record names a write that did not produce it.
 - A reader MUST reject a version 2 directory written by a bind in which the account of the inserted binding has a state record.
   That account did not exist before the bind, so no earlier write can have suspended it.
+
+The rules of section 5.9.3 also hold between two version 2 generations.
+Without a rule for the state records, a re-signing could lift a suspension that nobody asked to lift.
+A reader checking a transition between version 2 generations MUST also reject it unless all of the following rules hold.
+
+- Both directories have version 2.
+- A suspension or a reactivation changes the state records as section 5.9.4 allows, and preserves every binding and the client set.
+- Every other mutation preserves every state record.
+
+These checks compare `not_before` with the stored value only.
+They use no clock, so they cannot tell whether a reactivation chose a time late enough to refuse the credentials issued before it.
 
 No live directory uses version 2 yet.
 A pod that accepted one could not follow it back to the version 1 history that holds its bindings.
 Until the recovery that starts a version 2 epoch is specified, a pod MUST refuse a version 2 directory at `auth/accounts` and MUST NOT write one.
 
-That recovery, the mutations that suspend and reactivate an account, and the archive records of version 2 generations are not specified yet.
+That recovery, how a writer publishes a suspension or a reactivation, and the archive records of version 2 generations are not specified yet.
 
 ### 5.10. Account archive records
 
@@ -1081,6 +1104,7 @@ message AccountDirectoryIntent {
   // The proposed binding. Set only for ACCOUNT_MUTATION_BIND.
   string issuer = 6;
   string subject = 7;
+  // The account to bind, suspend or reactivate. Empty for other mutations.
   string account_id = 8;
 }
 
@@ -1293,6 +1317,11 @@ enum AccountMutation {
   ACCOUNT_MUTATION_RESIGN = 4;
   // Starts a new epoch from the last proven generation of the parent epoch.
   ACCOUNT_MUTATION_RECOVER = 5;
+  // Suspends the one account whose state has the directory's event_id. Version 1
+  // has neither this mutation nor the next.
+  ACCOUNT_MUTATION_SUSPEND = 6;
+  // Reactivates the one account whose state has the directory's event_id.
+  ACCOUNT_MUTATION_REACTIVATE = 7;
 }
 
 // AccountClients is the complete set of OIDC clients that an operator

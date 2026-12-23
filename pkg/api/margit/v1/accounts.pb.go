@@ -33,6 +33,11 @@ const (
 	AccountMutation_ACCOUNT_MUTATION_RESIGN      AccountMutation = 4
 	// Starts a new epoch from the last proven generation of the parent epoch.
 	AccountMutation_ACCOUNT_MUTATION_RECOVER AccountMutation = 5
+	// Suspends the one account whose state has the directory's event_id. Version 1
+	// has neither this mutation nor the next.
+	AccountMutation_ACCOUNT_MUTATION_SUSPEND AccountMutation = 6
+	// Reactivates the one account whose state has the directory's event_id.
+	AccountMutation_ACCOUNT_MUTATION_REACTIVATE AccountMutation = 7
 )
 
 // Enum value maps for AccountMutation.
@@ -44,6 +49,8 @@ var (
 		3: "ACCOUNT_MUTATION_SET_CLIENTS",
 		4: "ACCOUNT_MUTATION_RESIGN",
 		5: "ACCOUNT_MUTATION_RECOVER",
+		6: "ACCOUNT_MUTATION_SUSPEND",
+		7: "ACCOUNT_MUTATION_REACTIVATE",
 	}
 	AccountMutation_value = map[string]int32{
 		"ACCOUNT_MUTATION_UNSPECIFIED": 0,
@@ -52,6 +59,8 @@ var (
 		"ACCOUNT_MUTATION_SET_CLIENTS": 3,
 		"ACCOUNT_MUTATION_RESIGN":      4,
 		"ACCOUNT_MUTATION_RECOVER":     5,
+		"ACCOUNT_MUTATION_SUSPEND":     6,
+		"ACCOUNT_MUTATION_REACTIVATE":  7,
 	}
 )
 
@@ -619,14 +628,16 @@ const file_margit_v1_accounts_proto_rawDesc = "" +
 	"\tsuspended\x18\x02 \x01(\bR\tsuspended\x129\n" +
 	"\n" +
 	"not_before\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tnotBefore\x12\x19\n" +
-	"\bevent_id\x18\x04 \x01(\tR\aeventId*\xcc\x01\n" +
+	"\bevent_id\x18\x04 \x01(\tR\aeventId*\x8b\x02\n" +
 	"\x0fAccountMutation\x12 \n" +
 	"\x1cACCOUNT_MUTATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bACCOUNT_MUTATION_INITIALIZE\x10\x01\x12\x19\n" +
 	"\x15ACCOUNT_MUTATION_BIND\x10\x02\x12 \n" +
 	"\x1cACCOUNT_MUTATION_SET_CLIENTS\x10\x03\x12\x1b\n" +
 	"\x17ACCOUNT_MUTATION_RESIGN\x10\x04\x12\x1c\n" +
-	"\x18ACCOUNT_MUTATION_RECOVER\x10\x05B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x18ACCOUNT_MUTATION_RECOVER\x10\x05\x12\x1c\n" +
+	"\x18ACCOUNT_MUTATION_SUSPEND\x10\x06\x12\x1f\n" +
+	"\x1bACCOUNT_MUTATION_REACTIVATE\x10\aB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_accounts_proto_rawDescOnce sync.Once

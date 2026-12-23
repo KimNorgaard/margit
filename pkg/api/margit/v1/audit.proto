@@ -55,6 +55,7 @@ message AccountDirectoryIntent {
   // The proposed binding. Set only for ACCOUNT_MUTATION_BIND.
   string issuer = 6;
   string subject = 7;
+  // The account to bind, suspend or reactivate. Empty for other mutations.
   string account_id = 8;
 }
 

@@ -422,6 +422,8 @@ func TestReplaceRejects(t *testing.T) {
 		"no mutation":         {operator, accounts.Change{}},
 		"initialize":          {operator, accounts.Change{Mutation: initialize}},
 		"recover":             {operator, accounts.Change{Mutation: recovery}},
+		"suspend":             {operator, accounts.Change{Mutation: suspend}},
+		"reactivate":          {operator, accounts.Change{Mutation: reactivate}},
 		"no actor":            {wal.Actor{}, bindTo("bob")},
 	} {
 		if _, err := r.Replace(t.Context(), tt.actor, s, tt.ch); !errors.Is(err, accounts.ErrIntent) {

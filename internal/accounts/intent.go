@@ -14,7 +14,8 @@ import (
 )
 
 var (
-	// ErrIntent means a proposed directory write is invalid or has no actor.
+	// ErrIntent means a proposed directory write is invalid, or doesn't name the
+	// actor or the token that its mutation needs.
 	ErrIntent = errors.New("accounts: invalid intent")
 
 	// ErrIntentMismatch means an audit event isn't the intent of a directory.
@@ -26,8 +27,8 @@ var (
 // writes. After an error the event may still exist, and the caller must not
 // write the directory.
 func WriteIntent(ctx context.Context, aw *audit.Writer, a wal.Actor, in *margitv1.AccountDirectoryIntent) (string, error) {
-	if a.Subject == "" {
-		return "", fmt.Errorf("%w: no actor", ErrIntent)
+	if err := checkAttribution(in.GetMutation(), a.Subject, a.TokenID); err != nil {
+		return "", err
 	}
 	if err := checkIntent(in); err != nil {
 		return "", err
@@ -43,8 +44,8 @@ func WriteIntent(ctx context.Context, aw *audit.Writer, a wal.Actor, in *margitv
 }
 
 // MatchIntent returns ErrIntentMismatch unless e is the intent of the write that
-// produced d. The caller verifies e with audit.Read and d with Decode first. A
-// match doesn't prove that d was published.
+// produced d. The caller verifies e with audit.Read and d with Decode or
+// DecodeV2 first. A match doesn't prove that d was published.
 func MatchIntent(e *margitv1.AuditEvent, d *margitv1.AccountDirectory) error {
 	want := &margitv1.AccountDirectoryIntent{
 		DirectoryId: d.GetDirectoryId(),
@@ -61,6 +62,13 @@ func MatchIntent(e *margitv1.AuditEvent, d *margitv1.AccountDirectory) error {
 			}
 		}
 	}
+	if changesState(d.GetMutation()) {
+		for _, s := range d.GetStates() {
+			if s.GetEventId() == d.GetEventId() {
+				want.AccountId = s.GetAccountId()
+			}
+		}
+	}
 
 	// Decode guarantees this. Without it, an empty directory would match an
 	// empty intent.
@@ -70,13 +78,26 @@ func MatchIntent(e *margitv1.AuditEvent, d *margitv1.AccountDirectory) error {
 	if e.GetId() != d.GetEventId() {
 		return fmt.Errorf("%w: event %q, want %q", ErrIntentMismatch, e.GetId(), d.GetEventId())
 	}
-	if e.GetActor() == "" {
-		return fmt.Errorf("%w: event %s has no actor", ErrIntentMismatch, e.GetId())
+	if err := checkAttribution(d.GetMutation(), e.GetActor(), e.GetActorTokenId()); err != nil {
+		return fmt.Errorf("%w: event %s: %w", ErrIntentMismatch, e.GetId(), err)
 	}
 
 	// Equal also refuses an intent with fields this code doesn't know.
 	if !proto.Equal(e.GetAccountDirectoryIntent(), want) {
 		return fmt.Errorf("%w: event %s proposes another write", ErrIntentMismatch, e.GetId())
+	}
+	return nil
+}
+
+// checkAttribution checks who proposes m. Only an administrator with an access
+// token can suspend or reactivate an account, while operator commands and
+// sign-ins make the other changes without one.
+func checkAttribution(m margitv1.AccountMutation, actor, tokenID string) error {
+	if actor == "" {
+		return fmt.Errorf("%w: no actor", ErrIntent)
+	}
+	if changesState(m) && !ulid.Valid(tokenID) {
+		return fmt.Errorf("%w: %s with actor token ID %q", ErrIntent, m, tokenID)
 	}
 	return nil
 }
@@ -100,20 +121,27 @@ func checkIntent(in *margitv1.AccountDirectoryIntent) error {
 	case margitv1.AccountMutation_ACCOUNT_MUTATION_BIND,
 		margitv1.AccountMutation_ACCOUNT_MUTATION_SET_CLIENTS,
 		margitv1.AccountMutation_ACCOUNT_MUTATION_RESIGN,
-		margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER:
+		margitv1.AccountMutation_ACCOUNT_MUTATION_RECOVER,
+		margitv1.AccountMutation_ACCOUNT_MUTATION_SUSPEND,
+		margitv1.AccountMutation_ACCOUNT_MUTATION_REACTIVATE:
 		ok = in.GetGeneration() > 1
 	}
 	if !ok {
 		return fmt.Errorf("%w: %s at generation %d", ErrIntent, in.GetMutation(), in.GetGeneration())
 	}
-	return checkIntentBinding(in)
+	return checkIntentTarget(in)
 }
 
-func checkIntentBinding(in *margitv1.AccountDirectoryIntent) error {
-	iss, sub, account := in.GetIssuer(), in.GetSubject(), in.GetAccountId()
-	if in.GetMutation() != margitv1.AccountMutation_ACCOUNT_MUTATION_BIND {
-		if iss != "" || sub != "" || account != "" {
-			return fmt.Errorf("%w: %s with a binding", ErrIntent, in.GetMutation())
+// checkIntentTarget checks the fields that name what the mutation changes.
+func checkIntentTarget(in *margitv1.AccountDirectoryIntent) error {
+	m, iss, sub, account := in.GetMutation(), in.GetIssuer(), in.GetSubject(), in.GetAccountId()
+	if m != margitv1.AccountMutation_ACCOUNT_MUTATION_BIND {
+		ok := account == ""
+		if changesState(m) {
+			ok = ulid.Valid(account)
+		}
+		if iss != "" || sub != "" || !ok {
+			return fmt.Errorf("%w: issuer, subject or account %q doesn't fit %s", ErrIntent, account, m)
 		}
 		return nil
 	}

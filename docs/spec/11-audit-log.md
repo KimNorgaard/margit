@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-23
 
 ## Abstract
 
@@ -102,16 +102,26 @@ Its presence alone proves neither publication nor ownership of an account.
 | 2 | `epoch` | `string` | Archive epoch ULID. |
 | 3 | `generation` | `uint64` | Proposed generation. |
 | 4 | `writer_token` | `bytes` | The proposed directory's 16-byte writer token. |
-| 5 | `mutation` | `AccountMutation` | Initialization, binding, client update, re-signing or recovery. |
+| 5 | `mutation` | `AccountMutation` | Initialization, binding, client update, re-signing, recovery, suspension or reactivation. |
 | 6 | `issuer` | `string` | Exact issuer URL for a bind. |
 | 7 | `subject` | `string` | Exact external subject for a bind. |
-| 8 | `account_id` | `string` | Proposed account ULID for a bind. |
+| 8 | `account_id` | `string` | Proposed account ULID for a bind, or the account to suspend or reactivate. |
 
-Only a bind sets fields 6 through 8.
+Only a bind sets fields 6 and 7.
+Only a bind, a suspension or a reactivation sets field 8.
+No writer proposes a suspension or a reactivation yet ([Spec 4, Data formats](04-formats.md#595-version-2)).
 The event ID identifies the proposal, even when two writers propose the same generation.
 A reader matching a verified event to a verified directory MUST check the event ID, a nonempty actor and every intent field against the proposed change.
 For a bind, the binding with that event ID supplies the subject and account ID.
 The issuer comes from the directory.
+For a suspension or a reactivation, the state record with that event ID supplies the account ID.
+
+An administrator suspends or reactivates an account with an access token, and the intent names that token in `actor_token_id`.
+Without it, an operator who revokes a leaked token could not find the accounts it suspended or reactivated.
+A writer MUST NOT sign the intent of a suspension or a reactivation unless `actor_token_id` is a ULID.
+A reader matching such an intent to a directory MUST reject it unless `actor_token_id` is a ULID.
+Reading or listing the event on its own does not apply this rule, so an operator can still find an intent that breaks it.
+Other mutations can leave the field empty, because operator commands and sign-ins use no access token.
 
 `TokenIssued` records a new access token, apart from the short-lived tokens of a browser session, which `SessionGrant` covers.
 

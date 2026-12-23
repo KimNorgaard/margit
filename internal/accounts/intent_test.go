@@ -17,7 +17,8 @@ import (
 
 var operator = wal.Actor{Subject: "operator", TokenID: id(40), RequestID: id(41)}
 
-// intent returns the intent of directory(m). A bind adds bob.
+// intent returns the intent of directory(m). A bind adds bob, and a suspend or
+// reactivate changes the account of alice.
 func intent(m margitv1.AccountMutation) *margitv1.AccountDirectoryIntent {
 	d := directory(m)
 	in := &margitv1.AccountDirectoryIntent{
@@ -29,6 +30,9 @@ func intent(m margitv1.AccountMutation) *margitv1.AccountDirectoryIntent {
 	}
 	if m == bind {
 		in.Issuer, in.Subject, in.AccountId = "https://idp.example", "bob", id(11)
+	}
+	if m == suspend || m == reactivate {
+		in.AccountId = id(10)
 	}
 	return in
 }
@@ -48,7 +52,11 @@ func recorded(t *testing.T, m margitv1.AccountMutation) (*margitv1.AuditEvent, *
 		t.Fatalf("%s: Read: %v", m, err)
 	}
 
-	d := directory(m)
+	d, encode, decode := directory(m), accounts.Encode, accounts.Decode
+	if m == suspend || m == reactivate {
+		d, encode, decode = directoryV2(m), accounts.EncodeV2, accounts.DecodeV2
+		d.States[0].EventId = eventID
+	}
 	d.EventId = eventID
 	if m == initialize {
 		d.InitEventId = eventID
@@ -56,11 +64,11 @@ func recorded(t *testing.T, m margitv1.AccountMutation) (*margitv1.AuditEvent, *
 	if m == bind {
 		d.Bindings[1].EventId = eventID
 	}
-	b, err := accounts.Encode(signingtest.Signer(), config(d), d)
+	b, err := encode(signingtest.Signer(), config(d), d)
 	if err != nil {
 		t.Fatalf("%s: Encode: %v", m, err)
 	}
-	d, err = accounts.Decode(t.Context(), v, config(d), b)
+	d, err = decode(t.Context(), v, config(d), b)
 	if err != nil {
 		t.Fatalf("%s: Decode: %v", m, err)
 	}
@@ -68,7 +76,7 @@ func recorded(t *testing.T, m margitv1.AccountMutation) (*margitv1.AuditEvent, *
 }
 
 func TestIntentReadBack(t *testing.T) {
-	for _, m := range mutations {
+	for _, m := range mutationsV2 {
 		e, d := recorded(t, m)
 		if got := (wal.Actor{Subject: e.GetActor(), TokenID: e.GetActorTokenId(), RequestID: e.GetRequestId()}); got != operator {
 			t.Errorf("%s: actor %v, want %v", m, got, operator)
@@ -120,6 +128,11 @@ func TestWriteIntentRejects(t *testing.T) {
 		"bind without subject":       {bind, func(i *in) { i.Subject = "" }},
 		"bind, long subject":         {bind, func(i *in) { i.Subject = strings.Repeat("a", accounts.MaxSubjectSize+1) }},
 		"bind without account":       {bind, func(i *in) { i.AccountId = "" }},
+		"suspend generation 1":       {suspend, func(i *in) { i.Generation = 1 }},
+		"suspend without account":    {suspend, func(i *in) { i.AccountId = "" }},
+		"reactivate, bad account":    {reactivate, func(i *in) { i.AccountId = "x" }},
+		"suspend with issuer":        {suspend, func(i *in) { i.Issuer = "https://idp.example" }},
+		"reactivate with subject":    {reactivate, func(i *in) { i.Subject = "alice" }},
 	} {
 		i := intent(tt.mutation)
 		tt.change(i)
@@ -134,6 +147,36 @@ func TestWriteIntentRejects(t *testing.T) {
 		t.Errorf("no actor: got %q, %v, want ErrIntent", got, err)
 	}
 	checkNoEvents(t, "rejected intents", st)
+}
+
+// Suspending or reactivating an account needs the administrator's token ID, both
+// to sign the intent and to match it. Other changes can come without a token.
+func TestIntentTokenID(t *testing.T) {
+	for _, m := range mutationsV2 {
+		for name, tokenID := range map[string]string{"none": "", "not a ULID": "x"} {
+			var wantWrite, wantMatch error
+			if m == suspend || m == reactivate {
+				wantWrite, wantMatch = accounts.ErrIntent, accounts.ErrIntentMismatch
+			}
+
+			st := fake.New(now)
+			a := operator
+			a.TokenID = tokenID
+			got, err := accounts.WriteIntent(t.Context(), audit.NewWriter(st, signingtest.Signer(), now), a, intent(m))
+			if !errors.Is(err, wantWrite) || (got == "") != (wantWrite != nil) {
+				t.Errorf("%s, %s: WriteIntent: got %q, %v, want %v", m, name, got, err, wantWrite)
+			}
+			if wantWrite != nil {
+				checkNoEvents(t, m.String()+", "+name, st)
+			}
+
+			e, d := recorded(t, m)
+			e.ActorTokenId = tokenID
+			if err := accounts.MatchIntent(e, d); !errors.Is(err, wantMatch) {
+				t.Errorf("%s, %s: MatchIntent: got %v, want %v", m, name, err, wantMatch)
+			}
+		}
+	}
 }
 
 // A failed audit write gives the caller no ID to put in a directory.
@@ -184,8 +227,15 @@ func TestMatchIntentRejects(t *testing.T) {
 			i := e.GetAccountDirectoryIntent()
 			i.Subject, i.AccountId = "alice", id(10)
 		}},
+		"suspend, other account":    {suspend, func(e *event, _ *dir) { e.GetAccountDirectoryIntent().AccountId = id(11) }},
+		"reactivate, other account": {reactivate, func(e *event, _ *dir) { e.GetAccountDirectoryIntent().AccountId = id(11) }},
+		"suspend, other mutation":   {suspend, func(e *event, _ *dir) { e.GetAccountDirectoryIntent().Mutation = reactivate }},
 
 		// Decode refuses these directories, and so does MatchIntent.
+		"suspend without its state": {suspend, func(e *event, d *dir) {
+			e.GetAccountDirectoryIntent().AccountId = ""
+			d.States = nil
+		}},
 		"bind without its binding": {bind, func(e *event, d *dir) {
 			i := e.GetAccountDirectoryIntent()
 			i.Subject, i.AccountId = "", ""
