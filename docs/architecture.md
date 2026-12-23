@@ -338,11 +338,28 @@ The [account directory format](spec/04-formats.md#59-account-directory) binds su
 For consecutive generations in one epoch, it checks the preceding envelope digest and rejects changes to existing bindings.
 It looks up the account of an exact issuer and subject, and can bind a new one for a caller that provisioning policy has authorized.
 Pods that race to bind one subject all return the account ID that won.
+
+One resolver in `internal/accounts` holds the provisioning policy ([ADR 0080](adr/0080-account-provisioning.md)).
+The mode decides what happens to a subject without an account:
+
+| Mode | Verified sign-in | Operator request |
+|---|---|---|
+| `restricted` (default) | Refused | Binds a new account |
+| `automatic` | Binds a new account | Binds a new account |
+| `disabled`, for recovery | Refused | Refused |
+
+- A subject that has an account gets the same ID in every mode, even when the directory is full.
+- An unknown or empty mode is an error.
+- The audit intent of a new binding names the login's subject and request ID, or `operator`.
+- A binding grants no permissions.
+- An unavailable directory or an uncertain write is a failure, separate from a policy refusal, and neither returns an account.
+
 The [recovery bucket](spec/03-bucket-layout.md#45-account-recovery-bucket) holds immutable snapshots and deltas.
 A cold start checks the complete history up to the live generation.
 A pod that missed later generations rereads the record of the last one it confirmed, verifies it with the archive's trusted keys and client history, and checks only the history after it.
 It keeps that generation in memory only, so a restart checks the complete history again.
 Keep the historical client configuration for every change in the epoch.
+Sign-in and the operator commands do not call the resolver yet, and no setting selects the mode.
 Sign-in does not yet read or write this directory.
 
 | Client | Credential |
