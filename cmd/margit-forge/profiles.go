@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
+	"strings"
 
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -29,6 +31,31 @@ type profileConfig struct {
 	// assign allows new handles. It is off by default, because a restored
 	// database can lack handles that were already given out.
 	assign bool
+}
+
+func addProfileFlags(fs *flag.FlagSet, c *profileConfig) {
+	fs.StringVar(&c.dsnFile, "database-dsn-file", "", "`file` with the PostgreSQL URL of the collaboration database, which turns profiles on and needs sign-in")
+	fs.BoolVar(&c.assign, "profile-assign-handles", false, "create profiles at sign-in; keep it off after a database restore until the lost handles are back")
+	fs.Func("profile-handle-claim", "ID token `claim` that new handles are made from (default none, which makes handles that reveal no claim)", func(s string) error {
+		// Handles are permanent, so a claim that never matches must not go unnoticed.
+		if s == "" || strings.TrimSpace(s) != s {
+			return errors.New("must be a claim name without spaces around it")
+		}
+		c.claim = s
+		return nil
+	})
+	fs.Func("profile-handle-format", "`part` of the claim to use, full or local-part, required with -profile-handle-claim", func(s string) error {
+		f := profiles.Format(s)
+		if f != profiles.Full && f != profiles.LocalPart {
+			return errors.New("must be full or local-part")
+		}
+		c.format = f
+		return nil
+	})
+	fs.Func("profile-reserved-handles", "comma-separated `handles` that no claim can take, besides admin and margit", func(s string) error {
+		c.reserved = strings.Split(s, ",")
+		return nil
+	})
 }
 
 // profileStore reads profiles through db and creates them only through assign.
@@ -76,4 +103,14 @@ func (p *profileStore) assign(ctx context.Context, accountID string, claims map[
 		return "", errAssignmentOff
 	}
 	return p.handles.Assign(ctx, p.db, accountID, claims)
+}
+
+// assignAtSignIn implements webui.Auth.AssignProfile. While assignment is off it
+// does nothing.
+func (p *profileStore) assignAtSignIn(ctx context.Context, accountID string, claims map[string]any) error {
+	_, err := p.assign(ctx, accountID, claims)
+	if err == nil || errors.Is(err, errAssignmentOff) {
+		return nil
+	}
+	return databaseError(ctx, err)
 }

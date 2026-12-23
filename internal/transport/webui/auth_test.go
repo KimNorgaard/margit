@@ -50,6 +50,11 @@ type sessionStore struct {
 	// exchange with an empty token, and tokenRevoked refuses issued tokens.
 	status                 int
 	badToken, tokenRevoked bool
+
+	// exchangeStatus, when set, answers every exchange, and caller answers the
+	// caller route for a session's token.
+	exchangeStatus int
+	caller         http.HandlerFunc
 }
 
 func (s *sessionStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +70,10 @@ func (s *sessionStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case auth == "":
 		s.public.ServeHTTP(w, r)
 	case ok && s.digests[id] != "" && !s.tokenRevoked:
+		if s.caller != nil && r.Method == http.MethodGet && r.URL.Path == "/-/api/v1/caller" {
+			s.caller(w, r)
+			return
+		}
 		s.private.ServeHTTP(w, r)
 	default:
 		s.public.error(w, http.StatusUnauthorized)
@@ -100,6 +109,10 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 		s.digests[id] = in.Digest
 		s.public.write(w, map[string]any{"id": id, "expires_at": s.now.Add(s.lifetime)})
 	case "/-/sessions/token":
+		if s.exchangeStatus != 0 {
+			s.public.error(w, s.exchangeStatus)
+			return
+		}
 		if s.digests[in.ID] != in.Digest || s.ended[in.ID] {
 			s.public.error(w, http.StatusUnauthorized)
 			return

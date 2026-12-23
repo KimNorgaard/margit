@@ -596,7 +596,7 @@ Packs that compaction replaced and GC hasn't deleted yet, and the WAL entries an
 
 ## 14. Browser sessions
 
-The forge serves the web UI and keeps no state, so storage keeps its browser sessions.
+The forge serves the web UI and needs no store of its own for that, so storage keeps its browser sessions.
 [Spec 9, Authentication and authorization](09-auth.md), section 7.6, says what a session is and how the forge uses it.
 This section is the contract between the two.
 

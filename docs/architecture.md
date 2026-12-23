@@ -532,12 +532,12 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 - A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
 
 The browser and Git paths do not call the migrator.
-Only the [forge database commands](deployment.md#forge-database) open PostgreSQL connections.
+Only the [forge database commands](deployment.md#forge-database) and a sign-in with [profiles](#forge-profiles) on open PostgreSQL connections.
 
 ## Forge profiles
 
 `internal/forge/profiles` gives each storage account one profile with a permanent handle ([ADR 0082](adr/0082-forge-profiles.md)).
-Sign-in does not call it yet.
+Profiles are off unless `margit-forge serve` has a database.
 
 - One transaction inserts the profile and reads it back by account ID.
   If another account holds the handle made from the claim, it inserts the default handle, and fails if that is taken too.
@@ -547,7 +547,20 @@ Sign-in does not call it yet.
   Repeating the call after a lost commit reply returns the committed handle.
 - An account without a profile, a schema that doesn't match this build and an unavailable database are distinct errors.
 
-`cmd/margit-forge` has the profile settings and opens the connection pool, but `serve` has no flags for them until sign-in uses profiles.
+The sign-in callback assigns the profile after storage has created the session and before the browser gets its cookie ([Spec 9](spec/09-auth.md#766-profiles)).
+
+1. The web UI exchanges the session for a read token and asks the caller route whose token it is.
+1. It compares the answer's subject with the issuer-qualified `sub` of the ID token.
+   A mismatch or a refusal by storage ends the sign-in without a cookie.
+1. It passes the account ID and the configured claims, but no token, to the function that assigns the profile.
+
+- The three steps share a limit of two seconds.
+  When storage or PostgreSQL is unavailable, the user is signed in without a profile, and the next sign-in tries again.
+- The log says which step failed, but holds no subject, account ID, claim, handle or database error text.
+- Storage can't enable accounts yet, so it names no account and the forge creates no profile until it can.
+- Users can't see their handle yet, because `GET /-/profile` is not built.
+
+`cmd/margit-forge` reads the profile settings, opens the connection pool and passes the function to the web UI, which knows nothing of PostgreSQL.
 
 - Opening the pool reads the DSN file and makes no connection, so startup doesn't wait for PostgreSQL.
   It never creates or migrates the schema.
@@ -559,7 +572,7 @@ Sign-in does not call it yet.
 
 `margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).
 It runs on its own origin and calls the Storage API through `pkg/client`.
-It keeps no state and links no code that reads the bucket or holds storage's keys.
+It keeps no state of its own besides the optional [profiles](#forge-profiles) in PostgreSQL, and links no code that reads the bucket or holds storage's keys.
 
 - A visitor without a session sees public repositories, through anonymous calls to storage.
   A signed-in visitor also sees the private repositories that storage lets them read.

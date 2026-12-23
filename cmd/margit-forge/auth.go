@@ -31,7 +31,7 @@ type authConfig struct {
 	csrfKeyFile        string
 
 	// handleClaim names the ID token claim that Redeem returns for profile
-	// handles, or is empty for none. No flag sets it yet.
+	// handles, or is empty for none. It comes from the profile flags.
 	handleClaim string
 }
 
@@ -148,6 +148,7 @@ func newAuth(ctx context.Context, c authConfig, storageURL string) (*webui.Auth,
 		Origin:      self,
 		AuthCodeURL: p.authCodeURL,
 		Redeem:      p.redeem,
+		Issuer:      c.issuer,
 		Sessions:    client.NewSessions(storageURL, base64.RawURLEncoding.EncodeToString(sessionSecret[:]), nil),
 		LoginKey:    loginKey,
 		CSRFKey:     csrfKey,

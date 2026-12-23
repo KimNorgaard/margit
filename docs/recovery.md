@@ -292,9 +292,10 @@ Pushes after the backup are lost, and their event IDs repeat, as in [Restore a m
 This section applies only if you created the optional [forge database](deployment.md#forge-database).
 Git and the repository browser run without it.
 
-The database holds the migration ledger and, from schema version 2, a `profiles` table that is still empty.
+The database holds the migration ledger and, from schema version 2, the `profiles` table.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
-No release writes them yet, but neither the bucket nor a projection rebuild will be able to recreate them.
+The forge writes only profiles so far, and only with [handle assignment](deployment.md#profiles) on.
+Neither the bucket nor a projection rebuild can recreate them.
 
 The commands use three [libpq services](https://www.postgresql.org/docs/17/libpq-pgservice.html) that you manage outside margit:
 
@@ -387,7 +388,9 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
 1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
    After a real restore, run `migrate` if the deployed build is newer.
    Disable handle assignment on all pods and [restore missing handles](#restore-missing-handles) before cutover.
-   Point the production DSN file and the `forge` service at the new database and take a new backup.
+   Point the production DSN files, including the one of `margit-forge serve`, and the `forge` service at the new database.
+   Restart every forge pod, because `serve` reads its DSN file only at startup, and take a new backup.
+   Keep assignment off until the missing handles are restored and every forge pod uses the new database.
    Keep the damaged database until you have finished investigating.
 
 If a step fails, leave production on its current database:
@@ -406,8 +409,10 @@ If a step fails, leave production on its current database:
 ### Reconcile with storage
 
 A dump and a [bucket backup](#backup) represent different points in time.
-Today you can restore either one alone, because the forge writes no record that refers to storage.
-Once it assigns handles, a restored database also needs the steps in [Restore missing handles](#restore-missing-handles).
+If you never turned on [handle assignment](deployment.md#profiles), you can restore either one alone, because the forge then has no record that refers to storage.
+With it, a profile names a storage account.
+A restored database then also needs the steps in [Restore missing handles](#restore-missing-handles).
+Turn assignment off before you restore the bucket too, and leave it off until the storage accounts are reconciled and production uses the restored bucket.
 
 Before the forge accepts collaboration writes, ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
 
@@ -421,7 +426,7 @@ The epoch, the outcome lookup and the [projector](https://github.com/KimNorgaard
 
 ### Restore missing handles
 
-No release assigns handles yet, so this section describes what an operator must have in place before one does.
+This section applies if you ever ran `margit-forge serve` with `-profile-assign-handles`, or plan to.
 
 A handle belongs to one account forever, and only the `profiles` table records which.
 A restore loses the handles assigned after the dump, and another account could then take one.
@@ -440,14 +445,15 @@ The dumps alone aren't enough, and neither the bucket nor margit's logs hold any
 
 After a restore:
 
-1. Before any forge pod uses the restored database, turn assignment off on every pod and stop the pods that still run with it on.
-   Existing profiles stay readable.
+1. Before any forge pod uses the restored database, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
+   Existing profiles are kept, and people can sign in.
 1. Get every `account_id`, `handle` and `created_at` from the history, up to the last commit before the loss.
    If the damaged database can still be read, compare it with the history too.
 1. Insert the missing rows in one transaction, without changing existing rows.
    Stop if an account has two handles or a handle has two accounts, and find out which row is right.
 1. Compare the whole table with the history again, and take a new backup.
-1. Turn assignment on.
+1. Finish the production cutover in [Restore the database](#restore-the-database) with assignment still off.
+1. Set `-profile-assign-handles` again only when every forge pod uses the reconciled database.
 
 If the history has a gap, or you can't tell whether it has one, keep assignment off.
 

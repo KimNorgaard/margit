@@ -15,7 +15,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Authentication, authorization and the audit log.
 - Webhooks.
 - The CLI's handling of credentials on the user's machine.
-- Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)).
+- Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns ([ADR 0082](adr/0082-forge-profiles.md)).
 
 Out of scope:
 
@@ -353,6 +353,7 @@ Controls without a path are in `internal/transport/webui/auth.go`, and tests wit
 | T9.7 | I | Cookies, codes or tokens reach logs or pages | `webui.go` `fail` logs the path without the query. `redeem` and `pkg/client/sessions.go` `post` drop the text of upstream errors | `TestNoLeaks`, `cmd/margit-forge` `TestServeSignIn` | Controlled in margit. An ingress that logs queries records the code and state of a callback. The code works once and needs the verifier from the login cookie |
 | T9.8 | D | Request floods from anonymous visitors | `webui.go` `page`: 16 pages at once, then 503. Login, callback and logout take no slot, and a visitor can make a callback send a request to the identity provider | `TestSlowReaders` | Accepted: per-address limits belong at the ingress, as in T1.19c |
 | T9.9 | S | The next user of a shared browser signs in again after a logout | None. Logout leaves the identity provider's session alone | None | Accepted ([ADR 0075](adr/0075-browser-sessions.md)): that session belongs to the identity provider |
+| T9.10 | S | A sign-in gives one person's handle to another person's account | `profile.go` `signInProfile`: assigns only for the human account storage names for the new session, and only if its subject is the issuer-qualified `sub` of the ID token. A mismatch sets no cookie. A handle grants no access | `TestSignInProfile` | Controlled. After a database restore, only the operator can keep a lost handle from going to somebody else ([recovery.md](recovery.md#restore-missing-handles)) |
 
 ### B10: forge to pod
 

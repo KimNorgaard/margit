@@ -665,10 +665,14 @@ The forge is a confidential OIDC client of its own, uses the same issuer as stor
    It checks no revocations, because storage does.
 1. It generates a new session secret and sends the ID token, the nonce and the secret's SHA-256 to `POST /-/sessions`.
    The forge MUST NOT send a failed session creation again, because it may have taken effect.
+1. If profiles are on, it checks whose session storage created and assigns the profile (Section 7.6.6).
+1. It works out how much of the session is left after the steps above.
+   A session that has expired by then is a 503 page without a session cookie.
 1. It sets the session cookie and redirects with 303 to `/`, a fixed page, so a callback can't send the browser elsewhere.
 
 An error from the IdP, a refused code and an ID token that the forge or storage refuses are a 400 page.
 An IdP or storage that can't be reached or answers unexpectedly is a 503 page.
+The profile step has outcomes of its own.
 
 Storage verifies the ID token again, with the forge's client ID as audience and the nonce, writes the `SessionGrant` audit event, and then writes the record ([Spec 4, Data formats](04-formats.md), section 5.8) with one create-only write.
 It refuses a session whose tokens would exceed 4096 bytes, because every exchange would fail.
@@ -722,6 +726,47 @@ Garbage collection deletes the record and the marker later ([Spec 3, Bucket layo
 
 The forge and the pods MUST NOT log a cookie, a session secret or its digest, an ID token, an access token, a client secret or the query of a callback.
 A log line names a session by its ID.
+
+#### 7.6.6. Profiles
+
+A profile gives a storage account a handle that people can read ([ADR 0082](../adr/0082-forge-profiles.md)).
+The forge keeps profiles in a PostgreSQL database of its own, and they are off unless the operator configures one.
+Only the callback creates a profile, because only the callback has verified claims.
+
+The ID token says who signed in, but only storage knows the account.
+So the forge exchanges the new session for a read token at `POST /-/sessions/token` and asks `GET /-/api/v1/caller` whose token it is ([Spec 13, Storage API](13-storage-api.md), section 4.1).
+The forge MUST NOT assign a profile unless `kind` is `human`, `account_id` is not null, and `subject` equals `oidc-<issuer-key>:<sub>` for the forge's configured issuer and the `sub` of the ID token that created the session.
+Without that comparison, a mix-up of two sessions would give one person's name to another person's account, for good.
+
+| Outcome | Sign-in |
+| --- | --- |
+| The account has a profile, or gets one | Succeeds |
+| `account_id` is null, or `kind` isn't `human` | Succeeds without a profile |
+| Assignment is off | Succeeds without a new profile |
+| The exchange is 401, or the caller request is 401 or 403 | Refused, 400 page |
+| `subject` names anyone else | Refused, 400 page |
+| The exchange is 403, so storage refuses the forge's own secret | Refused, 503 page |
+| Any other error from storage or the database, or no answer in time | Succeeds without a profile |
+
+- The forge MUST NOT set the session cookie when this step refuses the sign-in.
+  The session then stays in storage until it expires, but nobody has its secret.
+- The forge MUST limit the exchange, the caller request and the database work to 2 seconds together, because browsing has to work while the database is down.
+  The next sign-in tries again.
+- The forge MUST NOT log the subject, the account ID, a claim or the handle in this step.
+
+The default handle is `user-` and the first 16 characters of the lowercase base32 of the SHA-256 of the account ID, so it reveals no claim.
+An operator can select one string claim instead, and use all of it or only the text before the last `@`.
+The forge lowercases that text, replaces each run of characters outside `a-z` and `0-9` with `_`, and trims `_` from both ends.
+It falls back to the default handle when the claim is missing, isn't a string or isn't ASCII, when `email` is selected and `email_verified` isn't the JSON value `true`, and when the result is empty, over 64 characters, reserved or taken.
+`admin` and `margit` are always reserved, and the operator can add more.
+
+- The forge MUST NOT change the handle of an account that has one, whatever a later sign-in or setting says.
+  Of two concurrent first sign-ins, the first commit wins.
+- Assignment of new handles is a switch of its own, and off by default.
+  A restored database can lack handles that were given out, and a forge can't tell, so the operator keeps assignment off until they are back.
+
+A handle is a label.
+Identity and access follow from the subject and the account ID alone.
 
 ## 8. Authorization
 
@@ -980,6 +1025,7 @@ The items below are left for later specifications.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Ref policy and additional admission steps are not specified yet.
   Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
+- The page that shows a signed-in user their own profile is not specified yet.
 
 ## References
 
@@ -1006,3 +1052,4 @@ This document relies on the specifications and companion documents below.
 - [Spec 11, Audit log](11-audit-log.md).
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
+- [ADR 0082](../adr/0082-forge-profiles.md).
