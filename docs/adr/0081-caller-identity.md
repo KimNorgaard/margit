@@ -1,6 +1,6 @@
 # 0081. Caller identity in the Storage API
 
-- Status: accepted, the limit of `ReadSelf` to the caller route for browser approval superseded by [0091](0091-browser-approval.md)
+- Status: accepted, the limit of `ReadSelf` to the caller route for browser approval superseded by [0091](0091-browser-approval.md), the limit of `ReadSelf` to the caller route for browser merges superseded by [0092](0092-browser-merge.md)
 - Date: 2026-12-23
 - Feature: [Expose authenticated caller identity through the Storage API #718](https://github.com/KimNorgaard/margit/issues/718)
 

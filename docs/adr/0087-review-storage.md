@@ -1,6 +1,6 @@
 # 0087. Review storage
 
-- Status: accepted, the registration path and caller credential for first and later versions for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the caller's token for browser approval superseded by [0091](0091-browser-approval.md)
+- Status: accepted, the registration path and caller credential for first and later versions for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the caller's token for browser approval superseded by [0091](0091-browser-approval.md), the caller's token and forge credential on the merge request for browser merges superseded by [0092](0092-browser-merge.md)
 - Date: 2026-12-23
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39), [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 

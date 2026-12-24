@@ -60,7 +60,14 @@ The forms to open, refresh and close a pull request are not built yet, and the c
 - Two flags, both unset by default, work independently.
     - `-review-forge-url` on storage turns on the approval routes, even if the forge shows no links to them.
     - `-storage-public-url` on the forge turns on only the links, so set it after the storage flag.
-- Merge needs a separate ADR.
+
+[ADR 0092](adr/0092-browser-merge.md) is the accepted design for merging in the browser, which is not built yet.
+
+- The forge reserves the merge, which blocks close, refresh and other merges until storage reports a merge or a cancellation.
+- The person signs in to storage for each merge, and confirms it on a page that storage serves.
+  The forge's sessions gain no right to merge.
+- Storage and the forge each get a `-browser-merge` flag, off by default.
+  Storage refuses to start with its flag unless it enforces ref policy ([#36](https://github.com/KimNorgaard/margit/issues/36)) on every merge.
 
 ## Design reference
 

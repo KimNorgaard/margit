@@ -1,6 +1,6 @@
 # 0074. Web UI architecture
 
-- Status: accepted, the read-only limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md)
+- Status: accepted, the read-only limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the read-only limit for browser merge reservations superseded by [0092](0092-browser-merge.md)
 - Date: 2026-12-22
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 
