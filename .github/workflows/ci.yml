@@ -7,12 +7,17 @@ on:
       - main
 permissions:
   contents: read
+
+# A new push to a pull request cancels its running jobs. Other runs get a group of their own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   changes:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
-      forge_only: ${{ steps.diff.outputs.forge_only }}
+      skip_e2e: ${{ steps.diff.outputs.skip_e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,9 +36,11 @@ jobs:
             echo code=false >> "$GITHUB_OUTPUT"
           else
             echo code=true >> "$GITHUB_OUTPUT"
-            # Shared clients, build inputs and unknown paths still exercise storage.
-            if [[ "$EVENT" == pull_request ]] && ! grep -qvE '^docs/|\.md$|^cmd/margit-forge/|^internal/transport/webui/' <<<"$files"; then
-              echo forge_only=true >> "$GITHUB_OUTPUT"
+            # Only paths that can't affect e2e. Shared clients, build inputs and unknown paths still exercise storage.
+            forge='^cmd/margit-forge/|^internal/forge/|^internal/transport/webui/'
+            workflows='^\.github/workflows/(dco|fuzz|image-packages|model|mutation|release|scorecard|vuln)\.yml$'
+            if [[ "$EVENT" == pull_request ]] && ! grep -qvE "^docs/|\.md$|$forge|$workflows" <<<"$files"; then
+              echo skip_e2e=true >> "$GITHUB_OUTPUT"
             fi
           fi
   markdown:
@@ -188,7 +195,7 @@ jobs:
       - run: just vuln
   e2e:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.forge_only != 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.skip_e2e != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -240,7 +247,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.race.result == 'success' &&
           (needs.e2e.result == 'success' ||
-           (needs.e2e.result == 'skipped' && needs.changes.outputs.forge_only == 'true')) }}
+           (needs.e2e.result == 'skipped' && needs.changes.outputs.skip_e2e == 'true')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -260,7 +267,7 @@ jobs:
         run: |
           fence='```'
           if [[ "${{ needs.e2e.result }}" == skipped ]]; then
-            echo "Unit coverage only (forge-only pull request)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Unit coverage only (this pull request skips e2e)." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "$fence" >> "$GITHUB_STEP_SUMMARY"
           trap 'echo "$fence" >> "$GITHUB_STEP_SUMMARY"' EXIT
