@@ -86,7 +86,7 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 			return PullView{}, databaseError(err)
 		}
 
-		// A refresh can commit during the comparison. The comments belong to the
+		// A refresh can commit while storage answers. The comments belong to the
 		// current version only if it is still the same after they were read.
 		pr, err = Get(ctx, db, pr.RepositoryID, pr.ID)
 		if err != nil {
@@ -139,9 +139,9 @@ func (c call) list(ctx context.Context, db *sql.DB, before string, limit int) ([
 }
 
 // current returns a pull request with its current version, and whether that is
-// outdated. The caller must call checkRead before it sends any of it, because a
-// comparison doesn't say which repository it read, and outdated takes a
-// repository that is gone for a deleted branch.
+// outdated. The caller must call checkRead before it sends any of it, because
+// neither a list of branches nor a comparison says which repository it read,
+// and compareOutdated takes a repository that is gone for a deleted branch.
 func (c call) current(ctx context.Context, db *sql.DB, id string) (pr PullRequest, outdated bool, err error) {
 	_, repo, err := c.access(ctx)
 	if err != nil {

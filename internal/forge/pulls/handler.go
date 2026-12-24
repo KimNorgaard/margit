@@ -54,6 +54,7 @@ const (
 var (
 	bearerToken = regexp.MustCompile(`^(?i:bearer) ([A-Za-z0-9._~+/-]+=*)$`)
 	ulid        = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+	commitID    = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 	errTwoRepositories = errors.New("pulls: the repository's name led to two repositories")
 )
@@ -554,8 +555,55 @@ func (c call) compare(ctx context.Context, req *OpenRequest) error {
 }
 
 // outdated reports whether a branch of v no longer points at its recorded
-// commit.
+// commit. The first page of branches usually answers that without git. Storage
+// lets a branch point only at a commit, so its OID needs no peeling.
 func (c call) outdated(ctx context.Context, v Version) (bool, error) {
+	const prefix = "refs/heads/"
+	page, err := c.client.ListRefs(ctx, c.org, c.repo, client.RefQuery{Prefix: prefix})
+	if status(err) == http.StatusNotFound {
+		return false, &refusal{http.StatusNotFound, "repository not found"}
+	}
+	if err != nil {
+		return false, storageError("branches", err)
+	}
+
+	// A malformed page could hide a branch, which would then look deleted.
+	malformed := errors.New("pulls: storage sent a malformed list of branches")
+	if page.Refs == nil || len(page.Refs) > maxLimit {
+		return false, malformed
+	}
+	source, target, last := "", "", prefix
+	for _, ref := range page.Refs {
+		name := string(ref.NameRaw)
+		if !strings.HasPrefix(name, prefix) || name <= last || !commitID.MatchString(ref.Oid) || strings.Trim(ref.Oid, "0") == "" {
+			return false, malformed
+		}
+		switch name {
+		case v.SourceRef:
+			source = ref.Oid
+		case v.TargetRef:
+			target = ref.Oid
+		}
+		last = name
+	}
+
+	switch {
+	case source != "" && source != v.SourceOID, target != "" && target != v.TargetOID:
+		return true, nil
+	case source != "" && target != "":
+		return false, nil
+	case page.Next == "", source == "" && v.SourceRef < last, target == "" && v.TargetRef < last:
+		// A branch is gone, because later pages have only names after last.
+		return true, nil
+	}
+
+	// A missing branch can be on a later page, which could be of another manifest.
+	// A comparison has both tips from one, so nothing of this page is used.
+	return c.compareOutdated(ctx, v)
+}
+
+// compareOutdated is outdated with a comparison of the branches.
+func (c call) compareOutdated(ctx context.Context, v Version) (bool, error) {
 	cmp, err := c.client.Compare(ctx, c.org, c.repo, v.TargetRef, v.SourceRef)
 	switch {
 	case status(err) == http.StatusNotFound, errors.Is(err, client.ErrTooLarge):

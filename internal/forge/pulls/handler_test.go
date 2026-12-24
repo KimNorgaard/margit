@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -46,9 +48,9 @@ var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noComments}
 
 var secret = strings.Repeat("s", 43)
 
-// fakeStorage answers the four Storage API routes that the handler uses. Every
+// fakeStorage answers the five Storage API routes that the handler uses. Every
 // caller it knows can read every repository. A test changes its fields only
-// between requests, in afterCompare, or while it holds mu.
+// between requests, in afterRefs or afterCompare, or while it holds mu.
 type fakeStorage struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -58,8 +60,9 @@ type fakeStorage struct {
 	repos    map[string]string         // IDs by name
 	branches map[string]string         // OIDs by full ref
 
-	// answers replace the answer to a step: caller, repo, active or compare.
+	// answers replace the answer to a step: caller, repo, active, refs or compare.
 	answers      map[string]http.HandlerFunc
+	afterRefs    func()
 	afterCompare func()
 	calls        map[string]int
 }
@@ -112,7 +115,7 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 
 	name, route, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/-/api/v1/repos/acme/"), "/")
-	step := map[string]string{"": "repo", "active-accounts": "active", "compare": "compare"}[route]
+	step := map[string]string{"": "repo", "active-accounts": "active", "refs": "refs", "compare": "compare"}[route]
 	if r.URL.Path == "/-/api/v1/caller" {
 		step = "caller"
 	}
@@ -154,6 +157,11 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "")(w, r)
 	case step == "active":
 		reply(w, http.StatusOK, map[string]any{"repository_id": id, "account_ids": []string{}})
+	case step == "refs":
+		f.listRefs(w, r)
+		if f.afterRefs != nil {
+			f.afterRefs()
+		}
 	default:
 		q := r.URL.Query()
 		base, head := f.branches[q.Get("base")], f.branches[q.Get("head")]
@@ -169,6 +177,28 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.afterCompare()
 		}
 	}
+}
+
+// listRefs answers the first page of the branches, and fails the test for any
+// other request.
+func (f *fakeStorage) listRefs(w http.ResponseWriter, r *http.Request) {
+	const query = "limit=100&prefix=refs%2Fheads%2F"
+	if r.URL.RawQuery != query {
+		f.t.Errorf("refs got the query %q, want %q", r.URL.RawQuery, query)
+	}
+
+	// Tests of diffs add OIDs to branches, for the revisions of compare.
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(f.branches)), func(name string) bool { return !strings.HasPrefix(name, "refs/heads/") })
+	if len(names) > 100 {
+		names = names[:100]
+		next := url.Values{"limit": {"100"}, "prefix": {"refs/heads/"}, "cursor": {names[99]}}
+		w.Header().Set("Link", "<"+r.URL.Path+"?"+next.Encode()+`>; rel="next"`)
+	}
+	refs := make([]any, len(names))
+	for i, name := range names {
+		refs[i] = map[string]any{"name": name, "name_raw": []byte(name), "oid": f.branches[name]}
+	}
+	reply(w, http.StatusOK, map[string]any{"refs": refs})
 }
 
 // api is a handler with its fake storage and its log.
@@ -299,6 +329,13 @@ func TestHandlerOpenAndGet(t *testing.T) {
 	a.want(a.request("mgt_bob", pullsPath+"/"+id, ""), http.StatusNotFound)
 }
 
+// addBranches adds a page of branches named after prefix.
+func (f *fakeStorage) addBranches(prefix string) {
+	for i := range 100 {
+		f.branches[fmt.Sprintf("refs/heads/%s%03d", prefix, i)] = strings.Repeat("9", 40)
+	}
+}
+
 func TestHandlerOutdated(t *testing.T) {
 	db, _ := newDatabase(t)
 	a := newAPI(t, db)
@@ -309,28 +346,110 @@ func TestHandlerOutdated(t *testing.T) {
 	}
 	branches := maps.Clone(a.branches)
 	const topic, main = "refs/heads/topic", "refs/heads/main"
+	moved := strings.Repeat("4", 40)
+	tooLarge := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(bytes.Repeat([]byte(" "), 16<<20+1)) }
+
+	// item is a branch in a hand-written page, with its name in base64.
+	item := func(name, oid string) string {
+		return fmt.Sprintf(`{"name":"x","name_raw":%q,"oid":%q}`, base64.StdEncoding.EncodeToString([]byte(name)), oid)
+	}
+	mainItem, topicItem := item(main, branches[main]), item(topic, branches[topic])
+	page := func(body string) func() {
+		return func() {
+			a.answers["refs"] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }
+		}
+	}
+
+	// Both branches are current, so only the length of the page is wrong.
+	oversized := append(make([]string, 0, 101), mainItem, topicItem)
+	for i := range 99 {
+		oversized = append(oversized, item(fmt.Sprintf("refs/heads/u%03d", i), moved))
+	}
+
 	for name, tt := range map[string]struct {
 		change   func()
+		compares int
 		status   int
 		outdated bool
 	}{
-		"current":        {func() {}, http.StatusOK, false},
-		"source moved":   {func() { a.branches[topic] = strings.Repeat("4", 40) }, http.StatusOK, true},
-		"target moved":   {func() { a.branches[main] = strings.Repeat("4", 40) }, http.StatusOK, true},
-		"source deleted": {func() { delete(a.branches, topic) }, http.StatusOK, true},
-		"target deleted": {func() { delete(a.branches, main) }, http.StatusOK, true},
-		"unrelated":      {func() { a.answers["compare"] = refuse(http.StatusNotFound, "") }, http.StatusOK, true},
-		"too large": {func() {
-			a.answers["compare"] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(bytes.Repeat([]byte(" "), 16<<20+1)) }
-		}, http.StatusOK, true},
-		"busy":    {func() { a.answers["compare"] = refuse(http.StatusTooManyRequests, "") }, http.StatusTooManyRequests, false},
-		"fails":   {func() { a.answers["compare"] = refuse(http.StatusInternalServerError, "") }, http.StatusServiceUnavailable, false},
-		"no OIDs": {func() { a.branches[main] = "x" }, http.StatusServiceUnavailable, false},
+		"current":        {func() {}, 0, http.StatusOK, false},
+		"source moved":   {func() { a.branches[topic] = moved }, 0, http.StatusOK, true},
+		"target moved":   {func() { a.branches[main] = moved }, 0, http.StatusOK, true},
+		"source deleted": {func() { delete(a.branches, topic) }, 0, http.StatusOK, true},
+		"target deleted": {func() { delete(a.branches, main) }, 0, http.StatusOK, true},
+		"both deleted":   {func() { clear(a.branches) }, 0, http.StatusOK, true},
+
+		// The tips answer it, however large their comparison is.
+		"current, comparison too large": {func() { a.answers["compare"] = tooLarge }, 0, http.StatusOK, false},
+
+		// Names that differ only in bytes that aren't UTF-8 have the same name.
+		"only raw name differs": {page(`{"refs":[` + mainItem + `,` + item(topic+"\xff", branches[topic]) + `]}`), 0, http.StatusOK, true},
+
+		// The first page has main and not topic.
+		"many, current":        {func() { a.addBranches("n") }, 1, http.StatusOK, false},
+		"many, target moved":   {func() { a.addBranches("n"); a.branches[main] = moved }, 0, http.StatusOK, true},
+		"many, source moved":   {func() { a.addBranches("n"); a.branches[topic] = moved }, 1, http.StatusOK, true},
+		"many, source deleted": {func() { a.addBranches("n"); a.addBranches("o"); delete(a.branches, topic) }, 1, http.StatusOK, true},
+
+		// The missing branch would come before the last one of the first page.
+		"many, target deleted before last": {func() { a.addBranches("n"); delete(a.branches, main) }, 0, http.StatusOK, true},
+		"many, source deleted before last": {func() { a.addBranches("z"); delete(a.branches, topic) }, 0, http.StatusOK, true},
+
+		// main moves between the two answers, and only the second one counts.
+		"many, target moved after the list": {func() {
+			a.addBranches("n")
+			a.afterRefs = func() { a.branches[main] = moved }
+		}, 1, http.StatusOK, true},
+
+		// The first page has neither branch.
+		"far, current":   {func() { a.addBranches("a") }, 1, http.StatusOK, false},
+		"far, unrelated": {func() { a.addBranches("a"); a.answers["compare"] = refuse(http.StatusNotFound, "") }, 1, http.StatusOK, true},
+		"far, too large": {func() { a.addBranches("a"); a.answers["compare"] = tooLarge }, 1, http.StatusOK, true},
+		"far, busy":      {func() { a.addBranches("a"); a.answers["compare"] = refuse(http.StatusTooManyRequests, "") }, 1, http.StatusTooManyRequests, false},
+		"far, fails":     {func() { a.addBranches("a"); a.answers["compare"] = refuse(http.StatusInternalServerError, "") }, 1, http.StatusServiceUnavailable, false},
+		"far, no OIDs":   {func() { a.addBranches("a"); a.branches[main] = "x" }, 1, http.StatusServiceUnavailable, false},
+
+		// A failed or malformed list isn't retried as a comparison.
+		"list unauthorized":   {func() { a.answers["refs"] = refuse(http.StatusUnauthorized, "") }, 0, http.StatusUnauthorized, false},
+		"list forbidden":      {func() { a.answers["refs"] = refuse(http.StatusForbidden, "") }, 0, http.StatusForbidden, false},
+		"list not found":      {func() { a.answers["refs"] = refuse(http.StatusNotFound, "") }, 0, http.StatusNotFound, false},
+		"list busy":           {func() { a.answers["refs"] = refuse(http.StatusTooManyRequests, "") }, 0, http.StatusTooManyRequests, false},
+		"list fails":          {func() { a.answers["refs"] = refuse(http.StatusInternalServerError, "") }, 0, http.StatusServiceUnavailable, false},
+		"list too large":      {func() { a.answers["refs"] = tooLarge }, 0, http.StatusServiceUnavailable, false},
+		"list not JSON":       {page("x"), 0, http.StatusServiceUnavailable, false},
+		"list without refs":   {page("{}"), 0, http.StatusServiceUnavailable, false},
+		"list with null refs": {page(`{"refs":null}`), 0, http.StatusServiceUnavailable, false},
+		"no raw name":         {page(`{"refs":[{"name":"refs/heads/main","oid":"` + branches[main] + `"}]}`), 0, http.StatusServiceUnavailable, false},
+		"no OID":              {func() { a.branches[main] = "" }, 0, http.StatusServiceUnavailable, false},
+		"malformed OID":       {func() { a.branches[main] = "x" }, 0, http.StatusServiceUnavailable, false},
+		"zero OID":            {func() { a.branches[topic] = strings.Repeat("0", 40) }, 0, http.StatusServiceUnavailable, false},
+		"101 branches":        {page(`{"refs":[` + strings.Join(oversized, ",") + `]}`), 0, http.StatusServiceUnavailable, false},
+		"bare prefix":         {page(`{"refs":[` + item("refs/heads/", moved) + `,` + mainItem + `,` + topicItem + `]}`), 0, http.StatusServiceUnavailable, false},
+		"other prefix":        {page(`{"refs":[` + mainItem + `,` + topicItem + `,` + item("refs/tags/v1", moved) + `]}`), 0, http.StatusServiceUnavailable, false},
+		"repeated":            {page(`{"refs":[` + mainItem + `,` + mainItem + `,` + topicItem + `]}`), 0, http.StatusServiceUnavailable, false},
+		"unordered":           {page(`{"refs":[` + topicItem + `,` + mainItem + `]}`), 0, http.StatusServiceUnavailable, false},
+		"malformed link": {func() {
+			a.answers["refs"] = func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Link", `</-/api/v1/caller?cursor=x>; rel="next"`)
+				_, _ = w.Write([]byte(`{"refs":[` + mainItem + `,` + topicItem + `]}`))
+			}
+		}, 0, http.StatusServiceUnavailable, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a.branches, a.answers = maps.Clone(branches), map[string]http.HandlerFunc{}
+			a.branches, a.answers, a.afterRefs = maps.Clone(branches), map[string]http.HandlerFunc{}, nil
 			tt.change()
+			clear(a.calls)
 			got := a.want(a.request("mgt_bob", pullsPath+"/"+id, ""), tt.status)
+			calls := map[string]int{"caller": 1, "repo": 1, "refs": 1}
+			if tt.compares != 0 {
+				calls["compare"] = tt.compares
+			}
+			if tt.status == http.StatusOK {
+				calls["repo"] = 2 // The last check of read access.
+			}
+			if !maps.Equal(a.calls, calls) {
+				t.Errorf("storage calls %v, want %v", a.calls, calls)
+			}
 			if tt.status != http.StatusOK {
 				return
 			}
@@ -623,8 +742,8 @@ var lostAccess = map[string]struct {
 	"storage fails":    {func(a *api) { a.answers["repo"] = refuse(http.StatusInternalServerError, "") }, http.StatusServiceUnavailable},
 }
 
-// The caller loses access after the first check, while the database or the
-// comparison answers. The comparison itself still succeeds.
+// The caller loses access after the first check, while the database, the list of
+// branches or the comparison answers. That answer itself still succeeds.
 func TestHandlerReadLosesAccess(t *testing.T) {
 	db, cfg := newDatabase(t)
 	setup := newAPI(t, db)
@@ -661,8 +780,17 @@ func TestHandlerReadLosesAccess(t *testing.T) {
 				}
 			})
 		}
+		t.Run(name+"/pull during list of branches", func(t *testing.T) {
+			a := newAPI(t, db)
+			a.afterRefs = func() { tt.change(a) }
+			a.want(a.request("mgt_bob", pull, ""), tt.status)
+			if a.calls["refs"] != 1 || a.calls["compare"] != 0 {
+				t.Errorf("calls %v, want 1 list of branches and no comparison", a.calls)
+			}
+		})
 		t.Run(name+"/pull during comparison", func(t *testing.T) {
 			a := newAPI(t, db)
+			a.addBranches("a")
 			a.afterCompare = func() { tt.change(a) }
 			a.want(a.request("mgt_bob", pull, ""), tt.status)
 			if a.calls["compare"] != 1 {

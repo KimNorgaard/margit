@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -114,6 +115,10 @@ func TestReadPull(t *testing.T) {
 		cursor = v.Next
 	}
 
+	if want := map[string]int{"caller": 2, "repo": 4, "refs": 2}; !maps.Equal(f.calls, want) {
+		t.Errorf("storage calls %v for two pages, want %v", f.calls, want)
+	}
+
 	f.branches["refs/heads/topic"] = strings.Repeat("4", 40)
 	if v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id}); err != nil || !v.Outdated {
 		t.Errorf("after a push: outdated %v, %v, want true", v.Outdated, err)
@@ -158,7 +163,7 @@ func TestReadPullRefreshedBetweenPages(t *testing.T) {
 	}
 
 	// A caller who loses access doesn't learn that there is a new version.
-	f.afterCompare = func() { f.answers["repo"] = refuse(http.StatusForbidden, "") }
+	f.afterRefs = func() { f.answers["repo"] = refuse(http.StatusForbidden, "") }
 	shown, err = read(c, first.Next)
 	wantNothingShown(t, shown, err, http.StatusForbidden)
 }
@@ -183,7 +188,7 @@ func TestReadPullChangedDuringRead(t *testing.T) {
 		}
 	}
 
-	f.afterCompare = func() {
+	f.afterRefs = func() {
 		send(a.refresh("mgt_alice", "refresh-1", id, version), http.StatusCreated)
 		send(a.comment("mgt_alice", "late", id, version, "Late"), http.StatusCreated)
 	}
@@ -192,7 +197,7 @@ func TestReadPullChangedDuringRead(t *testing.T) {
 
 	// A close keeps the version, so the read succeeds and shows the new state.
 	current := mustGet(t, db, id).Version.ID
-	f.afterCompare = func() {
+	f.afterRefs = func() {
 		send(a.close("mgt_alice", "close-1", id, current), http.StatusOK)
 	}
 	v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
