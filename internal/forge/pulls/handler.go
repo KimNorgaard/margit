@@ -375,11 +375,26 @@ func (h *handler) addComment(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	req.Version.PullRequestID = r.PathValue("id")
+	comment, err := c.comment(ctx, h.db, req)
+	return http.StatusCreated, newCommentBody(comment), err
+}
+
+// comment is AddComment with the checks that don't depend on how the caller
+// proved write access. req comes from newComment. The caller has set its
+// pull request ID from the path, and its author and repository ID after the
+// write check for this request. As in created, a refusal can follow the commit.
+func (c call) comment(ctx context.Context, db *sql.DB, req CommentRequest) (Comment, error) {
 	if !ulid.MatchString(req.Version.PullRequestID) {
-		return 0, nil, databaseError(ErrNotFound)
+		return Comment{}, databaseError(ErrNotFound)
 	}
-	comment, err := AddComment(ctx, h.db, req)
-	return c.created(ctx, req.Version.RepositoryID, newCommentBody(comment), err)
+	comment, err := AddComment(ctx, db, req)
+	if err != nil {
+		return Comment{}, databaseError(err)
+	}
+	if err := c.checkRead(ctx, req.Version.RepositoryID); err != nil {
+		return Comment{}, err
+	}
+	return comment, nil
 }
 
 func (h *handler) listComments(r *http.Request, c call) (int, any, error) {
@@ -493,6 +508,12 @@ func (c call) created(ctx context.Context, repositoryID string, v any, err error
 // writer returns the caller and the ID of the repository. It refuses anyone but
 // a person with an account and write access.
 func (h *handler) writer(ctx context.Context, c call) (Actor, string, error) {
+	return c.writer(ctx, func(_, repositoryID string) error { return h.checkWrite(ctx, c, repositoryID) })
+}
+
+// writer returns the caller and the ID of the repository if the caller is a
+// person with an account and checkWrite returns nil for the two IDs.
+func (c call) writer(ctx context.Context, checkWrite func(accountID, repositoryID string) error) (Actor, string, error) {
 	caller, repo, err := c.access(ctx)
 	if err != nil {
 		return Actor{}, "", err
@@ -500,7 +521,7 @@ func (h *handler) writer(ctx context.Context, c call) (Actor, string, error) {
 	if caller.Kind != "human" || caller.AccountId == nil {
 		return Actor{}, "", &refusal{http.StatusForbidden, "only a person with an account can do this"}
 	}
-	if err := h.checkWrite(ctx, c, repo.Id); err != nil {
+	if err := checkWrite(*caller.AccountId, repo.Id); err != nil {
 		return Actor{}, "", err
 	}
 	return Actor{AccountID: *caller.AccountId, Subject: caller.Subject}, repo.Id, nil
@@ -668,10 +689,16 @@ func readComment(r *http.Request) (CommentRequest, error) {
 	if err != nil {
 		return CommentRequest{}, err
 	}
-	if !ulid.MatchString(in.VersionID) {
+	return newComment(key, in.VersionID, in.Body)
+}
+
+// newComment checks what the client sends to comment on a version, whatever
+// encoding it came in. The caller has checked the size of the request.
+func newComment(key, versionID, text string) (CommentRequest, error) {
+	if !ulid.MatchString(versionID) {
 		return CommentRequest{}, &refusal{http.StatusUnprocessableEntity, "version_id must be the ID of a version"}
 	}
-	req := CommentRequest{Version: VersionRef{VersionID: in.VersionID}, IdempotencyKey: key, Body: in.Body}
+	req := CommentRequest{Version: VersionRef{VersionID: versionID}, IdempotencyKey: key, Body: text}
 	if err := req.check(); err != nil {
 		return CommentRequest{}, invalid(err)
 	}
