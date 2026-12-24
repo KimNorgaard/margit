@@ -64,16 +64,21 @@ Each request holds the session's `id` and `digest`, `org` and `repo`.
   A pending refresh blocks neither a close nor another refresh.
   If one of them commits first, the answer is 409, also on every retry.
   The registered version then stays in storage, but the forge never shows it or makes it current.
-- Each form holds a retry handle, which is a random `idempotency_key` and an `owner` HMAC over the account ID, repository ID and key, under the CSRF key with its own domain.
-- Every submission, including a retry, repeats the caller, repository and write checks and validates `owner` before it looks up the key or changes anything.
-  If `owner` doesn't match, the answer is 403 without the handle or any input.
+- Each form holds a retry handle, which is a random `idempotency_key`, the original `version_id` except when opening, and a `context` checksum.
+  `context` is the SHA-384 of the key, account ID, repository ID, action, pull request ID and version ID, separated by NUL, with an absent ID left empty.
+- `context` uses no secret, so it survives a rotation of the CSRF key.
+  It only catches an accidental switch of account or form, and never replaces an access check or the form token.
+- Every submission, including a retry, passes the form token check, repeats the caller, repository and write checks and compares `context` before it looks up the key or changes anything.
+  If `context` doesn't match, the answer is 403 without the handle.
 - A 401, 403, 404, 429 or 503 can follow a commit, so the page says that the change may exist.
   It has an empty form with the same handle, and the sign-in link opens a new tab.
-  If the account or repository ID is unknown, the handle is returned unchecked, because only the original account can use it.
-  Only a 429 or 503 may repeat the input, and only after this request confirmed the account and `owner`.
-- After a new sign-in the form token is stale, so submitting changes nothing and gets 403.
-  If `owner` matches, that page has an empty form with a new form token and the same handle.
-- The user enters the values again, and other values under a recorded key are 409 ([Spec 14](../spec/14-forge-api.md#5-idempotency)).
+  If the account or repository ID is unknown, the handle is returned without comparing `context`, because the next submission compares it.
+- After a new sign-in or a rotation of the CSRF key the form token is stale, so submitting changes nothing and gets 403.
+  If `context` matches, that page has an empty form with a new form token and the same handle.
+- An error page repeats no input except a handle whose fields are well-formed.
+  A request that fails the origin check gets no form.
+- A retry keeps the original version even if another one is current by then.
+  The user enters the other values again, and different values under a recorded key are 409 ([Spec 14](../spec/14-forge-api.md#5-idempotency)).
 - Pages with a form and all answers to one send `Cache-Control: no-store`.
   The forge keeps no drafts, and puts no input in a cookie, URL or log.
 
@@ -100,8 +105,9 @@ Each request holds the session's `id` and `digest`, `org` and `repo`.
 - The formats and routes change additively under the [two-release rule](../spec/04-formats.md#62-release-compatibility-policy), and the forge database needs a migration for pending registrations.
 - Update the #53 row in `docs/features.md`, `docs/ui.md`, the architecture, threat model, deployment guide and Specs 4, 9, 11, 13 and 14.
 - Test denied `ReadSelf`, a comment of 9,000 double quotes, mixed pod versions, and overlapping read, write, admin and wildcard scopes.
-  Lose each reply, then retry on another pod, after a new sign-in and as another account.
-  Expect no input in a 401, 403 or 404 or after a stale form token.
+  Lose each reply, then retry on another pod, after a new sign-in, after a rotation of the CSRF key and as another account.
+  Lose the reply to a comment, a refresh and a close, let another user refresh where the pull request is still open, and expect each retry to return the first result.
+  Expect no input except the handle on any error page, and no form after a failed origin check.
   Lose a registration's reply, move a branch and retry, and expect the registered version.
   Close or refresh between a registration and its publication, and expect 409 and an unchanged current version.
   Log out, suspend and remove `Write` before each registration CAS, and swap the account, repository and either credential.
