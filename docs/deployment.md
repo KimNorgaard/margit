@@ -2113,6 +2113,27 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   https://forge.example.com/-/forge/v1/repos/acme/app/pulls
 ```
 
+To read the pull request and comment on it as a developer, put that developer's token in `auth-header`.
+Set `pull_id` to the `id` in the response above:
+
+```sh
+curl --fail-with-body -H @auth-header \
+  "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id"
+```
+
+Set `version_id` to the `version.id` that you reviewed, and generate a separate key for the comment:
+
+```sh
+uuidgen > comment-idempotency-key
+```
+
+```sh
+curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(cat comment-idempotency-key)" \
+  -d "{\"version_id\":\"$version_id\",\"body\":\"Why is this a list?\"}" \
+  "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id/comments"
+```
+
 - After a 429, a 503 or a lost reply, send the same request with the same key again.
   A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.
   The retry returns the first result if the first attempt succeeded.
