@@ -2189,12 +2189,12 @@ The pages need no flag, grant or secret besides those for the API.
 
 #### Comment form
 
-Signed-in users with an account and write access can comment on the current version of a pull request in the browser ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
-Opening, refreshing, closing, replying and approving in the browser are not built yet.
+Signed-in users with an account and write access can comment on the current version of a pull request in the browser, and reply to its comments ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
+Opening, refreshing, closing and approving in the browser are not built yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-browser-pull-requests` | `false` | Turns on the comment form. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+| `-browser-pull-requests` | `false` | Turns on the forms to comment and reply. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
 
 Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access`, and wait until no older pod runs.
 With the flag on, a sign-in or a comment that reaches an older pod is 503.
@@ -2215,6 +2215,10 @@ To go back to an older storage build, remove the flag from every forge pod first
 
 After a 401, 403, 404, 429, 503 or a lost reply, the comment may exist.
 The page then has an empty form, and sending the same text with it posts the comment at most once.
+After a reply, the form also asks for the ID of the comment to reply to, which the page of the pull request shows.
+If the pull request was refreshed meanwhile, that page shows other comments, and only the API still lists the earlier ones.
+The page with the form names the original version and the API path that lists its comments, which needs an [access token](#pull-request-api).
+If the user enters the ID of another comment, the retry is refused and the form is gone.
 
 ## Webhooks
 

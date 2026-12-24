@@ -369,9 +369,10 @@ A new version isn't registered in storage, so `independent_review_eligible` stay
 
 A browser has a session cookie and no access token, so it can't use the routes above.
 The web UI therefore has a form of its own to comment on the current version, which the operator turns on separately ([ADR 0090](../adr/0090-browser-review-actions.md)).
+Each comment on the page also has a form to reply to it, which differs only in the field `parent_id`.
 It makes the same record as section 6.6, under the same rules for keys.
 
-The form sends `POST /{org}/{repo}/pulls/{id}/comments` as `application/x-www-form-urlencoded`, with five fields.
+The form sends `POST /{org}/{repo}/pulls/{id}/comments` as `application/x-www-form-urlencoded`, with five fields, and a reply has a sixth.
 
 | Field | Value |
 | --- | --- |
@@ -380,16 +381,19 @@ The form sends `POST /{org}/{repo}/pulls/{id}/comments` as `application/x-www-fo
 | `version_id` | ID of the version that the page showed |
 | `context` | A checksum, described below |
 | `body` | The text |
+| `parent_id` | ID of the comment that this one replies to, only for a reply |
 
 `idempotency_key`, `version_id` and `context` together are the retry handle.
-A visitor who sends them again with the same text gets the first result, on any forge pod and after a new sign-in.
+A visitor who sends them again with the same text, and for a reply the same `parent_id`, gets the first result, on any forge pod and after a new sign-in.
 
-`context` is the unpadded base64url of a SHA-384 over the key, the account ID, the repository ID, `comment`, the pull request ID and the version ID, in this order and separated by NUL.
+`context` is the unpadded base64url of a SHA-384 over the key, the account ID, the repository ID, the action, the pull request ID and the version ID, in this order and separated by NUL.
+The action is `comment`, or for a reply `reply:` followed by the parent's ID.
 It has no secret, so it survives a change of the form key.
-It catches a form that is sent as another account or to another pull request by accident, and proves nothing.
+It catches a form that is sent as another account, to another pull request or as a reply to another comment by accident, and proves nothing.
+Section 6.6 still decides whether the parent is a comment on that version.
 
 The forge turns CRLF in `body` into LF, because browsers send every line break as CRLF.
-The limit of section 3 applies to the JSON body that the API would need for the same version and text, written with the shortest escapes.
+The limit of section 3 applies to the JSON body that the API would need for the same version, parent and text, written with the shortest escapes.
 
 - A forge MUST refuse a form that fails the origin check of [Spec 9, Authentication and authorization](09-auth.md), section 7.6.4, with 403 before it reads the body, and MUST NOT put a form in the answer.
 - A forge MUST refuse a form over 64 KiB, or with a missing, repeated, unknown or malformed field, because a value that is read in two ways can end up in another place than the visitor saw.
@@ -408,13 +412,17 @@ Every other answer is a page.
 | 401 | There is no session, or storage refused it | Yes, with a sign-in link that opens a new tab |
 | 403 | The request came from another site, or `context` doesn't match | No |
 | 403 | The form token is stale, or the visitor may not write | Yes |
-| 404 | Unknown repository, pull request or version | Yes, unless the path is malformed |
+| 404 | Unknown repository, pull request, version or parent comment | Yes, unless the path is malformed |
 | 409 | The key was used for another text | No |
 | 413 | The form or the text is too large | Only if the form was read whole |
 | 422 | The text is empty or holds a NUL | Yes |
 | 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
 
 A form in such a page is empty but for the handle and the form token of the current session.
+After a reply it has an empty field for `parent_id`, because the page can't repeat the ID, and the visitor copies it from the page of the pull request.
+Another ID than the first one is a 403 without a form, because `context` doesn't match.
+After a refresh the page of the pull request no longer shows the comments on the earlier version, so the visitor finds the ID only through the list of section 6.6.
+The page with the form therefore names the `version_id` of the handle and the path of that list, and warns that another ID loses the form.
 A new sign-in makes the old token stale, so the first submission after it is a 403 that stores nothing, and the second one counts.
 As in section 5, a 401, 403, 404, 429 or 503 can follow the commit, and the page says so.
 

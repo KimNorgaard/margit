@@ -906,7 +906,7 @@ Comments are on a version as a whole, and these rules apply to them:
   An unknown parent is refused like an unknown version.
   The digest of a reply has its own operation name and covers the parent's ID too.
   The digest of a comment without a parent is the same as before schema version 6, so its retries still match.
-  The API takes and returns the parent as `parent_id`, and the pull request pages don't show it yet.
+  The API takes and returns the parent as `parent_id`, and the [pull request pages](#web-ui) show it.
 - Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
   A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
   A reply can come before its parent, because the clocks of two pods can differ.
@@ -967,13 +967,15 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
   The pages show nobody's name, and change nothing unless the comment form is on.
-- With `-browser-pull-requests` on, the page of a pull request has a comment form ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
+- With `-browser-pull-requests` on, the page of a pull request has a comment form, and each comment has a form to reply to it ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
   A sign-in then asks storage for a session that can prove write access.
   The session's tokens still only read, so the forge asks storage's write access route with the session itself.
 - A comment needs the origin check of a logout, the form token, and every access check of the API.
-  The form also has a retry handle, whose checksum binds it to the account, the repository and the version.
+  The form also has a retry handle, whose checksum binds it to the account, the repository, the version and, for a reply, the parent.
   All of this is checked before the forge looks up the idempotency key.
 - A page after a failed comment has an empty form with the same handle, and nothing else from the request.
+  After a reply, the form asks for the parent's ID again.
+  The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.
 - The page of a pull request links to the changes in its current version, and reads no diff itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
@@ -994,7 +996,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The cursor in the link to more comments is opaque to the web UI and bound to the version whose comments the page shows.
   If the pull request is refreshed between two pages or while any page loads, including the first, the visitor gets a 409 page that says so and links to the current version without a cursor.
   A URL with more than one cursor is refused.
-  Comments and titles are escaped as plain text, with the same characters replaced as on a file page.
+- Each comment shows its ID, and a reply names its parent's ID.
+  The parent's ID is a link if the parent is on the same page, and otherwise the page says that it is on another one.
+- Comments and titles are escaped as plain text, with the same characters replaced as on a file page.
 
 ## CLI
 

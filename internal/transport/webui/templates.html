@@ -187,21 +187,37 @@
 </dl>
 <h2>Comments on the current version</h2>
 {{if .Pull.Comments}}<ol class="comments">
-{{range .Pull.Comments}}  <li><p class="muted">{{.Date}}</p><div class="message" dir="auto">{{.Text}}</div></li>
+{{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{.Date}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
+  {{- if .Parent.Name}} · In reply to {{if .Parent.URL}}<a href="{{.Parent.URL}}"><code>{{.Parent.Name}}</code></a>{{else}}<code>{{.Parent.Name}}</code> on another page{{end}}{{end}}</p><div class="message" dir="auto">{{.Text}}</div>
+{{- if .Reply}}
+  <details><summary>Reply</summary><form class="reply" action="{{.Reply.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{template "handle" .Reply}}  <input type="hidden" name="parent_id" value="{{.ID}}">
+  <textarea name="body" rows="3" required aria-label="Reply to comment {{.ID}}" placeholder="Reply to this comment"></textarea>
+  <button type="submit">Reply</button>
+</form></details>
+{{- end}}</li>
 {{end}}</ol>
 {{else}}<p>No comments found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">Current discussion</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
 {{end}}{{template "comment-form" .}}{{if .CommentNote}}<p class="muted">{{.CommentNote}}</p>
 {{end}}{{template "foot" .}}{{end}}
 
-{{define "comment-form"}}{{if .CommentForm}}<form class="comment" action="{{.CommentForm.URL}}" method="post">
+{{define "handle"}}  <input type="hidden" name="idempotency_key" value="{{.Key}}">
+  <input type="hidden" name="version_id" value="{{.Version}}">
+  <input type="hidden" name="context" value="{{.Context}}">
+{{end}}
+
+{{define "comment-form"}}{{if .CommentForm}}{{if .CommentForm.AskParent}}<p class="notice" id="parent-help">This form replies to a comment on version <code>{{.CommentForm.Version}}</code>. Copy the ID of that comment from the <a href="{{.CommentForm.Pull}}" target="_blank" rel="noopener">current discussion</a>. If it isn't on any page there, the pull request may have a newer version. Then look for the comment's text in the API's list, which needs an access token: <code>GET /-/forge/v1/repos{{.CommentForm.Pull}}/versions/{{.CommentForm.Version}}/comments</code>. Don't enter the ID of another comment, because the retry is then refused and this form is lost.</p>
+{{end}}<form class="comment" action="{{.CommentForm.URL}}" method="post">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <input type="hidden" name="idempotency_key" value="{{.CommentForm.Key}}">
-  <input type="hidden" name="version_id" value="{{.CommentForm.Version}}">
-  <input type="hidden" name="context" value="{{.CommentForm.Context}}">
-  <textarea name="body" rows="3" required aria-label="Comment" placeholder="Comment on this version"></textarea>
+{{template "handle" .CommentForm}}{{if .CommentForm.AskParent}}  <label for="parent">Reply to comment ID</label>
+  <input id="parent" name="parent_id" required maxlength="26" pattern="[0-7][0-9A-HJKMNP-TV-Z]{25}" title="The 26 characters shown with the comment" autocomplete="off" spellcheck="false" aria-describedby="parent-help">
+  <textarea name="body" rows="3" required aria-label="Reply" placeholder="Reply to this comment"></textarea>
+  <button type="submit">Reply</button>
+{{else}}  <textarea name="body" rows="3" required aria-label="Comment" placeholder="Comment on this version"></textarea>
   <button type="submit">Comment</button>
-</form>
+{{end}}</form>
 {{end}}{{end}}
 
 {{define "file-name"}}<span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{end}}

@@ -128,7 +128,8 @@ type view struct {
 	Pull      *pullDetails
 
 	// CommentForm is the comment form of a pull request page or of an error page
-	// after sending one. CommentNote says why a pull request page has none.
+	// after sending one, which can be a reply. CommentNote says why a pull request
+	// page has none.
 	CommentForm *commentFormView
 	CommentNote string
 

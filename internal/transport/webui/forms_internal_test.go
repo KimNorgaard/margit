@@ -11,7 +11,10 @@ import (
 	"testing"
 )
 
-const testVersion = "01JV0000000000000000000000"
+const (
+	testVersion = "01JV0000000000000000000000"
+	testParent  = "01JW0000000000000000000000"
+)
 
 var testUse = formUse{
 	accountID: "01JA0000000000000000000000", repositoryID: "01JR0000000000000000000000",
@@ -44,6 +47,12 @@ func TestRetryContext(t *testing.T) {
 	if got := h.contextFor(formUse{"account", "repo", actionComment, "pull"}); got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
+
+	// The same command with reply:parent in place of comment.
+	const wantReply = "xYyOAnYfRg6ADrpaZrc6t-khS0jun6bixy9wLtUQ48fX_olzLEFvtPYT-5hrKI4y"
+	if got := h.contextFor(formUse{"account", "repo", commentAction("parent"), "pull"}); got != wantReply {
+		t.Fatalf("reply: got %s, want %s", got, wantReply)
+	}
 }
 
 func TestRetryHandle(t *testing.T) {
@@ -62,6 +71,7 @@ func TestRetryHandle(t *testing.T) {
 		"account":      func(_ *retryHandle, u *formUse) { u.accountID = "other" },
 		"repository":   func(_ *retryHandle, u *formUse) { u.repositoryID = "other" },
 		"action":       func(_ *retryHandle, u *formUse) { u.action = "close" },
+		"reply":        func(_ *retryHandle, u *formUse) { u.action = commentAction(testParent) },
 		"pull request": func(_ *retryHandle, u *formUse) { u.pullRequestID = "other" },
 		"no pull":      func(_ *retryHandle, u *formUse) { u.pullRequestID = "" },
 		"key":          func(h *retryHandle, _ *formUse) { h.key = randomString() },
@@ -95,6 +105,41 @@ func TestReadCommentForm(t *testing.T) {
 				t.Fatalf("got %.200q, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestReadReplyForm(t *testing.T) {
+	h := newRetryHandle(testUse, testVersion)
+	room := maxAPIBody - len(`{"version_id":"`+testVersion+`","body":"","parent_id":"`+testParent+`"}`)
+	sent := func(text string, parents ...string) string {
+		v := commentValues(h, text)
+		v["parent_id"] = parents
+		return v.Encode()
+	}
+	longest := strings.Repeat("x", room)
+	kept := commentForm{csrf: "token", handle: h, parentID: testParent}
+	full := kept
+	full.body = longest
+	for name, tt := range map[string]struct {
+		body string
+		form commentForm
+		err  error
+	}{
+		"longest":   {sent(longest, testParent), full, nil},
+		"too long":  {sent(longest+"x", testParent), kept, errFormTooLarge},
+		"empty":     {sent("x", ""), commentForm{}, errForm},
+		"malformed": {sent("x", strings.ToLower(testParent)), commentForm{}, errForm},
+		"newline":   {sent("x", testParent+"\n"), commentForm{}, errForm},
+		"twice":     {sent("x", testParent, testParent), commentForm{}, errForm},
+	} {
+		if got, err := readComment(t, "/", formType, tt.body); got != tt.form || !errors.Is(err, tt.err) {
+			t.Errorf("%s: got %.200q, %v", name, got, err)
+		}
+	}
+
+	// A parent in the query is neither used nor counted.
+	if got, err := readComment(t, "/?parent_id="+testParent, formType, commentValues(h, "x").Encode()); err != nil || got.parentID != "" {
+		t.Errorf("query: got %q, %v", got, err)
 	}
 }
 
@@ -181,6 +226,7 @@ func FuzzReadCommentForm(f *testing.F) {
 		strings.Replace(good, "body=", "Body=", 1),
 		commentValues(h, strings.Repeat(`"`, 9000)).Encode(),
 		commentValues(retryHandle{}, "x").Encode(),
+		good + "&parent_id=" + testParent, good + "&parent_id=", good + "&parent_id=x",
 		commentValues(retryHandle{strings.Repeat("A", 42) + "B", testVersion, h.context}, "x").Encode(),
 	} {
 		f.Add(seed)
@@ -198,6 +244,9 @@ func FuzzReadCommentForm(f *testing.F) {
 		if err2 != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != g.key || !sessionID.MatchString(g.versionID) || !retryContext.MatchString(g.context) {
 			t.Fatalf("%q: malformed handle %q", sent, g)
 		}
+		if got.parentID != "" && !sessionID.MatchString(got.parentID) {
+			t.Fatalf("%q: malformed parent %q", sent, got.parentID)
+		}
 		if err != nil {
 			if got.body != "" {
 				t.Fatalf("%q: a comment with error %v", sent, err)
@@ -211,11 +260,18 @@ func FuzzReadCommentForm(f *testing.F) {
 		}
 		want := commentValues(g, strings.ReplaceAll(q.Get("body"), "\r\n", "\n"))
 		want.Set("csrf", got.csrf)
+		if got.parentID != "" {
+			want.Set("parent_id", got.parentID)
+		}
 		q.Set("body", got.body)
 		if q.Encode() != want.Encode() {
 			t.Fatalf("%q: got %q", sent, got)
 		}
-		b, err := json.Marshal(map[string]string{"version_id": g.versionID, "body": got.body})
+		fields := map[string]string{"version_id": g.versionID, "body": got.body}
+		if got.parentID != "" {
+			fields["parent_id"] = got.parentID
+		}
+		b, err := json.Marshal(fields)
 		if err != nil || len(b) > maxAPIBody {
 			t.Fatalf("%q: %d bytes for the API, %v", sent, len(b), err)
 		}

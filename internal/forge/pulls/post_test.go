@@ -94,8 +94,23 @@ func TestPostComment(t *testing.T) {
 	p = commentPost(id, version, "key-2", "Because.")
 	p.ParentID = new(repo)
 	wantNothingShown(t, false, post(p), http.StatusNotFound)
+
+	// The parent must be on the same version of the same pull request.
 	parent := comments()[0].ID
 	p.ParentID = &parent
+	refreshed, err := pulls.Get(t.Context(), db, repo, id)
+	if err != nil || refreshed.Version.ID == version {
+		t.Fatalf("got version %s, %v, want a new one", refreshed.Version.ID, err)
+	}
+	other, err := pulls.Get(t.Context(), db, repo, otherID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range [][2]string{{id, refreshed.Version.ID}, {otherID, other.Version.ID}} {
+		foreign := commentPost(target[0], target[1], "key-2", "Because.")
+		foreign.ParentID = &parent
+		wantNothingShown(t, false, post(foreign), http.StatusNotFound)
+	}
 	if err := post(p); err != nil {
 		t.Errorf("reply: %v", err)
 	}

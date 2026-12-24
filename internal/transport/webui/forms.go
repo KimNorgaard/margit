@@ -32,7 +32,7 @@ var (
 
 	errFormOrigin = errors.New("webui: form from another site")
 	errStaleForm  = errors.New("webui: stale form token")
-	errOtherForm  = errors.New("webui: form of another account, repository or pull request")
+	errOtherForm  = errors.New("webui: form of another account, repository, pull request or comment")
 	errBusy       = errors.New("webui: too many pages at once")
 )
 
@@ -45,6 +45,16 @@ func validRetryKey(s string) bool {
 
 	// The decoder skips line breaks, so the encoded length counts too.
 	return err == nil && len(b) == 32 && len(s) == base64url.EncodedLen(32)
+}
+
+// commentAction returns the action of a comment form in formUse. A reply has its
+// parent in it, so the handle of a reply to one comment doesn't fit another.
+// parentID is empty for a comment that isn't a reply.
+func commentAction(parentID string) string {
+	if parentID == "" {
+		return actionComment
+	}
+	return "reply:" + parentID
 }
 
 // formUse is what a form is for. pullRequestID is empty for a form that opens a
@@ -84,9 +94,10 @@ func (h retryHandle) matches(u formUse) bool { return h.context == h.contextFor(
 // commentForm is a submitted comment form. Neither the form token nor the
 // context of the handle has been compared yet.
 type commentForm struct {
-	csrf   string
-	handle retryHandle
-	body   string // with LF line ends, and possibly empty or with NUL
+	csrf     string
+	handle   retryHandle
+	parentID string // the comment to reply to, or empty
+	body     string // with LF line ends, and possibly empty or with NUL
 }
 
 // readCommentForm reads the body of a comment form. The caller has checked the
@@ -107,6 +118,10 @@ func readCommentForm(w http.ResponseWriter, r *http.Request) (commentForm, error
 
 	// PostForm leaves out the query, and is empty for another content type.
 	fields := []string{"csrf", "idempotency_key", "version_id", "context", "body"}
+	reply := r.PostForm.Has("parent_id")
+	if reply {
+		fields = append(fields, "parent_id")
+	}
 	if len(r.PostForm) != len(fields) {
 		return commentForm{}, errForm
 	}
@@ -119,9 +134,13 @@ func readCommentForm(w http.ResponseWriter, r *http.Request) (commentForm, error
 		key:       r.PostForm.Get("idempotency_key"),
 		versionID: r.PostForm.Get("version_id"),
 		context:   r.PostForm.Get("context"),
-	}}
+	}, parentID: r.PostForm.Get("parent_id")}
 
-	// A version ID is a ULID, like a session ID.
+	// A version ID and a comment ID are ULIDs, like a session ID. An empty parent
+	// would turn a reply into a comment of its own.
+	if reply && !sessionID.MatchString(f.parentID) {
+		return commentForm{}, errForm
+	}
 	if !validRetryKey(f.handle.key) || !sessionID.MatchString(f.handle.versionID) || !retryContext.MatchString(f.handle.context) {
 		return commentForm{}, errForm
 	}
@@ -132,7 +151,8 @@ func readCommentForm(w http.ResponseWriter, r *http.Request) (commentForm, error
 	b, err := json.Marshal(struct {
 		VersionID string `json:"version_id"`
 		Body      string `json:"body"`
-	}{f.handle.versionID, body})
+		ParentID  string `json:"parent_id,omitzero"`
+	}{f.handle.versionID, body, f.parentID})
 	if err != nil {
 		return f, errForm
 	}
@@ -163,18 +183,27 @@ type CommentPost struct {
 }
 
 // commentFormView is an empty comment form with its retry handle.
-type commentFormView struct{ URL, Key, Version, Context string }
+type commentFormView struct {
+	URL, Key, Version, Context string
+
+	// Pull is the URL of the pull request.
+	Pull string
+
+	// AskParent adds a field for the ID of the comment to reply to, and says how
+	// to find it. An error page has it for a reply, because it can't repeat the ID.
+	AskParent bool
+}
 
 func newCommentFormView(r *http.Request, h retryHandle) *commentFormView {
-	repo := &storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}
+	pull := pullURL(&storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}, r.PathValue("id"))
 	return &commentFormView{
-		URL: pullURL(repo, r.PathValue("id")) + "/comments",
+		URL: pull + "/comments", Pull: pull,
 		Key: h.key, Version: h.versionID, Context: h.context,
 	}
 }
 
-// offerComment adds a comment form to the page of pr, or a note if the visitor
-// can't comment. An outage costs only the form, but a session that storage
+// offerComment adds a comment form to the page of pr and a reply form to each of
+// its comments, or a note if the visitor can't comment. An outage costs only the form, but a session that storage
 // refuses costs the page, so that error is returned. This check spares a visitor
 // from writing a comment in vain, and postComment repeats it.
 func (h *handler) offerComment(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
@@ -203,8 +232,14 @@ func (h *handler) offerComment(ctx context.Context, r *http.Request, v *view, pr
 			"no_route", errors.Is(err, client.ErrWriteAccessUnavailable), "timeout", ctx.Err() != nil)
 		v.CommentNote = "Comments can't be posted right now. Reload the page to try again."
 	default:
-		use := formUse{*caller.AccountId, repositoryID, actionComment, pr.ID}
-		v.CommentForm = newCommentFormView(r, newRetryHandle(use, pr.VersionID))
+		form := func(parentID string) *commentFormView {
+			use := formUse{*caller.AccountId, repositoryID, commentAction(parentID), pr.ID}
+			return newCommentFormView(r, newRetryHandle(use, pr.VersionID))
+		}
+		v.CommentForm = form("")
+		for i := range v.Pull.Comments {
+			v.Pull.Comments[i].Reply = form(v.Pull.Comments[i].ID)
+		}
 	}
 	return nil
 }
@@ -212,7 +247,7 @@ func (h *handler) offerComment(ctx context.Context, r *http.Request, v *view, pr
 // postComment posts a comment and returns to the pull request.
 func (h *handler) postComment(w http.ResponseWriter, r *http.Request) {
 	if !h.auth.sameOrigin(r) {
-		h.failComment(w, r, retryHandle{}, errFormOrigin)
+		h.failComment(w, r, commentForm{}, errFormOrigin)
 		return
 	}
 	org, id := r.PathValue("org"), r.PathValue("id")
@@ -228,7 +263,7 @@ func (h *handler) postComment(w http.ResponseWriter, r *http.Request) {
 		err = h.addComment(r, f, err)
 	}
 	if err != nil {
-		h.failComment(w, r, f.handle, err)
+		h.failComment(w, r, f, err)
 		return
 	}
 	redirect(w, pullURL(&storageapiv1.Repository{Org: org, Name: r.PathValue("repo")}, id))
@@ -260,12 +295,16 @@ func (h *handler) addComment(r *http.Request, f commentForm, formErr error) erro
 	}
 
 	org, repo, id := r.PathValue("org"), r.PathValue("repo"), r.PathValue("id")
+	var parentID *string
+	if f.parentID != "" {
+		parentID = &f.parentID
+	}
 	return h.auth.AddComment(ctx, c, CommentPost{
 		Org: org, Repo: repo, PullRequestID: id, VersionID: f.handle.versionID,
-		IdempotencyKey: f.handle.key, Body: f.body,
+		IdempotencyKey: f.handle.key, Body: f.body, ParentID: parentID,
 		Confirm: func(accountID, repositoryID string) error {
 			switch {
-			case !f.handle.matches(formUse{accountID, repositoryID, actionComment, id}):
+			case !f.handle.matches(formUse{accountID, repositoryID, commentAction(f.parentID), id}):
 				return errOtherForm
 			case !valid:
 				return errStaleForm
@@ -279,20 +318,22 @@ func (h *handler) addComment(r *http.Request, f commentForm, formErr error) erro
 }
 
 // failComment answers a refused or failed comment. The page repeats nothing of
-// the request but handle, in an empty form, and not even that if handle is empty
-// or err makes it useless.
-func (h *handler) failComment(w http.ResponseWriter, r *http.Request, handle retryHandle, err error) {
+// the request but the handle of f, in an empty form, and not even that if the
+// handle is empty or err makes it useless. The form for a reply asks for the
+// parent again.
+func (h *handler) failComment(w http.ResponseWriter, r *http.Request, f commentForm, err error) {
 	if r.Context().Err() != nil {
 		return // The browser is gone.
 	}
 	status, v := commentFailure(err)
 	v.NoForms = errors.Is(err, errFormOrigin)
 	if errors.Is(err, errOtherForm) || status == http.StatusConflict {
-		handle = retryHandle{}
+		f.handle = retryHandle{}
 		v.Restart = pullURL(&storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}, r.PathValue("id"))
 	}
-	if handle != (retryHandle{}) {
-		v.CommentForm = newCommentFormView(r, handle)
+	if f.handle != (retryHandle{}) {
+		v.CommentForm = newCommentFormView(r, f.handle)
+		v.CommentForm.AskParent = f.parentID != ""
 	}
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "10")
@@ -308,7 +349,7 @@ func (h *handler) failComment(w http.ResponseWriter, r *http.Request, handle ret
 // commentFailure returns the status and the page for an error of postComment.
 // Where the comment may exist, also from an earlier attempt, the page says so.
 func commentFailure(err error) (int, *view) {
-	const maybe = " Your comment may have been posted. To make sure, enter the same text here and send it again. It is posted only once."
+	const maybe = " Your comment may have been posted. To make sure, fill in this form with the same values as before and send it again. It is posted only once."
 	page := func(status int, title, message string) (int, *view) {
 		return status, &view{Template: errorPage, Title: title, Message: message}
 	}
@@ -316,9 +357,9 @@ func commentFailure(err error) (int, *view) {
 	case errors.Is(err, errFormOrigin):
 		return page(http.StatusForbidden, "Comment refused", "The request didn't come from a page of this site. Open the pull request and comment from there.")
 	case errors.Is(err, errOtherForm):
-		return page(http.StatusForbidden, "Comment refused", "The form belongs to another account, repository or pull request, so this attempt posted nothing. An earlier attempt may have posted your comment. Open the pull request and look for it before you comment again.")
+		return page(http.StatusForbidden, "Comment refused", "The form belongs to another account, repository or pull request, or to a reply to another comment, so this attempt posted nothing. An earlier attempt may have posted your comment. Look for it in the pull request before you comment again. If the pull request has a newer version since then, its page no longer shows that comment, and only the API still lists it under the earlier version.")
 	case errors.Is(err, errStaleForm):
-		return page(http.StatusForbidden, "Form out of date", "This attempt posted nothing, because you signed in again or the form expired. Enter the same text again. If an earlier attempt posted it, it isn't posted twice.")
+		return page(http.StatusForbidden, "Form out of date", "This attempt posted nothing, because you signed in again or the form expired. Fill in this form with the same values as before. If an earlier attempt posted it, it isn't posted twice.")
 	case errors.Is(err, errForm):
 		return page(http.StatusBadRequest, "Comment refused", "The form is malformed, so this attempt posted nothing.")
 	case errors.Is(err, errFormTooLarge):
@@ -342,7 +383,7 @@ func commentFailure(err error) (int, *view) {
 		v.OfferSignIn = true
 		return status, v
 	case http.StatusNotFound:
-		return page(code, "Not found", "The pull request doesn't exist, or you don't have access to it."+maybe)
+		return page(code, "Not found", "The pull request or the comment to reply to doesn't exist, or you don't have access to it."+maybe)
 	case http.StatusConflict:
 		return page(code, "Form already used", "This form already posted a comment with another text, and that comment stays. Open the pull request to post a new one.")
 	case http.StatusUnprocessableEntity:

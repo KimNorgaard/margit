@@ -303,7 +303,13 @@ func TestCommentRetryOtherForm(t *testing.T) {
 			change(t, e)
 
 			body := e.send(t, lost, "SECRET", http.StatusForbidden)
-			contains(t, body, "this attempt posted nothing", "An earlier attempt may have posted your comment")
+			contains(t, body, "this attempt posted nothing", "An earlier attempt may have posted your comment",
+				"only the API still lists it under the earlier version")
+			for _, name := range []string{"idempotency_key", "version_id", "context"} {
+				if strings.Contains(body, lost.Get(name)) {
+					t.Errorf("the page repeats %s:\n%s", name, body)
+				}
+			}
 			if commentForm(t, body) != nil || href(t, body, "Show the current version") != secretPull {
 				t.Errorf("want a link to the pull request and no handle:\n%s", body)
 			}
@@ -527,5 +533,153 @@ func TestCommentsOff(t *testing.T) {
 	}
 	if len(e.store.writable) != 1 || !e.store.writable["01J"+strings.Repeat("0", 23)] {
 		t.Errorf("sessions %v, want one created with write", e.store.writable)
+	}
+}
+
+const (
+	firstComment  = "01JW0000000000000000000001"
+	secondComment = "01JW0000000000000000000002"
+	olderComment  = "01JV0000000000000000000009" // on an earlier page
+)
+
+// newReplyEnv is newFormEnv with a page of two comments. The first is a reply to
+// the second, as after a clock that differs, and the second one is a reply to a
+// comment on another page.
+func newReplyEnv(t *testing.T) *formEnv {
+	t.Helper()
+	e := newFormEnv(t)
+	s := newPullStore()
+	s.details.VersionID = testVersionID
+	s.details.Comments = []webui.PullComment{
+		{ID: firstComment, ParentID: secondComment, Body: "Early."},
+		{ID: secondComment, ParentID: olderComment, Body: "Late."},
+	}
+	e.pod = e.pullPod(s)
+	return e
+}
+
+// replyForm returns the fields of the form that replies to id.
+func replyForm(t *testing.T, body, id string) url.Values {
+	t.Helper()
+	_, item, _ := strings.Cut(body, `<li id="comment-`+id+`">`)
+	item, _, _ = strings.Cut(item, "</li>")
+	_, form, ok := strings.Cut(item, `<form class="reply" action="`+commentsPath+`" method="post">`)
+	if !ok {
+		t.Fatalf("no form to reply to %s in:\n%s", id, body)
+	}
+	contains(t, form, `aria-label="Reply to comment `+id+`"`, "></textarea>")
+	fields := url.Values{}
+	for _, m := range formField.FindAllStringSubmatch(form, -1) {
+		fields.Add(m[1], html.UnescapeString(m[2]))
+	}
+	if len(fields) != 5 || fields.Get("parent_id") != id {
+		t.Fatalf("hidden fields %v, want five with parent %s", fields, id)
+	}
+	return fields
+}
+
+func (e *formEnv) openReply(t *testing.T, id string) url.Values {
+	t.Helper()
+	_, body := e.b.get(t, e.pod, secretPull)
+	return replyForm(t, body, id)
+}
+
+func TestReplyPage(t *testing.T) {
+	e := newReplyEnv(t)
+	_, body := e.b.get(t, e.pod, secretPull)
+	contains(t, body,
+		`In reply to <a href="#comment-`+secondComment+`"><code>`+secondComment+`</code></a></p><div class="message" dir="auto">Early.`,
+		`In reply to <code>`+olderComment+`</code> on another page</p><div class="message" dir="auto">Late.`)
+	keys := map[string]bool{commentForm(t, body).Get("idempotency_key"): true}
+	for _, id := range []string{firstComment, secondComment} {
+		keys[replyForm(t, body, id).Get("idempotency_key")] = true
+	}
+	if len(keys) != 3 {
+		t.Errorf("%d keys for three forms", len(keys))
+	}
+
+	e.store.writeAccess = writeDenied
+	if _, body = e.b.get(t, e.pod, secretPull); strings.Contains(body, "<textarea") || !strings.Contains(body, "In reply to") {
+		t.Errorf("want replies and no form without write access:\n%s", body)
+	}
+}
+
+// TestReplyRetry loses the reply to a stored reply. The page asks for the parent
+// again, doesn't repeat it, and says where to find it after a refresh.
+func TestReplyRetry(t *testing.T) {
+	e := newReplyEnv(t)
+	form := e.openReply(t, firstComment)
+	resend := func(body, parent string) url.Values {
+		t.Helper()
+		if strings.Contains(body+e.logs.String(), firstComment) {
+			t.Errorf("the parent is in the page or the log:\n%s\n%s", body, e.logs.String())
+		}
+		contains(t, body, `name="parent_id" required`, `aria-describedby="parent-help"`,
+			`<p class="notice" id="parent-help">This form replies to a comment on version <code>`+testVersionID+`</code>.`,
+			`<a href="`+secretPull+`" target="_blank" rel="noopener">current discussion</a>`,
+			`<code>GET /-/forge/v1/repos`+secretPull+`/versions/`+testVersionID+`/comments</code>`)
+		fields := wantHandle(t, body, form)
+		fields.Set("parent_id", parent)
+		return fields
+	}
+
+	e.comments.after = errors.New("reply lost")
+	body := e.send(t, form, "SECRET", http.StatusServiceUnavailable)
+	contains(t, body, "may have been posted")
+	got := e.comments.posted[form.Get("idempotency_key")]
+	if got.ParentID == nil || *got.ParentID != firstComment || got.VersionID != testVersionID || got.Body != "SECRET" {
+		t.Fatalf("posted %+v", got)
+	}
+
+	e.comments.after = nil
+	e.signIn(t, e.b)
+	body = e.send(t, resend(body, firstComment), "SECRET", http.StatusForbidden)
+	contains(t, body, "Form out of date")
+	e.send(t, resend(body, firstComment), "SECRET", http.StatusSeeOther)
+	if len(e.comments.posted) != 1 || e.comments.accepted != 2 {
+		t.Errorf("%d comments after %d accepted posts, want 1 after 2", len(e.comments.posted), e.comments.accepted)
+	}
+}
+
+func TestReplyRefused(t *testing.T) {
+	const comment, reply = false, true
+	parent := func(ids ...string) func(url.Values) { return func(f url.Values) { f["parent_id"] = ids } }
+	for name, tt := range map[string]struct {
+		reply  bool
+		change func(url.Values)
+		text   string
+		status int
+		handle bool
+	}{
+		"other parent":       {reply, parent(secondComment), "SECRET", 403, false},
+		"no parent":          {reply, func(f url.Values) { f.Del("parent_id") }, "SECRET", 403, false},
+		"parent on comment":  {comment, parent(firstComment), "SECRET", 403, false},
+		"empty parent":       {reply, parent(""), "SECRET", 400, false},
+		"malformed parent":   {reply, parent("SECRET"), "SECRET", 400, false},
+		"two parents":        {reply, parent(firstComment, secondComment), "SECRET", 400, false},
+		"wrong token":        {reply, func(f url.Values) { f.Set("csrf", "x") }, "SECRET", 403, true},
+		"9000 quotes":        {reply, nil, "SECRET" + strings.Repeat(`"`, 9000), 413, true},
+		"quotes, bad parent": {reply, parent(secondComment), "SECRET" + strings.Repeat(`"`, 9000), 403, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newReplyEnv(t)
+			form := e.open(t)
+			if tt.reply {
+				form = e.openReply(t, firstComment)
+			}
+			if tt.change != nil {
+				tt.change(form)
+			}
+			body := e.send(t, form, tt.text, tt.status)
+			if got := commentForm(t, body); (got != nil) != tt.handle {
+				t.Errorf("handle %v, want %v:\n%s", got, tt.handle, body)
+			}
+			if strings.Contains(body, firstComment) || strings.Contains(body, secondComment) {
+				t.Errorf("a parent in the page:\n%s", body)
+			}
+			if len(e.comments.posted) != 0 {
+				t.Error("a refused form posted a reply")
+			}
+		})
 	}
 }

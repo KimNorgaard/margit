@@ -34,14 +34,18 @@ Signed-in users can list pull requests, read the comments on the current version
 
 With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version ([how it works](deployment.md#comment-form)).
 
-- A visitor who can't comment gets a note in place of the form.
+- Each comment shows its ID and has a Reply control that opens a form under it, without JavaScript.
+  A reply names the ID of the comment it answers, with a link if that comment is on the same page.
+  Replies stay in the order of the list, because a parent can be on another page or come after its reply.
+- A visitor who can't comment gets a note in place of the forms.
 - After posting, the visitor returns to the first page of comments on the current version.
   A new comment can be on a later page, because the oldest comments come first.
 - If the outcome of a comment is unknown, the page has an empty form that posts the same text at most once.
-  It never repeats the text, so the visitor enters it again.
+  It never repeats the text or the ID of the comment to reply to, so the visitor enters them again.
+  For a reply, it names the original version and the API path that lists its comments, because a refresh removes them from the page of the pull request.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
-The forms to open, refresh and close a pull request are not built yet, and the comment form can't reply to a comment.
+The forms to open, refresh and close a pull request are not built yet.
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal, merge and reviewer assignment are outside that decision.

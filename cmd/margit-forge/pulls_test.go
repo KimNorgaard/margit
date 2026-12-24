@@ -384,12 +384,13 @@ func TestServeComment(t *testing.T) {
 	path := "/acme/app/pulls/" + pr.ID
 	_, body := getPage(t, base, path, session)
 	form := url.Values{"body": {"Why?\r\nReally."}}
-	for _, m := range regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]+)">`).FindAllStringSubmatch(body, -1) {
+	hidden := regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]+)">`)
+	for _, m := range hidden.FindAllStringSubmatch(body, -1) {
 		form.Set(m[1], m[2])
 	}
 
-	// A retry of the same form posts nothing new.
-	for range 2 {
+	post := func(form url.Values) {
+		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path+"/comments", strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
@@ -408,12 +409,37 @@ func TestServeComment(t *testing.T) {
 			t.Fatalf("status %d, Location %q:\n%s", resp.StatusCode, resp.Header.Get("Location"), b)
 		}
 	}
+
+	// A retry of the same form posts nothing new.
+	post(form)
+	post(form)
 	comments, _, err := pulls.ListComments(t.Context(), db, pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID}, "", 10)
 	if err != nil || len(comments) != 1 || comments[0].Body != "Why?\nReally." || comments[0].Author.AccountID != testAccount {
 		t.Errorf("got %+v, %v, want one comment", comments, err)
 	}
 	if _, body := getPage(t, base, path, session); !strings.Contains(body, "Why?\nReally.</div>") {
 		t.Errorf("no comment in:\n%s", body)
+	}
+
+	// The page now has a form to reply to the comment.
+	_, body = getPage(t, base, path, session)
+	_, body, _ = strings.Cut(body, `<form class="reply"`)
+	body, _, _ = strings.Cut(body, "</form>")
+	form = url.Values{"body": {"Really not."}}
+	for _, m := range hidden.FindAllStringSubmatch(body, -1) {
+		form.Set(m[1], m[2])
+	}
+	post(form)
+	post(form)
+
+	// A clock adjustment can sort the reply before its parent.
+	all, _, err := pulls.ListComments(t.Context(), db, pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID}, "", 10)
+	reply := slices.IndexFunc(all, func(c pulls.Comment) bool { return c.ParentID == comments[0].ID })
+	if err != nil || len(all) != 2 || reply < 0 || all[reply].Body != "Really not." {
+		t.Errorf("got %+v, %v, want the comment and one reply", all, err)
+	}
+	if _, body := getPage(t, base, path, session); !strings.Contains(body, `In reply to <a href="#comment-`+comments[0].ID+`">`) {
+		t.Errorf("no reply in:\n%s", body)
 	}
 	log := stop()
 	if strings.Contains(log, "Really") {

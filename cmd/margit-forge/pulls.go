@@ -62,7 +62,7 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 			Comments: make([]webui.PullComment, len(got.Comments)),
 		}
 		for i, c := range got.Comments {
-			pr.Comments[i] = webui.PullComment{Body: c.Body, CreatedAt: c.CreatedAt}
+			pr.Comments[i] = webui.PullComment{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt}
 		}
 		return pr, got.Next, nil
 	}

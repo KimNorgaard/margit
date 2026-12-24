@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -52,6 +53,8 @@ type PullDetails struct {
 
 // PullComment is a comment. It doesn't say who wrote it, as in the API.
 type PullComment struct {
+	ID        string
+	ParentID  string // the comment on the same version that this one replies to, or ""
 	Body      string
 	CreatedAt time.Time
 }
@@ -78,7 +81,16 @@ type pullDetails struct {
 	Comments []commentRow
 }
 
-type commentRow struct{ Text, Date string }
+type commentRow struct {
+	ID, Text, Date string
+
+	// Parent is the comment that this one replies to. Its name is empty if there is
+	// none, and its URL if the parent isn't on this page.
+	Parent crumb
+
+	// Reply is nil if the visitor can't comment.
+	Reply *commentFormView
+}
 
 func (h *handler) pulls(ctx context.Context, r *http.Request) (*view, error) {
 	cursor, err := h.pullCursor(r)
@@ -126,7 +138,13 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		Comments:     make([]commentRow, len(pr.Comments)),
 	}
 	for i, c := range pr.Comments {
-		v.Pull.Comments[i] = commentRow{Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), "")}
+		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Parent: crumb{Name: c.ParentID}}
+
+		// The parent can be on another page, or come after its reply.
+		if c.ParentID != "" && slices.ContainsFunc(pr.Comments, func(p PullComment) bool { return p.ID == c.ParentID }) {
+			row.Parent.URL = "#comment-" + c.ParentID
+		}
+		v.Pull.Comments[i] = row
 	}
 	if h.auth.ReadChanges != nil {
 		v.Pull.Changes = changesURL(repo, pr.ID, pr.VersionID)
