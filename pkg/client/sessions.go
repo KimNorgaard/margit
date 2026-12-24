@@ -55,6 +55,11 @@ const (
 	// writeDeniedCode is the code of the 403 for a person without write access.
 	// A wrong forge secret is a 403 without it (ADR 0090).
 	writeDeniedCode = "write_denied"
+
+	// noRepositoryMessage is the message of the 404 for a missing repository. A
+	// pod without the write access route is a 404 too, with another message
+	// (Spec 13 section 14.1).
+	noRepositoryMessage = "repository not found"
 )
 
 // ErrSignInRefused reports a verified login that storage's account checks
@@ -65,9 +70,10 @@ var ErrSignInRefused = errors.New("client: sign-in refused")
 // the repository. WriteAccess wraps it together with an *Error.
 var ErrWriteDenied = errors.New("client: write access denied")
 
-// ErrWriteAccessUnavailable reports a storage server that answers 404 for the
-// write access route, as one older than the route does. It comes without an
-// *Error, so that no caller takes the 404 for a missing repository.
+// ErrWriteAccessUnavailable reports a 404 from the write access route that
+// doesn't say the repository is missing, as from a storage server older than
+// the route. It comes without an *Error, so that no caller takes the 404 for a
+// missing repository.
 var ErrWriteAccessUnavailable = errors.New("client: storage doesn't serve the session write access route")
 
 var (
@@ -120,8 +126,9 @@ func (s *Sessions) Token(ctx context.Context, id, digest string) (string, error)
 
 // WriteAccess returns the ID of the repository org/repo if the session's person
 // may write to it now. It returns ErrWriteDenied if storage denies the person,
-// and ErrWriteAccessUnavailable if storage doesn't serve the route. A 403
-// *Error without ErrWriteDenied is a fault of the forge, such as a wrong secret.
+// and ErrWriteAccessUnavailable if storage doesn't serve the route. A 404 *Error
+// means that the repository doesn't exist. A 403 *Error without ErrWriteDenied
+// is a fault of the forge, such as a wrong secret.
 func (s *Sessions) WriteAccess(ctx context.Context, id, digest, org, repo string) (string, error) {
 	var result struct {
 		RepositoryID string `json:"repository_id"`
@@ -156,7 +163,7 @@ func (s *Sessions) post(ctx context.Context, path string, in map[string]any, out
 				return fmt.Errorf("%w: %w", ErrSignInRefused, safe)
 			case path == writeAccessPath && e.StatusCode == http.StatusForbidden && e.Code == writeDeniedCode:
 				return fmt.Errorf("%w: %w", ErrWriteDenied, safe)
-			case path == writeAccessPath && e.StatusCode == http.StatusNotFound:
+			case path == writeAccessPath && e.StatusCode == http.StatusNotFound && e.Message != noRepositoryMessage:
 				return ErrWriteAccessUnavailable
 			}
 			return safe
