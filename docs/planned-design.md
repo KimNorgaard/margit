@@ -173,7 +173,7 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
-| Forge API | Forge | Reviews, replies and line comments, besides opening, listing, reading, refreshing and closing pull requests, their diffs, and comments on a version |
+| Forge API | Forge | Reviews and line comments, besides opening, listing, reading, refreshing and closing pull requests, their diffs, and comments on a version |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.
@@ -189,7 +189,6 @@ The Storage API gains rename, transfer, provenance, approvals, status checks and
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
 - Besides the [profiles](architecture.md#forge-profiles) and the [pull requests with their versions and comments](architecture.md#forge-pull-requests) it has today, the forge stores line comments and operation records in PostgreSQL.
-  The database code can already store replies, but no route adds or shows them.
   Today's pull requests aren't registered in storage, so they never qualify for independent review.
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.

@@ -16,6 +16,10 @@ type CommentPost struct {
 
 	IdempotencyKey, Body string
 
+	// ParentID is the comment to reply to, on the same version, or nil. An empty
+	// ID is refused.
+	ParentID *string
+
 	// Confirm gets the IDs of the visitor's account and of the repository from
 	// storage's answers, before anything is looked up in the database. An error
 	// ends the request and is returned as it is.
@@ -53,7 +57,7 @@ func PostComment(ctx context.Context, db *sql.DB, storage *client.Client, p Comm
 	if err != nil {
 		return err
 	}
-	req, err := newComment(p.IdempotencyKey, p.VersionID, p.Body)
+	req, err := newComment(p.IdempotencyKey, p.VersionID, p.ParentID, p.Body)
 	if err != nil {
 		return err
 	}
