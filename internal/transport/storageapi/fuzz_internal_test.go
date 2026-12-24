@@ -3,7 +3,13 @@ package storageapi
 import (
 	"bytes"
 	"math"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
 	"testing"
+
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // FuzzLog cuts git log output at any byte, as maxPage does. What is left must
@@ -67,6 +73,99 @@ func FuzzLogCursor(f *testing.F) {
 		}
 		if !isOID(start) || skip < 1 || skip > math.MaxInt32-maxLimit {
 			t.Fatalf("%q gives %q and %d", s, start, skip)
+		}
+	})
+}
+
+// FuzzFileQuery checks that the query of a file patch is accepted exactly when
+// each value is given once and has its form, because all four become git
+// arguments.
+func FuzzFileQuery(f *testing.F) {
+	const (
+		oid  = "1111111111111111111111111111111111111111"
+		oids = "base=" + oid + "&head=" + oid
+	)
+	for _, s := range []string{
+		"",
+		oids,
+		oids + "&path=a/b",
+		oids + "&path=new&old_path=old",
+		oids + "&path=a%ff%0A%20b&old_path=--output%3Dx",
+
+		oids + "&base=" + oid + "&path=a",
+		oids + "&head=" + oid + "&path=a",
+		oids + "&path=a&path=a",
+		oids + "&path=a&old_path=b&old_path=b",
+
+		"base=" + oid[1:] + "&head=" + oid + "&path=a",
+		"base=" + oid + "&head=" + oid + "1&path=a",
+		"base=" + oid + "&head=" + strings.Repeat("A", 40) + "&path=a",
+		"base=--all&head=" + oid + "&path=a",
+
+		oids + "&path=",
+		oids + "&path=/a",
+		oids + "&path=a/",
+		oids + "&path=a//b",
+		oids + "&path=a/../b",
+		oids + "&path=..",
+		oids + "&path=a%00",
+		oids + "&path=a&old_path=",
+		oids + "&path=a&old_path=a",
+
+		oids + "&path=" + strings.Repeat("a", maxFilePath),
+		oids + "&path=" + strings.Repeat("a", maxFilePath+1),
+		oids + "&path=a&old_path=" + strings.Repeat("b", maxFilePath),
+		oids + "&path=a&old_path=" + strings.Repeat("b", maxFilePath+1),
+		oids + "&path=" + strings.Repeat("%C3%A9", maxFilePath/2+1),
+	} {
+		f.Add(s)
+	}
+	valid := func(p string) bool {
+		return p != "" && len(p) <= 4096 && !strings.Contains(p, "\x00") &&
+			path.Clean(p) == p && p[0] != '/' && p != "." && p != ".." && !strings.HasPrefix(p, "../")
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		v, _ := url.ParseQuery(s)
+		base, head, p, old := v["base"], v["head"], v["path"], v["old_path"]
+		want := len(base) == 1 && len(head) == 1 && len(p) == 1 && len(old) <= 1 &&
+			isOID(base[0]) && isOID(head[0]) && valid(p[0]) &&
+			(len(old) == 0 || (valid(old[0]) && old[0] != p[0]))
+		q, err := parseFileQuery(v)
+		if (err == nil) != want {
+			t.Fatalf("%q: error %v, want accepted %v", s, err, want)
+		}
+		if err != nil {
+			return
+		}
+		if q.base != base[0] || q.head != head[0] || q.path != p[0] || q.oldPath != strings.Join(old, "") {
+			t.Fatalf("%q gives %+v", s, q)
+		}
+	})
+}
+
+// FuzzListsRename checks the search for one rename against the parser that
+// keeps every record.
+func FuzzListsRename(f *testing.F) {
+	f.Add([]byte("M\x00a\x00R100\x00b\x00c\x00"), "b", "c")
+	f.Add([]byte("R100\x00b\x00c\x00A\x00d\x00"), "b", "d")
+	f.Add([]byte("A\x00b\x00M\x00c\x00"), "b", "M")
+	f.Add([]byte("A\x00c\x00"), "", "c")
+	f.Add([]byte("R100\x00b\x00c"), "b", "c")
+	f.Add([]byte("X\x00a\x00"), "a", "a")
+	f.Add([]byte("\x00a\x00"), "a", "a")
+	f.Add([]byte{}, "", "")
+	f.Fuzz(func(t *testing.T, b []byte, oldPath, newPath string) {
+		got, err := listsRename(b, oldPath, newPath)
+		out := capped{buf: b}
+		files, err2 := parseNameStatus(out.tokens())
+		if err != nil || err2 != nil {
+			return
+		}
+		want := slices.ContainsFunc(files, func(c storageapiv1.FileChange) bool {
+			return c.Status == "renamed" && string(c.OldPathRaw) == oldPath && string(c.PathRaw) == newPath
+		})
+		if got != want {
+			t.Fatalf("%q to %q in %q: got %v, want %v", oldPath, newPath, b, got, want)
 		}
 	})
 }

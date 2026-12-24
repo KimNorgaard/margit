@@ -757,6 +757,21 @@ type CompareParams struct {
 	Head string `form:"head" json:"head"`
 }
 
+// CompareFileParams defines parameters for CompareFile.
+type CompareFileParams struct {
+	// Base A 40-character lowercase hex commit ID.
+	Base string `form:"base" json:"base"`
+
+	// Head A 40-character lowercase hex commit ID.
+	Head string `form:"head" json:"head"`
+
+	// Path The file's literal relative path in head, or in the merge base for a deleted file. It is at most 4096 bytes long after percent-decoding.
+	Path string `form:"path" json:"path"`
+
+	// OldPath The literal relative path before a rename. It is given only for a renamed file, differs from path and is at most 4096 bytes long after percent-decoding.
+	OldPath *string `form:"old_path,omitempty" json:"old_path,omitempty"`
+}
+
 // ListRefsParams defines parameters for ListRefs.
 type ListRefsParams struct {
 	// Prefix Keep only the names that start with it.

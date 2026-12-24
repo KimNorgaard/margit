@@ -62,6 +62,7 @@ func TestTurnedPrivate(t *testing.T) {
 		{"commits", builtin.New(), "commits", "", http.StatusUnauthorized},
 		{"commit", builtin.New(), "commits/", "", http.StatusUnauthorized},
 		{"compare", builtin.New(), "compare?base=refs/heads/main&head=refs/heads/main", "", http.StatusUnauthorized},
+		{"compare file", builtin.New(), "compare/file?path=README.md", "", http.StatusUnauthorized},
 		{"no scope", builtin.New(), "tree", "other", http.StatusForbidden},
 		{"reader", builtin.New(), "tree", "appreader", http.StatusOK},
 		{"authorizer error", failing, "tree", "", http.StatusInternalServerError},
@@ -97,8 +98,11 @@ func TestTurnedPrivate(t *testing.T) {
 			secret = src.commit(src.tree("100644 blob "+src.blob("secret\n")+"\tsecret.txt", "100644 blob "+src.blob("# app\n")+"\tREADME.md"), main)
 
 			path := tc.path
-			if tc.name == "commit" {
+			switch tc.name {
+			case "commit":
 				path += main
+			case "compare file":
+				path += "&base=" + main + "&head=" + main
 			}
 			r := e.do("GET", repo+path, tc.token, "")
 			if !changed {

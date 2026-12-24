@@ -249,6 +249,7 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/commits", authz.Read, repository, (*handler).listCommits, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/compare", authz.Read, repository, (*handler).compare, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/compare/file", authz.Read, repository, (*handler).compareFile, anyone},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},

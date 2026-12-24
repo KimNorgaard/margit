@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-24
 
 ## Abstract
 
@@ -381,6 +381,7 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/commits` | `Read` on the repository | 200 and a `CommitList` |
 | `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
 | `GET /-/api/v1/repos/{org}/{repo}/compare` | `Read` on the repository | 200 and a `Comparison`, or a patch |
+| `GET /-/api/v1/repos/{org}/{repo}/compare/file` | `Read` on the repository | 200 and the patch of one file |
 
 Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
 
@@ -490,6 +491,48 @@ A request whose `Accept` header lists `text/plain` gets the patch from the merge
 A patch over 10 MiB is 422.
 A server MAY treat a large file as binary, in the file list and in the patch, so that comparing it doesn't hold both versions in memory.
 The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
+
+#### 8.6.1. The patch of one file
+
+The patch of a large change is slow to load, and past 10 MiB there is none.
+A client that shows a change file by file asks for each patch when a reader opens the file.
+
+`GET /-/api/v1/repos/{org}/{repo}/compare/file` takes these parameters.
+
+| Parameter | Value |
+| --- | --- |
+| `base` | A 40-character lowercase hex commit ID |
+| `head` | A 40-character lowercase hex commit ID |
+| `path` | The file's `path_raw` from its `FileChange`, as percent-encoded bytes |
+| `old_path` | Only for a renamed file, its `old_path_raw`, which differs from `path` |
+
+Both paths are literal and follow the rules for `path` in section 8.5, but can't be empty.
+Each is at most 4,096 bytes long after percent-decoding, because an operating system limits the length of an argument to git.
+Ref names aren't accepted, because a branch that moves between two files would mix two changes.
+
+- A server MUST refuse with 422 a query that lacks `base`, `head` or `path`, that gives any of the four parameters more than once, or that holds a value of another form, because a guess at the intended value could show another change.
+- A server MUST compare the paths byte for byte with git's own list of the change before it makes the patch, and answer 404 unless `path`, with `old_path` if given, matches exactly one changed file and nothing else.
+  A path that names a directory would otherwise return the files under it.
+- With `old_path`, a server MUST also answer 404 unless git lists that rename in the whole change from the merge base to `head`, because git can pair two files differently when it sees only those two.
+- A server MUST bound the list of the whole change that it reads for a rename, and answer 422 when the list is longer, because a list that was cut can't show that the rename isn't in it.
+  margit's bound is 8 MiB, as `git diff --name-status -z` prints the list.
+- A server MUST answer 422 when the patch is over 1 MiB, and MUST NOT send part of it, because a patch has no field that says it was cut.
+
+The response is the patch from the merge base of `base` and `head` to `head`, as `text/plain; charset=utf-8`, whatever the `Accept` header lists.
+It has the format of the full patch, can hold bytes that aren't UTF-8, and can show a large file as binary.
+A client SHOULD send `Accept: text/plain`.
+
+A commit that doesn't exist, an ID that names another object, an annotated tag included, and commits with no common ancestor are 404.
+Without `old_path`, the server looks only at `path`, so the new name of a renamed file is an added file and its old name a deleted one.
+A file that a directory of the same name replaced, or the reverse, is 404 under that name if the directory holds a file or a submodule at any depth, because the name then matches those entries too.
+For the same reason, a rename between a path and a path under it, such as `a` to `a/b` or `a/b` to `a`, is 404.
+The full patch shows such a change.
+A commit can also store a directory that holds neither, and git doesn't list it.
+A file that such a directory replaced is a deleted file, and a file that replaced one is an added file.
+
+The route has a path of its own because a server that doesn't know it answers 404.
+A new parameter on `compare` would be ignored by an older server, which would send the full patch.
+An operator upgrades every pod before turning on a client that needs the route.
 
 ### 8.7. Limits
 
@@ -815,6 +858,7 @@ This table covers the routes under `/-/api/v1/`.
 | The organization or repository doesn't exist, for a caller who may know | 404 |
 | A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
 | A compare patch is over 10 MiB | 422 |
+| A query for the patch of one file fails its check, that patch is over 1 MiB, or the list that its rename is checked against is over the server's bound (section 8.6.1) | 422 |
 | A commit is over 8 MiB (section 8.5) | 422 |
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |

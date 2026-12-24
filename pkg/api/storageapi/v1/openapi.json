@@ -1193,6 +1193,93 @@
         }
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/compare/file": {
+      "get": {
+        "operationId": "compareFile",
+        "summary": "Get the patch of one changed file.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A 40-character lowercase hex commit ID."
+          },
+          {
+            "name": "head",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A 40-character lowercase hex commit ID."
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The file's literal relative path in head, or in the merge base for a deleted file. It is at most 4096 bytes long after percent-decoding."
+          },
+          {
+            "name": "old_path",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "The literal relative path before a rename. It is given only for a renamed file, differs from path and is at most 4096 bytes long after percent-decoding."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The patch, at most 1 MiB.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "The file's patch from the merge base to head in git's format."
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/refs": {
       "get": {
         "operationId": "listRefs",

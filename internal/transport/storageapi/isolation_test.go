@@ -9,6 +9,8 @@ import (
 // repository on the pod holds, even for a caller who may read both.
 func TestBrowseOtherRepositorysObjects(t *testing.T) {
 	b := newBrowseEnv(t)
+	head := b.src.commit(b.src.tree("100644 blob "+b.src.blob("new\n")+"\tREADME.md"), b.main)
+	b.src.push("refs/heads/topic", head)
 	other := b.source(b.repo("acme", "other", false))
 	own := other.commit(other.tree("100644 blob " + other.blob("own") + "\tREADME.md"))
 	other.push("refs/heads/main", own)
@@ -19,6 +21,7 @@ func TestBrowseOtherRepositorysObjects(t *testing.T) {
 		"/tree?ref=" + b.main,
 		"/blob/README.md?ref=" + b.main,
 		"/compare?base=" + b.main + "&head=" + b.main,
+		"/compare/file?base=" + b.main + "&head=" + head + "&path=README.md",
 	} {
 		if r := b.do("GET", "/-/api/v1/repos/acme/app"+path, "reader", ""); r.status != http.StatusOK {
 			t.Errorf("control %s: status %d, want 200: %s", path, r.status, r.body)
