@@ -79,6 +79,36 @@ func FuzzReadPage(f *testing.F) {
 	})
 }
 
+// FuzzCommentCursor checks that a cursor is either refused with 422, or is empty
+// or exactly two ULIDs with a dot between them.
+func FuzzCommentCursor(f *testing.F) {
+	const id = "01JR0000000000000000000000"
+	for _, seed := range []string{
+		"", ".", "x", id, id + ".", "." + id, id + "." + id, id + "." + id + "." + id, id + "." + id + "\n",
+		id + id, id + "," + id, id + ".81JR0000000000000000000000", strings.ToLower(id) + "." + id,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, cursor string) {
+		version, comment, err := splitCommentCursor(cursor)
+		if err != nil {
+			if ref, ok := errors.AsType[*refusal](err); !ok || ref.status != http.StatusUnprocessableEntity {
+				t.Fatalf("%q: error %#v", cursor, err)
+			}
+			if version != "" || comment != "" {
+				t.Fatalf("%q: got %q and %q with an error", cursor, version, comment)
+			}
+			return
+		}
+		if cursor == "" && version == "" && comment == "" {
+			return
+		}
+		if !ulid.MatchString(version) || !ulid.MatchString(comment) || cursor != version+"."+comment {
+			t.Fatalf("%q: got %q and %q", cursor, version, comment)
+		}
+	})
+}
+
 // FuzzReadOpen checks that a request is either refused with a status of the
 // client's own error, or holds exactly the three fields of the body.
 func FuzzReadOpen(f *testing.F) {

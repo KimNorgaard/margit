@@ -110,6 +110,9 @@ type refusal struct {
 
 func (r *refusal) Error() string { return r.message }
 
+// HTTPStatus lets the web UI choose a page for a refusal, without its message.
+func (r *refusal) HTTPStatus() int { return r.status }
+
 // call is one request, with a client that acts as its caller.
 type call struct {
 	client    *client.Client
@@ -214,15 +217,8 @@ func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	_, repo, err := c.access(r.Context())
+	prs, more, err := c.list(r.Context(), h.db, before, limit)
 	if err != nil {
-		return 0, nil, err
-	}
-	prs, more, err := List(r.Context(), h.db, repo.Id, before, limit)
-	if err != nil {
-		return 0, nil, databaseError(err)
-	}
-	if err := c.checkRead(r.Context(), repo.Id); err != nil {
 		return 0, nil, err
 	}
 	list := listBody{PullRequests: make([]pullBody, len(prs))}
@@ -238,26 +234,11 @@ func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
 
 func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	ctx := r.Context()
-	_, repo, err := c.access(ctx)
+	pr, outdated, err := c.current(ctx, h.db, r.PathValue("id"))
 	if err != nil {
 		return 0, nil, err
 	}
-	id := r.PathValue("id")
-	if !ulid.MatchString(id) {
-		return 0, nil, databaseError(ErrNotFound)
-	}
-	pr, err := Get(ctx, h.db, repo.Id, id)
-	if err != nil {
-		return 0, nil, databaseError(err)
-	}
-	outdated, err := c.outdated(ctx, pr.Version)
-	if err != nil {
-		return 0, nil, err
-	}
-
-	// A comparison doesn't say which repository it read, and outdated takes a
-	// repository that is gone for a deleted branch.
-	if err := c.checkRead(ctx, repo.Id); err != nil {
+	if err := c.checkRead(ctx, pr.RepositoryID); err != nil {
 		return 0, nil, err
 	}
 	b := body(pr)
@@ -702,10 +683,14 @@ func readPage(r *http.Request) (cursor string, limit int, err error) {
 		}
 	}
 	cursor = q.Get("cursor")
+	return cursor, limit, checkCursor(cursor)
+}
+
+func checkCursor(cursor string) error {
 	if cursor != "" && !ulid.MatchString(cursor) {
-		return "", 0, &refusal{http.StatusUnprocessableEntity, "invalid cursor"}
+		return &refusal{http.StatusUnprocessableEntity, "invalid cursor"}
 	}
-	return cursor, limit, nil
+	return nil
 }
 
 // status returns the status of an error response from storage, and 0 for any
