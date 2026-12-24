@@ -34,10 +34,11 @@ race:
     mkdir -p coverage
     go test -race -coverprofile=coverage/unit.out ./...
 
-# Run tests against the local servers, which `just up` starts, and write coverage/e2e.out. Without -count=1, Go would reuse results that depend on the servers and on binaries the tests build. cmd/margit-store takes longer than Go's default timeout of 10 minutes on hosted runners.
+# Run tests against the local servers, which `just up` starts, and write coverage/e2e.out. Without -count=1, Go would reuse results that depend on the servers and on binaries the tests build. cmd/margit-store takes longer than Go's default timeout of 10 minutes on hosted runners. Only packages with files tagged e2e run, because `just race` runs the tests of the others.
 e2e:
     mkdir -p coverage
-    go test -race -count=1 -timeout 15m -tags e2e -coverprofile=coverage/e2e.out ./...
+    go test -race -count=1 -timeout 15m -tags e2e -coverprofile=coverage/e2e.out \
+        $(grep -rlE --include='*.go' '^//go:build .*e2e' cmd internal pkg | xargs -n 1 dirname | sort -u | sed 's|^|./|')
 
 # Write the golden files of the previous release, against the local servers, which `just up` starts. It takes about 6 minutes. A pod signs its hostname into the audit log, so this runs in a container with a fixed one.
 golden:
