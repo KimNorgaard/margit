@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-24
 
 ## Abstract
 
@@ -53,7 +53,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open, refresh or close a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database query and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh is closed or has another current version, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh is closed or has another current version, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
   This includes the response to a POST and to its retry.
 
 A diff needs no second check of the repository.
@@ -131,10 +131,28 @@ A pull request belongs to a repository ID and not to a name.
 
 The response has the current state and the current version.
 The commits in it stay as recorded when a branch moves, so the version also has `outdated`, which says whether the branches have left those commits.
-The server learns that from a new comparison of the two branches with the caller's token.
-A comparison that is too large for the server also means `outdated`, because the one of the recorded commits fit.
+The server learns that from storage, with the caller's token.
+
+It first asks for one page of the branches, up to 100 refs that start with `refs/heads/` ([Spec 13, Storage API](13-storage-api.md), section 7).
+Storage reads the page from one manifest and runs no git for it.
+The refs are in byte order of their names, so a branch that is missing from the page and sorts before its last ref isn't on a later page either.
+Storage lets a branch point only at a commit ([Spec 8, Git over HTTP](08-git-http.md)), so its `oid` can be compared with the recorded commit as it is.
+
+| The page has | `outdated` |
+| --- | --- |
+| Either branch, at another commit than the recorded one | true |
+| Both branches, at the recorded commits | false |
+| Not both, and it is the only page | true, because a branch is gone |
+| Not both, and a missing one sorts before the last ref in the page | true, because a branch is gone |
+| Not both, each missing one sorts after the last ref in the page, and there are more pages | Not known yet |
+
+In the last case the server compares the two branches as in section 6.1 and uses only the tips in that answer.
+A comparison that is too large for the server then means `outdated`, because the one of the recorded commits fit.
+When the page has the answer, the size of the comparison doesn't matter.
 
 - A server MUST set `outdated` to true when either branch points at another commit or is gone, or when the branches have no common ancestor anymore, because a reader would otherwise take an old comparison for the current one.
+- A server MUST NOT answer from tips that it read in two requests, because a branch can move between them and the two tips may never have existed together.
+- A server MUST answer 503 when the list of branches is malformed, because a branch that is missing from it by mistake would look deleted.
 
 Only the response to a GET of one pull request has `outdated`.
 A list leaves it out (section 6.4).
@@ -181,7 +199,7 @@ The list holds open and closed pull requests, each as in section 6.3 with its cu
 The body has one field, `pull_requests`, which is an empty list when there are none.
 
 The commits in the list are the recorded ones, and the branches can have left them.
-The server doesn't check, because that takes a comparison in storage for each pull request.
+The server doesn't check, because that can take a comparison in storage for each pull request.
 A client that needs to know reads the pull request itself (section 6.2).
 
 The order is descending by ID.
@@ -357,6 +375,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 - S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
 - B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
+- [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0076](../adr/0076-pull-request-versions.md).

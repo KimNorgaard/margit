@@ -813,8 +813,10 @@ To open a pull request, the handler makes these calls to storage with the caller
 
 - A retry makes the first three calls and the last one, and returns the recorded result without a comparison, so it works after a branch was deleted.
 - If the branches can't be compared, the handler still checks write access again and then looks the key up again, because another attempt can have committed in the meantime.
-- Reading a pull request makes the first two calls and compares the branches again.
-  The version is outdated if either tip differs from the recorded one, or if storage finds no branch or no merge base.
+- Reading a pull request makes the first two calls and then asks for one page of up to 100 branches, which storage answers from the manifest without git.
+  The version is outdated if either tip in the page differs from the recorded one, or if a branch is missing and either there are no more pages or its name sorts before the last one in the page.
+  If the page doesn't decide it, the handler compares the branches and uses only the tips of that comparison, so both always come from one manifest.
+  The version is then also outdated if storage finds no branch or no merge base, or if the comparison is too large.
 - Listing pull requests makes the first two calls and one database query.
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
@@ -826,7 +828,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   The lookup of the key also reads the version that the caller expects to be current, and the comparison is of that version's branches.
   If the pull request is closed or has another current version by then, the handler answers 409 without a comparison.
 - Listing the comments of a version makes the first two calls and one database read.
-- Before it answers with a pull request, a comment, a list, a conflict because a pull request is closed or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or the comparison answers.
+- Before it answers with a pull request, a comment, a list, a conflict because a pull request is closed or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or storage answers.
   For a POST that succeeded the record is already committed then, so a refusal withholds only the response, and a retry returns the record once the caller has access again.
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.

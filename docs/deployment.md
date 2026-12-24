@@ -2142,9 +2142,10 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   A caller who loses access during a request can get a 401, 403 or 404 after the change was stored, and the same retry returns the result once they have access again.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening or refreshing a pull request makes up to six Storage API calls, and reading or closing a pull request or commenting makes four.
+- Opening or refreshing a pull request makes up to six Storage API calls, and closing one or commenting makes four.
+  Reading a pull request makes four, or five if the first 100 branches of the repository don't show whether its version is outdated.
   Reading a diff and each kind of list make three.
-  Opening, refreshing and reading a pull request and reading a diff include a comparison, which takes one of storage's read slots.
+  Opening and refreshing a pull request, reading a diff and that fifth call each compare commits, which takes one of storage's read slots.
   A pod runs 16 requests at once and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.
@@ -2165,7 +2166,8 @@ They need no flag, grant or secret besides those for the API.
 | 503 | Storage or PostgreSQL failed or is busy, the schema doesn't match the build, or a storage pod lacks `GET /-/api/v1/caller` |
 
 - An anonymous visitor gets the 401 for public repositories too, whether or not the repository exists.
-- The page of a pull request includes a comparison, which takes one of storage's read slots.
+- The page of a pull request takes one of storage's read slots only when the first 100 branches of the repository don't show whether the version is outdated.
+  It then includes a comparison.
 - These pages count toward the web UI's limit of 16 pages at once, apart from the 16 requests of the API.
 
 ## Webhooks

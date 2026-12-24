@@ -146,11 +146,11 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 		switch r.Header.Get("Authorization") + " " + r.URL.Path {
 		case "Bearer mgt_session /-/api/v1/repos/acme/app":
 			writeJSON(w, map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "private", "default_branch": "refs/heads/main"})
-		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare":
-			writeJSON(w, map[string]any{
-				"base_oid": oid("2"), "head_oid": oid("1"), "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
-				"commits": []any{map[string]any{"oid": oid("1")}}, "files": []any{}, "truncated": false,
-			})
+		case "Bearer mgt_session /-/api/v1/repos/acme/app/refs":
+			writeJSON(w, map[string]any{"refs": []any{
+				map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},
+				map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": oid("1")},
+			}})
 		default:
 			sessions.Config.Handler.ServeHTTP(w, r)
 		}
