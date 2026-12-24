@@ -274,15 +274,16 @@ A comment is about one version as a whole.
 The client names the version its user looked at, so a comment never moves to commits that its author didn't see.
 The version need not be the current one, and the pull request can be closed.
 
-The body of a POST has two fields, and both are required.
+The body of a POST has three fields, and `version_id` and `body` are required.
 
 | Field | Value |
 | --- | --- |
 | `version_id` | ID of a version of the pull request in the path |
 | `body` | At least 1 character, without NUL |
+| `parent_id` | ID of the comment that this one replies to, only for a reply |
 
 A value that isn't a JSON string is 400, except that `null` counts as a missing field.
-A missing field, a `version_id` that isn't a ULID and a `body` that breaks its rule are 422.
+A missing required field, a `version_id` or `parent_id` that isn't a ULID and a `body` that breaks its rule are 422.
 Only the limit of 16 KiB on the whole request (section 3) bounds the length of the text, and JSON escapes count toward it.
 
 The response is the comment:
@@ -295,6 +296,9 @@ The response is the comment:
 }
 ```
 
+A reply also has `parent_id`, in this response and in the list, and any other comment lacks the field.
+The parent can be a reply itself.
+
 The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
 The response doesn't say who wrote the comment.
 The server records the author, but section 6.3 keeps account IDs and subjects out of every response.
@@ -304,8 +308,10 @@ The order is ascending by ID, so the oldest comment comes first, and two from th
 The list takes `limit` and `cursor` and sends a `Link` header, with the rules of section 6.4.
 A comment gets its ID before it is committed, so a client that is following the links can miss one that is written meanwhile.
 Reading the list again from the start finds it.
+A reply can come before its parent, because the clocks of two servers can differ, and the two can be on different pages.
 
 - A server MUST look the version of a comment up by the repository ID, the pull request ID and the version ID together, for a POST and for a list, and answer 404 unless all three belong together or section 5 requires 409, because a comment could otherwise be added to or read from another repository.
+- A server MUST look the parent of a reply up by the repository ID, the pull request ID, the version ID and the comment ID together, and answer 404 unless all four belong together or section 5 requires 409, because a reply could otherwise point to a comment on other commits or in a repository that the caller can't read.
 
 ### 6.7. Closing
 
@@ -424,7 +430,7 @@ Any other 404 comes from a storage pod of an older version, which can't say anyt
 | 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST doesn't have one `Idempotency-Key`, or the query string of a list or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST is not a person with an account |
-| 404 | Unknown path, repository, pull request or version |
+| 404 | Unknown path, repository, pull request, version or parent comment |
 | 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version |
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7 or 6.8, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
@@ -455,7 +461,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 - Forms to open, refresh and close a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
-- Replies, comments on a line, changing or removing a comment, and naming its author are not specified yet.
+- Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
 - Reviewer listings and assignments are not specified yet.
 

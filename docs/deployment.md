@@ -1748,7 +1748,7 @@ Version 4 adds `idempotency_keys`, moves the keys of existing pull requests ther
 Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_requests`, which record who closes a pull request through the API.
 They stay null on every pull request that was closed before, including those you closed by hand.
 Version 6 adds the column `parent_id` to `pull_request_comments`, for replies.
-It is null on every existing comment, no route writes it yet, and it needs no new grant.
+It is null on every existing comment, and it needs no new grant.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after a migration from version 4 or earlier, before you start the new `serve` pods.
 
@@ -2142,6 +2142,8 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   -d "{\"version_id\":\"$version_id\",\"body\":\"Why is this a list?\"}" \
   "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id/comments"
 ```
+
+To reply to a comment, add its `id` to the body as `parent_id`, with the `version_id` that it is on.
 
 - After a 429, a 503 or a lost reply, send the same request with the same key again.
   A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
@@ -89,6 +90,18 @@ func TestPostComment(t *testing.T) {
 	if got := comments(); len(got) != 1 {
 		t.Errorf("got %d comments after the retries, want 1", len(got))
 	}
+
+	p = commentPost(id, version, "key-2", "Because.")
+	p.ParentID = new(repo)
+	wantNothingShown(t, false, post(p), http.StatusNotFound)
+	parent := comments()[0].ID
+	p.ParentID = &parent
+	if err := post(p); err != nil {
+		t.Errorf("reply: %v", err)
+	}
+	if got := comments(); len(got) != 2 || !slices.ContainsFunc(got, func(c pulls.Comment) bool { return c.ParentID == parent && c.Body == "Because." }) {
+		t.Errorf("got %+v, want a reply to %s", got, parent)
+	}
 }
 
 // Nothing here reaches the database, which is nil.
@@ -120,6 +133,8 @@ func TestPostCommentRefused(t *testing.T) {
 		"empty":               {change: func(p *pulls.CommentPost) { p.Body = "" }, status: 422},
 		"NUL":                 {change: func(p *pulls.CommentPost) { p.Body = "a\x00" }, status: 422},
 		"malformed version":   {change: func(p *pulls.CommentPost) { p.VersionID = "x" }, status: 422},
+		"malformed parent":    {change: func(p *pulls.CommentPost) { p.ParentID = new("x") }, status: 422},
+		"empty parent":        {change: func(p *pulls.CommentPost) { p.ParentID = new("") }, status: 422},
 		"malformed pull":      {change: func(p *pulls.CommentPost) { p.PullRequestID = "x" }, status: 404},
 		"malformed repo name": {change: func(p *pulls.CommentPost) { p.Repo = "a b" }, status: 404},
 	} {

@@ -149,6 +149,9 @@ type CommentPost struct {
 
 	IdempotencyKey, Body string
 
+	// ParentID is the comment to reply to, or nil.
+	ParentID *string
+
 	// Confirm must accept the account and the repository, as storage names them,
 	// before anything is looked up or changed.
 	Confirm func(accountID, repositoryID string) error

@@ -388,6 +388,9 @@ func (c call) comment(ctx context.Context, db *sql.DB, req CommentRequest) (Comm
 		return Comment{}, databaseError(ErrNotFound)
 	}
 	comment, err := AddComment(ctx, db, req)
+	if req.ParentID != "" && errors.Is(err, ErrNotFound) {
+		return Comment{}, &refusal{http.StatusNotFound, "pull request, version or parent comment not found"}
+	}
 	if err != nil {
 		return Comment{}, databaseError(err)
 	}
@@ -682,23 +685,32 @@ func readOpen(r *http.Request) (OpenRequest, error) {
 // The pull request ID is in the path, and the caller checks it.
 func readComment(r *http.Request) (CommentRequest, error) {
 	var in struct {
-		VersionID string `json:"version_id"`
-		Body      string `json:"body"`
+		VersionID string  `json:"version_id"`
+		ParentID  *string `json:"parent_id"`
+		Body      string  `json:"body"`
 	}
 	key, err := readPost(r, &in)
 	if err != nil {
 		return CommentRequest{}, err
 	}
-	return newComment(key, in.VersionID, in.Body)
+	return newComment(key, in.VersionID, in.ParentID, in.Body)
 }
 
 // newComment checks what the client sends to comment on a version, whatever
-// encoding it came in. The caller has checked the size of the request.
-func newComment(key, versionID, text string) (CommentRequest, error) {
+// encoding it came in. parentID is nil unless the comment is a reply. The caller
+// has checked the size of the request.
+func newComment(key, versionID string, parentID *string, text string) (CommentRequest, error) {
 	if !ulid.MatchString(versionID) {
 		return CommentRequest{}, &refusal{http.StatusUnprocessableEntity, "version_id must be the ID of a version"}
 	}
 	req := CommentRequest{Version: VersionRef{VersionID: versionID}, IdempotencyKey: key, Body: text}
+	if parentID != nil {
+		// An empty ID would make the reply a comment of its own.
+		if !ulid.MatchString(*parentID) {
+			return CommentRequest{}, &refusal{http.StatusUnprocessableEntity, "parent_id must be the ID of a comment"}
+		}
+		req.ParentID = *parentID
+	}
 	if err := req.check(); err != nil {
 		return CommentRequest{}, invalid(err)
 	}
@@ -858,13 +870,14 @@ type commentListBody struct {
 
 type commentBody struct {
 	ID        string    `json:"id"`
+	ParentID  string    `json:"parent_id,omitzero"` // only on a reply
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 // newCommentBody leaves out the author for the same reason as body.
 func newCommentBody(c Comment) commentBody {
-	return commentBody{ID: c.ID, Body: c.Body, CreatedAt: c.CreatedAt.UTC()}
+	return commentBody{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt.UTC()}
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {

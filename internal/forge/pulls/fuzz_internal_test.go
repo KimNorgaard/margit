@@ -165,13 +165,16 @@ func FuzzReadOpen(f *testing.F) {
 }
 
 // FuzzReadComment checks that a body is either refused with a status of the
-// client's own error, or gives exactly its two fields.
+// client's own error, or gives exactly its fields. A null parent is no parent.
 func FuzzReadComment(f *testing.F) {
 	const good = `{"version_id":"01JR0000000000000000000000","body":"Why?"}`
 	for _, body := range []string{
 		good, " \n" + good + "\n", good + "{}", "", "null", "[]", "{}", good[:len(good)-1],
 		strings.Replace(good, "{", `{"body":"x",`, 1),
 		strings.Replace(good, "{", `{"author":"x",`, 1),
+		strings.Replace(good, "{", `{"parent_id":"01JC0000000000000000000000",`, 1),
+		strings.Replace(good, "{", `{"parent_id":"",`, 1),
+		strings.Replace(good, "{", `{"parent_id":null,`, 1),
 		strings.Replace(good, "01JR", "81JR", 1),
 		strings.Replace(good, "Why?", "", 1),
 		strings.Replace(good, "Why?", `\u0000`, 1),
@@ -193,17 +196,24 @@ func FuzzReadComment(f *testing.F) {
 			}
 			return
 		}
-		var sent map[string]string
+		var sent map[string]any
 		if err := json.Unmarshal(b, &sent); err != nil {
 			t.Fatalf("accepted %q: %v", b, err)
 		}
-		if got := map[string]string{"version_id": req.Version.VersionID, "body": req.Body}; !maps.Equal(got, sent) {
+		if sent["parent_id"] == nil {
+			delete(sent, "parent_id")
+		}
+		got := map[string]any{"version_id": req.Version.VersionID, "body": req.Body}
+		if req.ParentID != "" {
+			got["parent_id"] = req.ParentID
+		}
+		if !maps.Equal(got, sent) {
 			t.Fatalf("got %q, want %q", got, sent)
 		}
-		if want := (CommentRequest{Version: VersionRef{VersionID: req.Version.VersionID}, IdempotencyKey: "key-1", Body: req.Body}); req != want {
+		if want := (CommentRequest{Version: VersionRef{VersionID: req.Version.VersionID}, ParentID: req.ParentID, IdempotencyKey: "key-1", Body: req.Body}); req != want {
 			t.Fatalf("got %+v, want %+v", req, want)
 		}
-		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) {
+		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) || req.ParentID != "" && !ulid.MatchString(req.ParentID) {
 			t.Fatalf("accepted %+v from %d bytes", req, len(b))
 		}
 		if err := req.check(); err != nil {

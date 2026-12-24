@@ -640,6 +640,84 @@ func TestHandlerComment(t *testing.T) {
 	}
 }
 
+// reply returns a request to reply to the comment parent as mgt_alice.
+func (a *api) reply(key, pull, version, parent string) *http.Request {
+	r := a.request("mgt_alice", pullsPath+"/"+pull+"/comments", fmt.Sprintf(`{"version_id":%q,"parent_id":%q,"body":"Because."}`, version, parent))
+	r.Header.Set("Idempotency-Key", key)
+	return r
+}
+
+func TestHandlerReply(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "open-1")
+	_, otherID, otherDiff := a.open(pullsPath, "open-2")
+	list, version := commentsOf(diff)
+	_, otherVersion := commentsOf(otherDiff)
+	first := a.want(a.comment("mgt_alice", "key-1", id, version, "Why?"), http.StatusCreated)
+	parent := fmt.Sprint(first["id"])
+	refreshed, err := pulls.Refresh(t.Context(), db, pulls.RefreshRequest{
+		Version: pulls.VersionRef{RepositoryID: repo, PullRequestID: id, VersionID: version},
+		Author:  pulls.Actor{AccountID: bob, Subject: issuer + "bob"}, IdempotencyKey: "refresh",
+		SourceOID: fmt.Sprintf("%040d", 4), TargetOID: fmt.Sprintf("%040d", 5), MergeBaseOID: fmt.Sprintf("%040d", 6),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The parent is found only under its own version. The refused requests leave
+	// their key free.
+	for _, r := range []*http.Request{
+		a.reply("key-2", id, refreshed.Version.ID, parent),
+		a.reply("key-2", otherID, otherVersion, parent),
+		a.reply("key-2", id, version, repo),
+	} {
+		a.want(r, http.StatusNotFound)
+	}
+
+	// The version of the parent need not be the current one.
+	reply := a.want(a.reply("key-2", id, version, parent), http.StatusCreated)
+	want := map[string]any{"id": reply["id"], "parent_id": parent, "body": "Because.", "created_at": reply["created_at"]}
+	if !reflect.DeepEqual(reply, want) {
+		t.Errorf("reply: got %v, want %v", reply, want)
+	}
+	if got := a.want(a.reply("key-2", id, version, parent), http.StatusCreated); !reflect.DeepEqual(got, reply) {
+		t.Errorf("retry: got %v, want %v", got, reply)
+	}
+	nested := a.want(a.reply("key-3", id, version, fmt.Sprint(reply["id"])), http.StatusCreated)
+	if nested["parent_id"] != reply["id"] {
+		t.Errorf("reply to a reply: got %v, want the parent %v", nested, reply["id"])
+	}
+
+	// The parent is part of the request, and the conflict comes before a parent
+	// that isn't found.
+	for _, r := range []*http.Request{
+		a.reply("key-1", id, version, parent),
+		a.reply("key-2", id, version, fmt.Sprint(nested["id"])),
+		a.reply("key-2", id, version, repo),
+		a.comment("mgt_alice", "key-2", id, version, "Because."),
+	} {
+		a.want(r, http.StatusConflict)
+	}
+
+	// A null parent is none, so this is a retry of the first comment.
+	null := a.request("mgt_alice", pullsPath+"/"+id+"/comments", fmt.Sprintf(`{"version_id":%q,"parent_id":null,"body":"Why?"}`, version))
+	null.Header.Set("Idempotency-Key", "key-1")
+	if got := a.want(null, http.StatusCreated); !reflect.DeepEqual(got, first) {
+		t.Errorf("null parent: got %v, want %v", got, first)
+	}
+
+	// IDs of one millisecond are in random order, so the test sorts them.
+	byID := func(x, y map[string]any) int { return strings.Compare(fmt.Sprint(x["id"]), fmt.Sprint(y["id"])) }
+	all := make([]any, 0, 3)
+	for _, c := range slices.SortedFunc(slices.Values([]map[string]any{first, reply, nested}), byID) {
+		all = append(all, c)
+	}
+	if got := a.want(a.request("mgt_ci", list, ""), http.StatusOK); !reflect.DeepEqual(got, map[string]any{"comments": all}) {
+		t.Errorf("list: got %v, want %v", got, all)
+	}
+}
+
 func TestHandlerCommentReplay(t *testing.T) {
 	db, _ := newDatabase(t)
 	a := newAPI(t, db)
@@ -1235,6 +1313,10 @@ func TestHandlerRefusesComment(t *testing.T) {
 		"malformed version": {strings.Replace(commentJSON, repo, "x", 1), nil, http.StatusUnprocessableEntity},
 		"number as version": {`{"version_id":123,"body":"x"}`, nil, http.StatusBadRequest},
 		"null as version":   {`{"version_id":null,"body":"x"}`, nil, http.StatusUnprocessableEntity},
+		"malformed parent":  {with(`"parent_id":"x"`), nil, http.StatusUnprocessableEntity},
+		"empty parent":      {with(`"parent_id":""`), nil, http.StatusUnprocessableEntity},
+		"number as parent":  {with(`"parent_id":123`), nil, http.StatusBadRequest},
+		"two parents":       {with(`"parent_id":null,"parent_id":"` + repo + `"`), nil, http.StatusBadRequest},
 		"number as text":    {`{"version_id":"` + repo + `","body":123}`, nil, http.StatusBadRequest},
 		"null as text":      {`{"version_id":"` + repo + `","body":null}`, nil, http.StatusUnprocessableEntity},
 	} {

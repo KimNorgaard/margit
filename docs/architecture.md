@@ -906,7 +906,7 @@ Comments are on a version as a whole, and these rules apply to them:
   An unknown parent is refused like an unknown version.
   The digest of a reply has its own operation name and covers the parent's ID too.
   The digest of a comment without a parent is the same as before schema version 6, so its retries still match.
-  No route accepts or returns a parent yet.
+  The API takes and returns the parent as `parent_id`, and the pull request pages don't show it yet.
 - Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
   A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
   A reply can come before its parent, because the clocks of two pods can differ.
