@@ -423,6 +423,31 @@ The result describes the tree under `root`.
 It does not show that `root` is still the current one, and it leaves every `value` unchecked.
 Which nodes garbage collection deletes is not specified yet.
 
+#### 3.5.6. Changing records
+
+A commit adds records to the index and replaces those whose key it already holds.
+It never removes one.
+A push can introduce 1,000 commits, and their records often share leaves and always share the root.
+The writer therefore applies all records of a commit together.
+It takes them down from the root, reads each node on their paths once, and sends at most 32 requests at a time.
+
+It then builds the changed leaves, the branches above them, and last the root.
+Each new node has a key with a fresh ULID, and a branch keeps its reference to every child that did not change.
+The old nodes stay as they are, so a reader that started from the old root still finds the old index.
+The writer builds every node before the first upload, so a change that it refuses while it prepares the index leaves nothing in the bucket.
+A commit without records keeps the root it has.
+
+- A writer MUST refuse a change if a node on the path to one of its records is missing, cannot be read or breaks a rule of Section 3.5.2 or 3.5.3.
+  Building on a damaged node would give its contents a new and valid digest.
+- A writer MUST refuse a change that has two records with the same key.
+  Only one of them could stay, and nothing says which.
+- A writer MUST give each record it adds or replaces the `seq` of its own commit, except a pull request, which has none.
+  That number is the new `through_seq`, so readers would refuse a later one, and an earlier one would name a commit that did not write the record.
+- A writer MUST refuse a change with records if the current `through_seq` is `18446744073709551615`, the largest `uint64`.
+  No later `seq` exists for the commit, and a pull request record has no `seq` of its own that would show it.
+
+The writer reads only the nodes it changes, so a commit can succeed while another part of the index is damaged.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
