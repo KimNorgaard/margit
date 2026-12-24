@@ -348,6 +348,31 @@ These rules leave `value` unchecked.
 
 - A reader MUST NOT act on a `value` that it has not decoded and checked for the kind of its record.
 
+#### 3.5.3. Lookups
+
+A lookup finds the record with one exact key.
+It starts from `root` and `through_seq` in a `ReviewState` that the reader has already authenticated, because nothing in the index itself is signed.
+At each branch, the reader follows the last child whose `first_key` is not greater than the key, until it reaches a leaf.
+It requests only the nodes on that path, at most nine, and checks the bytes of each against its `ObjectRef` before it decodes them (Section 2.3).
+
+- A reader MUST refuse a `root` that has an unknown field or breaks the rules for a child's `node` (Section 3.5.2), and a `through_seq` of `0`, before it sends any request.
+  Every other reference comes from a node that has passed these rules.
+- A reader MUST refuse a leaf on the path that holds a record with a `seq` greater than `through_seq`.
+  The index is complete up to `through_seq` and holds nothing later, so such a record does not belong to this index.
+
+A record can be absent for two reasons.
+The leaf that covers the key does not hold it, or the key sorts before the first `first_key` in the root, which no node covers.
+In the second case the root alone proves it, and the reader requests nothing more.
+
+An unreadable node proves nothing.
+If a reader took it for an absent record, a damaged object could hide a withdrawal.
+
+- A reader MUST NOT report a record as absent when a node on the path is missing, cannot be read or is refused.
+
+The result describes the index at `through_seq`.
+It does not show that the index is current, which takes a comparison with the `seq` of the manifest, and an approval record alone does not show that the approval counts.
+A lookup also leaves the rest of the tree unchecked.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
