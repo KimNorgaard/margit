@@ -36,9 +36,10 @@ var ErrLink = errors.New("client: invalid next link")
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller and ComparePatch it can also be a 2xx response other than 200.
-// From SuspendAccount and ReactivateAccount it can be any response, together with
-// ErrOutcomeUnknown when the response doesn't settle the outcome.
+// VerifiedCaller, ComparePatch and CompareFilePatch it can also be a 2xx
+// response other than 200. From SuspendAccount and ReactivateAccount it can be
+// any response, together with ErrOutcomeUnknown when the response doesn't settle
+// the outcome.
 type Error struct {
 	StatusCode int
 
@@ -532,7 +533,7 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 	if err != nil {
 		return nil, err
 	}
-	p += "?" + url.Values{"base": {base}, "head": {head}}.Encode()
+	p += "?" + compareParams(base, head).Encode()
 
 	// The pointers hide the embedded fields of the same name, and stay nil for
 	// a missing or null one.
@@ -609,7 +610,63 @@ func (c *Client) ComparePatch(ctx context.Context, org, repo, base, head string)
 	if err != nil {
 		return nil, err
 	}
-	p += "?" + url.Values{"base": {base}, "head": {head}}.Encode()
+	return c.getPatch(ctx, p+"?"+compareParams(base, head).Encode())
+}
+
+func compareParams(base, head string) url.Values {
+	return url.Values{"base": {base}, "head": {head}}
+}
+
+// FilePatchQuery selects one changed file of a comparison.
+type FilePatchQuery struct {
+	// Base and Head are full commit IDs. The server refuses ref names.
+	Base, Head string
+
+	// Path is the file's literal path, as raw bytes. For a deleted file it is
+	// the path the file had.
+	Path string
+
+	// OldPath is the path before a rename, as raw bytes. It is "" for a file
+	// that wasn't renamed.
+	OldPath string
+}
+
+// CompareFilePatch is ComparePatch for the one changed file that q selects. The
+// server's limit is PreviewLimit too, so a larger patch is usually a 422
+// *Error. A 404 *Error means that the comparison has no such change, that a
+// commit or the repository is missing, or that the server predates the route.
+func (c *Client) CompareFilePatch(ctx context.Context, org, repo string, q FilePatchQuery) ([]byte, error) {
+	p, err := repoPath(org, repo, "/compare/file")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPath(q.Path); err != nil {
+		return nil, err
+	}
+	params := compareParams(q.Base, q.Head)
+	params.Set("path", q.Path)
+	if q.OldPath != "" {
+		if err := checkPath(q.OldPath); err != nil {
+			return nil, err
+		}
+		params.Set("old_path", q.OldPath)
+	}
+	return c.getPatch(ctx, p+"?"+params.Encode())
+}
+
+// checkPath refuses a path for a query parameter that is empty, starts or ends
+// with "/", or has an empty, "." or ".." name.
+func checkPath(path string) error {
+	for name := range strings.SplitSeq(path, "/") {
+		if _, err := segment(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// getPatch reads the patch at p within the limits of ComparePatch.
+func (c *Client) getPatch(ctx context.Context, p string) ([]byte, error) {
 	resp, err := c.send(ctx, http.MethodGet, p, "text/plain", nil)
 	if err != nil {
 		return nil, err
@@ -682,10 +739,8 @@ func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuer
 	}
 	params := url.Values{"limit": {strconv.Itoa(commitsPerPage)}}
 	if q.Path != "" {
-		for name := range strings.SplitSeq(q.Path, "/") {
-			if _, err := segment(name); err != nil {
-				return nil, err
-			}
+		if err := checkPath(q.Path); err != nil {
+			return nil, err
 		}
 		params.Set("path", q.Path)
 	}
