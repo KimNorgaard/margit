@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -17,8 +19,10 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// slowStore holds each Put for the delay of its key, or for two seconds, and
-// counts the Puts.
+const reviewRepo = "01JF0000000000000000000000"
+
+// slowStore holds each Put for the delay of its key, or for two seconds. It
+// counts the Puts and lists the keys of those that succeeded, in order.
 type slowStore struct {
 	*fake.Store
 	delay map[string]time.Duration
@@ -26,6 +30,7 @@ type slowStore struct {
 	mu           sync.Mutex
 	active, peak int
 	puts         map[string]int
+	stored       []string
 }
 
 func (s *slowStore) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
@@ -48,7 +53,13 @@ func (s *slowStore) Put(ctx context.Context, key string, body io.ReadSeeker, siz
 	case <-ctx.Done():
 	case <-time.After(d):
 	}
-	return s.Store.Put(ctx, key, body, size, cond)
+	v, err := s.Store.Put(ctx, key, body, size, cond)
+	if err == nil {
+		s.mu.Lock()
+		s.stored = append(s.stored, key)
+		s.mu.Unlock()
+	}
+	return v, err
 }
 
 // newReviewUpload returns 100 nodes and a store that takes the first of them
@@ -57,7 +68,7 @@ func newReviewUpload() (*slowStore, *Writer, []reviewindex.NewNode) {
 	nodes := make([]reviewindex.NewNode, 100)
 	for i := range nodes {
 		nodes[i] = reviewindex.NewNode{
-			Ref:   &margitv1.ObjectRef{Key: "repos/01JF0000000000000000000000/review/" + ulid.New(time.Now())},
+			Ref:   &margitv1.ObjectRef{Key: "repos/" + reviewRepo + "/review/" + ulid.New(time.Now())},
 			Bytes: []byte{byte(i)},
 		}
 	}
@@ -66,7 +77,7 @@ func newReviewUpload() (*slowStore, *Writer, []reviewindex.NewNode) {
 		delay: map[string]time.Duration{nodes[0].Ref.GetKey(): time.Second},
 		puts:  map[string]int{},
 	}
-	return s, NewWriter(s, nil, nil, time.Now), nodes
+	return s, NewWriter(s, NewGuard(s, nil), nil, time.Now), nodes
 }
 
 func readObject(t *testing.T, s objectstore.Getter, key string) []byte {
@@ -176,5 +187,103 @@ func TestUploadReviewNodesCanceled(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// publishNodes commits an entry with 100 nodes on a new manifest. The entry
+// takes one second and the manifest none, so either would land among the nodes
+// if it didn't wait for them.
+func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []reviewindex.NewNode, entryKey string, firstCAS time.Time, err error) {
+	t.Helper()
+	s, w, nodes := newReviewUpload()
+	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: writerToken(), Seq: 1, DefaultBranch: []byte("refs/heads/main")}
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Store.Put(t.Context(), manifest.Key(reviewRepo), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := nextManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryKey = entryPrefix(reviewRepo, 2) + ulid.New(time.Now())
+	s.delay[entryKey], s.delay[manifest.Key(reviewRepo)] = time.Second, 0
+	for _, r := range faults {
+		s.Add(r)
+	}
+
+	snap := manifest.Snapshot{Manifest: m, Version: v}
+	got, err := w.publish(t.Context(), reviewRepo, snap, next, entryKey, []byte("entry"), nodes, time.Now(), &firstCAS, true)
+	stored, rerr := manifest.Read(t.Context(), s, reviewRepo)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	want := snap
+	if err == nil {
+		want = got
+		if es := stored.Manifest.GetEntries(); len(es) != 1 || es[0].GetKey() != entryKey {
+			t.Errorf("manifest lists entries %v, want only %s", es, entryKey)
+		}
+	}
+	if stored.Version != want.Version {
+		t.Errorf("manifest has version %s, want %s", stored.Version, want.Version)
+	}
+	return s, nodes, entryKey, firstCAS, err
+}
+
+func TestPublishNodesOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, nodes, entryKey, _, err := publishNodes(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.stored) != len(nodes)+2 {
+			t.Fatalf("%d objects stored, want %d nodes, the entry and the manifest", len(s.stored), len(nodes))
+		}
+		for _, n := range nodes {
+			if !slices.Contains(s.stored[:len(nodes)], n.Ref.GetKey()) {
+				t.Errorf("node %s wasn't stored before the entry", n.Ref.GetKey())
+			}
+		}
+		if got, want := s.stored[len(nodes):], []string{entryKey, manifest.Key(reviewRepo)}; !slices.Equal(got, want) {
+			t.Errorf("stored %q after the nodes, want %q", got, want)
+		}
+	})
+}
+
+// A failed upload stops the commit before the next step, also when the object
+// landed. It is a definite failure and no conflict, so Push doesn't retry it.
+func TestPublishNodesUploadFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key     string
+		sent    int // nodes and entry
+		entries int
+	}{
+		"node":  {"repos/*/review/*", 32, 0},
+		"entry": {"repos/*/wal/*", 101, 1},
+	} {
+		for fault, f := range map[string]fake.Fault{
+			"key taken":     fake.Fail(objectstore.ErrPreconditionFailed),
+			"unknown":       fake.Fail(objectstore.ErrUnknownOutcome),
+			"reply is lost": fake.FailAfter(objectstore.ErrUnknownOutcome),
+		} {
+			t.Run(name+" "+fault, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s, _, entryKey, firstCAS, err := publishNodes(t, fake.Rule{Op: fake.OpPut, Key: tc.key, Times: 1, Fault: f})
+					if err == nil || errors.Is(err, ErrUnknownOutcome) || errors.Is(err, ErrConflict) {
+						t.Errorf("got %v, want a definite error", err)
+					}
+					if len(s.puts) != tc.sent || s.puts[entryKey] != tc.entries {
+						t.Errorf("%d objects sent and the entry %d times, want %d and %d", len(s.puts), s.puts[entryKey], tc.sent, tc.entries)
+					}
+					if n := s.puts[manifest.Key(reviewRepo)]; n != 0 || !firstCAS.IsZero() {
+						t.Errorf("%d manifest CASes sent, the first at %v, want none", n, firstCAS)
+					}
+				})
+			})
+		}
 	}
 }

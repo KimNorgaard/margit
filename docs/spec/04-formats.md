@@ -458,7 +458,8 @@ A root that names a missing node would make every later change on that path fail
   A second PUT after a lost reply would fail on the writer's own node, and a new attempt has fresh keys anyway.
 
 The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
-How a commit continues after the uploads is not specified yet.
+Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
+No commit changes the index yet.
 
 ## 4. Entries
 
