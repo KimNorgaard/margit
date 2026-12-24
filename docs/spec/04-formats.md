@@ -448,6 +448,18 @@ A commit without records keeps the root it has.
 
 The writer reads only the nodes it changes, so a commit can succeed while another part of the index is damaged.
 
+The writer then uploads the new nodes, at most 32 at a time, and each request has a timeout of 10 seconds.
+The nodes need no order among themselves, because no reader can find one before a manifest names the new root.
+What does matter is that all of them are stored before the commit goes on.
+A root that names a missing node would make every later change on that path fail.
+
+- A writer MUST upload each new node with a create-only PUT.
+- A writer MUST stop the commit attempt if the upload of any node fails, including with precondition failed or an unknown outcome, and MUST NOT send that upload again.
+  A second PUT after a lost reply would fail on the writer's own node, and a new attempt has fresh keys anyway.
+
+The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
+How a commit continues after the uploads is not specified yet.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
