@@ -1796,7 +1796,8 @@ Releases don't include it, so build it with `just build`.
   An organization page makes one for every 30 repositories.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   The [profile page](#profile-page) makes two and reads the forge database.
-  A list of pull requests makes four and the page of one pull request five, the session's included, and both read the forge database.
+  A list of pull requests makes four, the session's included, and reads the forge database.
+  The [pull request pages](#pull-request-pages) of one pull request make five to nine and read it too.
   Storage sees them all coming from the forge.
 - `GET /` answers without calling storage, so it works as a probe.
 
@@ -2157,19 +2158,27 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 
 With the API on, each repository's file and history pages link to `/{org}/{repo}/pulls`, which lists its pull requests.
 The page of a pull request shows its branches, its recorded commits and the comments on its current version.
+It links to the changes in that version, which list the changed files, and each text file links to its diff.
+A link to the changes keeps showing the same version after a refresh.
 The pages are read-only, so opening, commenting, refreshing and closing still need the API.
 They need no flag, grant or secret besides those for the API.
 
 | Status | Meaning |
 |---|---|
 | 401 | The visitor isn't signed in, or storage refused the session |
-| 404 | There is no such pull request, the user can't read the repository, the URL's `cursor` is invalid or repeated, or the API is off |
+| 404 | There is no such pull request, the user can't read the repository, the URL's `cursor`, `path` or `old_path` is invalid or repeated, or the API is off |
 | 409 | The pull request was refreshed while the page loaded, or since the previous page of comments. The page links to the current version |
+| 422 | The recorded commits of the version can't be compared. Use git to compare them |
 | 503 | Storage or PostgreSQL failed or is busy, the schema doesn't match the build, or a storage pod lacks `GET /-/api/v1/caller` |
 
 - An anonymous visitor gets the 401 for public repositories too, whether or not the repository exists.
 - The page of a pull request takes one of storage's read slots only when the first 100 branches of the repository don't show whether the version is outdated.
   It then includes a comparison.
+- The list of changes and the diff of a file each include a comparison, which takes one of storage's read slots.
+  The list of changes includes a second one when it tries to show the diff of a single file with few changed lines.
+- With the session's call included, the page of a pull request makes five Storage API calls, or six when it needs the comparison.
+  The list of changes makes five, or nine when it tries to show a diff itself, even if the diff turns out to be too large to show.
+  The diff of a file makes five.
 - These pages count toward the web UI's limit of 16 pages at once, apart from the 16 requests of the API.
 
 ## Webhooks

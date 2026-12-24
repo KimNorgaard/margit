@@ -31,6 +31,8 @@ header{display:flex;flex-wrap:wrap;align-items:center;column-gap:24px;min-height
 main{padding:0 24px 48px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;padding:12px 0}
 .ref{overflow-wrap:anywhere}
+.path{white-space:pre-wrap}
+.files+:is(p,pre){margin-top:12px}
 [aria-current]{font-weight:600}
 
 form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}

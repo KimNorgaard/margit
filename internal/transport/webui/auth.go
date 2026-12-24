@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -60,6 +61,11 @@ var base64url = base64.RawURLEncoding.Strict()
 
 // sessionID is the form of a ULID, which storage uses for session IDs.
 var sessionID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+// Comparison is storage's summary of the changes between two commits. The alias
+// lets cmd/margit-forge implement Auth.ReadChanges without importing the
+// Storage API's types, which its import rules don't allow.
+type Comparison = storageapiv1.Comparison
 
 // Auth configures sign-in. Every forge pod needs the same keys, because any
 // pod may serve the next request of a browser. See
@@ -110,6 +116,17 @@ type Auth struct {
 	// which can happen on the first page too.
 	ListPulls func(ctx context.Context, c *client.Client, org, repo, cursor string) (prs []PullRequest, next string, err error)
 	ReadPull  func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (pr *PullDetails, next string, err error)
+
+	// ReadChanges and ReadFilePatch read the changes in the recorded version that
+	// r names, also when it isn't the current one. Both are set or both are nil,
+	// and without them the changes pages don't exist. The rules for access and
+	// errors are those of ListPulls. Status 422 means that the recorded commits
+	// can't be compared or that the answer is too large.
+	//
+	// ReadChanges ignores the paths in r and reads no patch. ReadFilePatch reads
+	// the patch of one file.
+	ReadChanges   func(ctx context.Context, c *client.Client, r DiffRequest) (*Comparison, error)
+	ReadFilePatch func(ctx context.Context, c *client.Client, r DiffRequest) ([]byte, error)
 
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte

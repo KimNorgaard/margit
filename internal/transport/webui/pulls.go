@@ -38,6 +38,10 @@ type PullRequest struct {
 // comments on that version.
 type PullDetails struct {
 	PullRequest
+
+	// VersionID is the ID of the current version.
+	VersionID string
+
 	SourceOID, TargetOID, MergeBaseOID string
 
 	// Outdated means that a branch has left the recorded commits.
@@ -58,7 +62,7 @@ type pullRow struct {
 	Source, Target          branch
 }
 
-// branch is a branch name. Quoted is as in refRow.
+// branch is the name of a branch or a changed file. Quoted is as in refRow.
 type branch struct{ Name, Quoted string }
 
 // pullDetails is the pull request of a pull request page.
@@ -66,7 +70,12 @@ type pullDetails struct {
 	pullRow
 	SourceCommit, TargetCommit, MergeBase crumb
 	Outdated                              bool
-	Comments                              []commentRow
+
+	// Changes is the URL of the current version's changes, and empty when those
+	// pages are off.
+	Changes string
+
+	Comments []commentRow
 }
 
 type commentRow struct{ Text, Date string }
@@ -118,6 +127,9 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	for i, c := range pr.Comments {
 		v.Pull.Comments[i] = commentRow{Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), "")}
+	}
+	if h.auth.ReadChanges != nil {
+		v.Pull.Changes = changesURL(repo, pr.ID, pr.VersionID)
 	}
 	v.Title = v.Pull.Title + " · " + org + "/" + name
 	return v, nil

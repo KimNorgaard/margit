@@ -47,6 +47,9 @@ const (
 	// that alternate would otherwise become many times larger as HTML.
 	maxRuns = 10000
 
+	// maxURI bounds the URI of a request in bytes.
+	maxURI = 8192
+
 	csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; " +
 		"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
@@ -115,8 +118,11 @@ type view struct {
 	Pulls     []pullRow
 	Pull      *pullDetails
 
-	// Restart is the URL of the pull request on the error page for
-	// errStalePage, and empty on every other page.
+	// Changes belongs to the pages of a version's changes.
+	Changes *changes
+
+	// Restart is the URL of the pull request on the error pages for
+	// errStalePage and errNoChanges, and empty on every other page.
 	Restart string
 
 	// Message says what went wrong, on the home and error pages, and why a
@@ -248,6 +254,9 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 		if auth.ListPulls != nil {
 			mux.HandleFunc("GET /{org}/{repo}/pulls", h.page((*handler).pulls))
 			mux.HandleFunc("GET /{org}/{repo}/pulls/{id}", h.page((*handler).pull))
+			if auth.ReadChanges != nil {
+				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))
+			}
 		}
 	}
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
@@ -258,7 +267,7 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 		hd.Set("Cache-Control", "no-store")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "no-referrer")
-		if len(r.RequestURI) > 8192 {
+		if len(r.RequestURI) > maxURI {
 			http.Error(w, "URL too long", http.StatusRequestURITooLong)
 			return
 		}
@@ -544,7 +553,7 @@ func unborn(r *http.Request, err error) bool {
 }
 
 // statusCode returns the status of an error response from storage or of a
-// refusal by Auth.ListPulls or Auth.ReadPull, and 0 for any other error.
+// refusal by one of the pull request functions of Auth, and 0 for any other error.
 func statusCode(err error) int {
 	if e, ok := errors.AsType[interface {
 		error
@@ -690,11 +699,26 @@ func (h *handler) diff(ctx context.Context, r *http.Request) (*view, error) {
 	switch {
 	// Both IDs are valid, so a 422 means the patch is over storage's own limit.
 	case errors.Is(err, client.ErrTooLarge), statusCode(err) == http.StatusUnprocessableEntity:
-		v.Message = "This diff is larger than " + size(client.PreviewLimit) + ", so it isn't shown. Use git to read it."
+		v.Message = diffTooLarge
 	case err != nil:
 		return nil, err
+	default:
+		v.setPatch(patch, "This commit changes no files compared with its first parent.")
+	}
+	return v, nil
+}
+
+var diffTooLarge = "This diff is larger than " + size(client.PreviewLimit) + ", so it isn't shown. Use git to read it."
+
+// setPatch sets the patch that the page shows, or only Message if it isn't
+// text of at most client.PreviewLimit bytes. empty is the message for a patch
+// without content.
+func (v *view) setPatch(patch []byte, empty string) {
+	switch {
+	case len(patch) > client.PreviewLimit:
+		v.Message = diffTooLarge
 	case len(patch) == 0:
-		v.Message = "This commit changes no files compared with its first parent."
+		v.Message = empty
 	case bytes.IndexByte(patch, 0) >= 0:
 		v.Message = "This diff contains binary data, so it isn't shown. Use git to read it."
 	case !utf8.Valid(patch):
@@ -709,7 +733,6 @@ func (h *handler) diff(ctx context.Context, r *http.Request) (*view, error) {
 			v.Patch, v.Uncolored = []run{{Text: text}}, true
 		}
 	}
-	return v, nil
 }
 
 // runs splits a patch into parts of one kind each, which together are the
@@ -1049,6 +1072,11 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
 		v.Restart = pullURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, r.PathValue("id"))
 		v.Title, v.Message = "Pull request refreshed", "This pull request was refreshed before this page could be shown. Open the current version to see its commits and comments."
+	case errors.Is(err, errNoChanges):
+		status = http.StatusUnprocessableEntity
+		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
+		v.Restart = pullURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, r.PathValue("id"))
+		v.Title, v.Message = "Changes unavailable", "The recorded commits of this version can't be compared here. Use git to compare them."
 	case errors.Is(err, errPulls):
 		status = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", "10")

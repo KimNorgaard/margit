@@ -56,6 +56,7 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 		v := got.PullRequest.Version
 		pr := &webui.PullDetails{
 			PullRequest: pullRequest(got.PullRequest),
+			VersionID:   v.ID,
 			SourceOID:   v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
 			Outdated: got.Outdated,
 			Comments: make([]webui.PullComment, len(got.Comments)),
@@ -64,6 +65,12 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 			pr.Comments[i] = webui.PullComment{Body: c.Body, CreatedAt: c.CreatedAt}
 		}
 		return pr, got.Next, nil
+	}
+	auth.ReadChanges = func(ctx context.Context, c *client.Client, r webui.DiffRequest) (*webui.Comparison, error) {
+		return pulls.ReadChanges(ctx, db, c, pulls.DiffRequest(r))
+	}
+	auth.ReadFilePatch = func(ctx context.Context, c *client.Client, r webui.DiffRequest) ([]byte, error) {
+		return pulls.ReadFilePatch(ctx, db, c, pulls.DiffRequest(r))
 	}
 }
 
