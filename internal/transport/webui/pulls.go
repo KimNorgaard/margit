@@ -131,6 +131,11 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	if h.auth.ReadChanges != nil {
 		v.Pull.Changes = changesURL(repo, pr.ID, pr.VersionID)
 	}
+	if h.auth.AddComment != nil {
+		if err := h.offerComment(ctx, r, v, pr); err != nil {
+			return nil, err
+		}
+	}
 	v.Title = v.Pull.Title + " · " + org + "/" + name
 	return v, nil
 }

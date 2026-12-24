@@ -74,6 +74,8 @@ dd{margin:0}
 .message{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .comments{margin:0;padding:0;list-style:none}
 .comments li{margin-bottom:12px}
+.comment{margin:12px 0}
+textarea{width:100%;padding:8px 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--control);border-radius:5px;resize:vertical}
 
 .patch{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;overflow-x:auto;tab-size:4}
 .patch :is(ins,del){text-decoration:none}

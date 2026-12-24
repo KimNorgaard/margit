@@ -1,8 +1,8 @@
 // Command margit-forge is the margit forge server. It serves the web UI and the
 // pull request API, and manages the schema of the collaboration database.
 // See docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
-// docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md
-// and docs/adr/0082-forge-profiles.md.
+// docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md,
+// docs/adr/0082-forge-profiles.md and docs/adr/0090-browser-review-actions.md.
 package main
 
 import (
@@ -75,12 +75,16 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	var pc profileConfig
 	addProfileFlags(fs, &pc)
 	reviewerSecretFile := fs.String("reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
+	forms := fs.Bool("browser-pull-requests", false, "let signed-in users comment on pull requests in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access route")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
 	signIn, msg := ac.check()
 	if *reviewerSecretFile != "" && pc.dsnFile == "" {
 		msg = "-reviewer-secret-file needs -database-dsn-file"
+	}
+	if *forms && *reviewerSecretFile == "" {
+		msg = "-browser-pull-requests needs sign-in and -reviewer-secret-file"
 	}
 	if pc.dsnFile != "" && !signIn {
 		msg = "-database-dsn-file needs sign-in, because only a sign-in assigns profiles"
@@ -122,6 +126,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 		if reviewerSecret != "" {
 			showPulls(auth, store.db)
+			if *forms {
+				allowComments(auth, store.db)
+			}
 		}
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))

@@ -57,6 +57,11 @@ type sessionStore struct {
 	// caller route for a session's token.
 	exchangeStatus int
 	caller         http.HandlerFunc
+
+	// writable has the IDs of sessions created with write. writeAccess, when set,
+	// answers the write access route.
+	writable    map[string]bool
+	writeAccess http.HandlerFunc
 }
 
 func (s *sessionStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +94,7 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 		Nonce   string `json:"nonce"`
 		ID      string `json:"id"`
 		Digest  string `json:"digest"`
+		Write   bool   `json:"write"`
 	}
 	switch {
 	case r.Header.Get("Authorization") != "Bearer "+forgeSecret || r.Header.Get("Cookie") != "":
@@ -112,7 +118,7 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id := fmt.Sprintf("01J%023d", len(s.digests))
-		s.digests[id] = in.Digest
+		s.digests[id], s.writable[id] = in.Digest, in.Write
 		s.public.write(w, map[string]any{"id": id, "expires_at": s.now.Add(s.lifetime)})
 	case "/-/sessions/token":
 		if s.exchangeStatus != 0 {
@@ -128,6 +134,17 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 			tok = ""
 		}
 		s.public.write(w, map[string]string{"token": tok})
+	case "/-/sessions/write-access":
+		switch {
+		case s.writeAccess != nil:
+			s.writeAccess(w, r)
+		case s.digests[in.ID] != in.Digest || s.ended[in.ID]:
+			s.public.error(w, http.StatusUnauthorized)
+		case !s.writable[in.ID]:
+			writeDenied(w, r)
+		default:
+			s.public.write(w, map[string]string{"repository_id": testRepository})
+		}
 	case "/-/sessions/end":
 		if s.digests[in.ID] != in.Digest {
 			s.public.error(w, http.StatusUnauthorized)
@@ -194,7 +211,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	private.refs["acme/secret"] = []string{mainRef, "refs/tags/private-tag"}
 
 	e := &authEnv{
-		store: &sessionStore{public: newStorage(), private: private, now: now, lifetime: 8 * time.Hour, digests: map[string]string{}, ended: map[string]bool{}},
+		store: &sessionStore{public: newStorage(), private: private, now: now, lifetime: 8 * time.Hour, digests: map[string]string{}, ended: map[string]bool{}, writable: map[string]bool{}},
 		idp:   &idp{pending: map[string]loginRequest{}, codes: map[string]loginRequest{}},
 		now:   now,
 	}

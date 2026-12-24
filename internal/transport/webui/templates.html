@@ -18,7 +18,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login">Sign in</a>
+  <a class="account" href="/-/login"{{if .CommentForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
 <main>
@@ -191,7 +191,18 @@
 {{end}}</ol>
 {{else}}<p>No comments found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">Current discussion</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
+{{end}}{{template "comment-form" .}}{{if .CommentNote}}<p class="muted">{{.CommentNote}}</p>
 {{end}}{{template "foot" .}}{{end}}
+
+{{define "comment-form"}}{{if .CommentForm}}<form class="comment" action="{{.CommentForm.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="idempotency_key" value="{{.CommentForm.Key}}">
+  <input type="hidden" name="version_id" value="{{.CommentForm.Version}}">
+  <input type="hidden" name="context" value="{{.CommentForm.Context}}">
+  <textarea name="body" rows="3" required aria-label="Comment" placeholder="Comment on this version"></textarea>
+  <button type="submit">Comment</button>
+</form>
+{{end}}{{end}}
 
 {{define "file-name"}}<span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{end}}
 
@@ -238,7 +249,7 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login">Sign in again</a></p>
+{{template "comment-form" .}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if .CommentForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

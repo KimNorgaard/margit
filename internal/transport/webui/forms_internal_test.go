@@ -1,0 +1,223 @@
+package webui
+
+import (
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const testVersion = "01JV0000000000000000000000"
+
+var testUse = formUse{
+	accountID: "01JA0000000000000000000000", repositoryID: "01JR0000000000000000000000",
+	action: actionComment, pullRequestID: "01JP0000000000000000000000",
+}
+
+func commentValues(h retryHandle, body string) url.Values {
+	return url.Values{
+		"csrf": {"token"}, "idempotency_key": {h.key}, "version_id": {h.versionID}, "context": {h.context}, "body": {body},
+	}
+}
+
+func readComment(t *testing.T, target, contentType, body string) (commentForm, error) {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(body))
+	r.Header.Set("Content-Type", contentType)
+	return readCommentForm(httptest.NewRecorder(), r)
+}
+
+const base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+const formType = "application/x-www-form-urlencoded"
+
+// TestRetryContext pins the encoding, because pods of two releases have to agree
+// on it. The value comes from
+// printf 'key\0account\0repo\0comment\0pull\0version' | openssl dgst -sha384 -binary | base64 | tr '+/' '-_'
+func TestRetryContext(t *testing.T) {
+	h := retryHandle{key: "key", versionID: "version"}
+	const want = "-Fz1cSi1mrdegFHd_He6ld7j_jRSXsOwoi7AacpjWULiVoof1sil4UNdqpR7LBPd"
+	if got := h.contextFor(formUse{"account", "repo", actionComment, "pull"}); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestRetryHandle(t *testing.T) {
+	h := newRetryHandle(testUse, testVersion)
+	if !h.matches(testUse) {
+		t.Fatal("a new handle doesn't match its own form")
+	}
+	if other := newRetryHandle(testUse, testVersion); other.key == h.key {
+		t.Fatal("two handles have the same key")
+	}
+	if open := newRetryHandle(formUse{accountID: "a", repositoryID: "r", action: "open"}, ""); !open.matches(formUse{accountID: "a", repositoryID: "r", action: "open"}) {
+		t.Fatal("a handle without a pull request and version doesn't match")
+	}
+
+	for name, change := range map[string]func(*retryHandle, *formUse){
+		"account":      func(_ *retryHandle, u *formUse) { u.accountID = "other" },
+		"repository":   func(_ *retryHandle, u *formUse) { u.repositoryID = "other" },
+		"action":       func(_ *retryHandle, u *formUse) { u.action = "close" },
+		"pull request": func(_ *retryHandle, u *formUse) { u.pullRequestID = "other" },
+		"no pull":      func(_ *retryHandle, u *formUse) { u.pullRequestID = "" },
+		"key":          func(h *retryHandle, _ *formUse) { h.key = randomString() },
+		"version":      func(h *retryHandle, _ *formUse) { h.versionID = "01JV0000000000000000000001" },
+		"context":      func(h *retryHandle, _ *formUse) { h.context = "" },
+	} {
+		h, u := h, testUse
+		change(&h, &u)
+		if h.matches(u) {
+			t.Errorf("%s: a changed handle or form still matches", name)
+		}
+	}
+}
+
+func TestReadCommentForm(t *testing.T) {
+	h := newRetryHandle(testUse, testVersion)
+	room := maxAPIBody - len(`{"version_id":"`+testVersion+`","body":""}`)
+	for name, tt := range map[string]struct{ sent, want string }{
+		"text":              {"Why <b>?\r\nTwo\n\rthree\r", "Why <b>?\nTwo\n\rthree\r"},
+		"empty":             {"", ""},
+		"NUL":               {"a\x00", "a\x00"},
+		"longest":           {strings.Repeat("x", room), strings.Repeat("x", room)},
+		"longest quotes":    {strings.Repeat(`"`, room/2), strings.Repeat(`"`, room/2)},
+		"longest markup":    {strings.Repeat("<", room), strings.Repeat("<", room)},
+		"longest CRLF text": {strings.Repeat("\r\n", room/2), strings.Repeat("\n", room/2)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A field in the query is neither used nor counted.
+			got, err := readComment(t, "/?body=query&x=y", formType, commentValues(h, tt.sent).Encode())
+			if want := (commentForm{csrf: "token", handle: h, body: tt.want}); err != nil || got != want {
+				t.Fatalf("got %.200q, %v", got, err)
+			}
+		})
+	}
+}
+
+// TestReadCommentFormRefused also checks that an error holds nothing of what
+// was sent, because errors are logged.
+func TestReadCommentFormRefused(t *testing.T) {
+	h := newRetryHandle(testUse, testVersion)
+	room := maxAPIBody - len(`{"version_id":"`+testVersion+`","body":""}`)
+	with := func(name string, values ...string) string {
+		v := commentValues(h, "SECRET")
+		v[name] = values
+		return v.Encode()
+	}
+	good := commentValues(h, "SECRET").Encode()
+
+	// The last character of a key holds two unused bits, which must be zero.
+	last := strings.IndexByte(base64Alphabet, h.key[42])
+	noncanonical := h.key[:42] + base64Alphabet[last+1:last+2]
+	empty, kept := commentForm{}, commentForm{csrf: "token", handle: h}
+
+	for name, tt := range map[string]struct {
+		body string
+		form commentForm
+		err  error
+	}{
+		"too long":          {with("body", strings.Repeat("x", room+1)), kept, errFormTooLarge},
+		"9000 quotes":       {with("body", strings.Repeat(`"`, 9000)), kept, errFormTooLarge},
+		"not UTF-8":         {with("body", "SECRET\xff"), kept, errForm},
+		"over 64 KiB":       {with("body", strings.Repeat("x", maxFormBody)), empty, errFormTooLarge},
+		"no body":           {"", empty, errForm},
+		"bad escape":        {good + "%SECRET", empty, errForm},
+		"semicolon":         {good + ";a=b", empty, errForm},
+		"unknown field":     {with("SECRET", "x"), empty, errForm},
+		"short key":         {with("idempotency_key", h.key[1:]), empty, errForm},
+		"noncanonical key":  {with("idempotency_key", noncanonical), empty, errForm},
+		"newline in key":    {with("idempotency_key", h.key[:42]+"\n"), empty, errForm},
+		"key and newline":   {with("idempotency_key", h.key+"\n"), empty, errForm},
+		"no version":        {with("version_id", ""), empty, errForm},
+		"malformed version": {with("version_id", strings.ToLower(testVersion)), empty, errForm},
+		"short context":     {with("context", h.context[1:]), empty, errForm},
+		"markup in context": {with("context", strings.Repeat("<", len(h.context))), empty, errForm},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := readComment(t, "/", formType, tt.body)
+			if got != tt.form || !errors.Is(err, tt.err) {
+				t.Fatalf("got %.200q, %v, want %q, %v", got, err, tt.form, tt.err)
+			}
+			if strings.Contains(err.Error(), "SECRET") {
+				t.Fatalf("the error holds input: %v", err)
+			}
+		})
+	}
+
+	for field := range commentValues(h, "") {
+		v := commentValues(h, "x")
+		v.Add(field, v.Get(field))
+		if got, err := readComment(t, "/", formType, v.Encode()); got != empty || !errors.Is(err, errForm) {
+			t.Errorf("%s twice: got %q, %v", field, got, err)
+		}
+		v.Del(field)
+		if got, err := readComment(t, "/", formType, v.Encode()); got != empty || !errors.Is(err, errForm) {
+			t.Errorf("without %s: got %q, %v", field, got, err)
+		}
+		v.Set("other", "x") // The number of fields is right again.
+		if got, err := readComment(t, "/", formType, v.Encode()); got != empty || !errors.Is(err, errForm) {
+			t.Errorf("another field for %s: got %q, %v", field, got, err)
+		}
+	}
+	for _, contentType := range []string{"", "text/plain", "application/json", "multipart/form-data; boundary=x"} {
+		if got, err := readComment(t, "/", contentType, good); got != empty || !errors.Is(err, errForm) {
+			t.Errorf("content type %q: got %q, %v", contentType, got, err)
+		}
+	}
+}
+
+// FuzzReadCommentForm checks that a form is either refused, with nothing but a
+// well-formed handle and the form token, or holds exactly the fields sent and
+// fits the API.
+func FuzzReadCommentForm(f *testing.F) {
+	h := newRetryHandle(testUse, testVersion)
+	good := commentValues(h, "Why?\r\n").Encode()
+	for _, seed := range []string{
+		good, "", good + "&body=x", good + "&x=y", good + ";", good + "%zz", good + "%00", good + "%ff",
+		strings.Replace(good, "body=", "Body=", 1),
+		commentValues(h, strings.Repeat(`"`, 9000)).Encode(),
+		commentValues(retryHandle{}, "x").Encode(),
+		commentValues(retryHandle{strings.Repeat("A", 42) + "B", testVersion, h.context}, "x").Encode(),
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, sent string) {
+		got, err := readComment(t, "/", formType, sent)
+		if err != nil && !errors.Is(err, errForm) && !errors.Is(err, errFormTooLarge) {
+			t.Fatalf("%q: error %v", sent, err)
+		}
+		if err != nil && got == (commentForm{}) {
+			return
+		}
+		g := got.handle
+		key, err2 := base64.RawURLEncoding.DecodeString(g.key)
+		if err2 != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != g.key || !sessionID.MatchString(g.versionID) || !retryContext.MatchString(g.context) {
+			t.Fatalf("%q: malformed handle %q", sent, g)
+		}
+		if err != nil {
+			if got.body != "" {
+				t.Fatalf("%q: a comment with error %v", sent, err)
+			}
+			return
+		}
+
+		q, err := url.ParseQuery(sent)
+		if err != nil || len(sent) > maxFormBody {
+			t.Fatalf("accepted %q: %v", sent, err)
+		}
+		want := commentValues(g, strings.ReplaceAll(q.Get("body"), "\r\n", "\n"))
+		want.Set("csrf", got.csrf)
+		q.Set("body", got.body)
+		if q.Encode() != want.Encode() {
+			t.Fatalf("%q: got %q", sent, got)
+		}
+		b, err := json.Marshal(map[string]string{"version_id": g.versionID, "body": got.body})
+		if err != nil || len(b) > maxAPIBody {
+			t.Fatalf("%q: %d bytes for the API, %v", sent, len(b), err)
+		}
+	})
+}

@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in, and read-only repository and pull request pages, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, read-only repository pages, and pull request pages with an optional comment form, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -546,11 +546,13 @@ Its log names the kind of failure without the text of the store's error.
 - A session carries the user's repository scopes reduced to `read`, without groups or `host:admin`.
   They are fixed at sign-in, so a group change at the identity provider takes effect at the next one.
   If the forge sends `write: true` when it creates the session, the record also says which of those scopes had `write` or `admin` ([ADR 0090](adr/0090-browser-review-actions.md)).
-  The session's tokens stay read-only either way, and `margit-forge` doesn't send the field yet.
+  The session's tokens stay read-only either way, and `margit-forge` sends the field only when its comment form is on.
 - `POST /-/sessions/write-access` answers whether a session's person may write to a repository, and returns only the repository ID.
   `token.Sessions.Principal` makes every check of an exchange, and `serve` then requires a human account and asks `Authorizer.Check` for `Write`.
   A refusal of either is 403 with the code `write_denied`.
   With accounts off, or when a check can't decide, the answer is 503.
+  A missing repository is 404 with the message `repository not found`.
+  `pkg/client` takes any other 404 from this route for a pod of an older version, which the forge reports as 503 ([Spec 13](spec/13-storage-api.md#141-write-access)).
 - An exchange that starts after a confirmed logout fails on every pod.
   A read token issued before the logout works until it expires, at most 5 minutes later.
   Its ID is the session's, so revoking the ID or the subject ends the session and its tokens.
@@ -666,7 +668,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 |---|---|
 | Smart HTTP | Clone, fetch, push |
 | Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
-| Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, for the forge only and off by default |
+| Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions and checking their write access, for the forge only and off by default |
 
 All run on the same listener.
 The optional forge serves an API of its own for [pull requests](#forge-pull-requests).
@@ -853,7 +855,9 @@ To open a pull request, the handler makes these calls to storage with the caller
   They also ask for the repository again after the comparison, as `pulls.ReadPull` does.
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
-  The [web UI](#web-ui) has read-only pages of its own.
+  The [web UI](#web-ui) has pages of its own.
+- `pulls.PostComment` is the comment route for a caller in the forge's own process.
+  It makes the same checks, except that storage confirms write access through a session route and not through the active accounts route.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 
@@ -962,7 +966,15 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   This keeps a patch of very short lines from growing many times larger as HTML.
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
-  The pages change nothing and show nobody's name.
+  The pages show nobody's name, and change nothing unless the comment form is on.
+- With `-browser-pull-requests` on, the page of a pull request has a comment form ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
+  A sign-in then asks storage for a session that can prove write access.
+  The session's tokens still only read, so the forge asks storage's write access route with the session itself.
+- A comment needs the origin check of a logout, the form token, and every access check of the API.
+  The form also has a retry handle, whose checksum binds it to the account, the repository and the version.
+  All of this is checked before the forge looks up the idempotency key.
+- A page after a failed comment has an empty form with the same handle, and nothing else from the request.
+  A page for a request from another site has no form.
 - The page of a pull request links to the changes in its current version, and reads no diff itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
   It lists the changed files with their line counts, and says so when files or commits are missing.
