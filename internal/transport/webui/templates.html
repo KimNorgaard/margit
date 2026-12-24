@@ -59,6 +59,9 @@
 {{- if .History}}
   <a href="{{.History}}">History</a>
 {{- end}}
+{{- if .PullsLink}}
+  <a href="/{{.Org}}/{{.Repo}}/pulls">Pull requests</a>
+{{- end}}
 </div>
 {{template "bidi" .}}{{end}}
 
@@ -150,6 +153,41 @@
 </code></pre>
 {{end}}{{template "foot" .}}{{end}}
 
+{{define "branch"}}<bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}{{end}}
+
+{{define "pulls"}}{{template "head" .}}
+<div class="bar">
+  <h1>Pull requests</h1>
+  <a href="/{{.Org}}/{{.Repo}}">Files on the default branch</a>
+</div>
+{{template "bidi" .}}{{if .Pulls}}<ol class="commits" aria-label="Pull requests, newest first">
+{{range .Pulls}}  <li><a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{.State}} · {{template "branch" .Source}} into {{template "branch" .Target}} · {{.Date}}</span></li>
+{{end}}</ol>
+{{else}}<p>No pull requests found.</p>
+{{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of pull requests">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
+{{end}}{{template "foot" .}}{{end}}
+
+{{define "pull"}}{{template "head" .}}
+<div class="bar">
+  <h1><bdi>{{.Pull.Title}}</bdi></h1>
+  <span class="muted">{{.Pull.State}}</span>
+  <a href="/{{.Org}}/{{.Repo}}/pulls">All pull requests</a>
+</div>
+{{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice"><strong>Outdated.</strong> A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
+{{end}}<dl>
+  <dt>Opened</dt><dd>{{.Pull.Date}}</dd>
+  <dt>Source</dt><dd>{{template "branch" .Pull.Source}} at <a href="{{.Pull.SourceCommit.URL}}"><code>{{.Pull.SourceCommit.Name}}</code></a></dd>
+  <dt>Target</dt><dd>{{template "branch" .Pull.Target}} at <a href="{{.Pull.TargetCommit.URL}}"><code>{{.Pull.TargetCommit.Name}}</code></a></dd>
+  <dt>Merge base</dt><dd><a href="{{.Pull.MergeBase.URL}}"><code>{{.Pull.MergeBase.Name}}</code></a></dd>
+</dl>
+<h2>Comments on the current version</h2>
+{{if .Pull.Comments}}<ol class="comments">
+{{range .Pull.Comments}}  <li><p class="muted">{{.Date}}</p><div class="message" dir="auto">{{.Text}}</div></li>
+{{end}}</ol>
+{{else}}<p>No comments found.</p>
+{{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">Current discussion</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
+{{end}}{{template "foot" .}}{{end}}
+
 {{define "profile"}}{{template "head" .}}
 <div class="bar"><h1>Profile</h1></div>
 <dl>
@@ -161,6 +199,7 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{if .OfferSignIn}}<p><a href="/-/login">Sign in again</a></p>
+{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login">Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

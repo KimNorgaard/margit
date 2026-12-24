@@ -47,6 +47,7 @@ var (
 	errUnavailable = errors.New("webui: sign-in service unavailable")
 	errLogout      = errors.New("webui: sign-out not confirmed")
 	errForbidden   = errors.New("webui: sign-out request refused")
+	errSignIn      = errors.New("webui: the page needs sign-in")
 
 	// errNoAccess means the person proved who they are, and storage's account
 	// checks don't let them in.
@@ -95,6 +96,20 @@ type Auth struct {
 	// none, and never creates one. It is nil when profiles are off. Its errors
 	// are logged, so the rule for those of AssignProfile holds for them too.
 	LookupProfile func(ctx context.Context, accountID string) (string, error)
+
+	// ListPulls and ReadPull read pull requests, and are nil when the pull
+	// request API is off. c has the read token of the visitor's session. They make
+	// every access check of the API, and errors with a method HTTPStatus carry
+	// its status. Their errors are logged, so they never hold an account ID, a
+	// subject or text from storage or the database.
+	//
+	// cursor is "" for the first page, and next is "" on the last one. ReadPull
+	// pages the comments on the current version, oldest first. Its cursor is bound
+	// to that version. It returns an error with status 409 if the cursor is bound
+	// to an earlier version, or if the pull request is refreshed during the read,
+	// which can happen on the first page too.
+	ListPulls func(ctx context.Context, c *client.Client, org, repo, cursor string) (prs []PullRequest, next string, err error)
+	ReadPull  func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (pr *PullDetails, next string, err error)
 
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
@@ -209,7 +224,7 @@ func (h *handler) authenticate(ctx context.Context, r *http.Request) (*handler, 
 		return nil, err
 	}
 	signedIn := *h
-	signedIn.client = c
+	signedIn.client, signedIn.signedIn = c, true
 	return &signedIn, nil
 }
 
@@ -437,12 +452,16 @@ func (a *Auth) sameOrigin(r *http.Request) bool {
 }
 
 // failAuth returns the status and the page for an error of sign-in, sign-out,
-// a session or the profile page, and false for any other error.
+// a session, a page that needs one or the profile page, and false for any other error.
 func failAuth(err error) (int, *view, bool) {
 	v := &view{Template: "error"}
 	switch {
 	case errors.Is(err, errSession):
 		v.Title, v.Message, v.OfferSignIn = "Session ended", "Your session has expired or is no longer valid. Sign in again to continue.", true
+		return http.StatusUnauthorized, v, true
+	case errors.Is(err, errSignIn):
+		// The header of an anonymous visitor's page has the sign-in link.
+		v.Title, v.Message = "Sign-in required", "Sign in to see pull requests. They are shown only to signed-in users, also for public repositories."
 		return http.StatusUnauthorized, v, true
 	case errors.Is(err, ErrSignInRefused):
 		v.Title, v.Message, v.OfferSignIn = "Sign-in failed", "You aren't signed in. Start the sign-in again.", true

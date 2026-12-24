@@ -2,13 +2,17 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
 )
 
 func TestReviewerSecretFlag(t *testing.T) {
@@ -109,4 +113,155 @@ func TestServePullsWithoutDatabase(t *testing.T) {
 		t.Errorf("home page: status %d, %s", status, ct)
 	}
 	wantCleanLog(t, stop())
+}
+
+// getPage opens a page at base with a session.
+func getPage(t *testing.T, base, path string, session *http.Cookie) (status int, body string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: session.Name, Value: session.Value})
+	hc := &http.Client{Timeout: 10 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b)
+}
+
+// pullStorage is profileStorage with the private repository acme/app, whose
+// branches are at the commits 1 and 2.
+func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
+	t.Helper()
+	sessions := profileStorage(t, p, map[string]string{"login-1": testAccount})
+	oid := func(digit string) string { return strings.Repeat(digit, 40) }
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") + " " + r.URL.Path {
+		case "Bearer mgt_session /-/api/v1/repos/acme/app":
+			writeJSON(w, map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "private", "default_branch": "refs/heads/main"})
+		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare":
+			writeJSON(w, map[string]any{
+				"base_oid": oid("2"), "head_oid": oid("1"), "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
+				"commits": []any{map[string]any{"oid": oid("1")}}, "files": []any{}, "truncated": false,
+			})
+		default:
+			sessions.Config.Handler.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestServePullPages(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	db, file := newTestDatabase(t)
+	if out, err := runDatabase(t, "bootstrap", "-database-dsn-file="+file); err != nil {
+		t.Fatal(out)
+	}
+	actor := pulls.Actor{AccountID: testAccount, Subject: "oidc-0123456789abcdef0123456789abcdef:sentinel"}
+	pr, err := pulls.Open(t.Context(), db, pulls.OpenRequest{
+		RepositoryID: otherAccount, Opener: actor, IdempotencyKey: "open", Title: "Add search",
+		SourceRef: "refs/heads/topic", TargetRef: "refs/heads/main",
+		SourceOID: strings.Repeat("1", 40), TargetOID: strings.Repeat("2", 40), MergeBaseOID: strings.Repeat("3", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pulls.AddComment(t.Context(), db, pulls.CommentRequest{
+		Version: pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID},
+		Author:  actor, IdempotencyKey: "comment", Body: "Why is this a list?",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	p := newIdP(t)
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+pullStorage(t, p).URL, "-database-dsn-file="+file,
+		"-reviewer-secret-file="+writeFile(t, keyText(4)))
+	base, stop := startForge(t, args)
+	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	for path, want := range map[string][]string{
+		"/acme/app/pulls":          {"Add search", "Open", "topic", "main"},
+		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?"},
+	} {
+		status, body := getPage(t, base, path, session)
+		if status != http.StatusOK || strings.Contains(body, "Outdated") {
+			t.Errorf("%s: status %d, want 200 and a current version:\n%s", path, status, body)
+		}
+		for _, s := range want {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s: no %q in:\n%s", path, s, body)
+			}
+		}
+		for _, s := range []string{testAccount, "sentinel", "mgt_"} {
+			if strings.Contains(body, s) {
+				t.Errorf("%s shows %q:\n%s", path, s, body)
+			}
+		}
+	}
+	if status, _ := getPage(t, base, "/acme/app/pulls/"+testAccount, session); status != http.StatusNotFound {
+		t.Errorf("unknown pull request: status %d, want 404", status)
+	}
+
+	// A refresh between two pages of comments gives a notice, and its link shows
+	// the new version.
+	version := pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID}
+	for i := range 30 {
+		if _, err := pulls.AddComment(t.Context(), db, pulls.CommentRequest{
+			Version: version, Author: actor, IdempotencyKey: fmt.Sprintf("comment-%d", i), Body: "Why?",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/acme/app/pulls/" + pr.ID
+	_, body := getPage(t, base, path, session)
+	_, rest, found := strings.Cut(body, `<a href="`+path+`?cursor=`)
+	cursor, _, _ := strings.Cut(rest, `"`)
+	if !found {
+		t.Fatalf("no link to a second page in:\n%s", body)
+	}
+	if status, body := getPage(t, base, path+"?cursor="+cursor, session); status != http.StatusOK {
+		t.Errorf("second page: status %d, want 200:\n%s", status, body)
+	}
+	if _, err := pulls.Refresh(t.Context(), db, pulls.RefreshRequest{
+		Version: version, Author: actor, IdempotencyKey: "refresh",
+		SourceOID: strings.Repeat("1", 40), TargetOID: strings.Repeat("2", 40), MergeBaseOID: strings.Repeat("3", 40),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := getPage(t, base, path+"?cursor="+cursor, session); status != http.StatusConflict || !strings.Contains(body, `<a href="`+path+`">`) {
+		t.Errorf("second page after a refresh: status %d, want 409 and a link to the pull request:\n%s", status, body)
+	}
+	if status, body := getPage(t, base, path, session); status != http.StatusOK || !strings.Contains(body, "No comments found.") {
+		t.Errorf("new version: status %d, want 200 and no comments:\n%s", status, body)
+	}
+	wantCleanLog(t, stop())
+}
+
+// Nothing listens on the DSN's port, so the pages are 503 with the reviewer
+// secret, and don't exist without it.
+func TestServePullPagesWithoutDatabase(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	p := newIdP(t)
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+pullStorage(t, p).URL,
+		"-database-dsn-file="+writeFile(t, "postgres://sentinel:sentinel@127.0.0.1:1/sentinel?sslmode=disable"))
+	for want, extra := range map[int][]string{
+		http.StatusNotFound:           nil,
+		http.StatusServiceUnavailable: {"-reviewer-secret-file=" + writeFile(t, keyText(4))},
+	} {
+		base, stop := startForge(t, append(slices.Clone(args), extra...))
+		session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+		for _, path := range []string{"/acme/app/pulls", "/acme/app/pulls/" + testAccount} {
+			if status, body := getPage(t, base, path, session); status != want || strings.Contains(body, "sentinel") {
+				t.Errorf("%s: status %d, want %d:\n%s", path, status, want, body)
+			}
+		}
+		wantCleanLog(t, stop())
+	}
 }

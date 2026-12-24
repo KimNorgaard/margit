@@ -1,6 +1,6 @@
 // Package webui serves the forge's read-only repository browser. It reads
-// everything but profiles through the Storage API, and escapes all repository
-// text. See docs/adr/0074-web-ui-architecture.md,
+// everything but profiles and pull requests through the Storage API, and
+// escapes all repository text. See docs/adr/0074-web-ui-architecture.md,
 // docs/adr/0075-browser-sessions.md and docs/adr/0082-forge-profiles.md.
 package webui
 
@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -80,6 +81,9 @@ type handler struct {
 	// signed-in request.
 	client *client.Client
 
+	// signedIn is set in that copy.
+	signedIn bool
+
 	// auth is nil when sign-in is off.
 	auth  *Auth
 	log   *slog.Logger
@@ -104,6 +108,16 @@ type view struct {
 	// and Handle is the visitor's own handle on that page.
 	ProfileLink bool
 	Handle      string
+
+	// PullsLink shows the link to the repository's pull requests. Pulls belongs
+	// to that page, and Pull to the page of one pull request.
+	PullsLink bool
+	Pulls     []pullRow
+	Pull      *pullDetails
+
+	// Restart is the URL of the pull request on the error page for
+	// errStalePage, and empty on every other page.
+	Restart string
 
 	// Message says what went wrong, on the home and error pages, and why a
 	// file or diff page has no text.
@@ -154,7 +168,7 @@ type view struct {
 	Commits []commitRow
 
 	// First and Next are the URLs of the first and the next page of a history
-	// or a list of refs, and empty where there is no such link.
+	// or a list of refs, pull requests or comments, and empty where there is no such link.
 	First string
 	Next  string
 
@@ -220,13 +234,20 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page((*handler).tags))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page((*handler).commit))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.page((*handler).diff))
-	mux.HandleFunc("GET /-/assets/{file}", h.asset)
+	// A wildcard for the file would conflict with /{org}/{repo}/pulls.
+	for name := range assetTypes {
+		mux.HandleFunc("GET /-/assets/"+name, h.asset)
+	}
 	if auth != nil {
 		mux.HandleFunc("GET /-/login", h.login)
 		mux.HandleFunc("GET /-/callback", h.callback)
 		mux.HandleFunc("POST /-/logout", h.logout)
 		if auth.LookupProfile != nil {
 			mux.HandleFunc("GET /-/profile", h.profile)
+		}
+		if auth.ListPulls != nil {
+			mux.HandleFunc("GET /{org}/{repo}/pulls", h.page((*handler).pulls))
+			mux.HandleFunc("GET /{org}/{repo}/pulls/{id}", h.page((*handler).pull))
 		}
 	}
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { h.fail(w, r, errNotFound) })
@@ -360,17 +381,22 @@ func splitRef(ref string) (kind, name string) {
 }
 
 // quotedRef disambiguates names that display alike after escaping or
-// UTF-8 replacement. Some invisible characters count as printable in Go.
+// UTF-8 replacement.
 func quotedRef(name string) string {
-	if strings.ContainsFunc(name, func(r rune) bool {
-		return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
-	}) {
+	if strings.ContainsFunc(name, ignorable) {
 		return strconv.QuoteToASCII(name)
 	}
 	if quoted := strconv.Quote(name); quoted != `"`+name+`"` {
 		return quoted
 	}
 	return ""
+}
+
+// ignorable reports whether r is one of the invisible characters that Go counts
+// as graphic and printable. U+2800 is the blank braille pattern, which Unicode
+// counts as a symbol.
+func ignorable(r rune) bool {
+	return r == '\u2800' || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // The values of a ref page's view parameter say which page its links open. A
@@ -517,9 +543,15 @@ func unborn(r *http.Request, err error) bool {
 	return r.PathValue("path") == "" && q.Get("ref") == "" && q.Get("cursor") == "" && statusCode(err) == http.StatusNotFound
 }
 
-// statusCode returns the status of an error response from storage, and 0 for
-// any other error.
+// statusCode returns the status of an error response from storage or of a
+// refusal by Auth.ListPulls or Auth.ReadPull, and 0 for any other error.
 func statusCode(err error) int {
+	if e, ok := errors.AsType[interface {
+		error
+		HTTPStatus() int
+	}](err); ok {
+		return e.HTTPStatus()
+	}
 	var e *client.Error
 	if errors.As(err, &e) {
 		return e.StatusCode
@@ -760,7 +792,7 @@ func (v *view) subject(msg string) string {
 	s, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
 	s = v.line(strings.TrimSpace(s), maxSubject)
 	// The subject is the link to the commit, so it needs something to see.
-	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsGraphic(r) && !unicode.IsSpace(r) }) {
+	if !visible(s) {
 		return "(no subject)"
 	}
 	return s
@@ -978,18 +1010,13 @@ func pageURL(repo *storageapiv1.Repository, route, ref, path string) string {
 func display(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
 
 func (h *handler) asset(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("file")
-	ctype, ok := assetTypes[name]
-	if !ok {
-		h.fail(w, r, errNotFound)
-		return
-	}
+	name := path.Base(r.URL.Path)
 	b, err := assets.ReadFile("assets/" + name)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Type", assetTypes[name])
 	_, _ = w.Write(b) // #nosec G705 -- The bytes come only from the embedded asset allowlist.
 }
 
@@ -1017,6 +1044,15 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusBadGateway
 	v := &view{Template: "error", Title: "Storage unavailable", Message: "The storage server didn't answer as expected. Try again later."}
 	switch {
+	case errors.Is(err, errStalePage):
+		status = http.StatusConflict
+		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
+		v.Restart = pullURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, r.PathValue("id"))
+		v.Title, v.Message = "Pull request refreshed", "This pull request was refreshed before this page could be shown. Open the current version to see its commits and comments."
+	case errors.Is(err, errPulls):
+		status = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "10")
+		v.Title, v.Message = "Pull requests unavailable", "Pull requests can't be read right now. Try again in a few seconds."
 	case errors.Is(err, errNotFound), errors.Is(err, client.ErrName),
 		code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusUnprocessableEntity:
@@ -1047,6 +1083,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 // cookie. A session that storage refuses keeps its sign-out form.
 func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *view) {
 	if h.auth != nil {
+		v.PullsLink = h.auth.ListPulls != nil
 		if s, _ := h.session(r); s != nil {
 			v.CSRF = h.auth.csrfToken(s)
 			v.ProfileLink = h.auth.LookupProfile != nil

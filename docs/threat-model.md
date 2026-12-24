@@ -165,7 +165,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B6 | Pod to webhook receivers | Push event delivery |
 | B7 | Operator to pod | Flags, Secrets, `margit-store` commands, the admin listener |
 | B8 | CLI on the client host | Token storage and git credential helpers |
-| B9 | Browser to forge | Sign-in, logout and repository pages |
+| B9 | Browser to forge | Sign-in, logout, repository pages and read-only pull request pages |
 | B10 | Forge to pod | The session routes under `/-/sessions`, Storage API reads with a session's token, and the active accounts route with a caller's token and the forge's reviewer secret |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
 | B12 | API client to forge | Opening, listing, reading, refreshing and closing pull requests, reading their diffs, and adding and listing comments, with an access token |
@@ -373,6 +373,7 @@ Controls without a path are in `internal/transport/webui/auth.go`, and tests wit
 | T9.9 | S | The next user of a shared browser signs in again after a logout | None. Logout leaves the identity provider's session alone | None | Accepted ([ADR 0075](adr/0075-browser-sessions.md)): that session belongs to the identity provider |
 | T9.10 | S | A sign-in gives one person's handle to another person's account | `profile.go` `signInProfile`: assigns only for the human account storage names for the new session, and only if its subject is the issuer-qualified `sub` of the ID token. A mismatch sets no cookie. A handle grants no access | `TestSignInProfile` | Controlled. After a database restore, only the operator can keep a lost handle from going to somebody else ([recovery.md](recovery.md#restore-missing-handles)) |
 | T9.11 | I | The profile page shows somebody else's handle, or tells a caller who has an account | `profile.go` `ownHandle`: asks storage for the caller on every request and takes the account from nowhere else. A caller without an account and one without a profile get the same page. The log and the error pages name nobody | `TestProfilePage`, `TestProfilePageFresh` | Controlled |
+| T9.12 | I | A pull request page shows a record or a person to a visitor without access | `pulls.go` `pullCursor` refuses an anonymous visitor before any read. `internal/forge/pulls/read.go` `ReadList`, `ReadPull`: the API's checks with the session's read token, and the repository ID again after the last query. `cmd/margit-forge/pulls.go` `showPulls` passes on no account ID or subject | `TestPullsNeedSignIn`, `TestPullErrors`, `TestHostilePulls`, `pulls` `TestReadPull`, `TestReadRefused`, `cmd/margit-forge` `TestServePullPages` | Controlled. Comments and titles are what a writer typed, and can name anyone |
 
 ### B10: forge to pod
 
