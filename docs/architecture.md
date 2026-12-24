@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in and read-only repository pages, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, and read-only repository and pull request pages, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -671,7 +671,8 @@ Compare returns the two commits it resolved from one manifest, so a client can p
 Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
 It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
-The CLI and the web UI use only the public APIs, and the web UI also uses the session routes.
+The CLI and the web UI's repository pages use only the public APIs, and the web UI also uses the session routes.
+The web UI's [pull request pages](#web-ui) run the Forge API's code in the same process.
 
 ## Forge database migrations
 
@@ -746,7 +747,7 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 - A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
 
 The browser and Git paths do not call the migrator.
-With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so does the [pull request API](#forge-pull-requests) when it is on.
+With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests) and the web UI's pull request pages when that API is on.
 Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
 ## Forge profiles
@@ -833,6 +834,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   A patch doesn't name its merge base, and two tips can have several, so the handler sends the recorded one as `base`.
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
+  The [web UI](#web-ui) has read-only pages of its own.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 
@@ -933,6 +935,18 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - A diff page replaces the same characters as a file page, but shows the CR of CRLF too, so a change of line endings is visible.
 - Adjacent lines of one kind share one element, and a patch with more than 10,000 such groups is shown without colors.
   This keeps a patch of very short lines from growing many times larger as HTML.
+- With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
+  A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
+  The pages change nothing and show no diff, no earlier version and nobody's name.
+- An anonymous visitor gets the same sign-in page for every pull request URL, before the forge asks storage or the database anything.
+- The pull request pages use the session's read token and share the API's code for access checks and queries.
+  `pulls.ReadPull` reads the pull request and its comments under one set of checks, and asks for the repository again after the last query.
+- `cmd/margit-forge` passes the functions that read pull requests to the web UI, as it does for profiles, and leaves out account IDs and subjects.
+- A page shows 30 pull requests, newest first, or 30 comments, oldest first.
+  The cursor in the link to more comments is opaque to the web UI and bound to the version whose comments the page shows.
+  If the pull request is refreshed between two pages or while any page loads, including the first, the visitor gets a 409 page that says so and links to the current version without a cursor.
+  A URL with more than one cursor is refused.
+  Comments and titles are escaped as plain text, with the same characters replaced as on a file page.
 
 ## CLI
 

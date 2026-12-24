@@ -1,0 +1,346 @@
+package webui_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/transport/webui"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+const pullID = "01JP0000000000000000000000"
+
+// refused is an error as from internal/forge/pulls.
+type refused int
+
+func (refused) Error() string     { return "refused" }
+func (r refused) HTTPStatus() int { return int(r) }
+
+// pullStore is behind the pull request pages. It asks storage for the
+// repository with the visitor's client, as the real one does.
+type pullStore struct {
+	list    []webui.PullRequest
+	details *webui.PullDetails
+	next    string
+	err     error
+
+	calls  int
+	cursor string // of the last call
+}
+
+func (s *pullStore) check(ctx context.Context, c *client.Client, org, repo, cursor string) error {
+	s.calls++
+	s.cursor = cursor
+	if s.err != nil {
+		return s.err
+	}
+	_, err := c.GetRepo(ctx, org, repo)
+	return err
+}
+
+// pullPod returns a pod of e with pull request pages.
+func (e *authEnv) pullPod(s *pullStore) http.Handler {
+	auth := e.auth
+	auth.ListPulls = func(ctx context.Context, c *client.Client, org, repo, cursor string) ([]webui.PullRequest, string, error) {
+		if err := s.check(ctx, c, org, repo, cursor); err != nil {
+			return nil, "", err
+		}
+		return s.list, s.next, nil
+	}
+	auth.ReadPull = func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (*webui.PullDetails, string, error) {
+		if err := s.check(ctx, c, org, repo, cursor); err != nil {
+			return nil, "", err
+		}
+		if id != pullID {
+			return nil, "", refused(http.StatusNotFound)
+		}
+		return s.details, s.next, nil
+	}
+	return e.pod(auth)
+}
+
+func newPullStore() *pullStore {
+	pr := webui.PullRequest{
+		ID: pullID, Title: "Add search", CreatedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC),
+		SourceRef: "refs/heads/topic", TargetRef: mainRef,
+	}
+	return &pullStore{
+		list: []webui.PullRequest{pr},
+		details: &webui.PullDetails{
+			PullRequest: pr, SourceOID: oid(5), TargetOID: oid(1), MergeBaseOID: oid(2),
+			Comments: []webui.PullComment{{Body: "Why?\nReally.", CreatedAt: pr.CreatedAt}},
+		},
+	}
+}
+
+func TestPullPages(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+
+	// The repository is private.
+	_, body := b.get(t, pod, "/acme/secret")
+	contains(t, body, `<a href="/acme/secret/pulls">Pull requests</a>`)
+
+	w, body := b.get(t, pod, "/acme/secret/pulls")
+	if w.Code != http.StatusOK {
+		t.Errorf("list: status %d", w.Code)
+	}
+	contains(t, body, `<a href="/acme/secret/pulls/`+pullID+`"><bdi>Add search</bdi></a>`,
+		"Open · <bdi>topic</bdi> into <bdi>main</bdi> · 2026-12-23 12:00")
+	if strings.Contains(body, "<nav") {
+		t.Errorf("one page has links to others:\n%s", body)
+	}
+
+	w, body = b.get(t, pod, "/acme/secret/pulls/"+pullID)
+	if w.Code != http.StatusOK {
+		t.Errorf("pull request: status %d", w.Code)
+	}
+	contains(t, body, "<bdi>Add search</bdi>", ">Open<", "<bdi>topic</bdi>", "<bdi>main</bdi>",
+		`href="/acme/secret/commit/`+oid(5)+`"`, `href="/acme/secret/commit/`+oid(1)+`"`, `href="/acme/secret/commit/`+oid(2)+`"`,
+		"Why?\nReally.</div>")
+	if strings.Contains(body, "Outdated") {
+		t.Errorf("a current version is shown as outdated:\n%s", body)
+	}
+
+	s.details.Outdated, s.details.Closed, s.details.Comments = true, true, nil
+	_, body = b.get(t, pod, "/acme/secret/pulls/"+pullID)
+	contains(t, body, "Outdated.", ">Closed<", "No comments found.")
+	s.list = nil
+	_, body = b.get(t, pod, "/acme/secret/pulls")
+	contains(t, body, "No pull requests found.")
+}
+
+func TestPullPaging(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	s.next = "01JN0000000000000000000000"
+	for path, labels := range map[string][2]string{
+		"/acme/app/pulls":           {"Newest", "Older"},
+		"/acme/app/pulls/" + pullID: {"Current discussion", "Newer"},
+	} {
+		_, body := b.get(t, pod, path)
+		next := path + "?cursor=" + s.next
+		contains(t, body, `<a href="`+next+`" rel="next">`+labels[1]+`</a>`)
+		if strings.Contains(body, labels[0]+"</a>") {
+			t.Errorf("%s links to itself:\n%s", path, body)
+		}
+		_, body = b.get(t, pod, next)
+		contains(t, body, `<a href="`+path+`">`+labels[0]+`</a>`)
+		if s.cursor != s.next {
+			t.Errorf("%s: cursor %q, want %q", path, s.cursor, s.next)
+		}
+	}
+	calls := s.calls
+	for _, path := range []string{"/acme/app/pulls", "/acme/app/pulls/" + pullID} {
+		for _, query := range []string{"cursor=%zz", "cursor=a&cursor=b", "cursor=a&cursor=a", "cursor=&cursor=a"} {
+			if w, _ := b.get(t, pod, path+"?"+query); w.Code != http.StatusNotFound || s.calls != calls {
+				t.Errorf("%s?%s: status %d, %d reads, want 404 and none", path, query, w.Code, s.calls-calls)
+			}
+		}
+	}
+}
+
+// A refresh during the first load or between two pages of comments gives a
+// notice that fits both, because the visitor may not have seen any comments.
+func TestPullRefreshed(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	path := "/acme/secret/pulls/" + pullID
+	s.next = "opaque.+/&=<cursor>"
+	_, body := b.get(t, pod, path)
+	next := href(t, body, "Newer")
+
+	for _, tt := range []struct{ name, url, cursor string }{
+		{"first page", path, ""},
+		{"next page", next, s.next},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s.err = refused(http.StatusConflict)
+			w, body := b.get(t, pod, tt.url)
+			if w.Code != http.StatusConflict || s.cursor != tt.cursor {
+				t.Errorf("status %d, cursor %q, want 409 and %q", w.Code, s.cursor, tt.cursor)
+			}
+			contains(t, body, "<h1>Pull request refreshed</h1>", "was refreshed before this page could be shown")
+			if strings.Contains(body, "Add search") || strings.Contains(body, "Really.") || strings.Contains(body, "cursor=") {
+				t.Errorf("the notice shows the record or the old cursor:\n%s", body)
+			}
+			if strings.Contains(body, "previous page") {
+				t.Errorf("the notice assumes an earlier page:\n%s", body)
+			}
+			restart := href(t, body, "Show the current version")
+			if restart != path {
+				t.Errorf("the notice links to %q, want %q", restart, path)
+			}
+
+			s.err = nil
+			if w, _ := b.get(t, pod, restart); w.Code != http.StatusOK || s.cursor != "" {
+				t.Errorf("current version: status %d, cursor %q, want 200 and none", w.Code, s.cursor)
+			}
+		})
+	}
+}
+
+func TestHostilePulls(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	const script = "<script>alert(1)</script>"
+	pr := webui.PullRequest{ID: pullID, Title: script + "\u202e", SourceRef: "refs/heads/<b>\xff", TargetRef: mainRef}
+	s.list = []webui.PullRequest{pr}
+	s.details.PullRequest = pr
+	s.details.Comments = []webui.PullComment{{Body: script + "\u202e</div>"}}
+	for _, path := range []string{"/acme/app/pulls", "/acme/app/pulls/" + pullID} {
+		_, body := b.get(t, pod, path)
+		contains(t, body, "&lt;script&gt;alert(1)&lt;/script&gt;\uFFFD", "bidirectional", "<bdi>&lt;b&gt;\uFFFD</bdi>", `&lt;b&gt;\xff`)
+		if strings.Contains(body, "<script") || strings.Contains(body, "<b>") || strings.Contains(body, "\u202e") {
+			t.Errorf("%s isn't escaped:\n%s", path, body)
+		}
+	}
+
+	for title, want := range map[string]string{
+		"\u200b":           "(no visible title)",
+		"\ufe0f\ufe0f":     "(no visible title)",
+		"\u3164\U000e0100": "(no visible title)",
+		"\u2800\u2800":     "(no visible title)",
+		"\u2764\ufe0f":     "\u2764\ufe0f",
+	} {
+		s.list[0].Title, s.details.Title = title, title
+		for _, path := range []string{"/acme/app/pulls", "/acme/app/pulls/" + pullID} {
+			_, body := b.get(t, pod, path)
+			contains(t, body, "<bdi>"+want+"</bdi>")
+		}
+	}
+}
+
+// U+2800 looks blank but counts as printable, so every page that names a branch
+// must quote it.
+func TestBlankBranchName(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	const ref = "refs/heads/\u2800"
+	e.store.private.refs["acme/secret"] = []string{ref}
+	e.store.private.trees["acme/secret "+ref+" "] = storageapiv1.Tree{}
+	s.list[0].SourceRef, s.details.SourceRef = ref, ref
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	for _, path := range []string{
+		"/acme/secret/pulls", "/acme/secret/pulls/" + pullID,
+		"/acme/secret/branches/", "/acme/secret?ref=refs/heads/%E2%A0%80",
+	} {
+		w, body := b.get(t, pod, path)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: status %d, want 200", path, w.Code)
+		}
+		contains(t, body, "<bdi>\u2800</bdi> <code>&#34;\\u2800&#34;</code>")
+	}
+}
+
+// An anonymous visitor learns nothing about the repository, not even whether
+// it exists.
+func TestPullsNeedSignIn(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod := e.pullPod(s)
+	_, body := get(t, pod, "/acme/app")
+	contains(t, body, `<a href="/acme/app/pulls">Pull requests</a>`)
+
+	before := len(e.store.public.requests)
+	want := ""
+	for _, path := range []string{"/acme/app/pulls", "/acme/secret/pulls", "/acme/missing/pulls", "/acme/secret/pulls/" + pullID, "/acme/secret/pulls/x"} {
+		w, body := get(t, pod, path)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, want 401", path, w.Code)
+		}
+		contains(t, body, "Sign-in required", `href="/-/login"`)
+		if want == "" {
+			want = body
+		}
+		if body != want {
+			t.Errorf("%s differs from the page of another repository:\n%s", path, body)
+		}
+	}
+	if s.calls != 0 || len(e.store.public.requests) != before {
+		t.Errorf("%d reads and %d storage requests for an anonymous visitor", s.calls, len(e.store.public.requests)-before)
+	}
+
+	// A bad session never counts as an anonymous visitor.
+	b := browser{sessionCookie: "x"}
+	w, body := b.get(t, pod, "/acme/app/pulls")
+	if w.Code != http.StatusUnauthorized || s.calls != 0 {
+		t.Errorf("bad session: status %d, %d reads", w.Code, s.calls)
+	}
+	contains(t, body, "Session ended")
+}
+
+func TestPullErrors(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	for name, tt := range map[string]struct {
+		err    error
+		status int
+		want   string
+	}{
+		"token refused": {refused(401), 401, "Session ended"},
+		"denied":        {refused(403), 404, "you don&#39;t have access"},
+		"missing":       {refused(404), 404, "you don&#39;t have access"},
+		"bad cursor":    {refused(422), 404, "Not found"},
+		"storage busy":  {refused(429), 503, "Storage busy"},
+		"outage":        {errors.New("step failed"), 503, "Pull requests unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.err = tt.err
+			for _, path := range []string{"/acme/secret/pulls", "/acme/secret/pulls/" + pullID} {
+				w, body := b.get(t, pod, path)
+				if w.Code != tt.status || (w.Header().Get("Retry-After") != "") != (tt.status == 503) {
+					t.Errorf("%s: status %d, headers %v, want %d", path, w.Code, w.Header(), tt.status)
+				}
+				contains(t, body, tt.want)
+				if strings.Contains(body, "Add search") || strings.Contains(body, tt.err.Error()) {
+					t.Errorf("%s shows the record or the error:\n%s", path, body)
+				}
+			}
+		})
+	}
+
+	// Storage refuses a repository that the visitor can't read or that is
+	// missing.
+	s.err = nil
+	if w, _ := b.get(t, pod, "/acme/missing/pulls"); w.Code != http.StatusNotFound {
+		t.Errorf("missing repository: status %d, want 404", w.Code)
+	}
+	if !strings.Contains(e.logs.String(), "step failed") || strings.Contains(e.logs.String(), "acme") {
+		t.Errorf("the log lacks the outage or names the repository:\n%s", e.logs.String())
+	}
+}
+
+func TestPullsReadOnlyAndOff(t *testing.T) {
+	e := newAuthEnv(t)
+	b := browser{}
+	e.signIn(t, b)
+	pod := e.pullPod(newPullStore())
+	for _, path := range []string{"/acme/app/pulls", "/acme/app/pulls/" + pullID} {
+		if w, _ := b.do(t, pod, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)); w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: status %d, want 405", path, w.Code)
+		}
+		if w, _ := b.get(t, e.pods[0], path); w.Code != http.StatusNotFound {
+			t.Errorf("%s with the API off: status %d, want 404", path, w.Code)
+		}
+	}
+	if _, body := b.get(t, e.pods[0], "/acme/app"); strings.Contains(body, "/pulls") {
+		t.Errorf("the link is there with the API off:\n%s", body)
+	}
+	if _, body := get(t, start(t, newStorage()), "/acme/app"); strings.Contains(body, "/pulls") {
+		t.Errorf("the link is there with sign-in off:\n%s", body)
+	}
+	if w, _ := get(t, pod, "/-/assets/missing"); w.Code != http.StatusNotFound {
+		t.Errorf("unknown asset: status %d, want 404", w.Code)
+	}
+}

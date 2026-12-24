@@ -1776,6 +1776,7 @@ Bootstrapping an empty replacement cannot restore collaboration data.
 A visitor enters an organization name, picks a repository and browses its branches, tags, directories, text files, commit history and commit diffs.
 Anyone can browse public repositories.
 With [sign-in](#sign-in) turned on, users can also browse the private repositories they can read.
+With the [pull request API](#pull-request-api) turned on too, signed-in users can read [pull requests](#pull-request-pages).
 Releases don't include it, so build it with `just build`.
 
 | Flag | Default | Meaning |
@@ -1795,6 +1796,7 @@ Releases don't include it, so build it with `just build`.
   An organization page makes one for every 30 repositories.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   The [profile page](#profile-page) makes two and reads the forge database.
+  A list of pull requests makes four and the page of one pull request five, the session's included, and both read the forge database.
   Storage sees them all coming from the forge.
 - `GET /` answers without calling storage, so it works as a probe.
 
@@ -2043,7 +2045,7 @@ A new person could then take somebody else's handle.
 ### Pull request API
 
 API clients can open, list, read, refresh and close pull requests, read their diffs, and add and list comments on a version ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
-The API is off by default, and the web UI doesn't show pull requests.
+The API is off by default, and turning it on also turns on the web UI's [pull request pages](#pull-request-pages).
 
 These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
 There is no approval or merge yet.
@@ -2054,7 +2056,7 @@ A diff lists commits and changed files, or is a patch of at most 1 MiB for `Acce
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-reviewer-secret-file` | empty | File with the reviewer secret, which turns the API on. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
+| `-reviewer-secret-file` | empty | File with the reviewer secret, which turns on the API and the web UI's pull request pages. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
 
 The API needs all of these:
 
@@ -2147,6 +2149,24 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.
 - Remove the flag from every forge pod before you restore the database or the bucket, and see [Reconcile with storage](recovery.md#reconcile-with-storage).
+
+#### Pull request pages
+
+With the API on, each repository's file and history pages link to `/{org}/{repo}/pulls`, which lists its pull requests.
+The page of a pull request shows its branches, its recorded commits and the comments on its current version.
+The pages are read-only, so opening, commenting, refreshing and closing still need the API.
+They need no flag, grant or secret besides those for the API.
+
+| Status | Meaning |
+|---|---|
+| 401 | The visitor isn't signed in, or storage refused the session |
+| 404 | There is no such pull request, the user can't read the repository, the URL's `cursor` is invalid or repeated, or the API is off |
+| 409 | The pull request was refreshed while the page loaded, or since the previous page of comments. The page links to the current version |
+| 503 | Storage or PostgreSQL failed or is busy, the schema doesn't match the build, or a storage pod lacks `GET /-/api/v1/caller` |
+
+- An anonymous visitor gets the 401 for public repositories too, whether or not the repository exists.
+- The page of a pull request includes a comparison, which takes one of storage's read slots.
+- These pages count toward the web UI's limit of 16 pages at once, apart from the 16 requests of the API.
 
 ## Webhooks
 

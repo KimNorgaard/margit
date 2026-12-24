@@ -120,6 +120,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			auth.AssignProfile = store.assignAtSignIn
 			auth.LookupProfile = store.lookup
 		}
+		if reviewerSecret != "" {
+			showPulls(auth, store.db)
+		}
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
