@@ -39,8 +39,13 @@ type Node struct {
 
 	repoID string
 
-	// The first key after the node's range, nil if the range has no end.
-	end []byte
+	// Whether the node is below the root.
+	child bool
+
+	// The first key of the node's range, nil on the path of first children from
+	// the root, and the first key after it, nil if the range has no end. Both are
+	// copies, because the caller can change the parent they come from.
+	start, end []byte
 }
 
 // Record is one record of a leaf. Its key is valid.
@@ -65,9 +70,12 @@ func (n *Node) DecodeChild(i int, b []byte) (*Node, error) {
 	if i < 0 || i >= len(n.Children) {
 		return nil, fmt.Errorf("%w: parent has no child %d", ErrNode, i)
 	}
-	end := n.end
+	start, end := n.start, n.end
+	if i > 0 {
+		start = bytes.Clone(n.Children[i].GetFirstKey())
+	}
 	if i+1 < len(n.Children) {
-		end = n.Children[i+1].GetFirstKey()
+		end = bytes.Clone(n.Children[i+1].GetFirstKey())
 	}
 	c, err := decode(b, n.repoID, end)
 	if err != nil {
@@ -82,6 +90,7 @@ func (n *Node) DecodeChild(i int, b []byte) (*Node, error) {
 	if !bytes.Equal(c.firstKey(), n.Children[i].GetFirstKey()) {
 		return nil, fmt.Errorf("%w: first key isn't the one in the parent", ErrNode)
 	}
+	c.child, c.start = true, start
 	return c, nil
 }
 
