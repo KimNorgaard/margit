@@ -145,13 +145,15 @@
 </div>
 {{range .Commit.Parents}}<p class="notice">{{if $.Commit.MoreParents}}<strong>Merge commit.</strong> Compared with its first parent <a href="{{.URL}}"><code>{{.Name}}</code></a> only. Other parents not compared: {{$.Commit.MoreParents}}.{{else}}Compared with its parent <a href="{{.URL}}"><code>{{.Name}}</code></a>.{{end}}</p>
 {{else}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
-{{end}}{{if .Message}}<p>{{.Message}}</p>
-{{else if .Patch}}{{template "bidi" .}}{{if .UnusualBreaks}}<p class="notice">This diff shows line breaks other than LF as symbols. Different separators can look identical.</p>
+{{end}}{{template "bidi" .}}{{template "patch" .}}{{template "foot" .}}{{end}}
+
+{{define "patch"}}{{if .Message}}<p>{{.Message}}</p>
+{{else if .Patch}}{{if .UnusualBreaks}}<p class="notice">This diff shows line breaks other than LF as symbols. Different separators can look identical.</p>
 {{end}}{{if .Uncolored}}<p class="notice">This diff has too many separate changes to color. It is shown in full.</p>
 {{end}}<pre class="patch" tabindex="0" role="region" aria-label="Unified diff"><code>
 {{- range .Patch}}{{if eq .Kind "add"}}<ins>{{.Text}}</ins>{{else if eq .Kind "del"}}<del>{{.Text}}</del>{{else if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end -}}
 </code></pre>
-{{end}}{{template "foot" .}}{{end}}
+{{end}}{{end}}
 
 {{define "branch"}}<bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}{{end}}
 
@@ -171,6 +173,9 @@
 <div class="bar">
   <h1><bdi>{{.Pull.Title}}</bdi></h1>
   <span class="muted">{{.Pull.State}}</span>
+  {{- if .Pull.Changes}}
+  <a href="{{.Pull.Changes}}">Changes</a>
+  {{- end}}
   <a href="/{{.Org}}/{{.Repo}}/pulls">All pull requests</a>
 </div>
 {{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice"><strong>Outdated.</strong> A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
@@ -187,6 +192,40 @@
 {{else}}<p>No comments found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">Current discussion</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
 {{end}}{{template "foot" .}}{{end}}
+
+{{define "file-name"}}<span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{end}}
+
+{{define "changes"}}{{template "head" .}}
+{{with .Changes}}<div class="bar">
+  <h1>{{if .File}}Changes in {{template "file-name" .File}}{{else}}Changes{{end}}</h1>
+  {{- if .File}}
+  <a href="{{.URL}}">All changes</a>
+  {{- end}}
+  <a href="{{.Discussion}}">Current discussion</a>
+</div>
+{{end}}{{template "bidi" .}}{{with .Changes}}<dl>
+  <dt>Version</dt><dd><code>{{.Version}}</code></dd>
+{{- if not .File}}
+  <dt>Source</dt><dd><a href="{{.Source.URL}}"><code>{{.Source.Name}}</code></a></dd>
+  <dt>Target</dt><dd><a href="{{.Target.URL}}"><code>{{.Target.Name}}</code></a></dd>
+  <dt>Merge base</dt><dd><a href="{{.MergeBase.URL}}"><code>{{.MergeBase.Name}}</code></a></dd>
+  <dt>In git</dt><dd><code>{{.Command}}</code></dd>
+  <dt>Commits</dt><dd>{{.Commits}}</dd>
+  <dt>Files</dt><dd>{{len .Files}}{{if $.Truncated}} listed{{end}}</dd>
+  <dt>Lines</dt><dd>+{{.Additions}} −{{.Deletions}}</dd>
+{{- end}}
+</dl>
+{{if not .File}}{{if $.Truncated}}<p class="notice"><strong>Incomplete.</strong> This comparison is too large to show in full. Commits or files can be missing, and the counts of files and lines cover only the files listed here. Use git to see all of it.</p>
+{{end}}{{if .Files}}<table class="files" aria-label="Changed files">
+<thead><tr><th scope="col">File</th><th scope="col">Change</th><th scope="col">Lines</th></tr></thead>
+<tbody>
+{{range .Files}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{template "file-name" .}}</a>{{else}}{{template "file-name" .}}{{end}}
+{{- if .Generated}} <span class="muted">Generated or lock file</span>{{end}}
+{{- if not (or .URL .Binary)}} <span class="muted">Path too long for a link</span>{{end}}</td><td>{{.Status}}</td><td>{{if .Binary}}Binary{{else}}+{{.Additions}} −{{.Deletions}}{{end}}</td></tr>
+{{end}}</tbody>
+</table>
+{{else if not $.Truncated}}<p>This version changes no files.</p>
+{{end}}{{end}}{{end}}{{template "patch" .}}{{template "foot" .}}{{end}}
 
 {{define "profile"}}{{template "head" .}}
 <div class="bar"><h1>Profile</h1></div>

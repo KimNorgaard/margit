@@ -946,7 +946,18 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   This keeps a patch of very short lines from growing many times larger as HTML.
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
-  The pages change nothing and show no diff, no earlier version and nobody's name.
+  The pages change nothing and show nobody's name.
+- The page of a pull request links to the changes in its current version, and reads no diff itself.
+  The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
+  It lists the changed files with their line counts, and says so when files or commits are missing.
+- Each text file links to a page that reads the patch of that file and not the summary.
+  The link holds the raw bytes of the path, and of the old path for a rename.
+  A file has no link if it is binary, if either path is over 4,096 decoded bytes or if the link would be over 8 KiB.
+- The changes page reads a patch by itself only when a complete summary lists a single file, which is text and has at most 500 changed lines.
+  It reads none if the old or new name marks a lock file or generated file.
+  The size of a patch is known only after reading it, and one over 100 KiB is shown only on the file's own page.
+  With more than one file, each patch is read only when the visitor opens the file's page.
+- The page of a file shows its patch as a commit's diff page does, with the same limits.
 - An anonymous visitor gets the same sign-in page for every pull request URL, before the forge asks storage or the database anything.
 - The pull request pages use the session's read token and share the API's code for access checks and queries.
   `pulls.ReadPull` reads the pull request and its comments under one set of checks, and asks for the repository again after the last query.

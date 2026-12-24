@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,7 +139,8 @@ func getPage(t *testing.T, base, path string, session *http.Cookie) (status int,
 }
 
 // pullStorage is profileStorage with the private repository acme/app, whose
-// branches are at the commits 1 and 2.
+// branches are at the commits 1 and 2. Between their merge base 3 and commit 1,
+// old.go was renamed to new.go.
 func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 	t.Helper()
 	sessions := profileStorage(t, p, map[string]string{"login-1": testAccount})
@@ -151,6 +154,23 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 				map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},
 				map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": oid("1")},
 			}})
+		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare":
+			writeJSON(w, map[string]any{
+				"base_oid": oid("2"), "head_oid": oid("1"), "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
+				"commits": []any{map[string]any{"oid": oid("1")}}, "truncated": false,
+				"files": []any{map[string]any{
+					"path": "new.go", "path_raw": []byte("new.go"), "old_path": "old.go", "old_path_raw": []byte("old.go"),
+					"status": "renamed", "additions": 1, "deletions": 0,
+				}},
+			})
+		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare/file":
+			want := url.Values{"base": {oid("3")}, "head": {oid("1")}, "path": {"new.go"}, "old_path": {"old.go"}}
+			if r.URL.RawQuery != want.Encode() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(w, "@@ -0,0 +1 @@\n+package search\n")
 		default:
 			sessions.Config.Handler.ServeHTTP(w, r)
 		}
@@ -182,13 +202,25 @@ func TestServePullPages(t *testing.T) {
 	}
 
 	p := newIdP(t)
-	args := append(flags(authArgs(t, p.URL)), "-storage-url="+pullStorage(t, p).URL, "-database-dsn-file="+file,
+	repos := pullStorage(t, p)
+	var revoked atomic.Bool
+	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if revoked.Load() && strings.HasPrefix(r.URL.Path, "/-/api/v1/repos/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		repos.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer storage.Close()
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL, "-database-dsn-file="+file,
 		"-reviewer-secret-file="+writeFile(t, keyText(4)))
 	base, stop := startForge(t, args)
 	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	changes := "/acme/app/pulls/" + pr.ID + "/versions/" + pr.Version.ID + "/changes"
+	filePatch := changes + "?old_path=old.go&path=new.go"
 	for path, want := range map[string][]string{
 		"/acme/app/pulls":          {"Add search", "Open", "topic", "main"},
-		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?"},
+		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", `<a href="` + changes + `">`},
 	} {
 		status, body := getPage(t, base, path, session)
 		if status != http.StatusOK || strings.Contains(body, "Outdated") {
@@ -231,7 +263,7 @@ func TestServePullPages(t *testing.T) {
 	}
 	if _, err := pulls.Refresh(t.Context(), db, pulls.RefreshRequest{
 		Version: version, Author: actor, IdempotencyKey: "refresh",
-		SourceOID: strings.Repeat("1", 40), TargetOID: strings.Repeat("2", 40), MergeBaseOID: strings.Repeat("3", 40),
+		SourceOID: strings.Repeat("4", 40), TargetOID: strings.Repeat("2", 40), MergeBaseOID: strings.Repeat("3", 40),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +273,43 @@ func TestServePullPages(t *testing.T) {
 	if status, body := getPage(t, base, path, session); status != http.StatusOK || !strings.Contains(body, "No comments found.") {
 		t.Errorf("new version: status %d, want 200 and no comments:\n%s", status, body)
 	}
+
+	// The changes pages still show the first version. The new one has another
+	// source commit, which storage has no answer for.
+	for path, want := range map[string][]string{
+		changes:   {pr.Version.ID, "1111111", "2222222", "3333333", "old.go", "new.go", "Renamed"},
+		filePatch: {pr.Version.ID, "old.go", "new.go", "package search"},
+	} {
+		status, body := getPage(t, base, path, session)
+		if status != http.StatusOK {
+			t.Errorf("%s: status %d, want 200:\n%s", path, status, body)
+		}
+		for _, s := range want {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s: no %q in:\n%s", path, s, body)
+			}
+		}
+		for _, s := range []string{testAccount, "sentinel", "mgt_"} {
+			if strings.Contains(body, s) {
+				t.Errorf("%s shows %q:\n%s", path, s, body)
+			}
+		}
+	}
+
+	// Neither page opens without a session, or after the visitor lost access to
+	// the repository.
+	wantRefused := func(who string, cookie *http.Cookie, want int) {
+		t.Helper()
+		for _, path := range []string{changes, filePatch} {
+			status, body := getPage(t, base, path, cookie)
+			if status != want || strings.Contains(body, "new.go") || strings.Contains(body, "package search") {
+				t.Errorf("%s, %s: status %d, want %d and no changes:\n%s", who, path, status, want, body)
+			}
+		}
+	}
+	wantRefused("anonymous", &http.Cookie{Name: "other", Value: "x"}, http.StatusUnauthorized)
+	revoked.Store(true)
+	wantRefused("without access", session, http.StatusNotFound)
 	wantCleanLog(t, stop())
 }
 

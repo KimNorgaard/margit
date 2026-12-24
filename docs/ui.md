@@ -20,8 +20,19 @@ Next, add review screens alongside the pull request workflow.
 
 ## Pull request pages
 
-[ADR 0090](adr/0090-browser-review-actions.md) is the accepted design.
-The browser forms it describes are not built yet.
+Signed-in users can list pull requests, read the comments on the current version and open its changes ([how they work](deployment.md#pull-request-pages)).
+
+- The Changes page belongs to one recorded version, whose ID is in its URL, so a push or refresh doesn't change what it compares.
+- It lists the changed files with their line counts, and links back to the current discussion.
+- Each text file links to a page with its unified diff, unless a path is over 4,096 bytes or the link would be over 8 KiB.
+  Nothing loads a diff in the background, and the conversation page reads none.
+- The Changes page shows a diff itself only when the list is complete and holds a single text file with at most 500 changed lines, and the diff is at most 100 KiB.
+  It doesn't for a lock file or generated file, judged by the old or new name.
+  Otherwise the visitor opens each diff from its file.
+- A diff over 1 MiB is never shown.
+  The Changes page has the `git diff` command to run in a clone.
+
+[ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms, which are not built yet.
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal, merge and reviewer assignment are outside that decision.
@@ -93,4 +104,4 @@ The core content is in the initial HTML response, so it is server-rendered.
 ## Open questions
 
 - Diff layout of the review screens: unified, split, or both.
-  Commit diffs are unified.
+  Commit diffs and the diffs of the Changes pages are unified.
