@@ -864,8 +864,10 @@ func TestHandlerPostLosesAccess(t *testing.T) {
 				traced := cfg.Copy()
 				traced.Tracer = queryHook(func(sql string) {
 					// Only the queries that read the record back match, and they come after
-					// the last check of write access.
-					if strings.Contains(sql, "FROM margit_collaboration.pull_requests p") || strings.Contains(sql, "FROM margit_collaboration.pull_request_comments") {
+					// the last check of write access. The insert of a comment also reads the
+					// comments, to find the parent, but starts with WITH.
+					if strings.HasPrefix(strings.TrimSpace(sql), "SELECT") &&
+						(strings.Contains(sql, "FROM margit_collaboration.pull_requests p") || strings.Contains(sql, "FROM margit_collaboration.pull_request_comments")) {
 						a.mu.Lock()
 						defer a.mu.Unlock()
 						queried = true

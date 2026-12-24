@@ -63,6 +63,21 @@ func TestRefreshDigest(t *testing.T) {
 	}
 }
 
+// As in TestOpenDigest. The first form is older than replies, so it has no
+// field for the parent.
+func TestCommentDigest(t *testing.T) {
+	r := CommentRequest{Version: VersionRef{RepositoryID: "repository", PullRequestID: "pull", VersionID: "version"}, Body: "Why?"}
+	want := sha512.Sum384([]byte("comment\x00pull\x00version\x00Why?"))
+	if got := r.digest(); !bytes.Equal(got, want[:]) {
+		t.Errorf("comment: got %x, want %x", got, want)
+	}
+	r.ParentID = "parent"
+	want = sha512.Sum384([]byte("reply\x00pull\x00version\x00parent\x00Why?"))
+	if got := r.digest(); !bytes.Equal(got, want[:]) {
+		t.Errorf("reply: got %x, want %x", got, want)
+	}
+}
+
 func TestNewID(t *testing.T) {
 	// The form that the tables require.
 	form := regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
