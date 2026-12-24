@@ -37,7 +37,7 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 	if len(root.ProtoReflect().GetUnknown()) > 0 {
 		return Record{}, false, fmt.Errorf("%w: root reference: unknown field", ErrNode)
 	}
-	if err := checkRef(root, repoID); err != nil {
+	if err := CheckRef(root, repoID); err != nil {
 		return Record{}, false, fmt.Errorf("%w: root reference: %w", ErrNode, err)
 	}
 
@@ -85,7 +85,7 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 }
 
 // readNode returns the bytes that ref names, after checking their size and
-// digest. The caller has checked ref with checkRef, which bounds the size.
+// digest. The caller has checked ref with CheckRef, which bounds the size.
 func readNode(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef) ([]byte, error) {
 	o, err := g.Get(ctx, ref.GetKey(), "")
 	if err != nil {
@@ -94,7 +94,7 @@ func readNode(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef
 	defer func() { _ = o.Body.Close() }()
 
 	// One byte past the size is enough to tell that the object is too long.
-	b, err := io.ReadAll(io.LimitReader(o.Body, int64(ref.GetSize())+1)) // #nosec G115 -- checkRef refuses a size above maxNodeSize.
+	b, err := io.ReadAll(io.LimitReader(o.Body, int64(ref.GetSize())+1)) // #nosec G115 -- CheckRef refuses a size above maxNodeSize.
 	if err != nil {
 		return nil, fmt.Errorf("reviewindex: read node: %w", err)
 	}

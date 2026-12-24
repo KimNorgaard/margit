@@ -328,6 +328,33 @@ func TestDecodeRootInvalid(t *testing.T) {
 	}
 }
 
+func TestCheckRef(t *testing.T) {
+	ref := func(key string, size uint64, digest int) *margitv1.ObjectRef {
+		return &margitv1.ObjectRef{Key: key, Size: size, Sha384: make([]byte, digest)}
+	}
+	for _, size := range []uint64{1, 16384} {
+		if err := reviewindex.CheckRef(ref(nodePrefix+idB, size, 48), idA); err != nil {
+			t.Errorf("size %d: %v", size, err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		ref  *margitv1.ObjectRef
+		repo string
+	}{
+		"nil":                {nil, idA},
+		"other repository":   {ref(nodePrefix+idB, 1, 48), idB},
+		"invalid repository": {ref("repos/x/review/"+idB, 1, 48), "x"},
+		"invalid node ID":    {ref(nodePrefix+"x", 1, 48), idA},
+		"size 0":             {ref(nodePrefix+idB, 0, 48), idA},
+		"size over 16 KiB":   {ref(nodePrefix+idB, 16385, 48), idA},
+		"short digest":       {ref(nodePrefix+idB, 1, 47), idA},
+	} {
+		if err := reviewindex.CheckRef(tc.ref, tc.repo); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestUnknownFields(t *testing.T) {
 	unknown := protowire.AppendVarint(protowire.AppendTag(nil, 99, protowire.VarintType), 1)
 

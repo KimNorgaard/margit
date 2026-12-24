@@ -178,9 +178,10 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 			case err != nil:
 				return err
 			default:
-				// manifest.Decode accepts no manifest with review state.
-				if e.GetSeq() == m.GetSeq() && len(e.GetReviewSha384()) > 0 {
-					v.problem(descs[i].GetKey(), "the entry signs review state, and the manifest has none")
+				if e.GetSeq() == m.GetSeq() {
+					if err := wal.CheckReviewHash(v.repoID, m, e); err != nil {
+						v.problem(descs[i].GetKey(), "the entry %v", err)
+					}
 				}
 				if msg := v.replay.undo(e); msg != "" {
 					v.problem(descs[i].GetKey(), "replay: %s", msg)

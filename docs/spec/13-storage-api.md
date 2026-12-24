@@ -668,7 +668,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    Every sequence number from `seq` down to 1 MUST appear exactly once.
    A number in the wrong place, or a chain that ends above 1, is a problem keyed by the manifest or checkpoint that holds the break, and the walk goes on from the entry it found.
    A checkpoint that fails ends the walk, because the entries below it can't be found.
-   A server MUST report a problem keyed by the entry at the manifest's `seq` when that entry has a non-empty `review_sha384`, because the manifest has no `review` to match it ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
+   A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `review`, or its absence, doesn't match that entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
    The replay below goes on after this problem.
    Verify doesn't compare `review_sha384` in older entries, and it can't tell when the entry at the manifest's `seq` was replaced by a signed one with the same state and no `review_sha384`.
 1. During the walk, it replays the entries backward from the manifest's refs, default branch and visibility, undoing each entry ([ADR 0052](../adr/0052-signed-state-hash.md)).
