@@ -41,7 +41,7 @@ input{width:min(100%,280px)}
 button{cursor:pointer}
 button:hover{background:var(--soft)}
 .error{margin-top:8px;color:var(--error)}
-.notice{margin-bottom:12px}
+.notice{margin-bottom:12px;overflow-wrap:anywhere}
 
 .repos{padding:0;list-style:none;border-top:1px solid var(--line)}
 .repos li{border-bottom:1px solid var(--line)}
@@ -74,6 +74,8 @@ dd{margin:0}
 .message{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .comments{margin:0;padding:0;list-style:none}
 .comments li{margin-bottom:12px}
+.comments li:target .message{border-color:var(--link)}
+.comments summary{width:max-content;color:var(--link);cursor:pointer}
 .comment{margin:12px 0}
 textarea{width:100%;padding:8px 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--control);border-radius:5px;resize:vertical}
 
