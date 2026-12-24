@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-24
 
 ## Abstract
 
@@ -153,19 +153,24 @@ The writer MUST send the uploads in this order:
 
 1. Pack data at `repos/<id>/packs/<ulid>.pack`, if the commit adds objects.
 1. Pack index at `repos/<id>/packs/<ulid>.idx`, sharing the pack data's ULID, if the commit adds objects.
+1. The new nodes of the review index at `repos/<id>/review/<ulid>`, in any order among themselves, if the commit changes the index ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 1. Signed WAL entry at `repos/<id>/wal/<seq>-<ulid>`, where `<seq>` is `snapshot.seq + 1` zero-padded to 20 digits and `<ulid>` is a fresh ULID.
 1. Manifest at `repos/<id>/manifest` with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS) against the snapshot version.
 
 Each step comes before the objects that point to it.
 Uploading pack data before its index keeps an index from existing before its pack data.
 Uploading both pack objects before the signed entry means the objects named by `Push.pack` already exist in the bucket, with `size` and `sha384` computed from the uploaded bytes, before the entry is signed and written.
-Uploading the signed entry before the manifest compare-and-swap means every object named by the new manifest is already durable at the instant the manifest becomes visible.
+Uploading every new review node before the signed entry means that the entry exists only after every node this attempt writes is stored.
+This does not cover the nodes that the new root keeps from the old index, because the writer doesn't read all of them and one can already be missing ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+The writer picks the entry's key before it uploads the nodes, because a record in them can name that key.
+Uploading the signed entry before the manifest compare-and-swap means every object the writer uploaded for the commit is already durable at the instant the manifest becomes visible.
 
-A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, or a visibility change, skips steps 1 and 2 and uploads only the signed entry before the manifest compare-and-swap.
-If step 1, 2, or 3 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, or a visibility change, skips steps 1 and 2.
+No commit changes the review index yet, so every commit skips step 3.
+If step 1, 2, 3, or 4 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
 Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
-If the first compare-and-swap in step 4 fails locally before anything is sent, the writer MUST report failed before commit.
-If step 4 returns success with a new version, the commit is durable and the writer returns the new manifest paired with that version.
+If the first compare-and-swap in step 5 fails locally before anything is sent, the writer MUST report failed before commit.
+If step 5 returns success with a new version, the commit is durable and the writer returns the new manifest paired with that version.
 
 ```mermaid
 sequenceDiagram
@@ -203,14 +208,14 @@ A commit separates pack uploads from metadata writes because their transfer size
 A Git push request body can be up to 2 GiB ([Spec 8, Git over HTTP](08-git-http.md)), so pack data and pack index uploads MUST NOT be bound by the short metadata deadlines.
 Pack uploads run under the caller's request deadline instead.
 
-Once any pack uploads finish, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
+Once any pack uploads finish, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
-Each individual object-store request inside that phase (the signed entry PUT, each manifest PUT, and each manifest GET during read-back) MUST carry its own 10-second timeout.
+Each individual object-store request inside that phase (each review node PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back) MUST carry its own 10-second timeout.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
 The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.2.
 
 A pack upload has no deadline of its own, and a pod can stall anywhere, so the whole commit needs one more bound.
-A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock or on its wall clock since its first upload for the commit, pack or entry.
+A writer MUST NOT send a manifest compare-and-swap, first or resent, once one day has passed on its monotonic clock or on its wall clock since its first upload for the commit, pack, review node or entry.
 It checks both clocks because each can miss the delay.
 The monotonic clock on Linux stops while a virtual machine is suspended, and the wall clock can step back.
 A wall clock that steps forward makes the writer fail a commit it could have sent, which is safe.
@@ -220,8 +225,8 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | Phase or request | Time bound | Reason |
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
-| Entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
-| Each entry PUT, manifest PUT, or manifest GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
+| Review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Each review node PUT, entry PUT, manifest PUT, or manifest GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
 ## 5. Resolving a failed CAS
@@ -395,7 +400,8 @@ The manifest remains consistent and the history remains linearizable at the mome
 | Crash or fault point | Objects left in the bucket | Visible to readers | Resulting commit state |
 | --- | --- | --- | --- |
 | After pack data or pack index upload | Unreferenced `.pack` (and `.idx`, if uploaded) under `repos/<id>/packs/` | No, manifest is unchanged | Definitely did not happen |
-| After signed entry upload, before CAS | Unreferenced pack objects and signed entry under `repos/<id>/packs/` and `repos/<id>/wal/` | No, manifest is unchanged | Definitely did not happen |
+| During or after review node uploads, before signed entry upload | Unreferenced pack objects and nodes under `repos/<id>/packs/` and `repos/<id>/review/` | No, manifest is unchanged | Definitely did not happen |
+| After signed entry upload, before CAS | Unreferenced pack objects, nodes and signed entry under `repos/<id>/packs/`, `repos/<id>/review/` and `repos/<id>/wal/` | No, manifest is unchanged | Definitely did not happen |
 | CAS sent, reply lost or pod crashes in flight | Either manifest is unchanged, or manifest advanced atomically to `seq + 1` | Either none of the change or all of it | Unknown until `repos/<id>/manifest` is read |
 | After CAS succeeds, before caller acknowledgment | Manifest at `seq + 1` references the new pack and signed entry | Yes, entire commit is visible | Durable, caller must fetch to observe it |
 

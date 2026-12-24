@@ -244,7 +244,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   LIST is used only to enumerate repositories and names, to read the audit log under `audit/`, by GC, and by `margit-store key revoke`.
   `key revoke` lists `repos/<id>/wal/` only for each entry's `LastModified`, and finds the entries through the manifest and its checkpoints ([ADR 0031](adr/0031-signing-key-revocation.md)).
   An audit event depends on no object but its signing keys, so listing `audit/` can't expose a partial write.
-- Uploads finish in order: pack data, its index, the WAL entry, then the manifest CAS.
+- Uploads finish in order: pack data, its index, any review index nodes, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
 - Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims) is a conditional write.
   Contended objects are never deleted, apart from the manifest of an unnamed repository, which GC deletes with the rest of the repository after the retention window.

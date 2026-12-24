@@ -20,11 +20,13 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// CommitTimeout bounds the entry upload, the manifest CAS and the read-back.
+// CommitTimeout bounds the uploads of review nodes and the entry, the manifest
+// CAS and the read-back.
 // Compaction keeps entries younger than twice this, so the read-back finds
 // them.
 const CommitTimeout = time.Minute
@@ -326,23 +328,38 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 		return manifest.Snapshot{}, manifest.Snapshot{}, err
 	}
 
-	rctx, rcancel := context.WithTimeout(ctx, requestTimeout)
-	entry, err := w.upload(rctx, entryPrefix(repoID, seq)+ulid.New(e.GetTime().AsTime()), bytes.NewReader(eb))
-	rcancel()
-	if err != nil {
-		return manifest.Snapshot{}, manifest.Snapshot{}, err
-	}
-	next.Entries = append(next.Entries, entry)
-	if capped {
-		if err := checkSize(snap.Manifest, next); err != nil {
-			return manifest.Snapshot{}, manifest.Snapshot{}, err
-		}
-	}
-	got, err = w.commit(ctx, repoID, snap, next, entry.GetKey(), start, firstCAS)
+	key := entryPrefix(repoID, seq) + ulid.New(e.GetTime().AsTime())
+	got, err = w.publish(ctx, repoID, snap, next, key, eb, nil, start, firstCAS, capped)
 	if errors.Is(err, ErrConflict) {
 		return manifest.Snapshot{}, got, err
 	}
 	return got, manifest.Snapshot{}, err
+}
+
+// publish uploads nodes, then the encoded entry eb at key, names the entry in
+// next and commits next on top of snap. A failed upload stops it before the
+// next step. The caller picks key, because a review record in nodes can name
+// it. It returns what commit returns.
+func (w *Writer) publish(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, key string, eb []byte, nodes []reviewindex.NewNode, start time.Time, firstCAS *time.Time, capped bool) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as attempt, ADR 0089 adds the key and nodes.
+	if len(nodes) > 0 {
+		if err := w.uploadReviewNodes(ctx, nodes); err != nil {
+			return manifest.Snapshot{}, err
+		}
+	}
+
+	rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	entry, err := w.upload(rctx, key, bytes.NewReader(eb))
+	cancel()
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	next.Entries = append(next.Entries, entry)
+	if capped {
+		if err := checkSize(snap.Manifest, next); err != nil {
+			return manifest.Snapshot{}, err
+		}
+	}
+	return w.commit(ctx, repoID, snap, next, key, start, firstCAS)
 }
 
 // apply checks updates against m and returns the next manifest, without its
