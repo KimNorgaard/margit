@@ -21,4 +21,9 @@ message BrowserSession {
   repeated string scopes = 5;
   // The issue time plus 8 hours.
   google.protobuf.Timestamp expires_at = 6;
+  // Ascending zero-based positions in scopes whose exact target had write or
+  // admin at sign-in. Empty unless the session was created with write. The
+  // session's access tokens never carry it. See
+  // docs/adr/0090-browser-review-actions.md.
+  repeated uint32 writable = 7;
 }

@@ -62,15 +62,18 @@ type Sessions struct {
 }
 
 // Create records and stores a new session of subject, and returns its ID and
-// expiry. It reduces scopes to read. digest is the SHA-256 of the session
-// secret.
-func (s *Sessions) Create(ctx context.Context, subject string, scopes []string, digest []byte) (id string, expires time.Time, err error) {
+// expiry. It reduces scopes to read. With write, the session also records which
+// of them had write or admin. digest is the SHA-256 of the session secret.
+func (s *Sessions) Create(ctx context.Context, subject string, scopes []string, write bool, digest []byte) (id string, expires time.Time, err error) {
 	if subject == "" || len(digest) != sha256.Size {
 		return "", time.Time{}, fmt.Errorf("%w: session subject or digest", ErrInvalid)
 	}
-	scopes, err = reduceScopes(scopes)
+	scopes, writable, err := reduceScopes(scopes)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if !write {
+		writable = nil
 	}
 	id = ulid.New(s.Now())
 	expires = expiresForSession(id)
@@ -81,6 +84,7 @@ func (s *Sessions) Create(ctx context.Context, subject string, scopes []string, 
 		Subject:       subject,
 		Scopes:        scopes,
 		ExpiresAt:     timestamppb.New(expires),
+		Writable:      writable,
 	}
 
 	// Every exchange would fail for a session whose tokens are too long. The
@@ -98,7 +102,7 @@ func (s *Sessions) Create(ctx context.Context, subject string, scopes []string, 
 	err = s.Audit.Write(ctx, &margitv1.AuditEvent{
 		Actor: subject, RequestId: requestid.FromContext(ctx),
 		Body: &margitv1.AuditEvent_SessionGrant{SessionGrant: &margitv1.SessionGrant{
-			SessionId: id, Subject: subject, Scopes: scopes, Expires: timestamppb.New(expires),
+			SessionId: id, Subject: subject, Scopes: scopes, Expires: timestamppb.New(expires), Writable: writable,
 		}},
 	})
 	if err != nil {
@@ -321,7 +325,7 @@ func openSession(keys Keys, id string, record []byte) (*margitv1.BrowserSession,
 	if err := proto.Unmarshal(signed.GetToken(), sess); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	scopes, err := reduceScopes(sess.GetScopes())
+	scopes, _, err := reduceScopes(sess.GetScopes())
 	switch {
 	case sess.GetSchemaVersion() != SessionSchemaVersion:
 		return nil, fmt.Errorf("%w: session schema version %d", ErrInvalid, sess.GetSchemaVersion())
@@ -336,14 +340,30 @@ func openSession(keys Keys, id string, record []byte) (*margitv1.BrowserSession,
 	case !slices.Equal(scopes, sess.GetScopes()):
 		return nil, fmt.Errorf("%w: session scopes aren't reduced to read", ErrInvalid)
 	}
+	if err := checkWritable(sess.GetWritable(), len(scopes)); err != nil {
+		return nil, err
+	}
 	return sess, nil
 }
 
+// checkWritable refuses writable unless it holds strictly ascending positions
+// in a list of n scopes.
+func checkWritable(writable []uint32, n int) error {
+	for i, pos := range writable {
+		if int64(pos) >= int64(n) || i > 0 && pos <= writable[i-1] {
+			return fmt.Errorf("%w: writable positions %v of %d session scopes", ErrInvalid, writable, n)
+		}
+	}
+	return nil
+}
+
 // reduceScopes maps every repository scope to read on the same target, sorts
-// and deduplicates the result, and drops host:admin. It refuses a scope that
-// isn't valid under Spec 9, section 8.2.
-func reduceScopes(scopes []string) ([]string, error) {
+// and deduplicates the result, and drops host:admin. writable holds the
+// ascending positions in the result whose exact target had write or admin. It
+// refuses a scope that isn't valid under Spec 9, section 8.2.
+func reduceScopes(scopes []string) (reduced []string, writable []uint32, err error) {
 	out := make([]string, 0, len(scopes))
+	canWrite := map[string]bool{}
 	for _, s := range scopes {
 		if s == "host:admin" {
 			continue
@@ -351,18 +371,31 @@ func reduceScopes(scopes []string) ([]string, error) {
 		target, action, _ := strings.Cut(s, ":")
 		org, repo, _ := strings.Cut(target, "/")
 		if action != "read" && action != "write" && action != "admin" {
-			return nil, fmt.Errorf("%w: scope %q", ErrInvalid, s)
+			return nil, nil, fmt.Errorf("%w: scope %q", ErrInvalid, s)
 		}
 		if err := names.CheckOrg(org); err != nil {
-			return nil, fmt.Errorf("%w: scope %q: %w", ErrInvalid, s, err)
+			return nil, nil, fmt.Errorf("%w: scope %q: %w", ErrInvalid, s, err)
 		}
 		if repo != "*" {
 			if err := names.CheckRepo(repo); err != nil {
-				return nil, fmt.Errorf("%w: scope %q: %w", ErrInvalid, s, err)
+				return nil, nil, fmt.Errorf("%w: scope %q: %w", ErrInvalid, s, err)
 			}
 		}
-		out = append(out, target+":read")
+		read := target + ":read"
+		out = append(out, read)
+		if action != "read" {
+			canWrite[read] = true
+		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out), nil
+	out = slices.Compact(out)
+
+	var pos uint32
+	for _, s := range out {
+		if canWrite[s] {
+			writable = append(writable, pos)
+		}
+		pos++
+	}
+	return out, writable, nil
 }

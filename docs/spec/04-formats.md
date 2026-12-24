@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-24
 
 ## Abstract
 
@@ -727,6 +727,18 @@ The MAC covers the ASCII string `margit.v1.BrowserSession`, one zero byte and th
 It uses HMAC-SHA-384 with the token key named by the MAC.
 The distinct prefix prevents a record from serving as an access token.
 A reader MUST verify the record MAC, schema version, session ID against the key, SHA-256 digest length, subject, reduced scopes and fixed expiry before accepting a session.
+
+The scopes say only what the session can read.
+`writable` records which of them the person could also write at sign-in, so that storage can later decide on a write without giving the forge a write token ([ADR 0090](../adr/0090-browser-review-actions.md)).
+It holds ascending zero-based positions in the final, sorted and deduplicated `scopes`.
+A position is listed when the scope map gave `write` or `admin` on exactly that target.
+A wildcard and a repository it covers are different targets, so `write` on `acme/*` doesn't list `acme/app:read`.
+A writer fills `writable` only for a session created with write, and leaves it empty for every other one.
+No route asks for such a session yet, and nothing reads the positions to allow a write.
+A reader MUST refuse a record in which `writable` repeats a position, isn't in ascending order or names a position outside `scopes`.
+Such a list has no single meaning, and guessing one could grant a write nobody gave.
+An older reader ignores the field and treats the session as one that only reads, so `schema_version` stays `1`.
+
 The logout marker is an empty object.
 
 ### 5.9. Account directory
@@ -1365,6 +1377,8 @@ message SessionGrant {
   repeated string scopes = 3;
   // When the session expires.
   google.protobuf.Timestamp expires = 4;
+  // As in BrowserSession.
+  repeated uint32 writable = 5;
 }
 
 // SessionEndRequested records a verified request to end a browser session,
@@ -1498,6 +1512,11 @@ message BrowserSession {
   repeated string scopes = 5;
   // The issue time plus 8 hours.
   google.protobuf.Timestamp expires_at = 6;
+  // Ascending zero-based positions in scopes whose exact target had write or
+  // admin at sign-in. Empty unless the session was created with write. The
+  // session's access tokens never carry it. See
+  // docs/adr/0090-browser-review-actions.md.
+  repeated uint32 writable = 7;
 }
 ```
 

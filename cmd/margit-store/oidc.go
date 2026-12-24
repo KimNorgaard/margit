@@ -274,7 +274,7 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 		ClientID: f.forgeClientID,
 		Secrets:  f.sessionSecrets,
 		Create: func(ctx context.Context, subject string, scopes []string, digest []byte) (string, time.Time, error) {
-			id, expires, err := s.Create(ctx, subject, scopes, digest)
+			id, expires, err := s.Create(ctx, subject, scopes, false, digest)
 			return id, expires, sessionError(err)
 		},
 		Exchange: func(ctx context.Context, id string, digest []byte) (string, error) {

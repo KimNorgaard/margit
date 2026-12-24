@@ -67,6 +67,8 @@ message SessionGrant {
   repeated string scopes = 3;
   // When the session expires.
   google.protobuf.Timestamp expires = 4;
+  // As in BrowserSession.
+  repeated uint32 writable = 5;
 }
 
 // SessionEndRequested records a verified request to end a browser session,

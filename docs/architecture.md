@@ -545,6 +545,8 @@ Its log names the kind of failure without the text of the store's error.
   Exchanges leave no audit event.
 - A session carries the user's repository scopes reduced to `read`, without groups or `host:admin`.
   They are fixed at sign-in, so a group change at the identity provider takes effect at the next one.
+  `token.Sessions.Create` can also record which of those scopes had `write` or `admin` ([ADR 0090](adr/0090-browser-review-actions.md)).
+  `serve` doesn't ask for that yet, and the session's tokens stay read-only either way.
 - An exchange that starts after a confirmed logout fails on every pod.
   A read token issued before the logout works until it expires, at most 5 minutes later.
   Its ID is the session's, so revoking the ID or the subject ends the session and its tokens.
