@@ -1,0 +1,185 @@
+package pulls
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// DiffRequest names what ReadChanges or ReadFilePatch reads. All of it comes
+// from the visitor's request.
+type DiffRequest struct {
+	Org, Repo string
+
+	// ID is that of the pull request, and Version that of one of its versions,
+	// which need not be the current one.
+	ID, Version string
+
+	// Path and OldPath select one changed file by the raw bytes of PathRaw and
+	// OldPathRaw in the comparison. OldPath is "" unless the file was renamed.
+	// ReadChanges ignores both.
+	Path, OldPath string
+}
+
+// ReadChanges returns the comparison of a version's recorded commits for the
+// web UI, as the API's diff route does. storage acts as the signed-in visitor,
+// and errors are as for ReadPull. A comparison that storage can't make, or that
+// is too large, is a refusal with status 422.
+func ReadChanges(ctx context.Context, db *sql.DB, storage *client.Client, r DiffRequest) (*storageapiv1.Comparison, error) {
+	c := call{client: storage, org: r.Org, repo: r.Repo}
+	pr, err := c.version(ctx, db, r.ID, r.Version)
+	if err != nil {
+		return nil, err
+	}
+	cmp, err := c.changes(ctx, pr.Version)
+	if err := c.recheck(ctx, pr.RepositoryID, err); err != nil {
+		return nil, err
+	}
+	return cmp, nil
+}
+
+// ReadFilePatch returns the patch of one changed file of a version for the web
+// UI, as the API's route for it does. Errors are as for ReadChanges, and paths
+// that can't name a changed file are a 422 too.
+func ReadFilePatch(ctx context.Context, db *sql.DB, storage *client.Client, r DiffRequest) ([]byte, error) {
+	if err := checkPaths(r.Path, r.OldPath); err != nil {
+		return nil, err
+	}
+	c := call{client: storage, org: r.Org, repo: r.Repo}
+	pr, err := c.version(ctx, db, r.ID, r.Version)
+	if err != nil {
+		return nil, err
+	}
+	patch, err := c.filePatch(ctx, pr.Version, r.Path, r.OldPath)
+	if err := c.recheck(ctx, pr.RepositoryID, err); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
+// recheck is checkRead after a comparison that ended with diffErr, which it
+// returns if the caller still has access. A 422 tells the caller about the
+// version, as a success does, so it needs the check too.
+func (c call) recheck(ctx context.Context, repositoryID string, diffErr error) error {
+	ref, refused := errors.AsType[*refusal](diffErr)
+	if diffErr != nil && (!refused || ref.status != http.StatusUnprocessableEntity) {
+		return diffErr
+	}
+	if err := c.checkRead(ctx, repositoryID); err != nil {
+		return err
+	}
+	return diffErr
+}
+
+func (h *handler) getFilePatch(r *http.Request, c call) (int, any, error) {
+	path, oldPath, err := readFileQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx := r.Context()
+	pr, err := c.version(ctx, h.db, r.PathValue("id"), r.PathValue("version"))
+	if err != nil {
+		return 0, nil, err
+	}
+	patch, err := c.filePatch(ctx, pr.Version, path, oldPath)
+	return http.StatusOK, patch, err
+}
+
+// readFileQuery reads the query of the route for one file's patch. oldPath is ""
+// if the query has none.
+func readFileQuery(query string) (path, oldPath string, err error) {
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return "", "", &refusal{http.StatusBadRequest, "malformed query string"}
+	}
+	if len(q["path"]) != 1 {
+		return "", "", &refusal{http.StatusUnprocessableEntity, "exactly one path is required"}
+	}
+	if old := q["old_path"]; len(old) > 1 || len(old) == 1 && old[0] == "" {
+		return "", "", &refusal{http.StatusUnprocessableEntity, "old_path must have one value that isn't empty, or be left out"}
+	}
+	path, oldPath = q.Get("path"), q.Get("old_path")
+	return path, oldPath, checkPaths(path, oldPath)
+}
+
+// maxPathBytes bounds each path of a request for one file's patch.
+const maxPathBytes = 4096
+
+// checkPaths refuses paths that can't name a changed file. oldPath is "" for a
+// file that wasn't renamed.
+func checkPaths(path, oldPath string) error {
+	if len(path) > maxPathBytes || len(oldPath) > maxPathBytes {
+		return &refusal{http.StatusUnprocessableEntity, "a path must be at most 4096 bytes"}
+	}
+	if !cleanPath(path) || oldPath != "" && !cleanPath(oldPath) {
+		return &refusal{http.StatusUnprocessableEntity, "a path must be relative and clean, without empty, . or .. names or NUL"}
+	}
+	if path == oldPath {
+		return &refusal{http.StatusUnprocessableEntity, "old_path must differ from path"}
+	}
+	return nil
+}
+
+func cleanPath(p string) bool {
+	for name := range strings.SplitSeq(p, "/") {
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "\x00") {
+			return false
+		}
+	}
+	return true
+}
+
+// version returns a pull request with one of its versions in place of the
+// current one, after the first access check.
+func (c call) version(ctx context.Context, db *sql.DB, id, version string) (PullRequest, error) {
+	_, repo, err := c.access(ctx)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if !ulid.MatchString(id) || !ulid.MatchString(version) {
+		return PullRequest{}, databaseError(ErrNotFound)
+	}
+	pr, err := GetVersion(ctx, db, repo.Id, id, version)
+	return pr, databaseError(err)
+}
+
+// changes compares the recorded commits of v.
+func (c call) changes(ctx context.Context, v Version) (*storageapiv1.Comparison, error) {
+	// Compare refuses an answer about other commits than these two.
+	cmp, err := c.client.Compare(ctx, c.org, c.repo, v.TargetOID, v.SourceOID)
+	if err != nil {
+		return nil, diffError(err)
+	}
+	if cmp.MergeBase != v.MergeBaseOID {
+		return nil, errors.New("pulls: storage compared a version from another merge base than the recorded one")
+	}
+	return cmp, nil
+}
+
+// patch returns the patch of v.
+//
+// A patch doesn't name its merge base, and the two tips can have several. The
+// recorded one is an ancestor of the source, so as base it leaves storage no
+// choice.
+func (c call) patch(ctx context.Context, v Version) ([]byte, error) {
+	patch, err := c.client.ComparePatch(ctx, c.org, c.repo, v.MergeBaseOID, v.SourceOID)
+	return patch, diffError(err)
+}
+
+// filePatch is patch for one changed file. checkPaths has accepted the paths.
+func (c call) filePatch(ctx context.Context, v Version, path, oldPath string) ([]byte, error) {
+	patch, err := c.client.CompareFilePatch(ctx, c.org, c.repo, client.FilePatchQuery{
+		Base: v.MergeBaseOID, Head: v.SourceOID, Path: path, OldPath: oldPath,
+	})
+	if status(err) == http.StatusNotFound {
+		// Storage doesn't say which of the two is missing.
+		return nil, &refusal{http.StatusUnprocessableEntity, "storage has no such changed file in this version, or doesn't have its commits"}
+	}
+	return patch, diffError(err)
+}

@@ -2053,6 +2053,8 @@ Any person with an account and write access can close a pull request, and nothin
 The same people can refresh one after a push, which adds a version with the new commits and keeps the earlier ones.
 Comments can't be changed or removed through the API, and responses don't name their authors.
 A diff lists commits and changed files, or is a patch of at most 1 MiB for `Accept: text/plain`.
+The patch of a single changed file has a route of its own with the same limit ([Spec 14](spec/14-forge-api.md#651-one-file)).
+Upgrade every storage pod before the forge, because this route is 422 for every file while a storage pod doesn't know the request.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|

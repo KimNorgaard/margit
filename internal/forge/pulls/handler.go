@@ -83,6 +83,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, log *slog
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/close", h.route(h.closePull))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions", h.route(h.refreshPull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file", h.route(h.getFilePatch))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/comments", h.route(h.listComments))
 	return h
@@ -350,36 +351,16 @@ func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest
 // pin what it compares.
 func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
 	ctx := r.Context()
-	_, repo, err := c.access(ctx)
+	pr, err := c.version(ctx, h.db, r.PathValue("id"), r.PathValue("version"))
 	if err != nil {
 		return 0, nil, err
 	}
-	id, version := r.PathValue("id"), r.PathValue("version")
-	if !ulid.MatchString(id) || !ulid.MatchString(version) {
-		return 0, nil, databaseError(ErrNotFound)
-	}
-	pr, err := GetVersion(ctx, h.db, repo.Id, id, version)
-	if err != nil {
-		return 0, nil, databaseError(err)
-	}
-
 	if acceptsText(r) {
-		// A patch doesn't name its merge base, and the two tips can have several.
-		// The recorded one is an ancestor of the source, so as base it leaves
-		// storage no choice.
-		patch, err := c.client.ComparePatch(ctx, c.org, c.repo, pr.Version.MergeBaseOID, pr.Version.SourceOID)
-		return http.StatusOK, patch, diffError(err)
+		patch, err := c.patch(ctx, pr.Version)
+		return http.StatusOK, patch, err
 	}
-
-	// Compare refuses an answer about other commits than these two.
-	cmp, err := c.client.Compare(ctx, c.org, c.repo, pr.Version.TargetOID, pr.Version.SourceOID)
-	if err != nil {
-		return 0, nil, diffError(err)
-	}
-	if cmp.MergeBase != pr.Version.MergeBaseOID {
-		return 0, nil, errors.New("pulls: storage compared a version from another merge base than the recorded one")
-	}
-	return http.StatusOK, cmp, nil
+	cmp, err := c.changes(ctx, pr.Version)
+	return http.StatusOK, cmp, err
 }
 
 func (h *handler) addComment(r *http.Request, c call) (int, any, error) {

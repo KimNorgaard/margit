@@ -837,6 +837,10 @@ To open a pull request, the handler makes these calls to storage with the caller
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
 - With `Accept: text/plain` a diff is storage's patch from the recorded merge base to the recorded source commit, whole or refused with 422 over 1 MiB.
   A patch doesn't name its merge base, and two tips can have several, so the handler sends the recorded one as `base`.
+- The patch of one changed file has a route of its own, which passes the file's raw path, and the raw old path of a rename, to storage with the same two commits.
+  If storage has no such change, the answer is 422, and the handler never sends the whole patch instead.
+- `pulls.ReadChanges` and `pulls.ReadFilePatch` are the same two reads for a caller in the forge's own process.
+  They also ask for the repository again after the comparison, as `pulls.ReadPull` does.
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
   The [web UI](#web-ui) has read-only pages of its own.

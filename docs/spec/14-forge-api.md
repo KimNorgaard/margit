@@ -98,6 +98,7 @@ A 422 about the branches is therefore final only when no other attempt with the 
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls` | Read access | 200 and a page of pull requests |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}` | Read access | 200 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/diff` | Read access | 200 and a `Comparison`, or a patch for `Accept: text/plain` |
+| `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file` | Read access | 200 and the patch of one file |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/close` | An account and write access | 200 and a pull request |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions` | An account and write access | 201 and a pull request |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments` | An account and write access | 201 and a comment |
@@ -239,6 +240,34 @@ The recorded merge base is an ancestor of the source commit, so it is the only m
 
 If storage doesn't have the recorded commits, or can't compare them, the answer is 422.
 
+#### 6.5.1. One file
+
+The patch of a whole version can be too large to send while the patch of each file in it is small.
+A client can therefore read the `Comparison` first and then ask for the patch of one file in it.
+The version lookup, the recorded commits and the limit of 1 MiB are those of the patch in section 6.5.
+
+| Query parameter | Value |
+| --- | --- |
+| `path` | The bytes of the file's `path_raw`, percent-encoded |
+| `old_path` | The bytes of its `old_path_raw`, percent-encoded, only for a renamed file |
+
+Both are the decoded bytes and not the base64 text, and they need not be UTF-8.
+A path is relative and has no empty, `.` or `..` name and no NUL.
+`path` and `old_path` are each at most 4096 bytes, counted after percent-decoding.
+`old_path` isn't empty and differs from `path`.
+
+The answer is `text/plain; charset=utf-8` whatever the `Accept` header says, and an error is JSON.
+This is a route of its own because a forge that doesn't know it answers 404.
+An older forge would ignore a new parameter of the diff route and send the diff of the whole version.
+
+A malformed query string is 400.
+When storage denies the caller, is busy or can't answer, the status is the one in section 7 and not 422, because the file can still have a patch.
+
+- A server MUST refuse with 422 a well-formed query that doesn't have exactly one `path`, at most one `old_path`, and values that follow the rules above, because a path that is read in two ways can name another file than the client meant.
+- A server MUST answer 422 when storage answers that it has no such change, and MUST NOT send the patch of another file or of the whole version instead, because a reader would take it for the change of the file they opened.
+
+Storage gives the same answer for a file that didn't change, for missing commits and when it is too old to know the request, so the 422 doesn't say which of them it was.
+
 ### 6.6. Comments
 
 A comment is about one version as a whole.
@@ -334,13 +363,13 @@ A new version isn't registered in storage, so `independent_review_eligible` stay
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST doesn't have one `Idempotency-Key`, or the query string of a list is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST doesn't have one `Idempotency-Key`, or the query string of a list or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST is not a person with an account |
 | 404 | Unknown path, repository, pull request or version |
 | 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.6, 6.7 or 6.8, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7 or 6.8, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
