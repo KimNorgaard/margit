@@ -28,24 +28,7 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 	if err := CheckKey(key); err != nil {
 		return Record{}, false, err
 	}
-	if !ulid.Valid(repoID) {
-		return Record{}, false, fmt.Errorf("%w: invalid repository ID", ErrNode)
-	}
-	if throughSeq == 0 {
-		return Record{}, false, fmt.Errorf("%w: index without a sequence", ErrNode)
-	}
-	if len(root.ProtoReflect().GetUnknown()) > 0 {
-		return Record{}, false, fmt.Errorf("%w: root reference: unknown field", ErrNode)
-	}
-	if err := CheckRef(root, repoID); err != nil {
-		return Record{}, false, fmt.Errorf("%w: root reference: %w", ErrNode, err)
-	}
-
-	b, err := readNode(ctx, g, root)
-	if err != nil {
-		return Record{}, false, err
-	}
-	n, err := DecodeRoot(b, repoID)
+	n, err := readRoot(ctx, g, repoID, root, throughSeq)
 	if err != nil {
 		return Record{}, false, err
 	}
@@ -62,19 +45,11 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 			// The key sorts before every key in the index.
 			return Record{}, false, nil
 		}
-		if b, err = readNode(ctx, g, n.Children[i].GetNode()); err != nil {
-			return Record{}, false, err
-		}
-		if n, err = n.DecodeChild(i, b); err != nil {
+		if n, err = n.readChild(ctx, g, i, throughSeq); err != nil {
 			return Record{}, false, err
 		}
 	}
 
-	for i, r := range n.Records {
-		if r.Seq > throughSeq {
-			return Record{}, false, fmt.Errorf("%w: record %d: sequence is past the end of the index", ErrNode, i)
-		}
-	}
 	i, found := slices.BinarySearchFunc(n.Records, key, func(r Record, key []byte) int {
 		return bytes.Compare(r.Key, key)
 	})
@@ -82,6 +57,55 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 		return Record{}, false, nil
 	}
 	return n.Records[i], true, nil
+}
+
+// readRoot reads and checks the root of the index of repoID. It refuses an
+// invalid reference before it sends a request.
+func readRoot(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64) (*Node, error) {
+	if !ulid.Valid(repoID) {
+		return nil, fmt.Errorf("%w: invalid repository ID", ErrNode)
+	}
+	if throughSeq == 0 {
+		return nil, fmt.Errorf("%w: index without a sequence", ErrNode)
+	}
+	if len(root.ProtoReflect().GetUnknown()) > 0 {
+		return nil, fmt.Errorf("%w: root reference: unknown field", ErrNode)
+	}
+	if err := CheckRef(root, repoID); err != nil {
+		return nil, fmt.Errorf("%w: root reference: %w", ErrNode, err)
+	}
+	b, err := readNode(ctx, g, root)
+	if err != nil {
+		return nil, err
+	}
+	n, err := DecodeRoot(b, repoID)
+	if err != nil {
+		return nil, err
+	}
+	return n, n.checkSeqs(throughSeq)
+}
+
+// readChild reads the node that n.Children[i] names and checks it against n.
+func (n *Node) readChild(ctx context.Context, g objectstore.Getter, i int, throughSeq uint64) (*Node, error) {
+	b, err := readNode(ctx, g, n.Children[i].GetNode())
+	if err != nil {
+		return nil, err
+	}
+	c, err := n.DecodeChild(i, b)
+	if err != nil {
+		return nil, err
+	}
+	return c, c.checkSeqs(throughSeq)
+}
+
+// checkSeqs refuses a leaf with a record from after throughSeq.
+func (n *Node) checkSeqs(throughSeq uint64) error {
+	for i, r := range n.Records {
+		if r.Seq > throughSeq {
+			return fmt.Errorf("%w: record %d: sequence is past the end of the index", ErrNode, i)
+		}
+	}
+	return nil
 }
 
 // readNode returns the bytes that ref names, after checking their size and
