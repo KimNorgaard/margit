@@ -1816,8 +1816,9 @@ Sign-in is off by default ([ADR 0075](adr/0075-browser-sessions.md)).
 It needs [human login](#human-login) on storage, and storage applies the same groups claim and scope map to it.
 
 - A session lasts 8 hours and is never extended.
-- A session can only read.
+- The tokens of a session can only read.
   Every repository scope of the user becomes `read` on the same target, and `host:admin` is dropped.
+  With the [comment form](#comment-form) on, storage also records where the user could write, and the forge can only ask about it.
 - The scopes are fixed at sign-in, so a change to a user's groups or to the scope map applies from the next sign-in.
 - The browser holds only a cookie with the session ID and a random secret.
   Storage tokens stay in the forge, live at most 5 minutes and serve one page request each.
@@ -1855,7 +1856,7 @@ The forge needs every flag here except the last two, or none of them:
 | `-oidc-client-secret-file` | empty | File with that client's secret |
 | `-session-secret-file` | empty | File with the session secret, the same as on storage |
 | `-login-key-file` | empty | File with the key that encrypts the login cookie |
-| `-csrf-key-file` | empty | File with the key that protects the sign-out form |
+| `-csrf-key-file` | empty | File with the key that protects the sign-out and comment forms |
 | `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included |
 | `-oidc-algorithms` | As on storage | Accepted ID token signature algorithms, which must match storage's if you set them there |
 
@@ -1906,7 +1907,7 @@ To go back to a storage build without `/-/sessions`, turn sign-in off first.
 #### Network
 
 - Terminate TLS in front of the forge, because browsers send its cookies only over HTTPS.
-- Pass the `Cookie`, `Origin` and `Sec-Fetch-Site` headers through unchanged, because sign-out checks them.
+- Pass the `Cookie`, `Origin` and `Sec-Fetch-Site` headers through unchanged, because sign-out and the [comment form](#comment-form) check them.
 - Leave the query string of `/-/callback` out of the ingress's access log, because it holds the login code.
   The forge's own log leaves it out.
 - The forge connects to `-storage-url`, the issuer, and the token and JWKS endpoints that the issuer's discovery document names, all over HTTPS.
@@ -1929,7 +1930,7 @@ The forge accepts one value of each of its other secrets:
 | Secret | Effect of replacing it |
 |---|---|
 | Login key | Sign-ins in progress fail, and the user starts again |
-| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded |
+| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment from such a page is refused once, and the answer has a new form |
 | OIDC client secret | Sign-ins fail on pods whose secret the IdP doesn't accept, so let the IdP accept both during the rollout if it can |
 
 None of them ends a session.
@@ -2163,8 +2164,8 @@ With the API on, each repository's file and history pages link to `/{org}/{repo}
 The page of a pull request shows its branches, its recorded commits and the comments on its current version.
 It links to the changes in that version, which list the changed files, and each text file links to its diff.
 A link to the changes keeps showing the same version after a refresh.
-The pages are read-only, so opening, commenting, refreshing and closing still need the API.
-They need no flag, grant or secret besides those for the API.
+Opening, refreshing and closing need the API, and so does commenting unless the [comment form](#comment-form) is on.
+The pages need no flag, grant or secret besides those for the API.
 
 | Status | Meaning |
 |---|---|
@@ -2183,6 +2184,35 @@ They need no flag, grant or secret besides those for the API.
   The list of changes makes five, or nine when it tries to show a diff itself, even if the diff turns out to be too large to show.
   The diff of a file makes five.
 - These pages count toward the web UI's limit of 16 pages at once, apart from the 16 requests of the API.
+
+#### Comment form
+
+Signed-in users with an account and write access can comment on the current version of a pull request in the browser ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
+Opening, refreshing, closing, replying and approving in the browser are not built yet.
+
+| Flag of `margit-forge serve` | Default | Meaning |
+|---|---|---|
+| `-browser-pull-requests` | `false` | Turns on the comment form. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+
+Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access`, and wait until no older pod runs.
+With the flag on, a sign-in or a comment that reaches an older pod is 503.
+To go back to an older storage build, remove the flag from every forge pod first.
+
+- Users who signed in before the flag was on have to sign in again to comment.
+- After you remove the flag, the form and its route are gone.
+  Sessions keep the right to prove write access for up to 8 hours.
+  If a cookie may be stolen, revoke its subject before you set the flag again.
+- With the form on, the page of a pull request makes two more Storage API calls.
+  If storage refuses the session in either call, the whole page is a 401 that offers a new sign-in.
+  If the user may not comment, or a call fails in another way, the page stays readable with a note in place of the form.
+  Only a failed call leaves a `pull request page without a comment form` line in the log.
+  In that line, `no_route=true` means that a storage pod lacks the route.
+- Posting a comment makes five calls, the session's included, and counts toward the web UI's limit of 16 pages at once.
+- The log has a `comment failed` line for each 503 and a `comment refused` line for every other refusal.
+  Neither has the text, the account or the repository.
+
+After a 401, 403, 404, 429, 503 or a lost reply, the comment may exist.
+The page then has an empty form, and sending the same text with it posts the comment at most once.
 
 ## Webhooks
 

@@ -1,7 +1,9 @@
-// Package webui serves the forge's read-only repository browser. It reads
-// everything but profiles and pull requests through the Storage API, and
-// escapes all repository text. See docs/adr/0074-web-ui-architecture.md,
-// docs/adr/0075-browser-sessions.md and docs/adr/0082-forge-profiles.md.
+// Package webui serves the forge's repository browser and its pull request
+// pages. It reads everything but profiles and pull requests through the Storage
+// API, and escapes all repository text. Its only form that changes a pull request
+// posts a comment. See docs/adr/0074-web-ui-architecture.md,
+// docs/adr/0075-browser-sessions.md, docs/adr/0082-forge-profiles.md and
+// docs/adr/0090-browser-review-actions.md.
 package webui
 
 import (
@@ -77,6 +79,9 @@ const reservedOrg = "api"
 
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// errorPage is the template of every page about a failure.
+const errorPage = "error"
+
 var errNotFound = errors.New("webui: not found")
 
 type handler struct {
@@ -107,6 +112,10 @@ type view struct {
 	CSRF        string
 	OfferSignIn bool
 
+	// NoForms leaves out the sign-out form and its token, on the answer to a
+	// pull request form from another site.
+	NoForms bool
+
 	// ProfileLink shows the link to the profile page beside the sign-out form,
 	// and Handle is the visitor's own handle on that page.
 	ProfileLink bool
@@ -118,11 +127,17 @@ type view struct {
 	Pulls     []pullRow
 	Pull      *pullDetails
 
+	// CommentForm is the comment form of a pull request page or of an error page
+	// after sending one. CommentNote says why a pull request page has none.
+	CommentForm *commentFormView
+	CommentNote string
+
 	// Changes belongs to the pages of a version's changes.
 	Changes *changes
 
 	// Restart is the URL of the pull request on the error pages for
-	// errStalePage and errNoChanges, and empty on every other page.
+	// errStalePage, errNoChanges and a used comment form, and empty on every
+	// other page.
 	Restart string
 
 	// Message says what went wrong, on the home and error pages, and why a
@@ -254,6 +269,9 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 		if auth.ListPulls != nil {
 			mux.HandleFunc("GET /{org}/{repo}/pulls", h.page((*handler).pulls))
 			mux.HandleFunc("GET /{org}/{repo}/pulls/{id}", h.page((*handler).pull))
+			if auth.AddComment != nil {
+				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/comments", h.postComment)
+			}
 			if auth.ReadChanges != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))
 			}
@@ -1065,7 +1083,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	code := statusCode(err)
 	status := http.StatusBadGateway
-	v := &view{Template: "error", Title: "Storage unavailable", Message: "The storage server didn't answer as expected. Try again later."}
+	v := &view{Template: errorPage, Title: "Storage unavailable", Message: "The storage server didn't answer as expected. Try again later."}
 	switch {
 	case errors.Is(err, errStalePage):
 		status = http.StatusConflict
@@ -1113,7 +1131,9 @@ func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *
 	if h.auth != nil {
 		v.PullsLink = h.auth.ListPulls != nil
 		if s, _ := h.session(r); s != nil {
-			v.CSRF = h.auth.csrfToken(s)
+			if !v.NoForms {
+				v.CSRF = h.auth.csrfToken(s)
+			}
 			v.ProfileLink = h.auth.LookupProfile != nil
 		} else {
 			v.SignIn = true

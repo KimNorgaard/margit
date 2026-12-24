@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -29,12 +31,13 @@ func TestReviewerSecretFlag(t *testing.T) {
 		usage bool
 		want  string
 	}{
-		"without database": {[]string{secret(keyText(4))}, true, "-reviewer-secret-file needs -database-dsn-file"},
-		"missing file":     {[]string{dsn, "-reviewer-secret-file=" + filepath.Join(t.TempDir(), "missing")}, false, "reviewer secret: "},
-		"malformed":        {[]string{dsn, secret("x")}, false, "reviewer secret: "},
-		"session secret":   {[]string{dsn, secret(keyText(1))}, false, "must differ"},
-		"login key":        {[]string{dsn, secret(keyText(2))}, false, "must differ"},
-		"CSRF key":         {[]string{dsn, secret(keyText(3))}, false, "must differ"},
+		"forms without the API": {[]string{dsn, "-browser-pull-requests"}, true, "-browser-pull-requests needs sign-in and -reviewer-secret-file"},
+		"without database":      {[]string{secret(keyText(4))}, true, "-reviewer-secret-file needs -database-dsn-file"},
+		"missing file":          {[]string{dsn, "-reviewer-secret-file=" + filepath.Join(t.TempDir(), "missing")}, false, "reviewer secret: "},
+		"malformed":             {[]string{dsn, secret("x")}, false, "reviewer secret: "},
+		"session secret":        {[]string{dsn, secret(keyText(1))}, false, "must differ"},
+		"login key":             {[]string{dsn, secret(keyText(2))}, false, "must differ"},
+		"CSRF key":              {[]string{dsn, secret(keyText(3))}, false, "must differ"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out strings.Builder
@@ -333,4 +336,88 @@ func TestServePullPagesWithoutDatabase(t *testing.T) {
 		}
 		wantCleanLog(t, stop())
 	}
+}
+
+// commentStorage is pullStorage for a session created with write access.
+func commentStorage(t *testing.T, p *fakeIdP) *httptest.Server {
+	t.Helper()
+	repos := pullStorage(t, p)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Authorization") + " " + r.URL.Path {
+		case "Bearer " + keyText(1) + " /-/sessions":
+			var in struct {
+				Write bool `json:"write"`
+			}
+			if err := json.UnmarshalRead(r.Body, &in); err != nil || !in.Write {
+				t.Errorf("session created with write %v, %v", in.Write, err)
+			}
+		case "Bearer " + keyText(1) + " /-/sessions/write-access":
+			writeJSON(w, map[string]string{"repository_id": otherAccount})
+			return
+		}
+		repos.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestServeComment(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	db, file := newTestDatabase(t)
+	if out, err := runDatabase(t, "bootstrap", "-database-dsn-file="+file); err != nil {
+		t.Fatal(out)
+	}
+	pr, err := pulls.Open(t.Context(), db, pulls.OpenRequest{
+		RepositoryID: otherAccount, Opener: pulls.Actor{AccountID: testAccount, Subject: "oidc-0123456789abcdef0123456789abcdef:sentinel"}, IdempotencyKey: "open", Title: "Add search",
+		SourceRef: "refs/heads/topic", TargetRef: "refs/heads/main",
+		SourceOID: strings.Repeat("1", 40), TargetOID: strings.Repeat("2", 40), MergeBaseOID: strings.Repeat("3", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := newIdP(t)
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+commentStorage(t, p).URL, "-database-dsn-file="+file,
+		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-browser-pull-requests")
+	base, stop := startForge(t, args)
+	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	path := "/acme/app/pulls/" + pr.ID
+	_, body := getPage(t, base, path, session)
+	form := url.Values{"body": {"Why?\r\nReally."}}
+	for _, m := range regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]+)">`).FindAllStringSubmatch(body, -1) {
+		form.Set(m[1], m[2])
+	}
+
+	// A retry of the same form posts nothing new.
+	for range 2 {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path+"/comments", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.AddCookie(&http.Cookie{Name: session.Name, Value: session.Value})
+		hc := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != path {
+			t.Fatalf("status %d, Location %q:\n%s", resp.StatusCode, resp.Header.Get("Location"), b)
+		}
+	}
+	comments, _, err := pulls.ListComments(t.Context(), db, pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID}, "", 10)
+	if err != nil || len(comments) != 1 || comments[0].Body != "Why?\nReally." || comments[0].Author.AccountID != testAccount {
+		t.Errorf("got %+v, %v, want one comment", comments, err)
+	}
+	if _, body := getPage(t, base, path, session); !strings.Contains(body, "Why?\nReally.</div>") {
+		t.Errorf("no comment in:\n%s", body)
+	}
+	log := stop()
+	if strings.Contains(log, "Really") {
+		t.Errorf("the comment is in the log:\n%s", log)
+	}
+	wantCleanLog(t, log)
 }

@@ -128,6 +128,15 @@ type Auth struct {
 	ReadChanges   func(ctx context.Context, c *client.Client, r DiffRequest) (*Comparison, error)
 	ReadFilePatch func(ctx context.Context, c *client.Client, r DiffRequest) ([]byte, error)
 
+	// AddComment posts a comment on a version. It is nil when the pull request
+	// forms are off, and set only together with ListPulls and ReadPull. The rules
+	// for access and errors are those of ListPulls, and it returns an error from
+	// p.Confirm as it is. After any other error the comment may exist.
+	//
+	// While it is set, a sign-in asks storage for a session that can prove write
+	// access.
+	AddComment func(ctx context.Context, c *client.Client, p CommentPost) error
+
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
 
@@ -265,6 +274,11 @@ func (a *Auth) csrfToken(s *session) string {
 	return base64url.EncodeToString(m.Sum(nil))
 }
 
+// validToken reports whether got is the form token of s.
+func (a *Auth) validToken(s *session, got string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(a.csrfToken(s))) == 1
+}
+
 func (a *Auth) loginAEAD() (cipher.AEAD, error) {
 	block, err := aes.NewCipher(a.LoginKey[:])
 	if err != nil {
@@ -385,7 +399,11 @@ func (h *handler) createSession(ctx context.Context, code string, ls loginState)
 		return nil, 0, err
 	}
 	// A failed create is never sent again, because it may have taken effect.
-	id, expires, err := h.auth.Sessions.Create(ctx, idToken, ls.Nonce, digest)
+	create := h.auth.Sessions.Create
+	if h.auth.AddComment != nil {
+		create = h.auth.Sessions.CreateWithWrite
+	}
+	id, expires, err := create(ctx, idToken, ls.Nonce, digest)
 	if errors.Is(err, client.ErrSignInRefused) {
 		return nil, 0, errNoAccess
 	}
@@ -436,7 +454,7 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	// PostForm leaves out the query, where a token could reach a log.
 	got := r.PostForm["csrf"]
-	if len(got) != 1 || subtle.ConstantTimeCompare([]byte(got[0]), []byte(h.auth.csrfToken(s))) != 1 {
+	if len(got) != 1 || !h.auth.validToken(s, got[0]) {
 		h.fail(w, r, errForbidden)
 		return
 	}
@@ -471,7 +489,7 @@ func (a *Auth) sameOrigin(r *http.Request) bool {
 // failAuth returns the status and the page for an error of sign-in, sign-out,
 // a session, a page that needs one or the profile page, and false for any other error.
 func failAuth(err error) (int, *view, bool) {
-	v := &view{Template: "error"}
+	v := &view{Template: errorPage}
 	switch {
 	case errors.Is(err, errSession):
 		v.Title, v.Message, v.OfferSignIn = "Session ended", "Your session has expired or is no longer valid. Sign in again to continue.", true

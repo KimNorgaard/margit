@@ -32,7 +32,16 @@ Signed-in users can list pull requests, read the comments on the current version
 - A diff over 1 MiB is never shown.
   The Changes page has the `git diff` command to run in a clone.
 
-[ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms, which are not built yet.
+With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version ([how it works](deployment.md#comment-form)).
+
+- A visitor who can't comment gets a note in place of the form.
+- After posting, the visitor returns to the first page of comments on the current version.
+  A new comment can be on a later page, because the oldest comments come first.
+- If the outcome of a comment is unknown, the page has an empty form that posts the same text at most once.
+  It never repeats the text, so the visitor enters it again.
+
+[ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
+The forms to open, refresh and close a pull request are not built yet, and the comment form can't reply to a comment.
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal, merge and reviewer assignment are outside that decision.
@@ -41,7 +50,7 @@ Signed-in users can list pull requests, read the comments on the current version
 - The forms are behind `-browser-pull-requests`, which is off by default and needs sign-in and the pull request API.
 - Open and refresh register with storage through new session routes, and session tokens stay read-only.
   They need a forge client credential and ship only in a release where the API registers too.
-  Comment and close can ship first.
+  Comment and close need no registration.
 
 ## Design reference
 

@@ -359,6 +359,64 @@ A new version isn't registered in storage, so `independent_review_eligible` stay
 - A server MUST record the caller's account ID and subject as the author of the new version, and MUST NOT change who opened the pull request, because a refresh by somebody else doesn't make the change theirs.
 - A server MUST NOT change an earlier version or its comments when it adds one, because they say what a reviewer looked at.
 
+### 6.9. The comment form
+
+A browser has a session cookie and no access token, so it can't use the routes above.
+The web UI therefore has a form of its own to comment on the current version, which the operator turns on separately ([ADR 0090](../adr/0090-browser-review-actions.md)).
+It makes the same record as section 6.6, under the same rules for keys.
+
+The form sends `POST /{org}/{repo}/pulls/{id}/comments` as `application/x-www-form-urlencoded`, with five fields.
+
+| Field | Value |
+| --- | --- |
+| `csrf` | The form token of the session ([Spec 9, Authentication and authorization](09-auth.md), section 7.6.4) |
+| `idempotency_key` | 32 random bytes in unpadded base64url |
+| `version_id` | ID of the version that the page showed |
+| `context` | A checksum, described below |
+| `body` | The text |
+
+`idempotency_key`, `version_id` and `context` together are the retry handle.
+A visitor who sends them again with the same text gets the first result, on any forge pod and after a new sign-in.
+
+`context` is the unpadded base64url of a SHA-384 over the key, the account ID, the repository ID, `comment`, the pull request ID and the version ID, in this order and separated by NUL.
+It has no secret, so it survives a change of the form key.
+It catches a form that is sent as another account or to another pull request by accident, and proves nothing.
+
+The forge turns CRLF in `body` into LF, because browsers send every line break as CRLF.
+The limit of section 3 applies to the JSON body that the API would need for the same version and text, written with the shortest escapes.
+
+- A forge MUST refuse a form that fails the origin check of [Spec 9, Authentication and authorization](09-auth.md), section 7.6.4, with 403 before it reads the body, and MUST NOT put a form in the answer.
+- A forge MUST refuse a form over 64 KiB, or with a missing, repeated, unknown or malformed field, because a value that is read in two ways can end up in another place than the visitor saw.
+- A forge MUST make the checks of section 4 for every submission, retries included, with a read token of the session, and MUST ask storage's session route for write access in place of the active accounts route.
+  The session's token can't show write access, because it only reads.
+- A forge MUST compare the form token and `context` before it looks the key up or changes anything.
+- A forge MUST NOT return the handle when `context` doesn't match the account and repository that storage named, because the handle belongs to somebody else's form.
+- A forge MUST NOT repeat anything else from the request in an error page, or put any of it in a cookie, a URL or a log, because the text can be private and an error page can outlive the session.
+
+A comment that was stored redirects with 303 to the page of the pull request.
+Every other answer is a page.
+
+| Status | Meaning | Form in the page |
+| --- | --- | --- |
+| 400 | The form is malformed, or the text isn't UTF-8 | Only if the fields are well-formed |
+| 401 | There is no session, or storage refused it | Yes, with a sign-in link that opens a new tab |
+| 403 | The request came from another site, or `context` doesn't match | No |
+| 403 | The form token is stale, or the visitor may not write | Yes |
+| 404 | Unknown repository, pull request or version | Yes, unless the path is malformed |
+| 409 | The key was used for another text | No |
+| 413 | The form or the text is too large | Only if the form was read whole |
+| 422 | The text is empty or holds a NUL | Yes |
+| 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
+
+A form in such a page is empty but for the handle and the form token of the current session.
+A new sign-in makes the old token stale, so the first submission after it is a 403 that stores nothing, and the second one counts.
+As in section 5, a 401, 403, 404, 429 or 503 can follow the commit, and the page says so.
+
+[Spec 13, Storage API](13-storage-api.md), section 14.1, specifies the session route for write access.
+Its 404 has two meanings, which the forge tells apart by the message.
+With `repository not found` the repository doesn't exist, and the form's answer is 404.
+Any other 404 comes from a storage pod of an older version, which can't say anything about the repository, so the form's answer is 503.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -386,7 +444,7 @@ Both are 503, because only the operator can repair them.
 
 The forge sees the access tokens of its API callers, with every scope they carry.
 A compromised forge can therefore do whatever those people can do, until their tokens expire or are revoked.
-That is more than it can do with a browser session, which only reads ([Spec 9, Authentication and authorization](09-auth.md), section 7.6).
+That is more than it can do with a browser session, whose tokens only read ([Spec 9, Authentication and authorization](09-auth.md), section 7.6).
 
 The forge serves plain HTTP, so TLS has to end in front of it.
 
@@ -395,6 +453,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
+- Forms to open, refresh and close a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Replies, comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
@@ -409,3 +468,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0076](../adr/0076-pull-request-versions.md).
 - [ADR 0078](../adr/0078-forge-persistence.md).
+- [ADR 0090](../adr/0090-browser-review-actions.md).
