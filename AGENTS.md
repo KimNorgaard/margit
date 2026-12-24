@@ -60,7 +60,7 @@ Human contributors follow [CONTRIBUTING.md](CONTRIBUTING.md), and its rules appl
 
 Review every change before opening a pull request, with the `review` skill (`.agents/skills/review/SKILL.md`).
 The skill sets the class, the reviewer model and the checklists.
-The review doesn't replace the human review.
+This review doesn't replace the human review that changes to [core parts](CONTRIBUTING.md#ai-assisted-contributions) need.
 
 ## Brand
 

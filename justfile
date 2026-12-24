@@ -259,9 +259,17 @@ model *configs: _tlc
 up:
     docker compose up -d --wait
 
-# Stop the local servers and delete their data.
+# Build margit-store from this checkout and serve it on http://localhost:8080, with versitygw as its store. See docs/quickstart.md.
+dev:
+    docker compose up -d --build --wait margit-store
+
+# Print a token for the server that `just dev` starts, valid for 24 hours.
+dev-token:
+    @docker compose exec -T margit-store margit-dev token
+
+# Stop every local server, the one of `just dev` included, and delete their data.
 down:
-    docker compose down
+    docker compose --profile '*' down -v
 
 oapi := "go tool oapi-codegen -generate types -package storageapiv1 pkg/api/storageapi/v1/openapi.json"
 

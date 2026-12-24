@@ -2,7 +2,7 @@
 
 This is the policy for adding and updating dependencies, and the record of what margit depends on and why.
 It comes from the [storage audit](storage-audit.md#dependencies-and-supply-chain).
-Versions live in `go.mod`, `Dockerfile`, `compose.yaml` and `.github/`, and this document doesn't repeat them.
+Versions live in `go.mod`, `Dockerfile`, `dev/Dockerfile`, `compose.yaml` and `.github/`, and this document doesn't repeat them.
 
 ## Adding a dependency
 
@@ -264,13 +264,15 @@ A daily workflow compares the newest release with a fresh build and fails when `
 
 ### Container images in tests and builds
 
-None of these ships in a release, but `binfmt` and `buildkit` run in the release job.
+Only `alpine` ships in a release, but `binfmt` and `buildkit` run in the release job.
 The image build also runs Alpine's `abuild` in a stage that doesn't ship, to collect the sources of the packages.
 
 | Image | Purpose |
 |---|---|
 | `postgres` | Disposable database server for the forge database tests in CI |
-| `versity/versitygw` | S3 store for `just e2e` |
+| `golang` | Builds the development server of `just dev` |
+| `alpine` | Base of the development server, and of the release image |
+| `versity/versitygw` | S3 store for `just e2e` and `just dev` |
 | `fsouza/fake-gcs-server` | GCS store for `just e2e` |
 | `chrislusf/seaweedfs`, `rustfs/rustfs` | S3 stores in the [backend matrix](adr/0006-backend-matrix.md) |
 | `davidanson/markdownlint-cli2` | Lints Markdown in CI |

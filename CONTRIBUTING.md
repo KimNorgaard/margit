@@ -2,6 +2,7 @@
 
 margit is under development.
 Read [docs/principles.md](docs/principles.md) and [docs/architecture.md](docs/architecture.md) before starting on anything.
+The [quick start](docs/quickstart.md) runs a development server from your checkout.
 
 ## Scope
 
@@ -139,11 +140,14 @@ Commits must also be signed (`git commit -S`), which proves who made them.
 
 ## AI-assisted contributions
 
-AI tools are welcome, but a human stays in the loop.
+AI tools are welcome, and most of margit is [written with them](README.md#use-of-ai).
 
-- You have read and understood every line you submit, and you can explain and defend it in review.
-- This matters most in storage and policy: the WAL, conditional writes, GC, admission, authorization and signing.
+- Core parts need a human in the loop: the whole storage layer, authentication, admission, authorization and signing.
+  The storage layer includes the WAL, conditional writes, compaction, GC, the cache and the object store backends.
   Subtle bugs in these areas lose data or open security holes.
+  Read and understand every line you submit there, and be ready to explain and defend it in review.
+- Elsewhere, you are still responsible for what you submit.
+  Know what the change does and test it.
 - Use AI critically, as a sparring partner.
   It works best for people who can already read code and judge what it produces.
 
@@ -157,10 +161,10 @@ The rules are in [docs/principles.md](docs/principles.md#testing).
   CI runs these tests on PostgreSQL 17.
 - `just up` and `just e2e` run the tests against real servers.
   Run them when you change a path in the `paths` list of `.github/workflows/backends.yml`.
-  versitygw keeps its objects in the container's `/tmp`, which must not be on btrfs, the default filesystem on Fedora.
+  versitygw keeps its objects in a Docker volume at `/tmp`, which must not be on btrfs, the default filesystem on Fedora.
   There `ConcurrentReaders` fails intermittently, because versitygw's LIST can miss an object while it is replaced ([Spec 2](docs/spec/02-object-store.md#72-tested-backends)).
   colima's VM uses ext4, and the test passes on the GitHub runners.
-  On btrfs, give the service `tmpfs: [/tmp]`.
+  On btrfs, replace the service's `/tmp` volume with `tmpfs: [/tmp]`, which loses the objects when the container stops.
 - The tests of a full cache disk need a filesystem of about 64 MiB, and skip unless `MARGIT_TEST_SMALL_DISK` names its mount point.
   CI mounts one.
 
