@@ -1,6 +1,6 @@
 # 0092. Browser merge
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-24
 - Feature: [Forge API #50](https://github.com/KimNorgaard/margit/issues/50), [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for merges in the browser: the caller's token and forge credential on the merge request in [0076](0076-pull-request-versions.md#approval-and-merge) and [0087](0087-review-storage.md#operations), the limit of `ReadSelf` to the caller route in [0081](0081-caller-identity.md#decision), and the login state and callback result in [0023](0023-oidc-login.md#endpoints)

@@ -58,7 +58,7 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Commit status compat API | Storage | Reviewed changes | Gitea-compatible subset, so Tekton posts checks unmodified | [#41](https://github.com/KimNorgaard/margit/issues/41) |
 | WAL projector to Postgres | Forge | Reviewed changes | Rebuild derived indexes from the Storage API without changing collaboration records | [#49](https://github.com/KimNorgaard/margit/issues/49) |
 | Forge API | Forge | Reviewed changes | Pull requests, versions, reviews, comments | [#50](https://github.com/KimNorgaard/margit/issues/50) |
-| Pull requests | Forge | Reviewed changes | Diff, comment, approve, fast-forward merge | [#51](https://github.com/KimNorgaard/margit/issues/51) |
+| Pull requests | Forge | Reviewed changes | Diff, comment, approve, fast-forward merge. A merge in the browser is confirmed on a page that storage serves ([ADR 0092](adr/0092-browser-merge.md)) | [#51](https://github.com/KimNorgaard/margit/issues/51) |
 | ReBAC via OpenFGA | Policy | Relationship-based access and policy | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
 | Organization members and teams | Policy | Relationship-based access and policy | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
 | Workload identity | Storage | Relationship-based access and policy | CI workloads exchange their platform's JWT for a short-lived access token. Organization admins manage identities through the Storage API | [#593](https://github.com/KimNorgaard/margit/issues/593) |
