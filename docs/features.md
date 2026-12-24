@@ -53,7 +53,7 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Find users and select reviewers | Forge | Reviewed changes | Search within the caller's visibility and assign reviewers by account ID | [#721](https://github.com/KimNorgaard/margit/issues/721) |
 | Host baseline policy | Policy | Reviewed changes | Applies to every repo, repo policy can only tighten it | [#35](https://github.com/KimNorgaard/margit/issues/35) |
 | In-repo ref policy | Policy | Reviewed changes | Protected refs, fast-forward only, approvals and checks. Signature requirements depend on the corresponding verifier (#37 or #47) | [#36](https://github.com/KimNorgaard/margit/issues/36) |
-| Approval attestations | Policy | Reviewed changes | WAL entries bound to a head commit, posted through the Storage API | [#39](https://github.com/KimNorgaard/margit/issues/39) |
+| Approval attestations | Policy | Reviewed changes | WAL entries bound to a head commit, posted through the Storage API, or confirmed on a page that storage serves ([ADR 0091](adr/0091-browser-approval.md)) | [#39](https://github.com/KimNorgaard/margit/issues/39) |
 | Required status checks | Policy | Reviewed changes | WAL entries, posted through the Storage API | [#40](https://github.com/KimNorgaard/margit/issues/40) |
 | Commit status compat API | Storage | Reviewed changes | Gitea-compatible subset, so Tekton posts checks unmodified | [#41](https://github.com/KimNorgaard/margit/issues/41) |
 | WAL projector to Postgres | Forge | Reviewed changes | Rebuild derived indexes from the Storage API without changing collaboration records | [#49](https://github.com/KimNorgaard/margit/issues/49) |

@@ -1,6 +1,6 @@
 # 0091. Browser approval
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-24
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39), [Forge API #50](https://github.com/KimNorgaard/margit/issues/50), [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for approval in the browser: the caller's token in [0087](0087-review-storage.md#operations), the forge's pending approval operation in [0076](0076-pull-request-versions.md#approval-and-merge), PostgreSQL's ownership of its operation ID in [0078](0078-forge-persistence.md#ownership-and-availability), the limit of `ReadSelf` to the caller route in [0081](0081-caller-identity.md#decision), and the login state and callback result in [0023](0023-oidc-login.md#endpoints)

@@ -52,6 +52,16 @@ The forms to open, refresh and close a pull request are not built yet, and the c
   They need a forge client credential and ship only in a release where the API registers too.
   Comment and close need no registration.
 
+[ADR 0091](adr/0091-browser-approval.md) is the accepted design for approval in the browser, which is not built yet.
+
+- The forge only links to a page on storage's public origin.
+  Its sessions and credential gain no right to approve.
+- The person signs in to storage for each approval, and confirms it on a page that shows the exact version and its whole patch.
+- Two flags, both unset by default, work independently.
+    - `-review-forge-url` on storage turns on the approval routes, even if the forge shows no links to them.
+    - `-storage-public-url` on the forge turns on only the links, so set it after the storage flag.
+- Merge needs a separate ADR.
+
 ## Design reference
 
 Open the [offline prototype](ui/prototype.html) in a browser and switch between Overview, Source and Review.

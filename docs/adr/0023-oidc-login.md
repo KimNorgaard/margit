@@ -1,6 +1,6 @@
 # 0023. OIDC login
 
-- Status: accepted, the human subject format superseded by [0025](0025-oidc-subject-issuer.md), the upper bound on the login state's `expires_at` superseded by [0028](0028-login-state-skew.md), JWKS caching, rotation and signature checks superseded by [0051](0051-idp-key-refresh.md)
+- Status: accepted, the human subject format superseded by [0025](0025-oidc-subject-issuer.md), the upper bound on the login state's `expires_at` superseded by [0028](0028-login-state-skew.md), JWKS caching, rotation and signature checks superseded by [0051](0051-idp-key-refresh.md), the login state and callback result for browser approval superseded by [0091](0091-browser-approval.md)
 - Date: 2026-12-12
 - Feature: OIDC login and access tokens (phase 1), [#15](https://github.com/KimNorgaard/margit/issues/15)
 

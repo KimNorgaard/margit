@@ -1,6 +1,6 @@
 # 0076. Pull request versions and fast-forward merges
 
-- Status: accepted, the read-only browser limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md)
+- Status: accepted, the read-only browser limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the forge's pending approval operation for browser approval superseded by [0091](0091-browser-approval.md)
 - Date: 2026-12-22
 - Feature: [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 

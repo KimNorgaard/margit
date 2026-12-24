@@ -1,6 +1,6 @@
 # 0078. PostgreSQL owns forge collaboration data
 
-- Status: accepted
+- Status: accepted, PostgreSQL's ownership of the approval operation ID for browser approval superseded by [0091](0091-browser-approval.md)
 - Date: 2026-12-22
 - Feature: [PostgreSQL persistence for forge collaboration #719](https://github.com/KimNorgaard/margit/issues/719)
 
