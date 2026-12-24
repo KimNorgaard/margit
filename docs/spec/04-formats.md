@@ -406,6 +406,23 @@ Lowering the `first_key` there would send lookups for later keys of the node bef
 - A writer MUST refuse a key that sorts before the `first_key` its parent had for the node, unless every node on the path from the root is the first child of its parent.
 - A writer MUST refuse a change that needs a node above level `8`.
 
+#### 3.5.5. Checking the whole index
+
+A lookup can succeed while a node elsewhere in the tree is missing or damaged.
+A check of the whole index finds such a node, and it also yields the object key of every node the tree names.
+It starts from the same authenticated `root` and `through_seq` as a lookup (Section 3.5.3), and follows every child of every branch.
+
+The rules for keys and levels also mean that the check ends and meets each object once.
+Each step down lowers the level by one, and two children of one level never have the same first key, so they can't name the same valid node.
+
+- A reader that checks the whole index MUST refuse it if any node that `root` leads to is missing, cannot be read or breaks a rule for the nodes of a lookup (Sections 3.5.2 and 3.5.3).
+- A reader MUST NOT take the nodes it found before such a refusal for all nodes of the index.
+  Garbage collection that did so could delete live nodes, because the nodes below an unreadable branch would look unreferenced.
+
+The result describes the tree under `root`.
+It does not show that `root` is still the current one, and it leaves every `value` unchecked.
+Which nodes garbage collection deletes is not specified yet.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
