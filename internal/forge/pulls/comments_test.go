@@ -275,6 +275,101 @@ func TestCommentLostReply(t *testing.T) {
 	wantComments(t, db, r.Version, stored...)
 }
 
+// replyTo returns a request to reply to c on the version of r.
+func replyTo(r pulls.CommentRequest, c pulls.Comment, key string) pulls.CommentRequest {
+	r.ParentID, r.IdempotencyKey, r.Body = c.ID, key, "Because."
+	return r
+}
+
+func TestReply(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := comment(mustOpen(t, db, request()))
+	first := mustComment(t, db, r)
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'closed'`)
+
+	req := replyTo(r, first, "reply-1")
+	reply := mustComment(t, db, req)
+	if want := (pulls.Comment{ID: reply.ID, ParentID: first.ID, Author: req.Author, Body: req.Body, CreatedAt: reply.CreatedAt}); reply != want {
+		t.Errorf("reply: got %+v, want %+v", reply, want)
+	}
+	nested := mustComment(t, db, replyTo(r, reply, "reply-2"))
+	if nested.ParentID != reply.ID {
+		t.Errorf("reply to a reply: got parent %q, want %q", nested.ParentID, reply.ID)
+	}
+
+	all := []pulls.Comment{first, reply, nested}
+	slices.SortFunc(all, func(a, b pulls.Comment) int { return strings.Compare(a.ID, b.ID) })
+	wantComments(t, db, r.Version, all...)
+}
+
+// A parent is found only under the version that the reply names.
+func TestReplyScope(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpen(t, db, request())
+	open := request()
+	open.IdempotencyKey = "key-2"
+	other := mustOpen(t, db, open)
+	open.RepositoryID = otherRepo
+	foreign := mustOpen(t, db, open)
+
+	r := comment(pr)
+	first := mustComment(t, db, r)
+	next := r
+	next.Version.VersionID = mustRefresh(t, db, refreshing(pr)).Version.ID
+	for name, version := range map[string]pulls.VersionRef{
+		"later version":      next.Version,
+		"other pull request": comment(other).Version,
+		"other repository":   comment(foreign).Version,
+	} {
+		req := replyTo(r, first, "reply-1")
+		req.Version = version
+		if got, err := pulls.AddComment(t.Context(), db, req); !errors.Is(err, pulls.ErrNotFound) {
+			t.Errorf("%s: got %+v, %v, want ErrNotFound", name, got, err)
+		}
+		wantComments(t, db, version)
+	}
+	unknown := replyTo(r, first, "reply-1")
+	unknown.ParentID = alice
+	if got, err := pulls.AddComment(t.Context(), db, unknown); !errors.Is(err, pulls.ErrNotFound) {
+		t.Errorf("unknown parent: got %+v, %v, want ErrNotFound", got, err)
+	}
+
+	// The refused requests left the key free.
+	mustComment(t, db, replyTo(r, first, "reply-1"))
+}
+
+func TestReplyReplay(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := comment(mustOpen(t, db, request()))
+	first := mustComment(t, db, r)
+	r.IdempotencyKey = "comment-2"
+	second := mustComment(t, db, r)
+
+	req := replyTo(r, first, "reply-1")
+	reply := mustComment(t, db, req)
+	if got := mustComment(t, db, req); got != reply {
+		t.Errorf("retry: got %+v, want %+v", got, reply)
+	}
+
+	// The parent is part of the request, and a used key is a conflict even if the
+	// parent isn't found.
+	otherParent, noParent, unknownParent, newParent := req, req, req, r
+	otherParent.ParentID = second.ID
+	noParent.ParentID = ""
+	unknownParent.ParentID = alice
+	newParent.ParentID = first.ID
+	for name, reuse := range map[string]pulls.CommentRequest{
+		"other parent":                 otherParent,
+		"no parent":                    noParent,
+		"unknown parent":               unknownParent,
+		"parent under a comment's key": newParent,
+	} {
+		if got, err := pulls.AddComment(t.Context(), db, reuse); !errors.Is(err, pulls.ErrConflict) {
+			t.Errorf("%s: got %+v, %v, want ErrConflict", name, got, err)
+		}
+	}
+}
+
 // AddComment refuses these before it uses the database.
 func TestCommentInvalid(t *testing.T) {
 	for name, change := range map[string]func(*pulls.CommentRequest){

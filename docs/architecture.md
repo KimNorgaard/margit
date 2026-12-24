@@ -708,17 +708,21 @@ Version 2 adds the `profiles` table ([ADR 0082](adr/0082-forge-profiles.md)).
 Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076](adr/0076-pull-request-versions.md), [ADR 0078](adr/0078-forge-persistence.md)).
 Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the idempotency keys and request digests of existing versions to the latter.
 Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077](adr/0077-storage-accounts.md)).
+Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
 [Forge pull requests](#forge-pull-requests) describes the code that uses these tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
-| `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at` |
+| `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
 | `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id` |
 
 - Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
   A comment belongs to one version in the same way.
+- `parent_id` names the comment that a reply answers, and is null on every other comment.
+  Its foreign key includes the repository, pull request and version of the reply, so the parent is a comment on the same version.
+  A comment can't be its own parent.
 - Every pull request has a current version.
   That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
 - `state` is `open` or `closed`.
@@ -890,8 +894,14 @@ Comments are on a version as a whole, and these rules apply to them:
   The digest covers the operation, the pull request ID, the version ID and the body, so a key used to open a pull request is a conflict for a comment, and the other way round.
   A used key is a conflict even if the version doesn't exist.
 - A retry returns the comment as it was first recorded.
+- A reply names its parent, which must be a comment on the same version and can be a reply itself.
+  An unknown parent is refused like an unknown version.
+  The digest of a reply has its own operation name and covers the parent's ID too.
+  The digest of a comment without a parent is the same as before schema version 6, so its retries still match.
+  No route accepts or returns a parent yet.
 - Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
   A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
+  A reply can come before its parent, because the clocks of two pods can differ.
 - The database code bounds neither the length of a comment nor their number.
   The route limits the request to 16 KiB, and nothing limits the number.
 

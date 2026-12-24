@@ -34,8 +34,9 @@ var (
 
 	// ErrNotFound means the repository has no pull request with the ID, or none
 	// that the caller opened with the idempotency key, or that the pull request
-	// has no version with the ID.
-	ErrNotFound = errors.New("pulls: no such pull request or version")
+	// has no version with the ID, or that the version has no comment with the ID
+	// of the parent.
+	ErrNotFound = errors.New("pulls: no such pull request, version or parent comment")
 )
 
 const (

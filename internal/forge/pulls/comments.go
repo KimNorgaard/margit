@@ -15,19 +15,21 @@ type VersionRef struct {
 	RepositoryID, PullRequestID, VersionID string
 }
 
-// Comment is a published comment on a version as a whole.
+// Comment is a published comment on a version as a whole, or a reply to one.
 type Comment struct {
 	ID        string
+	ParentID  string // "" unless it is a reply
 	Author    Actor
 	Body      string
 	CreatedAt time.Time
 }
 
 // CommentRequest is the input of AddComment. The pull request, the version, the
-// key and the body come from the caller's request, and the repository ID and
-// the author from storage's answers.
+// parent, the key and the body come from the caller's request, and the
+// repository ID and the author from storage's answers.
 type CommentRequest struct {
 	Version        VersionRef
+	ParentID       string // the comment to reply to, or ""
 	Author         Actor
 	IdempotencyKey string // 1 to 255 visible ASCII characters
 	Body           string
@@ -35,14 +37,15 @@ type CommentRequest struct {
 
 // AddComment records a comment on a version, which need not be the current one,
 // and returns it. It returns ErrNotFound if the pull request or version isn't in
-// the repository. The pull request can be closed.
+// the repository, or if the parent isn't a comment on that version. The parent
+// can be a reply. The pull request can be closed.
 //
 // On every request, retries included, the caller authenticates the author and
 // checks write access. The idempotency key belongs to the author's account and
 // the repository, and Open, Close and Refresh use the same keys. A retry for the
-// same version and body returns the comment as it was first recorded, even if
-// the login differs now. Any other use of the key returns ErrConflict, also if
-// the version isn't in the repository.
+// same version, parent and body returns the comment as it was first recorded,
+// even if the login differs now. Any other use of the key returns ErrConflict,
+// also if the version or the parent isn't found.
 //
 // After any other error the comment may exist, because the reply to the commit
 // can be lost. Retrying with the same key is safe. If the schema doesn't match
@@ -57,13 +60,13 @@ func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, err
 	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, insertComment,
 			v.RepositoryID, v.PullRequestID, v.VersionID, newID(time.Now()),
-			k.accountID, []byte(r.Author.Subject), k.key, k.digest, r.Body)
+			k.accountID, []byte(r.Author.Subject), k.key, k.digest, r.Body, r.ParentID)
 		if err != nil {
 			return fmt.Errorf("pulls: insert comment: %w", err)
 		}
 
-		// Without the version, the insert claimed no key. This is then ErrNotFound,
-		// or ErrConflict if an earlier request used the key.
+		// Without the version or the parent, the insert claimed no key. This is then
+		// ErrNotFound, or ErrConflict if an earlier request used the key.
 		res, err := k.result(ctx, tx)
 		if err != nil {
 			return err
@@ -81,7 +84,8 @@ func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, err
 // follow. They are in ascending order of ID, which is oldest first to the
 // millisecond. after is the last ID of the previous page, and "" for the first
 // page. A comment gets its ID before its commit, so one that commits during
-// paging can sort before after and be missed.
+// paging can sort before after and be missed. A reply can come before its
+// parent, because the clocks of two pods can differ.
 //
 // It returns ErrNotFound if the pull request or version isn't in the repository.
 // The caller has checked read access to the repository and that limit is
@@ -132,12 +136,18 @@ func (r CommentRequest) check() error {
 	return checkKey(r.IdempotencyKey)
 }
 
+// digest leaves a comment without a parent as it was before replies existed,
+// because retries are compared with digests stored then.
 func (r CommentRequest) digest() []byte {
+	if r.ParentID != "" {
+		return digestOf("reply", r.Version.PullRequestID, r.Version.VersionID, r.ParentID, r.Body)
+	}
 	return digestOf("comment", r.Version.PullRequestID, r.Version.VersionID, r.Body)
 }
 
-// insertComment inserts both rows, or neither if the version doesn't exist or
-// the key is taken. The comment on insertPull describes concurrent requests.
+// insertComment inserts both rows, or neither if the version or the parent
+// doesn't exist or the key is taken. The comment on insertPull describes
+// concurrent requests.
 const insertComment = `
 WITH claimed AS (
 	INSERT INTO margit_collaboration.idempotency_keys
@@ -145,12 +155,17 @@ WITH claimed AS (
 	SELECT repository_id, pull_request_id, id, $4::text, $5::text, $7::text, $8::bytea
 	FROM margit_collaboration.pull_request_versions
 	WHERE repository_id = $1 AND pull_request_id = $2 AND id = $3
+		AND ($10::text = '' OR EXISTS (
+			SELECT FROM margit_collaboration.pull_request_comments
+			WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND id = $10::text
+		))
 	ON CONFLICT (repository_id, account_id, idempotency_key) DO NOTHING
 	RETURNING repository_id, pull_request_id, version_id, comment_id, account_id
 )
 INSERT INTO margit_collaboration.pull_request_comments
-	(repository_id, pull_request_id, version_id, id, author_account_id, author_subject, body)
-SELECT repository_id, pull_request_id, version_id, comment_id, account_id, $6::bytea, $9::text FROM claimed`
+	(repository_id, pull_request_id, version_id, id, author_account_id, author_subject, body, parent_id)
+SELECT repository_id, pull_request_id, version_id, comment_id, account_id, $6::bytea, $9::text, nullif($10::text, '')
+FROM claimed`
 
 const versionExists = `
 SELECT EXISTS (
@@ -159,7 +174,7 @@ SELECT EXISTS (
 )`
 
 const selectVersionComments = `
-SELECT id, author_account_id, author_subject, body, created_at
+SELECT id, coalesce(parent_id, ''), author_account_id, author_subject, body, created_at
 FROM margit_collaboration.pull_request_comments
 WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 `
 
@@ -171,7 +186,7 @@ const (
 // scanComment reads a row of selectVersionComments.
 func scanComment(row interface{ Scan(dest ...any) error }) (Comment, error) {
 	var c Comment
-	if err := row.Scan(&c.ID, &c.Author.AccountID, &c.Author.Subject, &c.Body, &c.CreatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.ParentID, &c.Author.AccountID, &c.Author.Subject, &c.Body, &c.CreatedAt); err != nil {
 		return Comment{}, fmt.Errorf("pulls: read comment: %w", err)
 	}
 	return c, nil

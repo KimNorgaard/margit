@@ -200,6 +200,20 @@ ALTER TABLE margit_collaboration.pull_requests
 		CHECK ((closer_account_id IS NULL) = (closer_subject IS NULL)
 			AND (closer_account_id IS NULL OR state = 'closed'));
 `},
+
+	// See docs/adr/0076-pull-request-versions.md. The foreign key takes the
+	// repository, pull request and version from the reply's own row, so a reply
+	// can't name a comment outside its version. It ignores a null parent, which is
+	// a comment that isn't a reply. A row satisfies a foreign key to itself, so a
+	// check refuses that.
+	{name: "add comment parent", sql: `
+ALTER TABLE margit_collaboration.pull_request_comments
+	ADD COLUMN parent_id text COLLATE "C",
+	ADD CONSTRAINT pull_request_comments_parent_check CHECK (parent_id <> id),
+	ADD CONSTRAINT pull_request_comments_parent_fkey
+		FOREIGN KEY (repository_id, pull_request_id, version_id, parent_id)
+		REFERENCES margit_collaboration.pull_request_comments (repository_id, pull_request_id, version_id, id);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

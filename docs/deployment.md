@@ -1747,6 +1747,8 @@ Version 3 adds the `pull_requests` and `pull_request_versions` tables, which sta
 Version 4 adds `idempotency_keys`, moves the keys of existing pull requests there, and adds `pull_request_comments`, which stays empty until somebody comments through the API.
 Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_requests`, which record who closes a pull request through the API.
 They stay null on every pull request that was closed before, including those you closed by hand.
+Version 6 adds the column `parent_id` to `pull_request_comments`, for replies.
+It is null on every existing comment, no route writes it yet, and it needs no new grant.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after a migration from version 4 or earlier, before you start the new `serve` pods.
 
@@ -1763,6 +1765,7 @@ With it, run the whole [SQL block of the pull request API](#pull-request-api) af
 After the upgrade, a build that knows only an earlier version reports `incompatible collaboration schema`.
 With [profiles](#profiles) on, the profile page returns 503 and sign-ins create no profiles on pods whose build doesn't match the schema.
 The pull request API returns 503 there too.
+To go back to the earlier build, [restore the backup from before the migration](recovery.md#restore-the-database), which loses everything written since.
 
 A failed command can leave earlier migration steps committed.
 After a lost connection, check the ledger before retrying.
@@ -2066,7 +2069,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh or close a pull request or comment.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh or close a pull request or to comment is 503.
-- The [forge database](#forge-database) at schema version 5.
+- The [forge database](#forge-database) at schema version 6.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
