@@ -111,7 +111,7 @@ Policy data comes from three places:
 
 | Data | Source | Evaluated |
 |---|---|---|
-| Ref rules (protected refs, required signatures, approvals and checks) | Versioned policy data in the repository, plus the host baseline | Locally, against the same manifest snapshot as the CAS |
+| Ref rules (protected refs, required signatures, approvals and checks) | The repository's manifest ([ADR 0093](adr/0093-ref-policy.md)), plus the host baseline | Locally, against the same manifest snapshot as the CAS |
 | Attestations (approvals, status checks) | Typed WAL entries | Locally, from the manifest snapshot and the WAL |
 | Identity relations (members, teams, roles) | OpenFGA | Remote call, with a short-TTL decision cache |
 
@@ -125,6 +125,20 @@ Policy data comes from three places:
 - The host baseline policy can forbid public repositories entirely, which suits internal deployments.
 - Commit signatures and push certificates use whatever keys users choose.
   Policy has a per-algorithm allowlist, so an operator can stop accepting `ssh-ed25519` without a release.
+
+### Ref policy
+
+[ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches, which is not built yet.
+
+- A repository's policy is a list of rules in its manifest.
+  Each rule names one exact branch and the number of approvals it requires.
+- A branch with a rule can't be deleted or force-pushed.
+  If the rule requires approvals, the branch moves only through a merge.
+- The check runs after authorization and git's object checks, on every push and merge.
+- An admin reads and replaces the policy through the Storage API, and no role bypasses it.
+- Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
+
+Rules for tags, the host baseline, status checks and signatures need their own decisions.
 
 ### CODEOWNERS
 
@@ -168,7 +182,7 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## APIs and CLI
 
-The Storage API gains rename, transfer, provenance, approvals, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
+The Storage API gains rename, transfer, provenance, ref policy, approvals, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
 
 | API | Served by | Covers |
 |---|---|---|
