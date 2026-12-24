@@ -2,12 +2,14 @@ package wal
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -16,6 +18,10 @@ import (
 
 // reviewPrefix separates review hashes from other SHA-384 digests.
 const reviewPrefix = "margit.v1.Review\x00"
+
+// maxReviewUploads is how many review nodes one commit attempt uploads at a
+// time. See docs/adr/0089-review-index.md.
+const maxReviewUploads = 32
 
 // ErrReviewState means a manifest's review state is missing or invalid, so it
 // has no hash.
@@ -83,4 +89,39 @@ func CheckReviewHash(repoID string, m *margitv1.Manifest, e *margitv1.Entry) err
 		return errors.New("signs other review state")
 	}
 	return nil
+}
+
+// uploadReviewNodes writes the new nodes of one commit attempt create-only. It
+// returns nil only when every node is stored, and the attempt must not upload
+// its entry otherwise. The order doesn't matter, because no reader finds a node
+// before the manifest names the root.
+//
+// The first failure stops the rest, and no upload is sent twice. Nodes that
+// landed stay for GC. The caller's ctx bounds the attempt, and its start time
+// for MaxCommitDelay must be from before this call.
+func (w *Writer) uploadReviewNodes(ctx context.Context, nodes []reviewindex.NewNode) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	slots := make(chan struct{}, maxReviewUploads)
+	var wg sync.WaitGroup
+	for _, n := range nodes {
+		slots <- struct{}{}
+
+		// A failed upload cancels ctx before it frees its slot.
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			rctx, rcancel := context.WithTimeout(ctx, requestTimeout)
+			defer rcancel()
+			if _, err := w.upload(rctx, n.Ref.GetKey(), bytes.NewReader(n.Bytes)); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	wg.Wait()
+
+	// The first error, because later calls of cancel change nothing.
+	return context.Cause(ctx)
 }
