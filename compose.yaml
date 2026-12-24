@@ -1,5 +1,6 @@
 ---
-# Local servers for `just e2e`. Start them with `just up`.
+# Local servers for `just e2e`, which `just up` starts, and the development
+# server, which `just dev` starts.
 services:
   versitygw:
     image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
@@ -7,7 +8,8 @@ services:
     # replaced. See Spec 2 section 7.2.
     command: ["posix", "--versioning-dir", "/versions", "/tmp"]
     volumes:
-      - /versions
+      - versitygw-data:/tmp
+      - versitygw-versions:/versions
     environment:
       ROOT_ACCESS_KEY: margit
       ROOT_SECRET_KEY: margit-secret
@@ -21,6 +23,31 @@ services:
     healthcheck:
       # Any HTTP reply means the server is up. Unauthenticated requests get 403.
       test: ["CMD-SHELL", "wget -q -S -O /dev/null http://127.0.0.1:7070/ 2>&1 | grep -q HTTP/"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  # A margit-store built from this checkout. See docs/quickstart.md.
+  margit-store:
+    profiles: [dev]
+    build:
+      context: .
+      dockerfile: dev/Dockerfile
+    environment:
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: margit
+      AWS_SECRET_ACCESS_KEY: margit-secret
+      S3_ENDPOINT: http://versitygw:7070
+    volumes:
+      - dev-keys:/keys
+    ports:
+      - 127.0.0.1:8080:8080
+      - 127.0.0.1:8081:8081
+    depends_on:
+      versitygw:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
       interval: 1s
       timeout: 2s
       retries: 30
@@ -70,3 +97,8 @@ services:
       interval: 1s
       timeout: 2s
       retries: 60
+
+volumes:
+  dev-keys:
+  versitygw-data:
+  versitygw-versions:

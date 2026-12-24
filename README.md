@@ -20,8 +20,12 @@ Relationship-based authorization, protected branches, required reviews and CI ch
 
 ## Status
 
-margit is under development and not ready for use.
-Core storage is complete.
+margit is under development and not ready for production.
+Core storage is complete and ready for testing.
+Test it with repositories you can afford to lose, such as copies of repositories hosted elsewhere.
+The [quick start](docs/quickstart.md) runs a server on your own machine.
+Any release before `v0.1.0` may change formats and APIs, and rolling upgrades are not supported.
+Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), and report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
 The next goal is to use margit for its own development.
 An optional [web UI](docs/deployment.md#web-ui) browses public repositories, and private ones after OIDC sign-in.
@@ -41,6 +45,15 @@ Once the audit meets its exit criteria, implementation and ongoing storage assur
 | [Storage assurance](https://github.com/KimNorgaard/margit/milestone/8) | Check the commit protocol, crash recovery, traceability and build inputs alongside product work. |
 
 Per-feature status is on the [margit project](https://github.com/users/KimNorgaard/projects/2) board.
+
+## Use of AI
+
+AI wrote almost all of the code in margit and did most of the code review.
+Separate models review the changes adversarially, usually over several rounds.
+I personally reviewed the whole storage layer after the core storage phase was complete.
+I haven't reviewed all of the other code line by line.
+
+The [storage audit](docs/storage-audit.md) describes how the storage layer is checked, including a [formal model](model/README.md) of the commit protocol and tests that kill the process between the steps of a push.
 
 ## Who margit is for
 
@@ -77,7 +90,7 @@ The plan is to use OpenFGA for those decisions and enforce ref rules in margit.
 Existing projects didn't fit, or I couldn't contribute what was missing:
 
 - **Gitea**: HA needs a shared filesystem.
-- **Forgejo**: doesn't accept AI-assisted contributions and I'm not a savage.
+- **Forgejo**: doesn't accept AI-assisted contributions.
 - **walgit**: has the storage model, but development has stalled with data-loss fixes left unmerged.
 
 ## Design
@@ -116,7 +129,9 @@ Details and plans are in [docs/limitations.md](docs/limitations.md).
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
-AI-assisted contributions are welcome with a human in the loop, and pull requests must be small and cover a feature listed in [docs/features.md](docs/features.md).
+AI-assisted contributions are welcome.
+Changes to core parts, such as storage and security, need a human in the loop.
+Pull requests must be small, and new features must be listed in [docs/features.md](docs/features.md).
 
 ## License
 
