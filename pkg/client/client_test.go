@@ -699,6 +699,83 @@ func TestComparePatchErrors(t *testing.T) {
 	}
 }
 
+func TestCompareFilePatch(t *testing.T) {
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	const patch = "diff --git a/x b/x\n+\xff\n"
+	for name, tt := range map[string]struct {
+		path, oldPath, query string
+	}{
+		"changed": {path: "src/a.go", query: "&path=src%2Fa.go"},
+		"renamed": {path: "new", oldPath: "dir/old", query: "&old_path=dir%2Fold&path=new"},
+		"raw bytes": {
+			path: "a b/\xff&path=%2e\n", oldPath: "*+?#",
+			query: "&old_path=%2A%2B%3F%23&path=a+b%2F%FF%26path%3D%252e%0A",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				want := "/-/api/v1/repos/acme/app/compare/file?base=" + base + "&head=" + head + tt.query
+				if got := r.URL.RequestURI(); r.Method != http.MethodGet || got != want || r.Header.Get("Accept") != "text/plain" {
+					t.Errorf("request %s %s, Accept %q, want GET %s", r.Method, got, r.Header.Get("Accept"), want)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
+					Body: io.NopCloser(strings.NewReader(patch)), ContentLength: int64(len(patch)), Request: r,
+				}, nil
+			})})
+			got, err := c.CompareFilePatch(t.Context(), "acme", "app", FilePatchQuery{Base: base, Head: head, Path: tt.path, OldPath: tt.oldPath})
+			if err != nil || string(got) != patch {
+				t.Errorf("patch %q, err %v, want %q", got, err, patch)
+			}
+		})
+	}
+}
+
+func TestCompareFilePatchErrors(t *testing.T) {
+	q := FilePatchQuery{Base: strings.Repeat("a", 40), Head: strings.Repeat("b", 40), Path: "f"}
+
+	c, _, n := serve(t, http.StatusOK, "", http.Header{"Content-Type": {"text/plain"}})
+	if _, err := c.CompareFilePatch(t.Context(), "acme", "..", q); !errors.Is(err, ErrName) {
+		t.Errorf("repository ..: err %v, want ErrName", err)
+	}
+	for _, path := range []string{"", "/", "/a", "a/", "a//b", ".", "a/./b", "../a"} {
+		bad := q
+		bad.Path = path
+		if _, err := c.CompareFilePatch(t.Context(), "acme", "app", bad); !errors.Is(err, ErrName) {
+			t.Errorf("path %q: err %v, want ErrName", path, err)
+		}
+		if path == "" {
+			continue // An empty OldPath means no rename.
+		}
+		bad = q
+		bad.OldPath = path
+		if _, err := c.CompareFilePatch(t.Context(), "acme", "app", bad); !errors.Is(err, ErrName) {
+			t.Errorf("old path %q: err %v, want ErrName", path, err)
+		}
+	}
+	if n.Load() != 0 {
+		t.Errorf("%d requests sent", n.Load())
+	}
+
+	for _, status := range []int{http.StatusPartialContent, http.StatusNotFound, http.StatusUnprocessableEntity} {
+		c, _, _ := serve(t, status, `{"message":"no"}`, http.Header{"Content-Type": {"text/plain"}})
+		var e *Error
+		if got, err := c.CompareFilePatch(t.Context(), "acme", "app", q); got != nil || !errors.As(err, &e) || e.StatusCode != status {
+			t.Errorf("status %d: patch %q, err %v, want an *Error", status, got, err)
+		}
+	}
+
+	c, _, _ = serve(t, http.StatusOK, strings.Repeat("x", PreviewLimit+1), http.Header{"Content-Type": {"text/plain"}})
+	if got, err := c.CompareFilePatch(t.Context(), "acme", "app", q); got != nil || !errors.Is(err, ErrTooLarge) {
+		t.Errorf("%d bytes of patch, err %v, want ErrTooLarge", len(got), err)
+	}
+
+	c, _, _ = serve(t, http.StatusOK, "{}", http.Header{"Content-Type": {"application/json"}})
+	if got, err := c.CompareFilePatch(t.Context(), "acme", "app", q); got != nil || err == nil {
+		t.Errorf("JSON response: patch %q, err %v, want an error", got, err)
+	}
+}
+
 func TestCommitsNext(t *testing.T) {
 	const endpoint = "/-/api/v1/repos/acme/app/commits"
 	for link, want := range map[string]string{
