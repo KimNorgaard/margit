@@ -1,6 +1,6 @@
 # 0089. Review index format
 
-- Status: accepted
+- Status: accepted, schema version 3 for a manifest with `review` in a repository with a ref policy superseded by [0093](0093-ref-policy.md)
 - Date: 2026-12-23
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39), for [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
