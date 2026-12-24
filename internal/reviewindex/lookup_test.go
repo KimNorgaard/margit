@@ -243,6 +243,7 @@ func TestLookupMalformedNode(t *testing.T) {
 		"empty child":             {over(1, leaf()), 2},
 		"requested seq too high":  {putNode(t, s, leaf(record(refKey1, 6, ""))), 1},
 		"seq too high beside key": {putNode(t, s, leaf(record(refKey1, 5, ""), record(refKey2, 6, ""))), 1},
+		"seq too high in child":   {over(1, leaf(record(refKey1, 5, ""), record(refKey2, 6, ""))), 2},
 	} {
 		g := &getter{Getter: s}
 		_, found, err := reviewindex.Lookup(t.Context(), g, idA, tt.root, 5, refKey1)
