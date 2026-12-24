@@ -62,6 +62,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   The field is now `route` and holds the pattern of the matched route, such as `GET /{org}/{repo}/info/refs`, in place of the path the client sent.
   Lines for refused credentials therefore no longer name the repository.
   Lines for denied requests hold its ID in the new field `repo` if the server had resolved it.
+- If the pull request API is on, upgrade every `margit-store` pod before `margit-forge`.
+  The API has a new route for the [patch of one changed file](https://github.com/KimNorgaard/margit/blob/main/docs/spec/14-forge-api.md#651-one-file), which needs a new route in storage.
+  An older storage pod answers 404 there, and the forge then answers 422 even for a file that has a patch.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

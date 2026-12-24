@@ -33,6 +33,7 @@ const (
 
 	// noDiff has well-formed IDs that name nothing.
 	noDiff      = pullsPath + "/" + repo + "/versions/" + repo + "/diff"
+	noFile      = noDiff + "/file?path=a"
 	noComments  = pullsPath + "/" + repo + "/versions/" + repo + "/comments"
 	commentPath = pullsPath + "/" + repo + "/comments"
 	commentJSON = `{"version_id":"` + repo + `","body":"Why?"}`
@@ -44,13 +45,14 @@ const (
 )
 
 // readPaths has one path of each route that reads.
-var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noComments}
+var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noFile, noComments}
 
 var secret = strings.Repeat("s", 43)
 
-// fakeStorage answers the five Storage API routes that the handler uses. Every
-// caller it knows can read every repository. A test changes its fields only
-// between requests, in afterRefs or afterCompare, or while it holds mu.
+// fakeStorage answers the six Storage API routes that the handler uses, but has
+// no patches of its own. Every caller it knows can read every repository. A test
+// changes its fields only between requests, in afterRefs or afterCompare, or
+// while it holds mu.
 type fakeStorage struct {
 	t  *testing.T
 	mu sync.Mutex
@@ -60,7 +62,8 @@ type fakeStorage struct {
 	repos    map[string]string         // IDs by name
 	branches map[string]string         // OIDs by full ref
 
-	// answers replace the answer to a step: caller, repo, active, refs or compare.
+	// answers replace the answer to a step: caller, repo, active, refs, compare or
+	// file.
 	answers      map[string]http.HandlerFunc
 	afterRefs    func()
 	afterCompare func()
@@ -115,7 +118,7 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 
 	name, route, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/-/api/v1/repos/acme/"), "/")
-	step := map[string]string{"": "repo", "active-accounts": "active", "refs": "refs", "compare": "compare"}[route]
+	step := map[string]string{"": "repo", "active-accounts": "active", "refs": "refs", "compare": "compare", "compare/file": "file"}[route]
 	if r.URL.Path == "/-/api/v1/caller" {
 		step = "caller"
 	}
@@ -162,6 +165,8 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.afterRefs != nil {
 			f.afterRefs()
 		}
+	case step == "file":
+		refuse(http.StatusNotFound, "")(w, r)
 	default:
 		q := r.URL.Query()
 		base, head := f.branches[q.Get("base")], f.branches[q.Get("head")]
