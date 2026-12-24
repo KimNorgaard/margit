@@ -14,8 +14,9 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// ErrNode means a node is invalid, or isn't the one its parent or repository
-// names. Errors give positions and limits, never values from the node.
+// ErrNode means a node or the reference to it is invalid, or the node isn't the
+// one its parent or repository names. Errors give positions and limits, never
+// values from the node.
 var ErrNode = errors.New("reviewindex: invalid node")
 
 const (
@@ -209,7 +210,10 @@ func checkChild(c *margitv1.ReviewChild, repoID string) error {
 	if CheckKey(c.GetFirstKey()) != nil {
 		return errors.New("invalid first key")
 	}
-	ref := c.GetNode()
+	return checkRef(c.GetNode(), repoID)
+}
+
+func checkRef(ref *margitv1.ObjectRef, repoID string) error {
 	id, ok := strings.CutPrefix(ref.GetKey(), "repos/"+repoID+"/review/")
 	if !ok || !ulid.Valid(id) {
 		return errors.New("object key isn't a review node of the repository")
