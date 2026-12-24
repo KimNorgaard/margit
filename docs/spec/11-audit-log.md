@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-24
 
 ## Abstract
 
@@ -173,6 +173,7 @@ It sets `token_id` for a single token, or `subject` and `before` for every token
 | 2 | `subject` | `string` | The session's subject. |
 | 3 | `scopes` | `repeated string` | The session's scopes, reduced to `read`. |
 | 4 | `expires` | `google.protobuf.Timestamp` | The session's expiry time. |
+| 5 | `writable` | `repeated uint32` | The record's `writable`, the positions in `scopes` that also had `write` or `admin` ([Spec 4, Data formats](04-formats.md), section 5.8). Empty unless the session was created with write. |
 
 A session token shares the grant's ID and has no separate `TokenIssued` event, because the web UI gets one for almost every page.
 

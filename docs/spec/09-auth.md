@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-24
 
 ## Abstract
 
@@ -145,6 +145,7 @@ Human access tokens from the two flows in sections 7.3 and 7.4 live for 8 hours 
 A browser session (Section 7.6) lasts 8 hours from the time in its ULID, without refresh.
 Each session token carries the same ID and subject and expires at the earlier of session expiry and five minutes from issuance, the latter rounded down to a whole second.
 When it creates the session, the issuer maps each repository scope to `:read` on the same target, including wildcards, sorts and deduplicates the result and omits groups and `host:admin`.
+A session created with write also records which of those targets had `write` or `admin` ([Spec 4, Data formats](04-formats.md), section 5.8), but its tokens stay read-only and don't carry that list.
 Before issuing a session token a pod MUST verify the record and secret digest, check token and subject revocations and read the logout marker by an uncached GET.
 The digest is SHA-256 of the 32 random bytes held in the session cookie.
 When the account check of Section 6.3 is on, it runs after the revocations and before the marker.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func sessionStore(t *testing.T) *fake.Store {
 
 func createSession(t *testing.T, s *Sessions) string {
 	t.Helper()
-	id, _, err := s.Create(t.Context(), sessionSubject, []string{"acme/app:write"}, digestOf("secret"))
+	id, _, err := s.Create(t.Context(), sessionSubject, []string{"acme/app:write"}, false, digestOf("secret"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func TestSession(t *testing.T) {
 	s := newPod(st, k, func() time.Time { return at })
 	digest := digestOf("secret")
 	id, expires, err := s.Create(t.Context(), sessionSubject,
-		[]string{"host:admin", "beta/*:admin", "acme/app:write", "acme/app:read", "acme/app:admin"}, digest)
+		[]string{"host:admin", "beta/*:admin", "acme/app:write", "acme/app:read", "acme/app:admin"}, false, digest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +169,7 @@ func TestSession(t *testing.T) {
 	}
 	g := es[0].GetSessionGrant()
 	if es[0].GetActor() != sessionSubject || g.GetSessionId() != id || g.GetSubject() != sessionSubject ||
-		!slices.Equal(g.GetScopes(), scopes) || !g.GetExpires().AsTime().Equal(want) {
+		!slices.Equal(g.GetScopes(), scopes) || !g.GetExpires().AsTime().Equal(want) || len(g.GetWritable()) != 0 {
 		t.Errorf("event %v, want the grant of %s", es[0], id)
 	}
 	b := object(t, st, matching(t, st, auditKeys)[0])
@@ -180,6 +181,92 @@ func TestSession(t *testing.T) {
 			t.Error("the audit event holds a token")
 		}
 	}
+}
+
+// A session created with write records which reduced scopes had write or admin
+// on exactly the same target. Its tokens never show it.
+func TestSessionWritable(t *testing.T) {
+	overlapping := []string{
+		"host:admin", "beta/lib:read", "beta/*:admin", "acme/web:write", "acme/web:read",
+		"acme/docs:read", "acme/app:admin", "acme/app:write", "acme/*:read",
+	}
+	reduced := []string{"acme/*:read", "acme/app:read", "acme/docs:read", "acme/web:read", "beta/*:read", "beta/lib:read"}
+	for name, tc := range map[string]struct {
+		scopes   []string
+		write    bool
+		reduced  []string
+		writable []uint32
+	}{
+		"overlapping":          {overlapping, true, reduced, []uint32{1, 3, 4}},
+		"without write":        {overlapping, false, reduced, nil},
+		"read only":            {[]string{"acme/app:read"}, true, []string{"acme/app:read"}, nil},
+		"first position":       {[]string{"acme/app:write"}, true, []string{"acme/app:read"}, []uint32{0}},
+		"host:admin only":      {[]string{"host:admin"}, true, nil, nil},
+		"no scopes":            {nil, true, nil, nil},
+		"wildcard over a repo": {[]string{"acme/*:write", "acme/app:read"}, true, []string{"acme/*:read", "acme/app:read"}, []uint32{0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := sessionStore(t)
+			s := newPod(st, key(t, 1), clock)
+			digest := digestOf("secret")
+			id, _, err := s.Create(t.Context(), sessionSubject, tc.scopes, tc.write, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess, err := openSession(s.Keys, id, object(t, st, sessionRecordKey(id)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(sess.GetScopes(), tc.reduced) || !slices.Equal(sess.GetWritable(), tc.writable) {
+				t.Errorf("record has %q, writable %v, want %q, %v", sess.GetScopes(), sess.GetWritable(), tc.reduced, tc.writable)
+			}
+			es := sessionEvents(t, st)
+			if len(es) != 1 {
+				t.Fatalf("%d events, want the grant only", len(es))
+			}
+			if g := es[0].GetSessionGrant(); !slices.Equal(g.GetScopes(), tc.reduced) || !slices.Equal(g.GetWritable(), tc.writable) {
+				t.Errorf("event has %q, writable %v, want %q, %v", g.GetScopes(), g.GetWritable(), tc.reduced, tc.writable)
+			}
+
+			tok, err := s.Exchange(t.Context(), id, digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Verify(s.Keys, tok, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.GetScopes(), tc.reduced) || len(got.ProtoReflect().GetUnknown()) != 0 {
+				t.Errorf("token claims %v, want only the scopes %q", got, tc.reduced)
+			}
+		})
+	}
+}
+
+// The record of a session with as many writable scopes as a token can hold
+// still fits, so every session that Create accepts can be exchanged.
+func TestSessionWritableLongest(t *testing.T) {
+	const letters = "abcdefghijklmnopqrstuvwxyz"
+	st := sessionStore(t)
+	s := newPod(st, key(t, 1), clock)
+	digest := digestOf("secret")
+	var scopes []string
+	for _, org := range letters {
+		for _, repo := range letters {
+			scopes = append(scopes, string(org)+"/"+string(repo)+":write")
+			id, _, err := s.Create(t.Context(), "s", scopes, true, digest)
+			if errors.Is(err, ErrInvalid) && len(scopes) > 128 {
+				return
+			}
+			if err != nil {
+				t.Fatalf("%d scopes: %v", len(scopes), err)
+			}
+			if _, err := s.Exchange(t.Context(), id, digest); err != nil {
+				t.Fatalf("%d scopes: %v", len(scopes), err)
+			}
+		}
+	}
+	t.Fatal("no number of scopes was too long")
 }
 
 func TestSessionCreateRefused(t *testing.T) {
@@ -206,7 +293,7 @@ func TestSessionCreateRefused(t *testing.T) {
 		if tc.zeroKey {
 			s.IssueKey = Key{ID: s.IssueKey.ID}
 		}
-		if id, _, err := s.Create(t.Context(), tc.subject, tc.scopes, tc.digest); !errors.Is(err, ErrInvalid) || id != "" {
+		if id, _, err := s.Create(t.Context(), tc.subject, tc.scopes, true, tc.digest); !errors.Is(err, ErrInvalid) || id != "" {
 			t.Errorf("%s: %q, %v, want ErrInvalid", name, id, err)
 		}
 	}
@@ -223,7 +310,7 @@ func TestSessionLongest(t *testing.T) {
 	digest := digestOf("secret")
 	for n := 2800; n < MaxLen; n++ {
 		at = now
-		id, _, err := s.Create(t.Context(), strings.Repeat("s", n), nil, digest)
+		id, _, err := s.Create(t.Context(), strings.Repeat("s", n), nil, false, digest)
 		if errors.Is(err, ErrInvalid) && n > 2800 {
 			return
 		}
@@ -255,7 +342,7 @@ func TestSessionCreateFaults(t *testing.T) {
 	} {
 		st := sessionStore(t)
 		st.Add(tc.rule)
-		id, expires, err := newPod(st, key(t, 1), clock).Create(t.Context(), sessionSubject, nil, digestOf("secret"))
+		id, expires, err := newPod(st, key(t, 1), clock).Create(t.Context(), sessionSubject, nil, false, digestOf("secret"))
 		if !errors.Is(err, tc.want) || errors.Is(err, ErrInvalid) || (err == nil) != (id != "") || (err == nil) == expires.IsZero() {
 			t.Errorf("%s: %q, %v, %v, want %v", name, id, expires, err, tc.want)
 		}
@@ -660,7 +747,7 @@ func TestSessionCreateRace(t *testing.T) {
 	for i := range 8 {
 		wg.Go(func() {
 			digest := digestOf(fmt.Sprint(i))
-			id, _, err := s.Create(t.Context(), sessionSubject, nil, digest)
+			id, _, err := s.Create(t.Context(), sessionSubject, nil, false, digest)
 			if err != nil {
 				t.Error(err)
 				return
@@ -739,6 +826,12 @@ func TestSessionExpiry(t *testing.T) {
 		f(sess)
 		return seal(t, k, sess)
 	}
+	for _, writable := range [][]uint32{{0}, {1}, {0, 1}} {
+		record := with(func(s *margitv1.BrowserSession) { s.Writable = writable })
+		if _, err := SessionExpiry(keys, id, record); err != nil {
+			t.Errorf("writable %v: %v", writable, err)
+		}
+	}
 	enveloped := func(f func(*margitv1.SignedToken)) []byte {
 		var signed margitv1.SignedToken
 		if err := proto.Unmarshal(good, &signed); err != nil {
@@ -768,18 +861,23 @@ func TestSessionExpiry(t *testing.T) {
 			s.Token = []byte{0xff}
 			s.GetMac().Value = k.macWith(sessionPrefix, s.GetToken())
 		}),
-		"schema version": with(func(s *margitv1.BrowserSession) { s.SchemaVersion = 2 }),
-		"another ID":     seal(t, k, browserSession(ulid.New(now))),
-		"no subject":     with(func(s *margitv1.BrowserSession) { s.Subject = "" }),
-		"short digest":   with(func(s *margitv1.BrowserSession) { s.Digest = s.GetDigest()[1:] }),
-		"no expiry":      with(func(s *margitv1.BrowserSession) { s.ExpiresAt = nil }),
-		"long lifetime":  with(func(s *margitv1.BrowserSession) { s.ExpiresAt = timestamppb.New(want.Add(time.Millisecond)) }),
-		"short lifetime": with(func(s *margitv1.BrowserSession) { s.ExpiresAt = timestamppb.New(want.Add(-time.Millisecond)) }),
-		"write scope":    with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme/app:write"} }),
-		"host:admin":     with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"host:admin"} }),
-		"bad scope":      with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme"} }),
-		"repeated scope": with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme/app:read", "acme/app:read"} }),
-		"too large":      with(func(s *margitv1.BrowserSession) { s.Subject = strings.Repeat("s", maxSession) }),
+		"schema version":           with(func(s *margitv1.BrowserSession) { s.SchemaVersion = 2 }),
+		"another ID":               seal(t, k, browserSession(ulid.New(now))),
+		"no subject":               with(func(s *margitv1.BrowserSession) { s.Subject = "" }),
+		"short digest":             with(func(s *margitv1.BrowserSession) { s.Digest = s.GetDigest()[1:] }),
+		"no expiry":                with(func(s *margitv1.BrowserSession) { s.ExpiresAt = nil }),
+		"long lifetime":            with(func(s *margitv1.BrowserSession) { s.ExpiresAt = timestamppb.New(want.Add(time.Millisecond)) }),
+		"short lifetime":           with(func(s *margitv1.BrowserSession) { s.ExpiresAt = timestamppb.New(want.Add(-time.Millisecond)) }),
+		"write scope":              with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme/app:write"} }),
+		"host:admin":               with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"host:admin"} }),
+		"bad scope":                with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme"} }),
+		"repeated scope":           with(func(s *margitv1.BrowserSession) { s.Scopes = []string{"acme/app:read", "acme/app:read"} }),
+		"writable past the scopes": with(func(s *margitv1.BrowserSession) { s.Writable = []uint32{2} }),
+		"largest writable":         with(func(s *margitv1.BrowserSession) { s.Writable = []uint32{0, math.MaxUint32} }),
+		"repeated writable":        with(func(s *margitv1.BrowserSession) { s.Writable = []uint32{1, 1} }),
+		"unordered writable":       with(func(s *margitv1.BrowserSession) { s.Writable = []uint32{1, 0} }),
+		"writable without scopes":  with(func(s *margitv1.BrowserSession) { s.Scopes, s.Writable = nil, []uint32{0} }),
+		"too large":                with(func(s *margitv1.BrowserSession) { s.Subject = strings.Repeat("s", maxSession) }),
 	} {
 		if got, err := SessionExpiry(keys, id, record); !errors.Is(err, ErrInvalid) || !got.IsZero() {
 			t.Errorf("%s: %v, %v, want ErrInvalid", name, got, err)
@@ -812,6 +910,7 @@ func FuzzSessionExpiry(f *testing.F) {
 	}
 	const id = "01JF0000000000000000000001"
 	sess := browserSession(id)
+	sess.Writable = []uint32{0, 1}
 	record, err := sealSession(k, sess)
 	if err != nil {
 		f.Fatal(err)

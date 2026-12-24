@@ -417,7 +417,9 @@ type SessionGrant struct {
 	Subject   string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
 	Scopes    []string               `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
 	// When the session expires.
-	Expires       *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	Expires *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires,proto3" json:"expires,omitempty"`
+	// As in BrowserSession.
+	Writable      []uint32 `protobuf:"varint,5,rep,packed,name=writable,proto3" json:"writable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -476,6 +478,13 @@ func (x *SessionGrant) GetScopes() []string {
 func (x *SessionGrant) GetExpires() *timestamppb.Timestamp {
 	if x != nil {
 		return x.Expires
+	}
+	return nil
+}
+
+func (x *SessionGrant) GetWritable() []uint32 {
+	if x != nil {
+		return x.Writable
 	}
 	return nil
 }
@@ -864,13 +873,14 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x06issuer\x18\x06 \x01(\tR\x06issuer\x12\x18\n" +
 	"\asubject\x18\a \x01(\tR\asubject\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\b \x01(\tR\taccountId\"\x95\x01\n" +
+	"account_id\x18\b \x01(\tR\taccountId\"\xb1\x01\n" +
 	"\fSessionGrant\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x18\n" +
 	"\asubject\x18\x02 \x01(\tR\asubject\x12\x16\n" +
 	"\x06scopes\x18\x03 \x03(\tR\x06scopes\x124\n" +
-	"\aexpires\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aexpires\"N\n" +
+	"\aexpires\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aexpires\x12\x1a\n" +
+	"\bwritable\x18\x05 \x03(\rR\bwritable\"N\n" +
 	"\x13SessionEndRequested\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x18\n" +

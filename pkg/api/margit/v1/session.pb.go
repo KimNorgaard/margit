@@ -37,7 +37,12 @@ type BrowserSession struct {
 	// Read scopes on repositories only.
 	Scopes []string `protobuf:"bytes,5,rep,name=scopes,proto3" json:"scopes,omitempty"`
 	// The issue time plus 8 hours.
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// Ascending zero-based positions in scopes whose exact target had write or
+	// admin at sign-in. Empty unless the session was created with write. The
+	// session's access tokens never carry it. See
+	// docs/adr/0090-browser-review-actions.md.
+	Writable      []uint32 `protobuf:"varint,7,rep,packed,name=writable,proto3" json:"writable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -114,11 +119,18 @@ func (x *BrowserSession) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *BrowserSession) GetWritable() []uint32 {
+	if x != nil {
+		return x.Writable
+	}
+	return nil
+}
+
 var File_margit_v1_session_proto protoreflect.FileDescriptor
 
 const file_margit_v1_session_proto_rawDesc = "" +
 	"\n" +
-	"\x17margit/v1/session.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcc\x01\n" +
+	"\x17margit/v1/session.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe8\x01\n" +
 	"\x0eBrowserSession\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x16\n" +
@@ -126,7 +138,8 @@ const file_margit_v1_session_proto_rawDesc = "" +
 	"\asubject\x18\x04 \x01(\tR\asubject\x12\x16\n" +
 	"\x06scopes\x18\x05 \x03(\tR\x06scopes\x129\n" +
 	"\n" +
-	"expires_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAtB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"expires_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1a\n" +
+	"\bwritable\x18\a \x03(\rR\bwritableB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_session_proto_rawDescOnce sync.Once
