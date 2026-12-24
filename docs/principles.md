@@ -130,7 +130,7 @@ Storage and policy hold data and make security decisions, so they are tested mor
 - Every exported function, method and type has tests.
   That covers both the success path and every documented error.
 - CI reports line coverage per package from the merged unit and e2e runs, but no percentage is a gate.
-  Pull requests limited to the forge command, web UI and documentation skip storage e2e and conformance tests and report unit coverage when code changes.
+  Pull requests limited to the forge, web UI, documentation and workflows unrelated to e2e skip storage e2e and conformance tests and report unit coverage when code changes.
   A number can be reached without testing behavior, and the exported-surface rule can't.
 - CI fails if an exported function or method under `internal/` or `pkg/` has 0% coverage, outside generated code.
   Coverage counts only a package's own tests, so a package that holds shared test code, such as a contract suite, needs a test of its own.
