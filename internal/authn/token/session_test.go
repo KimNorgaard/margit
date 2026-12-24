@@ -243,6 +243,88 @@ func TestSessionWritable(t *testing.T) {
 	}
 }
 
+// The principal of a session can write exactly where the record says so.
+func TestSessionPrincipal(t *testing.T) {
+	scopes := []string{"host:admin", "acme/*:read", "acme/app:admin", "acme/docs:read", "beta/*:write"}
+	for name, tc := range map[string]struct {
+		write bool
+		want  []string
+	}{
+		"with write":    {true, []string{"acme/*:read", "acme/app:write", "acme/docs:read", "beta/*:write"}},
+		"without write": {false, []string{"acme/*:read", "acme/app:read", "acme/docs:read", "beta/*:read"}},
+	} {
+		s := newPod(sessionStore(t), key(t, 1), clock)
+		s.Accounts = fakeAccounts{states: map[string]accountState{sessionSubject: {id: "A1"}}}
+		id, _, err := s.Create(t.Context(), sessionSubject, scopes, tc.write, digestOf("secret"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, account, err := s.Principal(t.Context(), id, digestOf("secret"))
+		if err != nil || account != "A1" || p.Subject != sessionSubject || p.TokenID != id || len(p.Groups) != 0 || !slices.Equal(p.Scopes, tc.want) {
+			t.Errorf("%s: %+v, account %q, %v, want %q", name, p, account, err, tc.want)
+		}
+	}
+}
+
+// Principal refuses whatever Exchange refuses.
+func TestSessionPrincipalRefused(t *testing.T) {
+	digest := digestOf("secret")
+	for name, tc := range map[string]struct {
+		digest []byte
+		change func(t *testing.T, st *fake.Store, s *Sessions, id string)
+		want   error
+	}{
+		"wrong digest": {digest: digestOf("other"), want: ErrInvalid},
+		"absent": {change: func(t *testing.T, st *fake.Store, _ *Sessions, id string) {
+			t.Helper()
+			if err := st.Delete(t.Context(), sessionRecordKey(id)); err != nil {
+				t.Fatal(err)
+			}
+		}, want: ErrInvalid},
+		"expired": {change: func(_ *testing.T, _ *fake.Store, s *Sessions, _ string) {
+			s.Now = func() time.Time { return now.Add(SessionLifetime) }
+		}, want: ErrInvalid},
+		"revoked": {change: func(t *testing.T, st *fake.Store, _ *Sessions, id string) {
+			t.Helper()
+			if err := RevokeID(t.Context(), st, id, now); err != nil {
+				t.Fatal(err)
+			}
+		}, want: ErrInvalid},
+		"ended": {change: func(t *testing.T, _ *fake.Store, s *Sessions, id string) {
+			t.Helper()
+			if err := s.End(t.Context(), id, digest); err != nil {
+				t.Fatal(err)
+			}
+		}, want: ErrInvalid},
+		"suspended": {change: func(_ *testing.T, _ *fake.Store, s *Sessions, _ string) {
+			s.Accounts = fakeAccounts{states: map[string]accountState{sessionSubject: {id: "A1", suspended: true}}}
+		}, want: ErrInvalid},
+		"no account decision": {change: func(_ *testing.T, _ *fake.Store, s *Sessions, _ string) {
+			s.Accounts = fakeAccounts{err: errStore}
+		}, want: errStore},
+		"marker unreadable": {change: func(_ *testing.T, st *fake.Store, _ *Sessions, _ string) {
+			st.Add(fake.Rule{Op: fake.OpGet, Key: endedKeys, Fault: fake.Fail(errStore)})
+		}, want: errStore},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := sessionStore(t)
+			s := newPod(st, key(t, 1), clock)
+			id := createSession(t, s)
+			if tc.change != nil {
+				tc.change(t, st, s, id)
+			}
+			d := digest
+			if tc.digest != nil {
+				d = tc.digest
+			}
+			p, account, err := s.Principal(t.Context(), id, d)
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrInvalid) != errors.Is(tc.want, ErrInvalid) || !p.Anonymous() || len(p.Scopes) != 0 || account != "" {
+				t.Errorf("%+v, %q, %v, want %v", p, account, err, tc.want)
+			}
+		})
+	}
+}
+
 // The record of a session with as many writable scopes as a token can hold
 // still fits, so every session that Create accepts can be exchanged.
 func TestSessionWritableLongest(t *testing.T) {

@@ -8,7 +8,7 @@
 This document specifies the Storage API, the HTTP interface through which clients manage organizations and repositories on a margit storage pod.
 It defines the paths, the JSON encoding, errors, pagination, and the authorization check that every route passes before it does anything.
 The CLI and the forge use only this interface, so its shape is their contract.
-It also defines the three routes through which the forge starts, uses and ends browser sessions.
+It also defines the four routes through which the forge starts, uses and ends browser sessions.
 
 ## 1. Introduction
 
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only code is `invalid_reviewer_client` (section 4.2), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (section 4.2) and `write_denied` (section 14.1), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -642,11 +642,15 @@ A corrupt object at a key that isn't a ULID shows only in the list.
 | `signing_key_added` | `key_id` and `algorithm` |
 | `organization_created` | `org_id` and `name` |
 | `signing_key_revoked` | `key_ids` and `before` |
-| `session_grant` | `session_id`, `subject`, `scopes` and `expires` |
+| `session_grant` | `session_id`, `subject`, `scopes`, `writable` and `expires` |
 | `session_end_requested` | `session_id` and `subject` |
 | `account_directory_intent` | `directory_id`, `epoch`, `generation`, `writer_token` in lowercase hexadecimal and `mutation` as the protobuf enum name. Only a bind includes `issuer` and `subject`. Only a bind, a suspension or a reactivation includes `account_id`. |
 
 At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
+
+The scopes in `session_grant` all say `read`, so `writable` shows an administrator which of them the person could also write.
+It holds the stored event's ascending zero-based positions in `scopes` ([Spec 11, Audit log](11-audit-log.md)).
+It is empty for a session that wasn't created with write, and for an event from before the field existed.
 
 A server MUST include `account_id` in the intent of a bind, a suspension or a reactivation, because an administrator who revokes a leaked token has to find the accounts it changed.
 
@@ -803,24 +807,31 @@ An operator turns the forge's sign-in on only after every storage pod serves the
 
 | Method and path | Request fields | Success |
 | --- | --- | --- |
-| `POST /-/sessions` | `id_token`, `nonce`, `digest` | 200 with `id` and `expires_at` |
+| `POST /-/sessions` | `id_token`, `nonce`, `digest`, optional `write` | 200 with `id` and `expires_at` |
 | `POST /-/sessions/token` | `id`, `digest` | 200 with `token` |
 | `POST /-/sessions/end` | `id`, `digest` | 204 without a body |
+| `POST /-/sessions/write-access` | `id`, `digest`, `org`, `repo` | 200 with `repository_id` |
 
-Every field is a required string.
+Every field except `write` is a required string.
 `digest` is the SHA-256 of the 32-byte session secret, as 43 characters of unpadded base64url.
 Storage never sees the secret itself.
+`org` and `repo` name a repository under the rules of [Spec 6, Names and repository creation](06-names.md).
 `id` is the session's ULID, and `expires_at` is an RFC 3339 time in UTC with whole seconds.
 
 - `POST /-/sessions` verifies the ID token with the forge's client ID as audience and `nonce` as the expected nonce, and creates a session.
   A failed creation may have taken effect, so the forge starts a new login and never sends the request again.
+  With `write` set to `true`, the session also records which of its scopes could write ([Spec 4, Data formats](04-formats.md), section 5.8), and section 14.1 says what that allows.
+  Without the field or with `false`, the session only reads.
+  Any other value is 400, `null` included, because a client that sends it has a fault and would get a session that can't write.
+  An older pod refuses the field with 400, so an operator upgrades every storage pod before the forge sends it.
 - `POST /-/sessions/token` returns an access token with the session's read scopes that lasts at most 5 minutes.
 - `POST /-/sessions/end` ends the session, and is safe to send again.
   A session that is absent or already ended is a success.
+- `POST /-/sessions/write-access` says whether the session's person may write to a repository, and returns the ID of the repository it checked.
 
 A server checks a request in this order.
 
-1. The path is exactly one of the three, and anything else is 404.
+1. The path is exactly one of the four, and anything else is 404.
    A server MUST NOT redirect a session request, because the client would send its secret again.
 1. The method is `POST`, and any other is 405 with `Allow: POST`.
 1. Exactly one `Authorization` header holds the `Bearer` scheme and the secret, 32 random bytes as 43 characters of unpadded base64url.
@@ -845,6 +856,37 @@ To rotate, the operator adds the new secret on every storage pod, switches the f
 
 An error has the body of section 3.2, and every response carries `Cache-Control: no-store`.
 A request answered without reading its whole body is closed as in section 3.1.
+
+### 14.1. Write access
+
+A person who signed in through the web UI has a session and no token that can write.
+Before the forge changes a pull request for that person, it has to know whether they may write to the repository, and only storage can say ([ADR 0090](../adr/0090-browser-review-actions.md)).
+So the forge sends the session and the repository's name, and storage decides for the person the session belongs to.
+
+After steps 1 to 4 above, the server checks these in order.
+
+1. The session is valid.
+   A server MUST make every check that it makes before it issues a session token ([Spec 9, Authentication and authorization](09-auth.md), section 4.1), so a session that ended, expired or was revoked gets the same 401.
+1. The session belongs to a human with an account.
+   A server MUST refuse any other session with 403 and the code `write_denied`.
+   It takes the account from the account check of the first step and doesn't look it up again.
+1. The person may `Write` to the repository.
+   The scopes are those of the session, with `write` in place of `read` at the positions in `writable`, so a session created without `write` never passes.
+   A denial is 403 with the code `write_denied`, and it MUST be the same whether or not the repository exists.
+1. The repository exists.
+   Otherwise the answer is 404 with the message `repository not found`.
+   That message is part of the contract, because a pod of an older version doesn't have this route and answers 404 too, with the message `not found`.
+   The forge reads a 404 with any other message as storage that can't answer yet, reports it as 503, and never takes it for a missing repository.
+
+The code separates a person without access from a wrong forge secret, which is a 403 without a code.
+
+- A server MUST answer 503, and not 403, when accounts are off or when it can't decide about the account, the access or the repository.
+- A server MUST NOT return anything but `repository_id` on success, because a token that can write would let a compromised forge push as every visitor.
+
+The client compares `repository_id` with the repository it means to act on, because a name could lead to another repository by then.
+The answer holds for the moment of the check, so the forge asks again for each change.
+
+Registering a pull request or a version with a session is not specified yet.
 
 ## 15. Status codes
 
@@ -896,6 +938,7 @@ The API accepts only bearer tokens and Basic credentials, never cookies, so a cr
 That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.
 The forge's secret alone starts and uses no session.
 Its holder also needs an ID token issued to the forge, or the ID and secret of a session.
+The write access route tells such a holder where a person may write, and lets nobody write.
 
 ## 17. Not specified yet
 

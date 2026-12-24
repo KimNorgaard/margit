@@ -2692,6 +2692,14 @@
               "type": "string"
             }
           },
+          "writable": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32"
+            },
+            "description": "Ascending zero-based positions in scopes whose exact target also had write or admin at sign-in. Empty unless the session was created with write."
+          },
           "expires": {
             "type": [
               "string",
@@ -2705,6 +2713,7 @@
           "session_id",
           "subject",
           "scopes",
+          "writable",
           "expires"
         ]
       },

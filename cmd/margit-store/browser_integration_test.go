@@ -105,8 +105,9 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 		t.Fatal(err)
 	}
 	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
+	f.repos = repoAccess{names.NewCache(st), wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), builtin.New()}
 	cfg := storageapi.Config{
-		Store: st, Guard: wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), Names: names.NewCache(st), Audit: aw,
+		Store: st, Guard: f.repos.guard, Names: f.repos.names, Audit: aw,
 		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Accounts: f.checker, Now: time.Now}, Authz: builtin.New(),
 		Accounts: f.lookup, AccountStates: f.checker, ReviewerSecrets: f.reviewerSecrets, AccountAdmin: f.admin, Log: o.log, ReadSlots: make(chan struct{}, 1),
 	}

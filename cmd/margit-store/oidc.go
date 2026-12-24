@@ -16,9 +16,14 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -162,6 +167,9 @@ type authSetup struct {
 	// route.
 	reviewerSecrets [][]byte
 
+	// repos answers the write access route of the sessions.
+	repos repoAccess
+
 	// useAccounts sets these, which all use repo. closeAccounts sets the others and
 	// leaves repo nil. While accounts are off they must be plain nils, because an
 	// interface that holds a nil pointer counts as on.
@@ -273,8 +281,8 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 		Provider: p,
 		ClientID: f.forgeClientID,
 		Secrets:  f.sessionSecrets,
-		Create: func(ctx context.Context, subject string, scopes []string, digest []byte) (string, time.Time, error) {
-			id, expires, err := s.Create(ctx, subject, scopes, false, digest)
+		Create: func(ctx context.Context, subject string, scopes []string, write bool, digest []byte) (string, time.Time, error) {
+			id, expires, err := s.Create(ctx, subject, scopes, write, digest)
 			return id, expires, sessionError(err)
 		},
 		Exchange: func(ctx context.Context, id string, digest []byte) (string, error) {
@@ -284,8 +292,66 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 		End: func(ctx context.Context, id string, digest []byte) error {
 			return sessionError(s.End(ctx, id, digest))
 		},
+		WriteAccess: func(ctx context.Context, id string, digest []byte, org, repo string) (string, error) {
+			// Principal's own limit ends when it returns, before the repository is read.
+			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
+			defer cancel()
+			p, accountID, err := s.Principal(ctx, id, digest)
+			if err != nil {
+				return "", sessionError(err)
+			}
+
+			// Without accounts nobody has one, but that is a setting of the server and no
+			// answer about the person.
+			if f.checker == nil {
+				return "", errors.New("write access of a session needs accounts")
+			}
+			if !authn.IsHuman(p.Subject) || accountID == "" {
+				return "", fmt.Errorf("%w: session %s has no human account", oidc.ErrWriteDenied, id)
+			}
+			return f.repos.writable(ctx, p, org, repo)
+		},
 		Log: log,
 	})
+}
+
+// writeAccessTimeout bounds one write access check, from the session's record to
+// the repository's manifest.
+const writeAccessTimeout = 30 * time.Second
+
+// repoAccess decides which repositories a principal may write to.
+type repoAccess struct {
+	names *names.Cache
+	guard *wal.Guard
+	authz authz.Authorizer
+}
+
+// writable returns the ID of org/repo if p may write to it. As in the Storage
+// API, the check comes before any answer about the repository, so a refusal
+// doesn't tell whether it exists.
+func (a repoAccess) writable(ctx context.Context, p authn.Principal, org, repo string) (string, error) {
+	res := authz.Resource{Org: org, Repo: repo}
+	id, lookupErr := a.names.Resolve(ctx, org, repo)
+	missing := errors.Is(lookupErr, objectstore.ErrNotFound)
+	if lookupErr == nil {
+		// A repository whose manifest can't be read is checked as private.
+		var snap manifest.Snapshot
+		if snap, lookupErr = a.guard.Read(ctx, id); lookupErr == nil {
+			res.Public = manifest.Public(snap.Manifest.GetVisibility())
+		}
+	}
+	allowed, err := a.authz.Check(ctx, p, authz.Write, res)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("check write access: %w", err)
+	case !allowed:
+		return "", fmt.Errorf("%w: session %s may not write to the repository", oidc.ErrWriteDenied, p.TokenID)
+	case missing:
+		return "", oidc.ErrNoRepository
+	case lookupErr != nil:
+		return "", lookupErr
+	}
+	return id, nil
 }
 
 // sessionError marks a refusal by package token as one by package oidc, which

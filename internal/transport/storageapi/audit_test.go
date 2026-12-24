@@ -295,21 +295,27 @@ func TestSessionAudit(t *testing.T) {
 	w := audit.NewWriter(e.s, signingtest.Signer(), time.Now)
 	id := ulid.New(auditBase)
 	exp := timestamppb.New(auditBase.Add(8 * time.Hour))
-	scopes := []string{"acme/app:read"}
-	grant := &margitv1.SessionGrant{SessionId: id, Subject: "alice", Scopes: scopes, Expires: exp}
+	scopes := []string{"acme/*:read", "acme/app:read", "acme/web:read"}
+	readOnly := &margitv1.SessionGrant{SessionId: id, Subject: "alice", Scopes: scopes, Expires: exp}
+	withWrite := &margitv1.SessionGrant{SessionId: id, Subject: "alice", Scopes: scopes, Expires: exp, Writable: []uint32{0, 2}}
 	end := &margitv1.SessionEndRequested{SessionId: id, Subject: "alice"}
 	for _, ev := range []*margitv1.AuditEvent{
-		{Actor: "alice", Body: &margitv1.AuditEvent_SessionGrant{SessionGrant: grant}},
+		{Actor: "alice", Body: &margitv1.AuditEvent_SessionGrant{SessionGrant: readOnly}},
+		{Actor: "alice", Body: &margitv1.AuditEvent_SessionGrant{SessionGrant: withWrite}},
 		{Actor: "alice", Body: &margitv1.AuditEvent_SessionEndRequested{SessionEndRequested: end}},
 	} {
 		if err := w.Write(t.Context(), ev); err != nil {
 			t.Fatal(err)
 		}
 		var got storageapiv1.AuditEvent
-		e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "").decode(t, http.StatusOK, &got)
-		if ev.GetSessionGrant() != nil {
-			if g := got.SessionGrant; g == nil || g.SessionId != id || g.Subject != "alice" || !slices.Equal(g.Scopes, scopes) || !apiTime(t, g.Expires).Equal(exp.AsTime()) {
+		r := e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "")
+		r.decode(t, http.StatusOK, &got)
+		if want := ev.GetSessionGrant(); want != nil {
+			if g := got.SessionGrant; g == nil || g.SessionId != id || g.Subject != "alice" || !slices.Equal(g.Scopes, scopes) || !slices.Equal(g.Writable, want.GetWritable()) || !apiTime(t, g.Expires).Equal(exp.AsTime()) {
 				t.Errorf("grant: %+v", g)
+			}
+			if want == readOnly && !strings.Contains(string(r.body), `"writable":[]`) {
+				t.Errorf("read-only grant: %s, want an empty writable", r.body)
 			}
 		} else if x := got.SessionEndRequested; x == nil || x.SessionId != id || x.Subject != "alice" {
 			t.Errorf("end request: %+v", x)

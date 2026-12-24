@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"log/slog"
@@ -13,12 +14,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
 )
 
 const (
-	// sessionsPath is the create route, and the parent of the other two.
+	// sessionsPath is the create route, and the parent of the others.
 	sessionsPath = "/-/sessions"
 
 	// secretLen is the size of the forge's client secret and of a SHA-256
@@ -26,9 +28,20 @@ const (
 	secretLen = 32
 )
 
+var (
+	// ErrWriteDenied means a valid session has no human account or may not write
+	// to the repository.
+	ErrWriteDenied = errors.New("oidc: write denied")
+
+	// ErrNoRepository means that a session may write to a repository that
+	// doesn't exist.
+	ErrNoRepository = errors.New("oidc: no such repository")
+)
+
 // SessionsConfig configures the browser session endpoints. An error from
-// Create, Exchange or End that wraps ErrInvalid refuses the request, and any
-// other error means the outcome is unknown.
+// Create, Exchange, End or WriteAccess that wraps ErrInvalid refuses the
+// request, and any other error means the outcome is unknown, except those that
+// WriteAccess names.
 type SessionsConfig struct {
 	Provider *Provider
 	// ClientID is the forge's OIDC client, the only audience accepted here.
@@ -37,13 +50,18 @@ type SessionsConfig struct {
 	// are two while the secret rotates.
 	Secrets [][]byte
 	// Create starts a session bound to the digest of its secret. It gets the
-	// scopes of the scope map and must reduce them to read.
-	Create func(ctx context.Context, subject string, scopes []string, digest []byte) (id string, expires time.Time, err error)
+	// scopes of the scope map and must reduce them to read. With write, it
+	// records which of them could write.
+	Create func(ctx context.Context, subject string, scopes []string, write bool, digest []byte) (id string, expires time.Time, err error)
 	// Exchange returns an access token for a live session.
 	Exchange func(ctx context.Context, id string, digest []byte) (tok string, err error)
 	// End ends a session. An absent or ended one is no error.
 	End func(ctx context.Context, id string, digest []byte) error
-	Log *slog.Logger
+	// WriteAccess returns the ID of the repository org/repo if a live session may
+	// write to it. The names are valid. It refuses with ErrWriteDenied or
+	// ErrNoRepository.
+	WriteAccess func(ctx context.Context, id string, digest []byte, org, repo string) (repoID string, err error)
+	Log         *slog.Logger
 }
 
 type sessions struct{ SessionsConfig }
@@ -88,6 +106,8 @@ func (s *sessions) serve(w http.ResponseWriter, r *http.Request) {
 		route, r.Pattern = s.token, sessionsPath+"/token"
 	case sessionsPath + "/end":
 		route, r.Pattern = s.end, sessionsPath+"/end"
+	case sessionsPath + "/write-access":
+		route, r.Pattern = s.writeAccess, sessionsPath+"/write-access"
 	default:
 		s.refuse(w, r, http.StatusNotFound, "not found", errors.New("unknown path"))
 		return
@@ -124,23 +144,17 @@ func (s *sessions) authenticated(r *http.Request) bool {
 }
 
 func (s *sessions) create(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		IDToken string `json:"id_token"`
-		Nonce   string `json:"nonce"`
-		Digest  string `json:"digest"`
-	}
-	if err := readRequest(w, r, &req); err != nil {
+	b, err := readRequest(w, r)
+	if err != nil {
 		s.malformed(w, r, err)
 		return
 	}
-	digest, ok := decode32(req.Digest)
-
-	// Verify skips the nonce check when it gets no nonce.
-	if !ok || req.IDToken == "" || req.Nonce == "" {
-		s.malformed(w, r, errors.New("missing ID token or nonce, or invalid digest"))
+	req, err := parseCreate(b)
+	if err != nil {
+		s.malformed(w, r, err)
 		return
 	}
-	id, err := s.Provider.signIn(r.Context(), req.IDToken, s.ClientID, req.Nonce)
+	id, err := s.Provider.signIn(r.Context(), req.idToken, s.ClientID, req.nonce)
 	if err != nil {
 		// Verifier errors can quote claims from the token.
 		if errors.Is(err, ErrInvalid) {
@@ -149,7 +163,7 @@ func (s *sessions) create(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "invalid ID token", err)
 		return
 	}
-	session, expires, err := s.Create(r.Context(), id.Claims.Subject, id.Claims.Scopes, digest)
+	session, expires, err := s.Create(r.Context(), id.Claims.Subject, id.Claims.Scopes, req.write, req.digest)
 	if err != nil {
 		s.fail(w, r, "login refused", err)
 		return
@@ -160,6 +174,38 @@ func (s *sessions) create(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.InfoContext(r.Context(), "created browser session", "subject", id.Claims.Subject, "session_id", session)
 	writeJSON(w, http.StatusOK, map[string]string{"id": session, "expires_at": expires.UTC().Format(time.RFC3339)})
+}
+
+type createRequest struct {
+	idToken, nonce string
+	digest         []byte
+	write          bool
+}
+
+// parseCreate parses the body of the create route.
+func parseCreate(b []byte) (createRequest, error) {
+	var req struct {
+		IDToken string `json:"id_token"`
+		Nonce   string `json:"nonce"`
+		Digest  string `json:"digest"`
+
+		// A bool would take null for false.
+		Write jsontext.Value `json:"write"`
+	}
+	if err := decodeRequest(b, &req); err != nil {
+		return createRequest{}, err
+	}
+	digest, ok := decode32(req.Digest)
+
+	// Verify skips the nonce check when it gets no nonce.
+	if !ok || req.IDToken == "" || req.Nonce == "" {
+		return createRequest{}, errors.New("missing ID token or nonce, or invalid digest")
+	}
+	write := string(req.Write)
+	if write != "" && write != "true" && write != "false" {
+		return createRequest{}, errors.New("write isn't true or false")
+	}
+	return createRequest{req.IDToken, req.Nonce, digest, write == "true"}, nil
 }
 
 func (s *sessions) token(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +234,51 @@ func (s *sessions) end(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// writeAccess answers which repository a name leads to, for a session that may
+// write to it. See docs/adr/0090-browser-review-actions.md.
+func (s *sessions) writeAccess(w http.ResponseWriter, r *http.Request) {
+	b, err := readRequest(w, r)
+	if err != nil {
+		s.malformed(w, r, err)
+		return
+	}
+	req, err := parseWriteAccess(b)
+	if err != nil {
+		s.malformed(w, r, err)
+		return
+	}
+	repoID, err := s.WriteAccess(r.Context(), req.id, req.digest, req.org, req.repo)
+	if err != nil {
+		s.fail(w, r, "invalid session", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"repository_id": repoID})
+}
+
+type writeAccessRequest struct {
+	id        string
+	digest    []byte
+	org, repo string
+}
+
+// parseWriteAccess parses the body of the write access route.
+func parseWriteAccess(b []byte) (writeAccessRequest, error) {
+	var req struct {
+		ID     string `json:"id"`
+		Digest string `json:"digest"`
+		Org    string `json:"org"`
+		Repo   string `json:"repo"`
+	}
+	if err := decodeRequest(b, &req); err != nil {
+		return writeAccessRequest{}, err
+	}
+	digest, ok := decode32(req.Digest)
+	if !ok || !ulid.Valid(req.ID) || names.CheckOrg(req.Org) != nil || names.CheckRepo(req.Repo) != nil {
+		return writeAccessRequest{}, errors.New("invalid session ID, digest or repository name")
+	}
+	return writeAccessRequest{req.ID, digest, req.Org, req.Repo}, nil
+}
+
 // readSession reads the body of the token and end routes. It answers the
 // request and returns false when the body is malformed.
 func (s *sessions) readSession(w http.ResponseWriter, r *http.Request) (id string, digest []byte, ok bool) {
@@ -195,7 +286,11 @@ func (s *sessions) readSession(w http.ResponseWriter, r *http.Request) (id strin
 		ID     string `json:"id"`
 		Digest string `json:"digest"`
 	}
-	if err := readRequest(w, r, &req); err != nil {
+	b, err := readRequest(w, r)
+	if err == nil {
+		err = decodeRequest(b, &req)
+	}
+	if err != nil {
 		s.malformed(w, r, err)
 		return "", nil, false
 	}
@@ -207,20 +302,21 @@ func (s *sessions) readSession(w http.ResponseWriter, r *http.Request) (id strin
 	return req.ID, digest, true
 }
 
-// readRequest decodes the JSON body into v. It refuses a query string, another
-// content type, a body readBody refuses, and unknown or repeated members. Its
-// errors never hold text from the body, which carries credentials.
-func readRequest(w http.ResponseWriter, r *http.Request, v any) error {
+// readRequest returns the body. It refuses a query string, another content type
+// and a body readBody refuses.
+func readRequest(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	if r.URL.RawQuery != "" {
-		return errors.New("query string")
+		return nil, errors.New("query string")
 	}
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
-		return errors.New("content type isn't application/json")
+		return nil, errors.New("content type isn't application/json")
 	}
-	b, err := readBody(w, r)
-	if err != nil {
-		return err
-	}
+	return readBody(w, r)
+}
+
+// decodeRequest decodes the JSON body b into v. It refuses unknown and repeated
+// members. Its errors never hold text from the body, which carries credentials.
+func decodeRequest(b []byte, v any) error {
 	if err := json.Unmarshal(b, v, json.RejectUnknownMembers(true)); err != nil {
 		return errors.New("malformed JSON body")
 	}
@@ -231,13 +327,25 @@ func (s *sessions) malformed(w http.ResponseWriter, r *http.Request, reason erro
 	s.refuse(w, r, http.StatusBadRequest, "malformed request", reason)
 }
 
-// fail answers 403 when the account policy refused the login, and 401 with msg
-// when err wraps ErrInvalid. Any other error is no decision about the session,
-// so it gets 503 and the forge keeps its cookie.
+// fail answers 403 when the account policy refused the login or the session may
+// not write, 404 for ErrNoRepository, and 401 with msg when err wraps
+// ErrInvalid. Any other error is no decision about the session, so it gets 503
+// and the forge keeps its cookie.
 func (s *sessions) fail(w http.ResponseWriter, r *http.Request, msg string, err error) {
 	if errors.Is(err, ErrRefused) {
 		// pkg/client tells this 403 from that of a wrong secret by the message.
 		s.refuse(w, r, http.StatusForbidden, "sign-in refused", err)
+		return
+	}
+	if errors.Is(err, ErrWriteDenied) {
+		// The code tells this 403 from that of a wrong secret.
+		s.logRefusal(r, http.StatusForbidden, err)
+		writeJSON(w, http.StatusForbidden, map[string]string{"code": "write_denied", "message": "write denied", "request_id": requestid.FromContext(r.Context())})
+		return
+	}
+	if errors.Is(err, ErrNoRepository) {
+		// The message tells this 404 from that of a pod without the route.
+		s.refuse(w, r, http.StatusNotFound, "repository not found", err)
 		return
 	}
 	if errors.Is(err, ErrInvalid) {
@@ -250,8 +358,12 @@ func (s *sessions) fail(w http.ResponseWriter, r *http.Request, msg string, err 
 
 // refuse logs the reason and answers without it.
 func (s *sessions) refuse(w http.ResponseWriter, r *http.Request, status int, msg string, reason error) {
-	s.Log.InfoContext(r.Context(), "browser session request refused", "route", cmp.Or(r.Pattern, unmatched), "status", status, "reason", reason)
+	s.logRefusal(r, status, reason)
 	s.error(w, r, status, msg)
+}
+
+func (s *sessions) logRefusal(r *http.Request, status int, reason error) {
+	s.Log.InfoContext(r.Context(), "browser session request refused", "route", cmp.Or(r.Pattern, unmatched), "status", status, "reason", reason)
 }
 
 // error answers with the error body of the Storage API, which pkg/client

@@ -1,13 +1,18 @@
 package oidc
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math/big"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/ulid"
 )
 
 // FuzzExactSubject checks that the subject is the string named exactly sub, or
@@ -224,4 +229,88 @@ func FuzzParseJWKS(f *testing.F) {
 			}
 		}
 	})
+}
+
+// FuzzSessionCreateRequest checks every create request that parses against the
+// members of its body.
+func FuzzSessionCreateRequest(f *testing.F) {
+	good := createBody("a.b.c", sessionNonce, b64(9))
+	for _, s := range []string{
+		good,
+		`{"write":true,` + good[1:],
+		`{"write":false,` + good[1:],
+		`{"write":null,` + good[1:],
+		`{"write":"true",` + good[1:],
+		`{"write": true ,"write":false,` + good[1:],
+		`{"WRITE":true,` + good[1:],
+		createBody("", sessionNonce, b64(9)),
+		createBody("a.b.c", "", b64(9)),
+		createBody("a.b.c", sessionNonce, b64(9)[:42]+"F"),
+		good + good,
+		`null`,
+		``,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := parseCreate(b)
+		if err != nil {
+			if !reflect.DeepEqual(req, createRequest{}) {
+				t.Fatalf("%+v with error %v", req, err)
+			}
+			return
+		}
+		want := map[string]any{"id_token": req.idToken, "nonce": req.nonce, "digest": base64.RawURLEncoding.EncodeToString(req.digest)}
+		got := members(t, b)
+		if _, ok := got["write"]; ok || req.write {
+			want["write"] = req.write
+		}
+		if !reflect.DeepEqual(got, want) || req.idToken == "" || req.nonce == "" || len(req.digest) != secretLen {
+			t.Fatalf("%q parsed as %+v", b, req)
+		}
+	})
+}
+
+// FuzzSessionWriteAccessRequest checks every write access request that parses
+// against the members of its body.
+func FuzzSessionWriteAccessRequest(f *testing.F) {
+	good := writeAccessBody(sessionULID, b64(9), "acme", "app")
+	for _, s := range []string{
+		good,
+		`{"write":true,` + good[1:],
+		`{"org":"other",` + good[1:],
+		writeAccessBody("x", b64(9), "acme", "app"),
+		writeAccessBody(sessionULID, "", "acme", "app"),
+		writeAccessBody(sessionULID, b64(9), "../acme", "app"),
+		writeAccessBody(sessionULID, b64(9), "acme", "app.git"),
+		writeAccessBody(sessionULID, b64(9), "acme", "*"),
+		`{"id":null,"digest":null,"org":null,"repo":null}`,
+		`null`,
+		``,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := parseWriteAccess(b)
+		if err != nil {
+			if !reflect.DeepEqual(req, writeAccessRequest{}) {
+				t.Fatalf("%+v with error %v", req, err)
+			}
+			return
+		}
+		want := map[string]any{"id": req.id, "digest": base64.RawURLEncoding.EncodeToString(req.digest), "org": req.org, "repo": req.repo}
+		if !reflect.DeepEqual(members(t, b), want) || !ulid.Valid(req.id) || len(req.digest) != secretLen ||
+			names.CheckOrg(req.org) != nil || names.CheckRepo(req.repo) != nil {
+			t.Fatalf("%q parsed as %+v", b, req)
+		}
+	})
+}
+
+func members(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%q parsed, but isn't an object: %v", b, err)
+	}
+	return m
 }

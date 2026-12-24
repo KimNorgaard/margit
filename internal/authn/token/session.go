@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/createonly"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -53,7 +54,7 @@ type Sessions struct {
 	IssueKey    Key
 	Revocations *RevocationCache
 
-	// Accounts checks human sessions in Exchange, after Revocations. Nil turns
+	// Accounts checks human sessions in Exchange and Principal, after Revocations. Nil turns
 	// the check off. End never uses it, so a suspended person can log out.
 	Accounts AccountChecker
 
@@ -121,14 +122,41 @@ func (s *Sessions) Create(ctx context.Context, subject string, scopes []string, 
 // secret has the SHA-256 digest. The token keeps the session's ID, so its
 // issue time is the session's and a revocation of either covers both.
 func (s *Sessions) Exchange(ctx context.Context, id string, digest []byte) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
-	defer cancel()
-	sess, err := s.load(ctx, id, digest)
-	if errors.Is(err, objectstore.ErrNotFound) {
-		return "", fmt.Errorf("%w: no such session", ErrInvalid)
-	}
+	_, t, _, err := s.check(ctx, id, digest)
 	if err != nil {
 		return "", err
+	}
+	return signToken(s.IssueKey, t)
+}
+
+// Principal makes every check of Exchange and returns the principal of the
+// session id, with the session's ID as its token ID and write in place of read
+// on the scopes that the session records as writable. accountID is as in
+// Authenticator.Authenticate. The principal is for a decision inside storage,
+// so never issue a token from it. See docs/adr/0090-browser-review-actions.md.
+func (s *Sessions) Principal(ctx context.Context, id string, digest []byte) (p authn.Principal, accountID string, err error) {
+	sess, _, accountID, err := s.check(ctx, id, digest)
+	if err != nil {
+		return authn.Principal{}, "", err
+	}
+	scopes := slices.Clone(sess.GetScopes())
+	for _, pos := range sess.GetWritable() {
+		scopes[pos] = strings.TrimSuffix(scopes[pos], ":read") + ":write"
+	}
+	return authn.Principal{Subject: sess.GetSubject(), Scopes: scopes, TokenID: id}, accountID, nil
+}
+
+// check makes every check of a live session. It returns the session, the claims
+// of an access token for it, and the account that the account check accepted.
+func (s *Sessions) check(ctx context.Context, id string, digest []byte) (sess *margitv1.BrowserSession, t *margitv1.AccessToken, accountID string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	defer cancel()
+	sess, err = s.load(ctx, id, digest)
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return nil, nil, "", fmt.Errorf("%w: no such session", ErrInvalid)
+	}
+	if err != nil {
+		return nil, nil, "", err
 	}
 
 	now, expires := s.Now(), sess.GetExpiresAt().AsTime()
@@ -136,38 +164,38 @@ func (s *Sessions) Exchange(ctx context.Context, id string, digest []byte) (stri
 	if e := now.Add(SessionTokenLifetime).Truncate(time.Second); e.Before(expires) {
 		expires = e
 	}
-	t := sessionToken(sess, expires)
+	t = sessionToken(sess, expires)
 	switch {
 	case !now.Before(sess.GetExpiresAt().AsTime()):
-		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "belongs to an expired session"))
+		return nil, nil, "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "belongs to an expired session"))
 	case ulid.Time(id).After(now.Add(MaxSkew)):
-		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "belongs to a session from the future"))
+		return nil, nil, "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "belongs to a session from the future"))
 	}
 	revoked, err := s.Revocations.Revoked(ctx, t)
 	if err != nil {
-		return "", err
+		return nil, nil, "", err
 	}
 	if revoked {
-		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is revoked"))
+		return nil, nil, "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is revoked"))
 	}
-	_, accepted, err := accountAccepts(ctx, s.Accounts, t)
+	accountID, accepted, err := accountAccepts(ctx, s.Accounts, t)
 	if err != nil {
-		return "", err
+		return nil, nil, "", err
 	}
 	if !accepted {
-		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is refused by its account"))
+		return nil, nil, "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "is refused by its account"))
 	}
 
 	// The marker is read last and never cached, so an exchange that starts
 	// after a confirmed logout fails on every pod.
 	ended, err := s.ended(ctx, id)
 	if err != nil {
-		return "", err
+		return nil, nil, "", err
 	}
 	if ended {
-		return "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "belongs to an ended session"))
+		return nil, nil, "", fmt.Errorf("%w: %w", ErrInvalid, refusedToken(t, "belongs to an ended session"))
 	}
-	return signToken(s.IssueKey, t)
+	return sess, t, accountID, nil
 }
 
 // End ends the session id, whose secret has the SHA-256 digest. It succeeds
