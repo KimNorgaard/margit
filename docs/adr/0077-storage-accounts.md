@@ -1,6 +1,6 @@
 # 0077. Storage accounts for human sign-ins
 
-- Status: accepted, credential validity during suspension, after reactivation, on issuer mismatch and during account state outages superseded by [0083](0083-account-suspension.md)
+- Status: accepted, credential validity during suspension, after reactivation, on issuer mismatch and during account state outages superseded by [0083](0083-account-suspension.md), the read-only browser limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md)
 - Date: 2026-12-22
 - Feature: [Canonical accounts and external identity bindings #715](https://github.com/KimNorgaard/margit/issues/715)
 

@@ -18,6 +18,20 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 
 Next, add review screens alongside the pull request workflow.
 
+## Pull request pages
+
+[ADR 0090](adr/0090-browser-review-actions.md) is the accepted design.
+The browser forms it describes are not built yet.
+
+- The web UI gets forms to open, comment on, refresh and close a pull request.
+- Approval, withdrawal, merge and reviewer assignment are outside that decision.
+- Pull request pages call the Forge API's code in the same process and offer no operation or data that the API lacks.
+  Repository pages still use only the public APIs.
+- The forms are behind `-browser-pull-requests`, which is off by default and needs sign-in and the pull request API.
+- Open and refresh register with storage through new session routes, and session tokens stay read-only.
+  They need a forge client credential and ship only in a release where the API registers too.
+  Comment and close can ship first.
+
 ## Design reference
 
 Open the [offline prototype](ui/prototype.html) in a browser and switch between Overview, Source and Review.
@@ -67,13 +81,14 @@ The core content is in the initial HTML response, so it is server-rendered.
 
 ## Constraints from the architecture
 
-- The UI uses only the public Storage and Forge APIs.
+- Repository pages use only the public APIs.
+  Pull request pages follow the [boundary above](#pull-request-pages).
 - Raw file content is served as `text/plain` with `nosniff`, or as an attachment.
   Repository content is never rendered as HTML from margit's origin.
 - Approval attestations bind to a commit, so a new pull request version needs new approvals.
   Tangled's version model shows this directly: an approval belongs to a version.
-- Comments anchor to a commit and a line.
-  That keeps them stable across force-pushes, because old versions stay addressable.
+- Comments attach to a whole pull request version ([Spec 14](spec/14-forge-api.md#66-comments)), so a later push doesn't move them to other commits.
+  Line comments are future work ([Spec 14](spec/14-forge-api.md#9-not-specified-yet)).
 
 ## Open questions
 
