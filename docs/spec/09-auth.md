@@ -152,6 +152,7 @@ When the account check of Section 6.3 is on, it runs after the revocations and b
 Only a definitive missing marker permits issuance for a live session.
 The marker stops exchanges begun after logout, including on pods with warm revocation caches.
 An overlapping exchange can finish, and a token already issued still works until expiry or revocation.
+The write access route makes the same checks before it decides whether the session's person may write to a repository ([Spec 13, Storage API](13-storage-api.md), section 14.1), and it issues no token.
 
 ### 4.2. HTTP credentials
 

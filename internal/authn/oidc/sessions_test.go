@@ -21,10 +21,11 @@ import (
 
 const (
 	sessionULID  = "01JF0000000000000000000000"
+	repoULID     = "01JF0000000000000000000001"
 	sessionNonce = "n1"
 )
 
-var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end"}
+var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end", "/-/sessions/write-access"}
 
 // b64 returns 32 bytes of c as the wire encodes a secret or a digest.
 func b64(c byte) string {
@@ -44,7 +45,9 @@ type sessionsEnv struct {
 	calls   int
 	subject string
 	scopes  []string
+	write   bool
 	id      string
+	repo    string
 	digest  []byte
 }
 
@@ -55,9 +58,9 @@ func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
 	cfg := SessionsConfig{
 		Provider: e.provider,
 		ClientID: "forge",
-		Create: func(_ context.Context, subject string, scopes []string, digest []byte) (string, time.Time, error) {
+		Create: func(_ context.Context, subject string, scopes []string, write bool, digest []byte) (string, time.Time, error) {
 			e.calls++
-			e.subject, e.scopes, e.digest = subject, scopes, digest
+			e.subject, e.scopes, e.write, e.digest = subject, scopes, write, digest
 			return sessionULID, now.Add(8 * time.Hour), e.err
 		},
 		Exchange: func(_ context.Context, id string, digest []byte) (string, error) {
@@ -69,6 +72,11 @@ func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
 			e.calls++
 			e.id, e.digest = id, digest
 			return e.err
+		},
+		WriteAccess: func(_ context.Context, id string, digest []byte, org, repo string) (string, error) {
+			e.calls++
+			e.id, e.digest, e.repo = id, digest, org+"/"+repo
+			return repoULID, e.err
 		},
 		Log: slog.New(slog.NewTextHandler(&e.log, nil)),
 	}
@@ -105,7 +113,14 @@ func (e *sessionsEnv) body(t *testing.T, route string) string {
 	if route == sessionsPath {
 		return createBody(e.idToken(t, nil), sessionNonce, b64(9))
 	}
+	if route == "/-/sessions/write-access" {
+		return writeAccessBody(sessionULID, b64(9), "acme", "app")
+	}
 	return `{"id":"` + sessionULID + `","digest":"` + b64(9) + `"}`
+}
+
+func writeAccessBody(id, digest, org, repo string) string {
+	return fmt.Sprintf(`{"id":%q,"digest":%q,"org":%q,"repo":%q}`, id, digest, org, repo)
 }
 
 func createBody(idToken, nonce, digest string) string {
@@ -198,6 +213,54 @@ func TestSessionTokenAndEnd(t *testing.T) {
 	}
 }
 
+// Only a create that asks for write gets it.
+func TestSessionCreateWrite(t *testing.T) {
+	for member, want := range map[string]bool{``: false, `"write":false,`: false, `"write":true,`: true} {
+		e := newSessions(t, b64(1))
+		w := e.post(t, sessionsPath, "{"+member+e.body(t, sessionsPath)[1:])
+		if w.Code != http.StatusOK || e.calls != 1 || e.write != want {
+			t.Errorf("%q: %d %s, write %v, want %v", member, w.Code, w.Body, e.write, want)
+		}
+	}
+}
+
+func TestSessionWriteAccess(t *testing.T) {
+	const route = "/-/sessions/write-access"
+	e := newSessions(t, b64(1))
+	w := e.post(t, route, e.body(t, route))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"repository_id":"`+repoULID+`"}` {
+		t.Errorf("%d %s, want only the repository ID", w.Code, w.Body)
+	}
+	if e.id != sessionULID || !bytes.Equal(e.digest, bytes.Repeat([]byte{9}, 32)) || e.repo != "acme/app" {
+		t.Errorf("asked for %q, digest %x, repository %q", e.id, e.digest, e.repo)
+	}
+
+	// The forge tells a denial from a refused secret by the code, and a missing
+	// repository from a pod without the route by the message.
+	e.err = fmt.Errorf("%w: detail", ErrWriteDenied)
+	w = e.post(t, route, e.body(t, route))
+	var got map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusForbidden || got["code"] != "write_denied" || got["message"] != "write denied" || got["request_id"] == "" || len(got) != 3 {
+		t.Errorf("denied: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(e.log.String(), "status=403") || !strings.Contains(e.log.String(), "detail") {
+		t.Errorf("denied: log %s, want the status and the reason", e.log.String())
+	}
+
+	e.err = ErrNoRepository
+	w = e.post(t, route, e.body(t, route))
+	refused(t, "no repository", w, http.StatusNotFound)
+	if !strings.Contains(w.Body.String(), `"repository not found"`) {
+		t.Errorf("no repository: %s", w.Body)
+	}
+	if strings.Contains(e.log.String(), b64(9)) {
+		t.Error("the log holds the digest")
+	}
+}
+
 // Every route refuses a caller without the forge's secret before it looks at
 // the body.
 func TestSessionAuthentication(t *testing.T) {
@@ -249,6 +312,7 @@ func TestSessionAuthentication(t *testing.T) {
 func TestSessionMalformed(t *testing.T) {
 	e := newSessions(t, b64(1))
 	good := e.idToken(t, nil)
+	const access = "/-/sessions/write-access"
 	session := func(id, digest string) string { return fmt.Sprintf(`{"id":%q,"digest":%q}`, id, digest) }
 	for name, tc := range map[string]struct{ target, body string }{
 		"create query string":     {sessionsPath + "?x=1", createBody(good, sessionNonce, b64(9))},
@@ -271,6 +335,16 @@ func TestSessionMalformed(t *testing.T) {
 		"token query string":      {"/-/sessions/token?id=x", session(sessionULID, b64(9))},
 		"end bad digest":          {"/-/sessions/end", session(sessionULID, "!"+b64(9)[1:])},
 		"end bad ID":              {"/-/sessions/end", session("x", b64(9))},
+		"create write as text":    {sessionsPath, `{"write":"true",` + createBody(good, sessionNonce, b64(9))[1:]},
+		"create write null":       {sessionsPath, `{"write":null,` + createBody(good, sessionNonce, b64(9))[1:]},
+		"create write as number":  {sessionsPath, `{"write":1,` + createBody(good, sessionNonce, b64(9))[1:]},
+		"access null repo":        {access, `{"repo":null,"org":"acme",` + session(sessionULID, b64(9))[1:]},
+		"access without repo":     {access, session(sessionULID, b64(9))},
+		"access bad org":          {access, writeAccessBody(sessionULID, b64(9), "../acme", "app")},
+		"access bad repo":         {access, writeAccessBody(sessionULID, b64(9), "acme", "app.git")},
+		"access bad ID":           {access, writeAccessBody("x", b64(9), "acme", "app")},
+		"access bad digest":       {access, writeAccessBody(sessionULID, "", "acme", "app")},
+		"access with write":       {access, `{"write":true,` + writeAccessBody(sessionULID, b64(9), "acme", "app")[1:]},
 	} {
 		refused(t, name, e.post(t, tc.target, tc.body), http.StatusBadRequest)
 	}
@@ -336,7 +410,7 @@ func TestSessionErrors(t *testing.T) {
 			e.err = err
 			w := e.post(t, route, e.body(t, route))
 			refused(t, route+" "+err.Error(), w, status)
-			for _, s := range []string{"detail", "canceled", "mgt_", sessionULID} {
+			for _, s := range []string{"detail", "canceled", "mgt_", sessionULID, repoULID} {
 				if strings.Contains(w.Body.String(), s) {
 					t.Errorf("%s: %v: body %s", route, err, w.Body)
 				}
@@ -361,7 +435,14 @@ func TestSessionRoutes(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/-/sessions/", "/-/sessions//token", "/-/sessions/token/", "/-/sessions/../sessions/token", "/-/sessions/" + sessionULID, "/-/sessions/END"} {
-		refused(t, p, e.post(t, p, e.body(t, "/-/sessions/token")), http.StatusNotFound)
+		w := e.post(t, p, e.body(t, "/-/sessions/token"))
+		refused(t, p, w, http.StatusNotFound)
+
+		// The forge tells an older pod, which lacks a route, from one that finds no
+		// repository by the message.
+		if !strings.Contains(w.Body.String(), `"not found"`) {
+			t.Errorf("%s: %s, want the message of an unknown route", p, w.Body)
+		}
 	}
 	if e.calls != 0 {
 		t.Errorf("%d calls", e.calls)

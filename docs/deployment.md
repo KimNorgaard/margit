@@ -179,7 +179,7 @@ The table lists those limits.
 | Audit event | 10 s | 60 s, or the limit of its operation | Up to 3 times |
 | Token revocation | 30 s | 30 s | Until the limit |
 | Token revocation refresh | 10 s | 10 s | The next request with a token |
-| Browser session create, token and end | 30 s, or 10 s for the audit event and the logout marker | 30 s | The audit event and the logout marker up to 3 times, the session record never |
+| Browser session create, token, end and write access | 30 s, or 10 s for the audit event and the logout marker | 30 s | The audit event and the logout marker up to 3 times, the session record never |
 | Signing key revocation | 10 s | 30 s for each object | Each write up to 3 times |
 | Storage API browse and download | 30 s | 30 s | None beyond those of every read |
 | Startup: store probe, signing keys, token revocations | 30 s | 30 s each | The pod exits, and Kubernetes restarts it |

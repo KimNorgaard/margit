@@ -729,12 +729,12 @@ The distinct prefix prevents a record from serving as an access token.
 A reader MUST verify the record MAC, schema version, session ID against the key, SHA-256 digest length, subject, reduced scopes and fixed expiry before accepting a session.
 
 The scopes say only what the session can read.
-`writable` records which of them the person could also write at sign-in, so that storage can later decide on a write without giving the forge a write token ([ADR 0090](../adr/0090-browser-review-actions.md)).
+`writable` records which of them the person could also write at sign-in, so that storage can decide on a write without giving the forge a write token ([ADR 0090](../adr/0090-browser-review-actions.md)).
 It holds ascending zero-based positions in the final, sorted and deduplicated `scopes`.
 A position is listed when the scope map gave `write` or `admin` on exactly that target.
 A wildcard and a repository it covers are different targets, so `write` on `acme/*` doesn't list `acme/app:read`.
 A writer fills `writable` only for a session created with write, and leaves it empty for every other one.
-No route asks for such a session yet, and nothing reads the positions to allow a write.
+The write access route reads the positions, and nothing else allows a write because of them ([Spec 13, Storage API](13-storage-api.md), section 14.1).
 A reader MUST refuse a record in which `writable` repeats a position, isn't in ascending order or names a position outside `scopes`.
 Such a list has no single meaning, and guessing one could grant a write nobody gave.
 An older reader ignores the field and treats the session as one that only reads, so `schema_version` stays `1`.

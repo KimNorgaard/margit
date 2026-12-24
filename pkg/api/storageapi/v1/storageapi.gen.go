@@ -213,6 +213,9 @@ type AuditSessionGrant struct {
 	Scopes    []string   `json:"scopes"`
 	SessionId string     `json:"session_id"`
 	Subject   string     `json:"subject"`
+
+	// Writable Ascending zero-based positions in scopes whose exact target also had write or admin at sign-in. Empty unless the session was created with write.
+	Writable []uint32 `json:"writable"`
 }
 
 // AuditSigningKeyAdded A new signing key.

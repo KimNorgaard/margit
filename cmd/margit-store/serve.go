@@ -253,6 +253,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 	revs := token.NewRevocationCache(st, time.Now)
 	aw := audit.NewWriter(st, signer, time.Now)
+	guard, walWriter := newWAL(st, signer, c, reg, log)
+	setup.repos = repoAccess{names.NewCache(st), guard, builtin.New()}
 	auth, sessions, err := setup.handlers(ctx, st, revs, aw, log)
 	if err != nil {
 		return err
@@ -274,27 +276,25 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer func() { _ = hooks.Close() }()
 
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
-	authorizer := builtin.New()
 	authenticator := &token.Authenticator{Keys: tokenKeys, Revocations: revs, Accounts: setup.checker, Now: time.Now}
-	guard, walWriter := newWAL(st, signer, c, reg, log)
 	reg.GaugeFunc("margit_cache_size_bytes", "Bytes in files under -cache-dir, spooled push bodies included.",
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
 	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log, tokenKeys))()
-	repos, claims := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log)), names.NewCache(st)
+	repos := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log))
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(smarthttp.Config{
-		Guard: guard, Names: claims,
+		Guard: guard, Names: setup.repos.names,
 		Cache:     repos,
 		WAL:       walWriter,
 		Hooks:     hooks,
 		Git:       git,
 		SpoolDir:  run,
 		Authn:     authenticator,
-		Authz:     authorizer,
-		Admit:     policy.New(authorizer),
+		Authz:     setup.repos.authz,
+		Admit:     policy.New(setup.repos.authz),
 		Log:       log,
 		Committed: nudge,
 		MaxPushes: c.maxPushes,
@@ -303,7 +303,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: claims, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: authorizer, Log: log, ReadSlots: reads, RunDir: run})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, RunDir: run})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withSessions(withAuth(h, auth), sessions), api)), writeIdle))
 }
 

@@ -545,8 +545,12 @@ Its log names the kind of failure without the text of the store's error.
   Exchanges leave no audit event.
 - A session carries the user's repository scopes reduced to `read`, without groups or `host:admin`.
   They are fixed at sign-in, so a group change at the identity provider takes effect at the next one.
-  `token.Sessions.Create` can also record which of those scopes had `write` or `admin` ([ADR 0090](adr/0090-browser-review-actions.md)).
-  `serve` doesn't ask for that yet, and the session's tokens stay read-only either way.
+  If the forge sends `write: true` when it creates the session, the record also says which of those scopes had `write` or `admin` ([ADR 0090](adr/0090-browser-review-actions.md)).
+  The session's tokens stay read-only either way, and `margit-forge` doesn't send the field yet.
+- `POST /-/sessions/write-access` answers whether a session's person may write to a repository, and returns only the repository ID.
+  `token.Sessions.Principal` makes every check of an exchange, and `serve` then requires a human account and asks `Authorizer.Check` for `Write`.
+  A refusal of either is 403 with the code `write_denied`.
+  With accounts off, or when a check can't decide, the answer is 503.
 - An exchange that starts after a confirmed logout fails on every pod.
   A read token issued before the logout works until it expires, at most 5 minutes later.
   Its ID is the session's, so revoking the ID or the subject ends the session and its tokens.
