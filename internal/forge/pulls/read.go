@@ -64,8 +64,8 @@ type PullView struct {
 // cursor pages the comments, and errors are as for ReadList.
 //
 // A malformed cursor is a refusal with status 422. If the pull request has
-// another current version than the previous page showed, the refusal is a 409,
-// and the caller starts again without a cursor.
+// another current version than the previous page showed, or gets one during the
+// read, the refusal is a 409, and the caller starts again without a cursor.
 func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageRequest) (PullView, error) {
 	version, after, err := splitCommentCursor(r.Cursor)
 	if err != nil {
@@ -76,19 +76,31 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	if err != nil {
 		return PullView{}, err
 	}
-	if r.Cursor != "" && version != pr.Version.ID {
-		// The refusal tells the caller about the pull request, as a success does.
-		if err := c.checkRead(ctx, pr.RepositoryID); err != nil {
-			return PullView{}, err
+	stale := r.Cursor != "" && version != pr.Version.ID
+	var comments []Comment
+	var more bool
+	if !stale {
+		shown := pr.Version.ID
+		comments, more, err = ListComments(ctx, db, VersionRef{pr.RepositoryID, pr.ID, shown}, after, defaultLimit)
+		if err != nil {
+			return PullView{}, databaseError(err)
 		}
-		return PullView{}, &refusal{http.StatusConflict, "the pull request has another current version than the previous page"}
+
+		// A refresh can commit during the comparison. The comments belong to the
+		// current version only if it is still the same after they were read.
+		pr, err = Get(ctx, db, pr.RepositoryID, pr.ID)
+		if err != nil {
+			return PullView{}, databaseError(err)
+		}
+		stale = pr.Version.ID != shown
 	}
-	comments, more, err := ListComments(ctx, db, VersionRef{pr.RepositoryID, pr.ID, pr.Version.ID}, after, defaultLimit)
-	if err != nil {
-		return PullView{}, databaseError(err)
-	}
+
+	// A conflict tells the caller about the pull request, as a success does.
 	if err := c.checkRead(ctx, pr.RepositoryID); err != nil {
 		return PullView{}, err
+	}
+	if stale {
+		return PullView{}, &refusal{http.StatusConflict, "the pull request has another current version now"}
 	}
 	v := PullView{PullRequest: pr, Outdated: outdated, Comments: comments}
 	if more {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -162,6 +163,44 @@ func TestReadPullRefreshedBetweenPages(t *testing.T) {
 	wantNothingShown(t, shown, err, http.StatusForbidden)
 }
 
+// A comment added to the previous version after a refresh must not appear under
+// the title of the current version.
+func TestReadPullChangedDuringRead(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "open-1")
+	_, version := commentsOf(diff)
+	f, c := newStorage(t)
+	c = c.WithToken("mgt_bob")
+
+	// send is for the callbacks, which run in a server goroutine and so must not
+	// call t.Fatalf.
+	send := func(r *http.Request, status int) {
+		w := httptest.NewRecorder()
+		a.handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Errorf("%s %s: status %d, want %d: %s", r.Method, r.URL.Path, w.Code, status, w.Body)
+		}
+	}
+
+	f.afterCompare = func() {
+		send(a.refresh("mgt_alice", "refresh-1", id, version), http.StatusCreated)
+		send(a.comment("mgt_alice", "late", id, version, "Late"), http.StatusCreated)
+	}
+	shown, err := reads(t, db, id)["pull"](c, "")
+	wantNothingShown(t, shown, err, http.StatusConflict)
+
+	// A close keeps the version, so the read succeeds and shows the new state.
+	current := mustGet(t, db, id).Version.ID
+	f.afterCompare = func() {
+		send(a.close("mgt_alice", "close-1", id, current), http.StatusOK)
+	}
+	v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
+	if err != nil || v.PullRequest.Version.ID != current || v.PullRequest.State != "closed" || len(v.Comments) != 0 {
+		t.Errorf("after a close: got %+v, %v, want version %s, closed and without comments", v, err, current)
+	}
+}
+
 func TestReadRefused(t *testing.T) {
 	db, cfg := newDatabase(t)
 	setup := newAPI(t, db)
@@ -192,29 +231,29 @@ func TestReadRefused(t *testing.T) {
 	}
 
 	// The caller loses access during the last query, after the first check of the
-	// repository.
-	last := map[string]string{
-		"list": "FROM margit_collaboration.pull_requests p",
-		"pull": "FROM margit_collaboration.pull_request_comments",
-	}
+	// repository. ReadPull reads the pull request again after the comments.
+	last := map[string]int{"list": 1, "pull": 2}
 	for change, tt := range lostAccess {
-		for name, query := range last {
+		for name, want := range last {
 			t.Run(name+"/"+change, func(t *testing.T) {
 				f, c := newStorage(t)
 				traced := cfg.Copy()
-				queried := false
+				queries := 0
 				traced.Tracer = queryHook(func(sql string) {
-					if strings.Contains(sql, query) {
+					if !strings.Contains(sql, "FROM margit_collaboration.pull_requests p") {
+						return
+					}
+					queries++
+					if queries == want {
 						f.mu.Lock()
 						defer f.mu.Unlock()
-						queried = true
 						tt.change(&api{fakeStorage: f})
 					}
 				})
 				shown, err := reads(t, connect(t, traced), id)[name](c.WithToken("mgt_bob"), "")
 				wantNothingShown(t, shown, err, tt.status)
-				if !queried {
-					t.Error("the read made no query")
+				if queries != want {
+					t.Errorf("%d queries for pull requests, want %d", queries, want)
 				}
 			})
 		}
