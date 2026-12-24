@@ -201,14 +201,14 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 	return resp, nil
 }
 
-// errorBodyLimit bounds the bytes read from an error response.
+// errorBodyLimit is the size of the largest error response the client decodes.
 const errorBodyLimit = 64 << 10
 
 func responseError(resp *http.Response) error {
 	e := &Error{StatusCode: resp.StatusCode, Message: resp.Status}
 	var body storageapiv1.Error
-	b, err := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit))
-	if err == nil && json.Unmarshal(b, &body) == nil && body.Message != "" {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
+	if err == nil && len(b) <= errorBodyLimit && json.Unmarshal(b, &body) == nil && body.Message != "" {
 		e.Message = body.Message
 		e.RequestID = body.RequestId
 		if body.Code != nil {
