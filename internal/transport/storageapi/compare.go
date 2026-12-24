@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -22,6 +23,11 @@ const (
 	maxCompareFiles   = 300
 	// maxPatch bounds a patch, which is read whole before the response.
 	maxPatch = 10 << 20
+	// maxFilePatch bounds the patch of one file.
+	maxFilePatch = 1 << 20
+	// maxFilePath bounds each path of a file patch in bytes. Linux refuses to
+	// start git with an argument of 128 KiB.
+	maxFilePath = 4096
 	// maxFileList bounds what git's file lists keep. maxCompareFiles
 	// entries of two long paths fit in it.
 	maxFileList = 8 << 20
@@ -71,6 +77,162 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	h.write(w, r, http.StatusOK, cmp)
+}
+
+// compareFile answers the patch of one file from the merge base of two commits
+// to head.
+func (h *handler) compareFile(w http.ResponseWriter, r *http.Request, c *call) {
+	q, err := parseFileQuery(r.URL.Query())
+	if err != nil {
+		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	var diff *capped
+	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
+		for _, oid := range []string{q.base, q.head} {
+			commit, err := g.commit(ctx, oid)
+			if err != nil {
+				return err
+			}
+			if commit != oid {
+				return notFound("commit not found")
+			}
+		}
+		mb, err := g.mergeBase(ctx, q.base, q.head)
+		if err != nil {
+			return err
+		}
+		diff, err = g.filePatch(ctx, mb, q)
+		return err
+	})
+	if ok {
+		h.send(w, r, http.StatusOK, "text/plain; charset=utf-8", diff.buf)
+	}
+}
+
+// fileQuery is the checked query of compareFile. oldPath is empty unless the
+// file was renamed.
+type fileQuery struct {
+	base, head, path, oldPath string
+}
+
+// parseFileQuery checks the query before any git runs. Its errors are for the
+// client.
+func parseFileQuery(v url.Values) (fileQuery, error) {
+	for _, name := range []string{"base", "head", "path", "old_path"} {
+		if n := len(v[name]); n > 1 || (n == 0 && name != "old_path") {
+			return fileQuery{}, fmt.Errorf("%s must be given exactly once", name)
+		}
+	}
+	q := fileQuery{base: v.Get("base"), head: v.Get("head"), path: v.Get("path"), oldPath: v.Get("old_path")}
+	switch {
+	case !isOID(q.base) || !isOID(q.head):
+		return fileQuery{}, errors.New("base and head must be 40-character object IDs")
+	case !validFilePath(q.path):
+		return fileQuery{}, fmt.Errorf("path must be a relative path of at most %d bytes without empty, . or .. names", maxFilePath)
+	case v.Has("old_path") && (!validFilePath(q.oldPath) || q.oldPath == q.path):
+		return fileQuery{}, fmt.Errorf("old_path must be a relative path of at most %d bytes without empty, . or .. names, and differ from path", maxFilePath)
+	}
+	return q, nil
+}
+
+func validFilePath(p string) bool {
+	return p != "" && len(p) <= maxFilePath && validLogPath(p)
+}
+
+// filePatch returns the patch of the one file q names between mb and q.head. A
+// pathspec also matches everything under a directory of that name, so the
+// patch is made only when the pathspecs match that single change.
+func (g *git) filePatch(ctx context.Context, mb string, q fileQuery) (*capped, error) {
+	// One path is then a directory on one side, and its pathspec matches the
+	// other path too.
+	if strings.HasPrefix(q.path, q.oldPath+"/") || strings.HasPrefix(q.oldPath, q.path+"/") {
+		return nil, notFound("changed file not found")
+	}
+
+	args := []string{"--find-renames", "--end-of-options", mb, q.head, "--", q.path}
+	if q.oldPath != "" {
+		args = append(args, q.oldPath)
+	}
+
+	// The longest record that can match is a rename, such as R100, and its two
+	// paths, each ending in NUL.
+	limit := len("R100") + len(q.oldPath) + len(q.path) + 3
+	status, err := g.capture(ctx, limit, append([]string{"diff", "--name-status", "-z"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	if status.over {
+		return nil, notFound("changed file not found")
+	}
+	files, err := parseNameStatus(status.tokens())
+	if err != nil {
+		return nil, err
+	}
+	if len(files) != 1 || string(files[0].PathRaw) != q.path || string(files[0].OldPathRaw) != q.oldPath {
+		return nil, notFound("changed file not found")
+	}
+	if q.oldPath != "" {
+		if err := g.checkRename(ctx, mb, q); err != nil {
+			return nil, err
+		}
+	}
+
+	diff, err := g.capture(ctx, maxFilePatch, append([]string{"diff"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	if diff.over {
+		return nil, &statusError{http.StatusUnprocessableEntity, "the patch is larger than 1 MiB"}
+	}
+	return diff, nil
+}
+
+// checkRename checks that the whole change from mb to q.head has the rename q
+// names. git applies pathspecs before it looks for renames, so with them it can
+// pair two files that the whole change pairs with others or not at all.
+func (g *git) checkRename(ctx context.Context, mb string, q fileQuery) error {
+	out, err := g.capture(ctx, maxFileList, "diff", "--name-status", "-z", "--find-renames", "--end-of-options", mb, q.head)
+	if err != nil {
+		return err
+	}
+	if out.over {
+		return &statusError{http.StatusUnprocessableEntity, "the comparison has too many changed files to check the rename"}
+	}
+	found, err := listsRename(out.buf, q.oldPath, q.path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return notFound("changed file not found")
+	}
+	return nil
+}
+
+// listsRename reports whether b, the output of git diff --name-status -z, has
+// the rename of oldPath to path. It reads the records in place, because
+// maxFileList has room for millions of them.
+func listsRename(b []byte, oldPath, path string) (bool, error) {
+	for len(b) > 0 {
+		if _, ok := statuses[b[0]]; !ok {
+			return false, fmt.Errorf("storageapi: git diff printed the status %q", b[0])
+		}
+		n := 2
+		if b[0] == 'R' {
+			n = 3
+		}
+		var rec [3][]byte
+		for i := range n {
+			var ok bool
+			if rec[i], b, ok = bytes.Cut(b, []byte{0}); !ok {
+				return false, errors.New("storageapi: git diff printed an incomplete record")
+			}
+		}
+		if n == 3 && string(rec[1]) == oldPath && string(rec[2]) == path {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // acceptsText reports whether the request asks for text/plain, in any of
