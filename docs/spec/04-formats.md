@@ -234,6 +234,18 @@ A version `1` or `2` manifest with `review` is therefore corrupt.
 
 - A writer MUST NOT write a version `1` or `2` manifest with `review`, and MUST NOT drop `review` to write one.
 
+An entry signs a hash of the review state (Section 4.2), and only valid review state has one.
+
+- It has no unknown field, including in `root`.
+  The hash doesn't cover such a field, so a reader that ignored it would trust unsigned bytes.
+- `marker` is `initial-` followed by a ULID as Section 3.5.1 spells it.
+- `through_seq` is at least `1` and at most the manifest's `seq`.
+  A lower value than `seq` is valid, because commits after a restore leave `review` as it is.
+  Such an index is incomplete, and the hash check says nothing about that.
+- `root` has the `key` `repos/<id>/review/<ulid>` in the repository being read, a `size` of 1 to 16,384 and a `sha384` of 48 bytes.
+
+A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
+
 Version `3` and the values of index records are not specified yet.
 
 #### 3.5.1. Index keys
@@ -497,10 +509,23 @@ Compaction rewrites all of them except `seq` without changing what a client sees
 
 Entries written before this field existed leave it empty.
 
-`review_sha384` will tie `Manifest.review` to the signed log in the same way.
-No writer sets it, and the bytes it covers are not specified yet.
-A manifest that this specification recognizes has no `review`, so any non-empty `review_sha384` in the entry at its `seq` is a mismatch, whatever the value.
-A pod refuses such a manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports it ([Spec 13, Storage API](13-storage-api.md), section 12).
+`review_sha384` ties `Manifest.review` to the signed log in the same way ([ADR 0089](../adr/0089-review-index.md)).
+It is SHA-384 over these bytes, in order:
+
+1. The 16 ASCII bytes `margit.v1.Review`.
+1. One zero byte (`0x00`).
+1. `marker`, as a 4-byte big-endian length followed by its bytes.
+1. `through_seq`, as 8 big-endian bytes.
+1. The `key` of `root`, as a 4-byte big-endian length followed by its bytes.
+1. The `size` of `root`, as 8 big-endian bytes.
+1. The 48 raw bytes of the `sha384` of `root`.
+
+The root's digest covers the digests of its children, so one hash covers the whole index.
+
+A manifest matches the entry at its `seq` in two cases.
+It has no `review` and the entry has an empty `review_sha384`, or it has valid `review` (Section 3.5) whose hash equals `review_sha384`.
+A manifest that this specification recognizes has no `review`, so any non-empty `review_sha384` in that entry is a mismatch today, and no writer sets the field yet.
+A pod refuses a manifest that doesn't match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports it ([Spec 13, Storage API](13-storage-api.md), section 12).
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.

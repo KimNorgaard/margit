@@ -75,8 +75,8 @@ A pod checks a manifest in these steps:
 1. Otherwise it finds the entry at the manifest's `seq`, first in `Manifest.entries` and then through the checkpoint chain, and reads it with the three checks above.
 1. It refuses the manifest if no entry at that `seq` is listed, if the entry or a checkpoint fails its checks or is missing from the bucket, or if the entry has a `state_sha384` that differs from the hash of the manifest's state.
    An entry without `state_sha384` passes this comparison, because pods older than the field wrote entries without it.
-1. It refuses the manifest if that entry has a non-empty `review_sha384`, also when the entry has no `state_sha384`.
-   The entry then signs review state, and a manifest that got this far has none ([Spec 4, Data formats](04-formats.md), section 3.5).
+1. It refuses the manifest if its `review`, or its absence, doesn't match the entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2), also when the entry has no `state_sha384`.
+   A manifest that got this far has no `review` today, so any non-empty `review_sha384` is a mismatch.
    A bucket writer can produce that pair by removing `review` and storing the manifest as version `2` with a new checksum.
 1. It accepts the manifest, raises the high-water `seq` to the manifest's `seq` when that is higher, and records the manifest's version.
 
@@ -95,7 +95,7 @@ Compaction writes no entry, so a manifest it rewrites from a forged state fails 
 - A pod MUST refuse a manifest that is corrupt under [Spec 4, Data formats](04-formats.md), section 3.4.
 - A pod MUST refuse a manifest whose `seq` is below the high-water `seq` it noted before the GET.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
-- Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` has a non-empty `review_sha384`, also when that entry has no `state_sha384`.
+- Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest whose `review`, or its absence, doesn't match the `review_sha384` of the entry at its `seq`, also when that entry has no `state_sha384`.
 - A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
 - A pod MUST check every manifest whose refs, default branch, or visibility it serves, authorizes on, or commits on top of.
 - A pod MUST note the high-water `seq` after a request arrives and before it serves the request from a cached copy, and MUST NOT serve a copy whose `seq` is below the noted value.

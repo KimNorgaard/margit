@@ -210,12 +210,14 @@ func checkChild(c *margitv1.ReviewChild, repoID string) error {
 	if CheckKey(c.GetFirstKey()) != nil {
 		return errors.New("invalid first key")
 	}
-	return checkRef(c.GetNode(), repoID)
+	return CheckRef(c.GetNode(), repoID)
 }
 
-func checkRef(ref *margitv1.ObjectRef, repoID string) error {
+// CheckRef returns an error unless ref can name a review node of repoID. It
+// ignores unknown fields.
+func CheckRef(ref *margitv1.ObjectRef, repoID string) error {
 	id, ok := strings.CutPrefix(ref.GetKey(), "repos/"+repoID+"/review/")
-	if !ok || !ulid.Valid(id) {
+	if !ok || !ulid.Valid(repoID) || !ulid.Valid(id) {
 		return errors.New("object key isn't a review node of the repository")
 	}
 	if ref.GetSize() == 0 || ref.GetSize() > maxNodeSize {
