@@ -385,6 +385,27 @@ The result describes the index at `through_seq`.
 It does not show that the index is current, which takes a comparison with the `seq` of the manifest, and an approval record alone does not show that the approval counts.
 A lookup also leaves the rest of the tree unchecked.
 
+#### 3.5.4. Splitting a node
+
+A node outgrows its size limit when a commit adds records or children to it.
+The writer then cuts it in two between records or children, near the middle of its encoded bytes, and cuts each part again until every part fits.
+It cuts by size because records range from about 50 to 4,096 bytes, so half of the records can be nearly all of the bytes.
+The parts have the level of the node they replace.
+Splitting the root puts a new root one level above the parts.
+
+No child takes more than 221 bytes, so a branch over 16,384 bytes has at least 74 of them.
+A cut near the middle leaves at least 30 on each side, which is where the lower limit of Section 3.5.2 comes from.
+
+A new record goes into the leaf that a lookup of its key reaches.
+If the key sorts before every key in the index, it goes into the first leaf, and the first `first_key` in every branch on the path to that leaf becomes the new key.
+In any other node, a key before the `first_key` belongs to the node before it.
+Lowering the `first_key` there would send lookups for later keys of the node before it to the wrong leaf, which would report existing records as absent.
+
+- A writer MUST refuse to build a node that breaks the rules of Section 3.5.2.
+  They also hold across a cut, so a key repeated on both sides of it is refused.
+- A writer MUST refuse a key that sorts before the `first_key` its parent had for the node, unless every node on the path from the root is the first child of its parent.
+- A writer MUST refuse a change that needs a node above level `8`.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
