@@ -234,7 +234,7 @@ A version `1` or `2` manifest with `review` is therefore corrupt.
 
 - A writer MUST NOT write a version `1` or `2` manifest with `review`, and MUST NOT drop `review` to write one.
 
-Version `3`, the index nodes and the values of their records are not specified yet.
+Version `3` and the values of index records are not specified yet.
 
 #### 3.5.1. Index keys
 
@@ -276,6 +276,77 @@ A writer therefore checks each value before it joins them.
 - A reader MUST refuse a key with an unknown first byte, a value that breaks the rules above, or bytes missing or left over.
 
 A reader can't tell which ref name a digest came from, so it accepts any 48 bytes after `0x02`.
+
+#### 3.5.2. Index nodes
+
+The index is a B-tree, and each of its nodes is one `ReviewNode` in a write-once object at `repos/<id>/review/<ulid>`.
+A commit that changes a record writes new copies of the nodes from that leaf up to the root, and every other node stays as it is.
+Leaves hold the records and have level `0`.
+A branch holds references to nodes one level below it.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint64` | Format version, `1` in this specification. |
+| 2 | `repo_id` | `string` | The ULID of the repository the node belongs to. |
+| 3 | `level` | `uint64` | Distance from the leaves, `0` to `8`. |
+| 4 | `records` | `repeated ReviewRecord` | The records of a leaf, in ascending order of `key`. |
+| 5 | `children` | `repeated ReviewChild` | The children of a branch, in ascending order of `first_key`. |
+
+Protobuf decoders cut a varint that is too large for a `uint32` down to its low 32 bits.
+Version 4,294,967,297 would then read as `1`, so `schema_version` and `level` are `uint64`.
+
+`ReviewRecord` is one record.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `key` | `bytes` | The key (Section 3.5.1). |
+| 2 | `seq` | `uint64` | The WAL sequence number of the record. |
+| 3 | `value` | `bytes` | An encoded message with the rest of the record. |
+
+The kind of record decides which of these fields it has.
+An introducer or a ref is only a sequence number, so it has no `value`.
+A pull request has no `seq`, because its first version carries one.
+Every other kind has both.
+
+`ReviewChild` names one child.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `first_key` | `bytes` | The first key in the child. |
+| 2 | `node` | `ObjectRef` | Reference to the child. |
+
+A lookup reads one path from the root to a leaf and never sees the rest of the tree.
+A record in the wrong node would look like a missing one, so the reader checks on the way down that each node covers the keys its parent says it does.
+The range of a child starts at its `first_key` and ends before the `first_key` of the next child.
+The last child ends where its parent ends, and the range of the root has no end.
+
+The root can have any level, because nothing names its level.
+Only the root can be a leaf without records, which is the index of a repository without any.
+
+A reader MUST enforce these rules before it uses a `ReviewNode`:
+
+- It MUST refuse a node of more than 16,384 bytes before it decodes it.
+  This bounds the memory that decoding takes.
+- It MUST refuse a `schema_version` of `0` or any value it does not recognize.
+- It MUST refuse a node with an unknown field, including one in a record, a child or an `ObjectRef`.
+  A field that a reader ignores could change what the record means.
+- It MUST refuse a `repo_id` that is not a valid ULID or that differs from the repository being read.
+- It MUST refuse a `level` above `8`, and a node other than the root whose `level` is not one below that of its parent.
+- It MUST refuse a leaf with `children`, and a branch with `records` or without `children`.
+- It MUST refuse a branch other than the root with fewer than 30 `children`.
+  Splitting a full node leaves at least 30 in each part.
+- It MUST refuse a record of more than 4,096 encoded bytes, and one whose decoded form has a field its kind lacks or lacks a field its kind has.
+  The size is the length of the record as it is stored in the node.
+  If a field occurs twice, decoding keeps only the last value, so encoding the decoded record again can give a smaller size.
+  A decoded `seq` of `0` or an empty decoded `value` counts as an absent field, even if the stored bytes hold it, because `proto3` decodes both forms to the same value.
+  A pull request with an encoded `seq` of `0` and a ref with an encoded empty `value` are therefore valid.
+- It MUST refuse a `key` or `first_key` that breaks the rules of Section 3.5.1, or that is not greater than the one before it in the node.
+- It MUST refuse a node with a key outside its range, and a node other than the root whose first key is not the `first_key` in its parent.
+- It MUST refuse a child whose `node` has a `key` other than `repos/<id>/review/<ulid>` in the repository being read, a `size` of `0` or more than 16,384, or a `sha384` that is not 48 bytes.
+
+These rules leave `value` unchecked.
+
+- A reader MUST NOT act on a `value` that it has not decoded and checked for the kind of its record.
 
 ## 4. Entries
 
@@ -1542,5 +1613,54 @@ message AccountArchiveDelta {
   // ACCOUNT_MUTATION_SUSPEND and ACCOUNT_MUTATION_REACTIVATE. Version 1 doesn't
   // have this field, so a reader refuses a version 1 record that sets it.
   AccountState changed = 5;
+}
+```
+
+### A.14. review.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "margit/v1/manifest.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// ReviewNode is one node of a repository's review index, at most 16 KiB
+// encoded. Nodes are written once and never change. Readers refuse unknown
+// fields anywhere in a node. See docs/adr/0089-review-index.md.
+message ReviewNode {
+  // 1 in this release. Readers refuse versions they don't know. It and level
+  // are uint64 because decoders truncate a larger varint to fit a uint32.
+  uint64 schema_version = 1;
+  // The repository's ID, a ULID.
+  string repo_id = 2;
+  // Distance from the leaves, 0 for a leaf and at most 8.
+  uint64 level = 3;
+  // Sorted by key, no duplicates. Only in a leaf.
+  repeated ReviewRecord records = 4;
+  // Sorted by first key, no duplicates. Only in a branch, and at least 30
+  // unless it is the root.
+  repeated ReviewChild children = 5;
+}
+
+// ReviewRecord is one record of the review index, at most 4 KiB encoded.
+message ReviewRecord {
+  // The first byte is the kind of record.
+  bytes key = 1;
+  // The WAL sequence that the kind of record defines. Unset for a pull
+  // request, which has none.
+  uint64 seq = 2;
+  // The encoded message for the kind of record. Empty for an introducer and a
+  // ref, which have only a sequence.
+  bytes value = 3;
+}
+
+// ReviewChild names a node one level below the branch that holds it.
+message ReviewChild {
+  // The first key in the child.
+  bytes first_key = 1;
+  ObjectRef node = 2;
 }
 ```
