@@ -8,11 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"sync"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
-	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -30,29 +29,12 @@ var ErrReviewState = errors.New("wal: invalid review state")
 // ReviewHash returns the SHA-384 of the review state in m, the manifest of
 // repoID, or ErrReviewState. See docs/adr/0089-review-index.md.
 func ReviewHash(repoID string, m *margitv1.Manifest) ([]byte, error) {
+	if err := manifest.CheckReview(repoID, m); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
+	}
+
 	r := m.GetReview()
 	root := r.GetRoot()
-	if r == nil {
-		return nil, fmt.Errorf("%w: missing", ErrReviewState)
-	}
-
-	// The hash doesn't cover unknown fields.
-	if len(r.ProtoReflect().GetUnknown())+len(root.ProtoReflect().GetUnknown()) > 0 {
-		return nil, fmt.Errorf("%w: unknown field", ErrReviewState)
-	}
-	if id, ok := strings.CutPrefix(r.GetMarker(), "initial-"); !ok || !ulid.Valid(id) {
-		return nil, fmt.Errorf("%w: marker isn't initial-<ulid>", ErrReviewState)
-	}
-
-	// A through_seq below seq is valid. It stays behind after a restore, see
-	// docs/adr/0087-review-storage.md.
-	if r.GetThroughSeq() == 0 || r.GetThroughSeq() > m.GetSeq() {
-		return nil, fmt.Errorf("%w: through_seq isn't 1 to the manifest's seq", ErrReviewState)
-	}
-	if err := reviewindex.CheckRef(root, repoID); err != nil {
-		return nil, fmt.Errorf("%w: root: %w", ErrReviewState, err)
-	}
-
 	h := sha512.New384()
 	h.Write([]byte(reviewPrefix))
 	if err := writeField(h, []byte(r.GetMarker()), math.MaxUint32); err != nil {
