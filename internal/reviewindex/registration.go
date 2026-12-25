@@ -162,11 +162,15 @@ func checkVersion(v *margitv1.ReviewVersion) error {
 }
 
 // checkPerson refuses Unattributed too, because only a human with an account can
-// register anything.
+// register or withdraw anything.
 func checkPerson(accountID, subject string) error {
 	if !ulid.Valid(accountID) {
 		return errors.New("invalid account ID")
 	}
+	return checkSubject(subject)
+}
+
+func checkSubject(subject string) error {
 	if len(subject) > maxSubjectSize || !utf8.ValidString(subject) || !authn.IsHuman(subject) {
 		return errors.New("invalid subject")
 	}

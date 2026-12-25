@@ -246,8 +246,8 @@ An entry signs a hash of the review state (Section 4.2), and only valid review s
 
 A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
 
-Version `3` and the values of approval, withdrawal and operation records are not specified yet.
-Section 3.5.8 defines the values of the other records that have one.
+Version `3` and the values of operation records are not specified yet.
+Sections 3.5.8 and 3.5.9 define the values of the other records that have one.
 
 #### 3.5.1. Index keys
 
@@ -314,7 +314,7 @@ Version 4,294,967,297 would then read as `1`, so `schema_version` and `level` ar
 | --- | --- | --- | --- |
 | 1 | `key` | `bytes` | The key (Section 3.5.1). |
 | 2 | `seq` | `uint64` | The WAL sequence number of the record. |
-| 3 | `value` | `bytes` | An encoded message with the rest of the record (Section 3.5.8). |
+| 3 | `value` | `bytes` | An encoded message with the rest of the record (Sections 3.5.8 and 3.5.9). |
 
 The kind of record decides which of these fields it has.
 An introducer or a ref is only a sequence number, so it has no `value`.
@@ -680,6 +680,53 @@ Besides the limits on the decoded fields above, a reader limits only the size of
 A valid record shows only that its fields are well formed.
 Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check, which is not specified yet.
 No commit writes these records yet.
+
+#### 3.5.9. Approval and withdrawal records
+
+An approval record says that one reviewer approved one version, and which login and credential they used.
+A withdrawal record says who last withdrew that approval, which can be the reviewer or a repository admin.
+The keys of both name the pull request, the version and the reviewer's account (Section 3.5.1), and the values don't repeat them.
+The commits and refs that the approval covers are in the records of Section 3.5.8.
+
+`ReviewApproval` is the `value` of an approval record.
+The `seq` of that record is the commit that recorded the approval.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `reviewer_subject` | `string` | The subject that the reviewer acted as. |
+| 2 | `token_id` | `string` | ID of the credential that authenticated the approval. |
+| 3 | `credential_issued_at` | `Timestamp` | When that credential was issued. |
+
+`ReviewWithdrawal` is the `value` of a withdrawal record.
+The `seq` of that record is the commit of the latest withdrawal.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `withdrawer_account_id` | `string` | Account ID of the person who withdrew the approval. |
+| 2 | `withdrawer_subject` | `string` | The subject that person acted as. |
+
+Every field is required, and these rules apply to them.
+
+- An account ID and a subject follow the rules of Section 3.5.8, so only a human can approve or withdraw.
+- `token_id` is a ULID as Section 3.5.1 spells it.
+- `credential_issued_at` is a valid `Timestamp` and equals the millisecond time in `token_id`, which is the issue time of a credential ([Spec 9, Authentication and authorization](09-auth.md), section 4).
+  An approval stops counting if that time is before the `not_before` of the reviewer's account ([ADR 0086](../adr/0086-approval-attestations.md#what-counts-at-merge)).
+  A record with two different issue times could let such an approval count.
+
+A writer that encodes each field once produces at most 339 bytes for an approval value and 324 for a withdrawal value.
+As in Section 3.5.8, these sizes are not limits for a reader.
+
+- A writer MUST refuse to build an approval or withdrawal record that breaks these rules or has an unknown field, including one in the `Timestamp`.
+- A reader MUST refuse an approval or withdrawal record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field, including one in the `Timestamp`, or breaks these rules.
+  A refused withdrawal record is not an absent one.
+  A reader that took it for absent would let the withdrawn approval count again.
+
+The rule of Section 3.5.8 for a key of another kind applies here too.
+An approval and a withdrawal have keys of the same form, so without that rule one could pass for the other.
+
+A valid approval record does not show that the approval counts.
+That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
+The checks for approving, withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
 
 ## 4. Entries
 
@@ -1994,6 +2041,7 @@ syntax = "proto3";
 
 package margit.v1;
 
+import "google/protobuf/timestamp.proto";
 import "margit/v1/manifest.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
@@ -2023,9 +2071,8 @@ message ReviewRecord {
   // The WAL sequence that the kind of record defines. Unset for a pull
   // request, which has none.
   uint64 seq = 2;
-  // The encoded message for the kind of record, a ReviewPullRequest or a
-  // ReviewVersion for those two. Empty for an introducer and a ref, which have
-  // only a sequence.
+  // The encoded message for the kind of record, such as a ReviewVersion for a
+  // version. Empty for an introducer and a ref, which have only a sequence.
   bytes value = 3;
 }
 
@@ -2054,6 +2101,29 @@ message ReviewVersion {
   string source_oid = 3;
   string target_oid = 4;
   string merge_base = 5;
+}
+
+// ReviewApproval is the value of an approval record, whose key names the
+// reviewer's account. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md.
+message ReviewApproval {
+  // The subject that the reviewer acted as.
+  string reviewer_subject = 1;
+  // The ID of the credential that authenticated the approval, a ULID.
+  string token_id = 2;
+  // When that credential was issued, equal to the time in token_id. A later
+  // suspension compares it with AccountState.not_before.
+  google.protobuf.Timestamp credential_issued_at = 3;
+}
+
+// ReviewWithdrawal is the value of a withdrawal record, whose key names the
+// reviewer whose approval was withdrawn. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md.
+message ReviewWithdrawal {
+  // The human account that withdrew it, the reviewer or an admin, a ULID.
+  string withdrawer_account_id = 1;
+  // The subject that account acted as.
+  string withdrawer_subject = 2;
 }
 
 // ReviewChild names a node one level below the branch that holds it.
