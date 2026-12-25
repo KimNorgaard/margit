@@ -1,6 +1,6 @@
 # 0096. Fuzz corpus in a workflow artifact
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-25
 - Feature: Coverage report and continuous fuzzing, [#71](https://github.com/KimNorgaard/margit/issues/71)
 - Supersedes: in "Fuzzing" in [0009](0009-coverage-and-fuzzing.md), keeping Go's fuzz cache between runs with `actions/cache`
