@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -24,10 +25,15 @@ const reviewPrefix = "margit.v1.Review\x00"
 // time. See docs/adr/0089-review-index.md.
 const maxReviewUploads = 32
 
+// MaxIntroduced is how many commits a push that advances the review index may
+// introduce. See docs/adr/0087-review-storage.md.
+const MaxIntroduced = 1000
+
 const (
 	// maxReviewReads bounds the node bytes that one push keeps for its retries.
 	// A large push can read more than this. Each attempt then reads the nodes
-	// that weren't kept from the store again.
+	// that weren't kept from the store again. It doesn't count the overflow of
+	// reviewReads, which lasts for one attempt.
 	maxReviewReads = 16 << 20
 
 	// maxReviewNode is the largest object worth keeping, the size limit of a node.
@@ -42,6 +48,16 @@ var ErrReviewState = errors.New("wal: invalid review state")
 // the entry and the batch it got.
 var errReviewBatch = errors.New("wal: review index can't advance")
 
+// IntroducedCommit is a commit that a push introduces.
+type IntroducedCommit struct {
+	OID string
+
+	// Held is true if the repository already had the commit before the push,
+	// though no ref reached it. The quarantine can hold it too. If the review
+	// index has no introducer for such a commit, an earlier one is unknown.
+	Held bool
+}
+
 // reviewBatch is what the caller of one commit attempt knows about its review
 // records. Each attempt needs its own, because introducers depend on the
 // manifest it replaces. Only reads is the same for all attempts of a push.
@@ -50,18 +66,19 @@ type reviewBatch struct {
 	// the manifest.
 	marker string
 
-	// introducers are the introducer records of a push, with its seq. The index
-	// keeps the earlier seq of one that it already holds. Nothing here can tell whether one is missing, so the caller answers for that. Ref
-	// records don't belong here, because the attempt derives them from its entry.
-	introducers []reviewindex.Record
+	// introduced are all commits that a push introduces. Nothing here can tell
+	// whether one is missing, so the caller answers for that. The attempt takes
+	// the account that introduced them from its entry, and refuses more than
+	// MaxIntroduced.
+	introduced []IntroducedCommit
 
 	// reads keeps the nodes that earlier attempts of the same push read. Nil
-	// reads every node from the store.
+	// keeps nodes for this attempt only.
 	reads *reviewReads
 }
 
 // reviewReads is a Getter for review nodes that keeps those it reads from g, up
-// to maxReviewReads. One push creates it and passes it to all its attempts, and
+// to maxReviewReads. It serves all attempts of one push, or one attempt, and
 // nothing else shares it. Node keys are never reused, so kept bytes can't be
 // stale.
 //
@@ -74,6 +91,16 @@ type reviewReads struct {
 	mu    sync.Mutex
 	nodes map[string][]byte
 	size  int
+
+	// overflow holds the nodes that the lookup of one attempt read and nodes had
+	// no room for, so that the update doesn't read them again. A lookup reads one
+	// path for each of at most MaxIntroduced commits, and an index has at most 9
+	// levels, so this is at most 8,001 nodes, or 125 MiB.
+	overflow map[string][]byte
+
+	// lookingUp is true while a lookup may add to overflow. The update may not,
+	// because it reads each node once and nothing bounds its ref records.
+	lookingUp bool
 }
 
 // Get implements objectstore.Getter for a caller that passes no version and
@@ -84,6 +111,9 @@ func (r *reviewReads) Get(ctx context.Context, key string, _ objectstore.Version
 	}
 	r.mu.Lock()
 	b, ok := r.nodes[key]
+	if !ok {
+		b, ok = r.overflow[key]
+	}
 	r.mu.Unlock()
 	if !ok {
 		o, err := r.g.Get(ctx, key, "")
@@ -110,7 +140,16 @@ func (r *reviewReads) Get(ctx context.Context, key string, _ objectstore.Version
 func (r *reviewReads) keep(key string, b []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.nodes[key]; ok || r.size+len(b) > maxReviewReads {
+	if _, ok := r.nodes[key]; ok {
+		return
+	}
+	if r.size+len(b) > maxReviewReads {
+		if r.lookingUp {
+			if r.overflow == nil {
+				r.overflow = map[string][]byte{}
+			}
+			r.overflow[key] = b
+		}
 		return
 	}
 	if r.nodes == nil {
@@ -120,7 +159,21 @@ func (r *reviewReads) keep(key string, b []byte) {
 	r.size += len(b)
 }
 
-// drop forgets every node.
+// setLookingUp marks the start or the end of a lookup.
+func (r *reviewReads) setLookingUp(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookingUp = on
+}
+
+// release forgets the overflow.
+func (r *reviewReads) release() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.overflow = nil
+}
+
+// drop forgets every node that later attempts could use.
 func (r *reviewReads) drop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -197,57 +250,112 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 	case b.marker != r.GetMarker():
 		return nil, fmt.Errorf("%w: the pod's marker isn't the manifest's", errReviewBatch)
 	}
-	records, err := reviewRecords(e, b.introducers)
+	records, err := reviewRecords(e, b.introduced)
 	if err != nil {
 		return nil, err
 	}
 
-	g := w.guard.g
-	if b.reads != nil {
-		g = b.reads
+	// The lookup and the update share most of their nodes.
+	reads := b.reads
+	if reads == nil {
+		reads = &reviewReads{g: w.guard.g}
+	}
+	defer reads.release()
+	reads.setLookingUp(true)
+	unknown, err := unknownIntroducers(ctx, reads, r, e, b.introduced)
+	reads.setLookingUp(false)
+	if err != nil {
+		// The error can come from damaged bytes that reads kept.
+		reads.drop()
+		return nil, err
 	}
 
 	// Without records, Update returns the same root and sends no request.
-	root, nodes, err := reviewindex.Update(ctx, g, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), records)
+	root, nodes, err := reviewindex.Update(ctx, reads, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), append(records, unknown...))
 	if err != nil {
-		// The error can come from damaged bytes that reads kept.
-		if b.reads != nil {
-			b.reads.drop()
-		}
+		reads.drop()
 		return nil, err
 	}
 	next.Review = &margitv1.ReviewState{Marker: r.GetMarker(), ThroughSeq: next.GetSeq(), Root: root}
 	return nodes, nil
 }
 
-// reviewRecords returns every review record of e, with e's seq. A push has one
-// for each ref it updates or deletes, and introducers. A settings change has
-// none. Any other body is refused, because its records would be lost.
-func reviewRecords(e *margitv1.Entry, introducers []reviewindex.Record) ([]reviewindex.Record, error) {
+// reviewRecords returns the review records that need no look at the index, with e's
+// seq. A push has one for each ref it updates or deletes, and one for each
+// introduced commit, under the account in e or Unattributed if e has none. A
+// settings change has none. Any other body is refused, because its records would
+// be lost, and so are more than MaxIntroduced commits.
+func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_Push:
 	case *margitv1.Entry_SetDefaultBranch, *margitv1.Entry_SetVisibility:
-		if len(introducers) > 0 {
-			return nil, fmt.Errorf("%w: introducers without a push", errReviewBatch)
+		if len(introduced) > 0 {
+			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("%w: unsupported entry body %T", errReviewBatch, e.GetBody())
 	}
 
+	if len(introduced) > MaxIntroduced {
+		return nil, fmt.Errorf("%w: push introduces more than %d commits", errReviewBatch, MaxIntroduced)
+	}
 	updates := e.GetPush().GetUpdates()
 	if len(updates) == 0 {
 		return nil, fmt.Errorf("%w: push without ref updates", errReviewBatch)
 	}
-	records := make([]reviewindex.Record, 0, len(updates)+len(introducers))
-	for _, r := range introducers {
-		if !reviewindex.IsIntroducerKey(r.Key) {
-			return nil, fmt.Errorf("%w: a supplied record isn't an introducer", errReviewBatch)
+	account := e.GetActorAccountId()
+	switch {
+	case account == "":
+		account = reviewindex.Unattributed
+	case !ulid.Valid(account):
+		// IntroducerKey accepts the literal Unattributed, which no
+		// authenticated account has.
+		return nil, fmt.Errorf("%w: invalid actor account ID", errReviewBatch)
+	}
+	records := make([]reviewindex.Record, 0, len(updates)+len(introduced))
+	for _, c := range introduced {
+		key, err := reviewindex.IntroducerKey(c.OID, account)
+		if err != nil {
+			return nil, err
 		}
-		records = append(records, r)
+		records = append(records, reviewindex.Record{Key: key, Seq: e.GetSeq()})
 	}
 	for _, u := range updates {
 		key, err := reviewindex.RefKey(u.GetRef())
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, reviewindex.Record{Key: key, Seq: e.GetSeq()})
+	}
+	return records, nil
+}
+
+// unknownIntroducers returns an Unattributed record, with e's seq, for each
+// introduced commit that the repository held without an introducer in the index
+// of r. The account in e alone would hide that someone else can have introduced
+// it before. Without an account in e, reviewRecords already returns these
+// records.
+func unknownIntroducers(ctx context.Context, g objectstore.Getter, r *margitv1.ReviewState, e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
+	if e.GetActorAccountId() == "" {
+		return nil, nil
+	}
+	var held []string
+	for _, c := range introduced {
+		if c.Held {
+			held = append(held, c.OID)
+		}
+	}
+	recorded, err := reviewindex.RecordedCommits(ctx, g, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), held)
+	if err != nil {
+		return nil, err
+	}
+	var records []reviewindex.Record
+	for _, oid := range held {
+		if recorded[oid] {
+			continue
+		}
+		key, err := reviewindex.IntroducerKey(oid, reviewindex.Unattributed)
 		if err != nil {
 			return nil, err
 		}

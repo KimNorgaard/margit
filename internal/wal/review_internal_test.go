@@ -525,34 +525,36 @@ func moveRef(n int) *margitv1.RefUpdate {
 	return &margitv1.RefUpdate{Ref: refName(n), OldOid: oldOID, NewOid: newOID}
 }
 
-// introducer returns a record at seq for a commit without an account.
-func introducer(t *testing.T, seq uint64, oid string) reviewindex.Record {
+const (
+	alice = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+	bob   = "01ARYZ6S41TSV4RRFFQ69G5FB2"
+)
+
+// introducer returns a record at seq for a commit and an account ID or
+// Unattributed.
+func introducer(t *testing.T, seq uint64, oid, account string) reviewindex.Record {
 	t.Helper()
-	key, err := reviewindex.IntroducerKey(oid, reviewindex.Unattributed)
+	key, err := reviewindex.IntroducerKey(oid, account)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return reviewindex.Record{Key: key, Seq: seq}
 }
 
-// attemptReview runs one attempt to commit next on snap with e and b. It checks
+// attemptReview runs one attempt to commit next on snap with e and b, as the
+// account in e and a subject that never replaces a missing account. It checks
 // that the attempt changed neither snap nor b.
 func attemptReview(t *testing.T, w *Writer, snap manifest.Snapshot, next *margitv1.Manifest, e *margitv1.Entry, b reviewBatch) error { //nolint:revive // argument-limit: the arguments of attempt that vary.
 	t.Helper()
 	before := proto.CloneOf(snap.Manifest)
-	introducers := slices.Clone(b.introducers)
-	for i := range introducers {
-		introducers[i].Key = bytes.Clone(introducers[i].Key)
-	}
+	introduced := slices.Clone(b.introduced)
 
-	_, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, &b, nil, true)
+	_, _, err := w.attempt(t.Context(), Actor{Subject: "oidc-key:alice", AccountID: e.GetActorAccountId()}, reviewRepo, snap, next, time.Now(), e, &b, nil, true)
 	if !proto.Equal(snap.Manifest, before) {
 		t.Error("the attempt changed the snapshot")
 	}
-	if !slices.EqualFunc(b.introducers, introducers, func(a, b reviewindex.Record) bool {
-		return bytes.Equal(a.Key, b.Key) && a.Seq == b.Seq && bytes.Equal(a.UncheckedValue, b.UncheckedValue)
-	}) {
-		t.Error("the attempt changed the caller's records")
+	if !slices.Equal(b.introduced, introduced) {
+		t.Error("the attempt changed the caller's commits")
 	}
 	return err
 }
@@ -591,7 +593,7 @@ func TestAttemptAdvancesReview(t *testing.T) {
 				var b reviewBatch
 				b.marker = podMarker
 				for _, oid := range oids {
-					b.introducers = append(b.introducers, introducer(t, 3, oid))
+					b.introduced = append(b.introduced, IntroducedCommit{OID: oid})
 				}
 
 				// Neither the names nor the record keys are in order.
@@ -636,13 +638,173 @@ func TestAttemptAdvancesReview(t *testing.T) {
 				}
 				for _, oid := range []string{oldOID, newOID} {
 					want := slices.Contains(oids, oid)
-					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), 3, introducer(t, 0, oid).Key); err != nil || found != want || found && got.Seq != 3 {
+					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), 3, introducer(t, 0, oid, reviewindex.Unattributed).Key); err != nil || found != want || found && got.Seq != 3 {
 						t.Errorf("introducer of %s: seq %d, %t, %v, want found %t", oid, got.Seq, found, err, want)
 					}
 				}
 				if stored, err := manifest.Read(t.Context(), s, reviewRepo); err != nil || stored.Version != snap.Version {
 					t.Errorf("stored manifest has version %s, %v, want %s", stored.Version, err, snap.Version)
 				}
+			})
+		})
+	}
+}
+
+// commitRecords returns snap after another commit that adds records with its seq
+// to the review index. The stored manifest stays as it is.
+func commitRecords(t *testing.T, s objectstore.Getter, w *Writer, snap manifest.Snapshot, records ...reviewindex.Record) manifest.Snapshot {
+	t.Helper()
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := snap.Manifest.GetReview()
+	root, nodes, err := reviewindex.Update(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.uploadReviewNodes(t.Context(), nodes); err != nil {
+		t.Fatal(err)
+	}
+	next.Review = &margitv1.ReviewState{Marker: r.GetMarker(), ThroughSeq: next.GetSeq(), Root: root}
+	snap.Manifest = next
+	return snap
+}
+
+// checkIntroducers checks the seq of every introducer record that a commit can
+// have in these tests. want leaves out the accounts without a record.
+func checkIntroducers(t *testing.T, s objectstore.Getter, m *margitv1.Manifest, oid string, want map[string]uint64) {
+	t.Helper()
+	r := m.GetReview()
+	for _, account := range []string{alice, bob, reviewindex.Unattributed} {
+		got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), introducer(t, 0, oid, account).Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seq, ok := want[account]; found != ok || got.Seq != seq {
+			t.Errorf("commit %.4s by %s: seq %d, %t, want seq %d, %t", oid, account, got.Seq, found, seq, ok)
+		}
+	}
+}
+
+// A push records its account for each commit it introduces, and also an unknown
+// introducer if the repository held the commit without a record. No record that
+// the index holds changes.
+func TestAttemptAttributesCommits(t *testing.T) {
+	oid := func(c string) string { return strings.Repeat(c, 40) }
+	const none = reviewindex.Unattributed
+	commits := []struct {
+		IntroducedCommit
+		before, byAlice, byNobody map[string]uint64
+	}{
+		{IntroducedCommit{oid("a"), false}, nil, map[string]uint64{alice: 4}, map[string]uint64{none: 4}},
+		{IntroducedCommit{oid("b"), true}, nil, map[string]uint64{alice: 4, none: 4}, map[string]uint64{none: 4}},
+		{IntroducedCommit{oid("c"), true}, map[string]uint64{bob: 3}, map[string]uint64{alice: 4, bob: 3}, map[string]uint64{bob: 3, none: 4}},
+		{IntroducedCommit{oid("d"), true}, map[string]uint64{none: 3}, map[string]uint64{alice: 4, none: 3}, map[string]uint64{none: 3}},
+		{IntroducedCommit{oid("e"), true}, map[string]uint64{alice: 3}, map[string]uint64{alice: 3}, map[string]uint64{alice: 3, none: 4}},
+		{IntroducedCommit{oid("f"), true}, map[string]uint64{bob: 3, none: 3}, map[string]uint64{alice: 4, bob: 3, none: 3}, map[string]uint64{bob: 3, none: 3}},
+	}
+	for name, account := range map[string]string{"human": alice, "no account": ""} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				var records []reviewindex.Record
+				b := reviewBatch{marker: podMarker}
+				for _, c := range commits {
+					for by, seq := range c.before {
+						records = append(records, introducer(t, seq, c.OID, by))
+					}
+					b.introduced = append(b.introduced, c.IntroducedCommit)
+				}
+				snap = commitRecords(t, s, w, snap, records...)
+
+				// Without reads from the caller, the attempt still shares nodes
+				// between the lookup and the update.
+				gets := &countedGets{Getter: s, gets: map[string]int{}}
+				w.guard.g = gets
+				updates := []*margitv1.RefUpdate{moveRef(1)}
+				next, err := apply(snap.Manifest, updates)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e := pushEntry(updates...)
+				e.ActorAccountId = account
+
+				if err := attemptReview(t, w, snap, next, e, b); !errors.Is(err, manifest.ErrSchemaVersion) {
+					t.Fatalf("attempt = %v, want ErrSchemaVersion", err)
+				}
+				checkSigned(t, s, snap, next)
+				read := gets.take()
+				if read[snap.Manifest.GetReview().GetRoot().GetKey()] != 1 {
+					t.Errorf("read %v, want the root once", read)
+				}
+				for key, n := range read {
+					if n != 1 {
+						t.Errorf("read %s %d times, want once", key, n)
+					}
+				}
+				for _, c := range commits {
+					want := c.byAlice
+					if account == "" {
+						want = c.byNobody
+					}
+					checkIntroducers(t, s, next, c.OID, want)
+				}
+			})
+		})
+	}
+}
+
+// A retry attributes the commits again on the newer manifest, where another push
+// can have introduced one of them and deleted its branch.
+func TestAttemptAttributesRetry(t *testing.T) {
+	const none = reviewindex.Unattributed
+	for name, tc := range map[string]struct {
+		first, retry bool // Whether the repository held the commit.
+		other        []string
+		want         map[string]uint64
+	}{
+		"nothing changed":            {false, false, nil, map[string]uint64{alice: 4}},
+		"now held by a known pusher": {false, true, []string{bob}, map[string]uint64{alice: 4, bob: 3}},
+		"now held by an unknown one": {false, true, []string{none}, map[string]uint64{alice: 4, none: 3}},
+		"now held without a record":  {false, true, nil, map[string]uint64{alice: 4, none: 4}},
+		"no longer without a record": {true, true, []string{bob}, map[string]uint64{alice: 4, bob: 3}},
+		"the same pusher":            {true, true, []string{alice, none}, map[string]uint64{alice: 3, none: 3}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				updates := []*margitv1.RefUpdate{moveRef(1)}
+
+				// Push passes the same entry and reads to every attempt.
+				e := pushEntry(updates...)
+				e.ActorAccountId = alice
+				reads := &reviewReads{g: s}
+				attempt := func(snap manifest.Snapshot, held bool) *margitv1.Manifest {
+					t.Helper()
+					next, err := apply(snap.Manifest, updates)
+					if err != nil {
+						t.Fatal(err)
+					}
+					b := reviewBatch{marker: podMarker, introduced: []IntroducedCommit{{OID: newOID, Held: held}}, reads: reads}
+					if err := attemptReview(t, w, snap, next, e, b); !errors.Is(err, manifest.ErrSchemaVersion) {
+						t.Fatalf("attempt = %v, want ErrSchemaVersion", err)
+					}
+					checkSigned(t, s, snap, next)
+					return next
+				}
+
+				want := map[string]uint64{alice: 3}
+				if tc.first {
+					want[none] = 3
+				}
+				checkIntroducers(t, s, attempt(snap, tc.first), newOID, want)
+
+				records := refRecords(t, 3, 500)
+				for _, account := range tc.other {
+					records = append(records, introducer(t, 3, newOID, account))
+				}
+				checkIntroducers(t, s, attempt(commitRecords(t, s, w, snap, records...), tc.retry), newOID, tc.want)
 			})
 		})
 	}
@@ -704,23 +866,35 @@ func TestAttemptReviewRefused(t *testing.T) {
 			e.GetPush().Updates[0].Ref = []byte("refs/heads/a..b")
 		}, want: reviewindex.ErrKey},
 
-		"supplied record of an updated ref": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
-			b.introducers = append(b.introducers, refRecords(t, 3, 1)...)
+		"literal unattributed as account": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.ActorAccountId = reviewindex.Unattributed
 		}, want: errReviewBatch},
-		"supplied record of another ref": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
-			b.introducers = append(b.introducers, refRecords(t, 3, 9)...)
+		"malformed account": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.ActorAccountId = strings.ToLower(alice)
 		}, want: errReviewBatch},
-		"supplied record without a key": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) { b.introducers[0].Key = nil }, want: errReviewBatch},
-		"introducer of an earlier seq":  {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) { b.introducers[0].Seq = 2 }, want: reviewindex.ErrNode},
-		"repeated introducer": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
-			b.introducers = append(b.introducers, b.introducers[0])
+		"malformed account without commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) {
+			e.ActorAccountId, b.introduced = "alice", nil
+		}, want: errReviewBatch},
+		"commit without an OID": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) { b.introduced[0].OID = "" }, want: reviewindex.ErrKey},
+		"malformed held commit": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) {
+			e.ActorAccountId = alice
+			b.introduced = append(b.introduced, IntroducedCommit{OID: "main", Held: true})
 		}, want: reviewindex.ErrKey},
-		"visibility with introducers": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+		"repeated commit": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
+			b.introduced = append(b.introduced, b.introduced[0])
+		}, want: reviewindex.ErrKey},
+		"too many commits": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
+			b.introduced = manyIntroduced(MaxIntroduced + 1)
+		}, want: errReviewBatch},
+		"commit both new and held": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) {
+			e.ActorAccountId = alice
+			b.introduced = append(b.introduced, IntroducedCommit{OID: newOID, Held: true})
+		}, want: reviewindex.ErrKey},
+		"visibility with commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.Body = &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}
 		}, want: errReviewBatch},
-		"default branch with a ref record": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) {
+		"default branch with commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.Body = &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{}}
-			b.introducers = refRecords(t, 3, 1)
 		}, want: errReviewBatch},
 
 		"no marker": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) { b.marker = "" }, want: errReviewBatch},
@@ -739,7 +913,7 @@ func TestAttemptReviewRefused(t *testing.T) {
 		"no seq left": {edit: func(m *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) {
 			m.Seq, m.Review.ThroughSeq = math.MaxUint64, math.MaxUint64
 			e.Body = &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}
-			b.introducers = nil
+			b.introduced = nil
 		}, want: errReviewBatch},
 
 		"not enabled":   {edit: func(m *margitv1.Manifest, _ *margitv1.Entry, _ *reviewBatch) { m.Review = nil }, want: ErrReviewState},
@@ -752,7 +926,7 @@ func TestAttemptReviewRefused(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
 				e := pushEntry(moveRef(1), moveRef(2))
-				b := reviewBatch{marker: podMarker, introducers: []reviewindex.Record{introducer(t, 3, newOID)}}
+				b := reviewBatch{marker: podMarker, introduced: []IntroducedCommit{{OID: newOID}}}
 				if tc.edit != nil {
 					tc.edit(snap.Manifest, e, &b)
 				}
@@ -854,7 +1028,7 @@ func TestAttemptReusesReviewReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b := reviewBatch{marker: podMarker, introducers: []reviewindex.Record{introducer(t, next.GetSeq(), newOID)}, reads: reads}
+			b := reviewBatch{marker: podMarker, introduced: []IntroducedCommit{{OID: newOID}}, reads: reads}
 
 			// The manifest encoder refuses version 3, so the attempt ends there.
 			if err := attemptReview(t, w, snap, next, e, b); !errors.Is(err, manifest.ErrSchemaVersion) {
@@ -986,25 +1160,32 @@ func TestReviewReadsStillChecked(t *testing.T) {
 	}
 }
 
-// A preparation that fails leaves nothing for a later one to reuse.
+// A preparation that fails leaves nothing for a later one to reuse. With a held
+// commit, the lookup of its introducers fails first, and not the update.
 func TestReviewReadsAfterError(t *testing.T) {
 	errStore := errors.New("store is down")
+	held := []IntroducedCommit{{OID: newOID, Held: true}}
 	for name, tc := range map[string]struct {
-		fault  *fake.Fault // nil to cancel instead
-		cancel bool
-		want   error
+		introduced []IntroducedCommit
+		fault      *fake.Fault // nil to cancel instead
+		cancel     bool
+		want       error
 	}{
-		"failed":    {fault: new(fake.Fail(errStore)), want: errStore},
-		"damaged":   {fault: new(fake.Corrupt()), want: reviewindex.ErrNode},
-		"cut short": {fault: new(fake.Truncate(10)), want: reviewindex.ErrNode},
-		"canceled":  {cancel: true, want: context.Canceled},
+		"failed":           {fault: new(fake.Fail(errStore)), want: errStore},
+		"damaged":          {fault: new(fake.Corrupt()), want: reviewindex.ErrNode},
+		"cut short":        {fault: new(fake.Truncate(10)), want: reviewindex.ErrNode},
+		"canceled":         {cancel: true, want: context.Canceled},
+		"lookup failed":    {introduced: held, fault: new(fake.Fail(errStore)), want: errStore},
+		"lookup damaged":   {introduced: held, fault: new(fake.Corrupt()), want: reviewindex.ErrNode},
+		"lookup cut short": {introduced: held, fault: new(fake.Truncate(10)), want: reviewindex.ErrNode},
+		"lookup canceled":  {introduced: held, cancel: true, want: context.Canceled},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
 				gets := &countedGets{Getter: s, gets: map[string]int{}}
 				updates := []*margitv1.RefUpdate{moveRef(1), moveRef(2)}
-				b := reviewBatch{marker: podMarker, reads: &reviewReads{g: gets}}
+				b := reviewBatch{marker: podMarker, introduced: tc.introduced, reads: &reviewReads{g: gets}}
 				prepare := func(ctx context.Context) error {
 					t.Helper()
 					next, err := apply(snap.Manifest, updates)
@@ -1012,7 +1193,7 @@ func TestReviewReadsAfterError(t *testing.T) {
 						t.Fatal(err)
 					}
 					e := pushEntry(updates...)
-					e.Seq, e.RepoId = next.GetSeq(), reviewRepo
+					e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), reviewRepo, alice
 					_, err = w.prepareReview(ctx, snap.Manifest, next, e, &b)
 					return err
 				}
@@ -1033,6 +1214,9 @@ func TestReviewReadsAfterError(t *testing.T) {
 				if err := prepare(ctx); !errors.Is(err, tc.want) {
 					t.Fatalf("prepareReview = %v, want %v", err, tc.want)
 				}
+				if len(b.reads.nodes) != 0 {
+					t.Errorf("%d nodes kept after the error, want none", len(b.reads.nodes))
+				}
 
 				gets.take()
 				if err := prepare(t.Context()); err != nil {
@@ -1043,6 +1227,153 @@ func TestReviewReadsAfterError(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// manyIntroduced returns n held commits.
+func manyIntroduced(n int) []IntroducedCommit {
+	commits := make([]IntroducedCommit, n)
+	for i := range commits {
+		commits[i] = IntroducedCommit{OID: fmt.Sprintf("%040x", i+1), Held: true}
+	}
+	return commits
+}
+
+// When a push has no room to keep nodes for its retries, an attempt still reads
+// each node once. What the lookup read beyond the limit is gone when the
+// preparation ends, also after an error.
+func TestReviewReadsOverflow(t *testing.T) {
+	errStore := errors.New("store is down")
+	for name, tc := range map[string]struct {
+		inUpdate bool // Whether a node that only the update reads fails, and not one of the lookup.
+		cancel   bool // Cancel instead of failing the read.
+		want     error
+	}{
+		"success":           {},
+		"lookup fails":      {want: errStore},
+		"lookup canceled":   {cancel: true, want: context.Canceled},
+		"update fails":      {inUpdate: true, want: errStore},
+		"update is stopped": {inUpdate: true, cancel: true, want: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				introduced := manyIntroduced(MaxIntroduced)
+				before := make([]reviewindex.Record, 0, len(introduced))
+				for _, c := range introduced {
+					before = append(before, introducer(t, 3, c.OID, bob))
+				}
+				older := snap
+				snap = commitRecords(t, s, w, snap, before...)
+
+				// The lookup reads no leaf that holds only refs. The update reads the
+				// last leaf for this ref.
+				root := snap.Manifest.GetReview().GetRoot()
+				n, err := reviewindex.DecodeRoot(readObject(t, s, root.GetKey()), reviewRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := n.Children[len(n.Children)-1]
+				ref := 0
+				for bytes.Compare(refRecords(t, 0, ref)[0].Key, last.GetFirstKey()) < 0 {
+					ref++
+				}
+				updates := []*margitv1.RefUpdate{moveRef(ref)}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				gets := &countedGets{Getter: s, gets: map[string]int{}}
+				reads := &reviewReads{g: gets}
+				prepare := func(ctx context.Context, snap manifest.Snapshot) error {
+					t.Helper()
+					next, err := apply(snap.Manifest, updates)
+					if err != nil {
+						t.Fatal(err)
+					}
+					e := pushEntry(updates...)
+					e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), reviewRepo, alice
+					_, err = w.prepareReview(ctx, snap.Manifest, next, e, &reviewBatch{marker: podMarker, introduced: introduced, reads: reads})
+					return err
+				}
+
+				// The first attempt fills the space before it reads the last leaf, and
+				// then another push commits.
+				if err := prepare(t.Context(), older); err != nil {
+					t.Fatal(err)
+				}
+				delete(reads.nodes, last.GetNode().GetKey())
+				reads.size = maxReviewReads
+				kept := maps.Clone(reads.nodes)
+				gets.take()
+
+				if tc.want != nil {
+					failing := n.Children[0].GetNode().GetKey()
+					if tc.inUpdate {
+						failing = last.GetNode().GetKey()
+					}
+					fault := fake.Fail(errStore)
+					if tc.cancel {
+						fault = fake.Delay(time.Minute)
+						time.AfterFunc(time.Second, cancel)
+					}
+					s.Add(fake.Rule{Op: fake.OpGet, Key: failing, Times: 1, Fault: fault})
+				}
+				if err := prepare(ctx, snap); !errors.Is(err, tc.want) {
+					t.Fatalf("prepareReview = %v, want %v", err, tc.want)
+				}
+				read := gets.take()
+				if read[root.GetKey()] != 1 || tc.want == nil && len(read) < 3 {
+					t.Errorf("read %v, want the new root and several leaves", read)
+				}
+				if got := read[last.GetNode().GetKey()] == 1; got != (tc.want == nil || tc.inUpdate) {
+					t.Errorf("read the last leaf: %t", got)
+				}
+				for key, n := range read {
+					if n != 1 {
+						t.Errorf("read %s %d times, want once", key, n)
+					}
+				}
+				if reads.overflow != nil || reads.lookingUp {
+					t.Errorf("%d nodes over the limit kept, looking up %t", len(reads.overflow), reads.lookingUp)
+				}
+				if tc.want != nil {
+					if len(reads.nodes) != 0 || reads.size != 0 {
+						t.Errorf("%d nodes of %d bytes kept after the error, want none", len(reads.nodes), reads.size)
+					}
+					return
+				}
+				if !maps.EqualFunc(reads.nodes, kept, bytes.Equal) || reads.size != maxReviewReads {
+					t.Errorf("%d nodes kept, want the %d of the first attempt", len(reads.nodes), len(kept))
+				}
+
+				// Nothing over the limit is left for the next attempt.
+				if err := prepare(ctx, snap); err != nil {
+					t.Fatal(err)
+				}
+				if again := gets.take(); !maps.Equal(again, read) {
+					t.Errorf("the next attempt read %v, want %v", again, read)
+				}
+			})
+		})
+	}
+}
+
+// Nodes that only the update reads never go over the limit, because nothing
+// bounds how many refs a push has.
+func TestReviewReadsUpdateOverflow(t *testing.T) {
+	s := fake.New(time.Now)
+	for _, key := range []string{"lookup", "update"} {
+		if _, err := s.Put(t.Context(), key, strings.NewReader(key), int64(len(key)), objectstore.CreateOnly()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := &reviewReads{g: s, size: maxReviewReads}
+	reads.setLookingUp(true)
+	readObject(t, reads, "lookup")
+	reads.setLookingUp(false)
+	readObject(t, reads, "update")
+	if len(reads.nodes) != 0 || len(reads.overflow) != 1 || reads.overflow["lookup"] == nil {
+		t.Errorf("kept %d nodes and %d over the limit, want only the one of the lookup", len(reads.nodes), len(reads.overflow))
 	}
 }
 

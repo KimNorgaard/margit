@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 // FuzzParse checks that the updates parsed from the hook's lines say exactly
@@ -88,11 +90,11 @@ func FuzzParseLookUp(f *testing.F) {
 		asked := commits[:int(n)%(len(commits)+1)]
 
 		// Every valid answer, as each commit is either held or missing.
-		var want []introducedCommit
+		var want []wal.IntroducedCommit
 		valid := false
 		for set := range 1 << len(asked) {
 			var answer string
-			found := make([]introducedCommit, 0, len(asked))
+			found := make([]wal.IntroducedCommit, 0, len(asked))
 			for i, c := range asked {
 				held := set>>i&1 == 1
 				if held {
@@ -100,7 +102,7 @@ func FuzzParseLookUp(f *testing.F) {
 				} else {
 					answer += c + " missing\n"
 				}
-				found = append(found, introducedCommit{OID: c, Held: held})
+				found = append(found, wal.IntroducedCommit{OID: c, Held: held})
 			}
 			if answer == string(b) {
 				want, valid = found, true
