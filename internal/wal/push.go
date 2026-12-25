@@ -119,6 +119,9 @@ type Writer struct {
 	guard  *Guard
 	signer Signer
 	now    func() time.Time
+
+	// reviewMarkers maps repository IDs to the pod's markers.
+	reviewMarkers map[string]string
 }
 
 // NewWriter returns a Writer that writes to s, reads manifests back through
@@ -126,6 +129,18 @@ type Writer struct {
 // must be the pod's one Guard, so readers see the seqs the Writer commits.
 func NewWriter(s objectstore.Putter, guard *Guard, signer Signer, now func() time.Time) *Writer {
 	return &Writer{s: s, guard: guard, signer: signer, now: now}
+}
+
+// WithReviewMarkers returns a copy of w that holds a copy of markers, which maps
+// repository IDs to the operator's review markers. Both writers share the Guard.
+// Never take a marker from a manifest, because a restore rewinds that one. A
+// commit that has to advance a review index is refused unless the marker here
+// equals the one in the manifest, so a writer without markers refuses it. See
+// docs/adr/0087-review-storage.md.
+func (w *Writer) WithReviewMarkers(markers map[string]string) *Writer {
+	c := *w
+	c.reviewMarkers = maps.Clone(markers)
+	return &c
 }
 
 // Now returns the time on the writer's clock, for a caller that times its own
@@ -142,7 +157,8 @@ func (w *Writer) Now() time.Time {
 // and commits again on it, unless recheck is nil. See
 // docs/adr/0043-disjoint-cas-retry.md.
 //
-// It is PushReview without a marker, so it can't advance a review index.
+// It is PushReview without a way to find the introduced commits, so it can't
+// advance a review index.
 func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack, recheck Recheck) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0043 the recheck.
 	return w.PushReview(ctx, a, repoID, snap, updates, pack, recheck, Review{})
 }
@@ -353,14 +369,25 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 
 // commitEntry validates next, fills in e's seq, repository, actor and time,
 // signs e, uploads it, names it in next and commits next on top of snap. start is the time of
-// the writer's first upload. It sets e's time and its key's ULID.
+// the writer's first upload. It sets e's time and its key's ULID. e is no push.
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
 	if err := manifest.Validate(next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
+	return w.commitValid(ctx, a, repoID, snap, next, start, e)
+}
+
+// commitValid is commitEntry after manifest.Validate. It is apart so that tests
+// reach it with review state, which manifest.Validate refuses. It advances a
+// complete review index without a request, because e has no records.
+func (w *Writer) commitValid(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as commitEntry.
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
-	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil, nil, false)
+	nodes, err := w.prepareAttempt(ctx, a, repoID, snap.Manifest, next, e, Review{}, nil)
+	if err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+	}
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nodes, nil, false)
 	return got, err
 }
 
@@ -369,7 +396,7 @@ func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap m
 // capped applies MaxManifestSize, which only pushes do.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
-// built. commitEntry has none, so it leaves a gap in the index.
+// built.
 func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, nodes []reviewindex.NewNode, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped, ADR 0089 the nodes.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)

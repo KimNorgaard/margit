@@ -595,7 +595,7 @@ func TestPushRecordsActor(t *testing.T) {
 	}
 }
 
-// reviewMarker is the pod's marker in every push of pushOn.
+// reviewMarker is the pod's marker for the repository in every push of pushOn.
 const reviewMarker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
 
 // pushOn runs Commit for lines on snap, which may be older than the manifest,
@@ -613,10 +613,10 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w, Admit: e.admit, Principal: alice,
+			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
-			Retried: e.retried, ReviewMarker: reviewMarker,
+			Retried: e.retried,
 		})
 	})
 }

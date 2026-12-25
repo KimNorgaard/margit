@@ -493,9 +493,10 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - A writer MUST NOT change `review` if its `through_seq` differs from the `seq` of the manifest that the commit replaces, or if the writer holds a `restored-` marker for the repository.
   The first case means that an earlier commit left its records out, and a higher `through_seq` would hide that.
   In the second case, a restore can have dropped records.
-- If `through_seq` equals the `seq` of the manifest that a push replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the push unless the marker it holds equals `marker` in `review`.
+- If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
+  The rule covers `SetDefaultBranch` and `SetVisibility` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -503,6 +504,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - A writer that raises `through_seq` for a `SetDefaultBranch` or `SetVisibility` entry MUST keep `root` as it is.
   These entries move no ref and introduce no commit, so they have no records.
   They still raise `through_seq`, because the next commit would otherwise find a gap.
+  The writer needs no node for this, so a missing or damaged node doesn't stop such a commit.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
 A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).

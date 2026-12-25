@@ -48,13 +48,9 @@ type Request struct {
 	// AccountID is the account ID that authentication returned with Principal,
 	// or empty. Only the WAL entry gets it, and admission doesn't.
 	AccountID string
-	// ReviewMarker is the pod's marker for the repository, from the operator's
-	// configuration and never from a manifest, or empty. Without it, a push that
-	// has to advance a review index is refused.
-	ReviewMarker string
-	Org, Repo    string
-	RepoID       string
-	Snapshot     manifest.Snapshot
+	Org, Repo string
+	RepoID    string
+	Snapshot  manifest.Snapshot
 	// GitDir is the cache repository that Snapshot describes, and Quarantine
 	// is empty for a push without objects.
 	GitDir, Quarantine string
@@ -122,7 +118,6 @@ func Commit(ctx context.Context, req Request) error {
 // review finds the commits that each attempt of the push introduces.
 func review(req Request) wal.Review {
 	return wal.Review{
-		Marker: req.ReviewMarker,
 		Introduced: func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
 			return introducedCommits(ctx, req, m, updates)
 		},
