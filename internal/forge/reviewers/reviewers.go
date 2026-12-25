@@ -1,5 +1,5 @@
 // Package reviewers stores the consent of people to be found as reviewers in a
-// repository.
+// repository, and assigns them to pull requests.
 // See docs/adr/0084-reviewer-search-and-assignment.md,
 // docs/adr/0078-forge-persistence.md and
 // docs/adr/0097-reviewer-consent-after-restore.md.
