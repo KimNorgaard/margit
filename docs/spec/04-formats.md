@@ -472,8 +472,51 @@ An index is useful only while it is complete, so a commit can extend it only if 
   They still raise `through_seq`, because the next commit would otherwise find a gap.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
+A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
+The refs that the push itself moves or deletes count with their old targets.
+A tag counts for the commit it leads to, and a ref to a tree or a blob reaches no commit.
+A push that only deletes introduces nothing.
+
+The writer first asks `git rev-list --stdin`, with the new OIDs and with every OID in the manifest's refs as an exclusion.
+That answer never lacks a commit that the push introduces, but it can hold too many.
+Git ends such a walk early when commit dates run backwards, and then also lists a commit that an old ref reaches only through commits with much older dates.
+Anyone who can push chooses those dates, and a commit listed in error would rule out a reviewer or refuse a push.
+
+The writer therefore takes at most 1,001 commits of that answer, with `--max-count`, and checks them.
+They all stand if the local copy, read without the quarantine, has none of them, because the local copy has every commit that an old ref reaches.
+Otherwise the writer runs `git rev-list --stdin` with only the OIDs in the manifest's refs, and drops every commit that this walk lists too.
+Without exclusions, Git reads the whole history and no date matters.
+
+If more than 1,000 commits are left, the writer refuses the push.
+If the answer had fewer than 1,001 commits, it was complete, and the push introduces the commits that are left.
+Otherwise wrongly listed commits filled the answer and can hide others.
+The writer then adds the commits it dropped to the exclusions and asks the first question again from the start.
+Git now skips those commits and the history it finds behind them, so one more round is usually enough.
+Each round starts a new list and excludes at least one more commit that an old ref reaches, so the rounds end.
+
+Git reads the quarantine and the local copy of the repository, as in the checks of [Spec 8, Git over HTTP](08-git-http.md).
+
+- A writer that raises `through_seq` for a push MUST find the commits it introduces again for each compare-and-swap, from the refs in the manifest that this compare-and-swap replaces, and MUST NOT use the refs of its local copy.
+  Another push can delete the branch that reached a commit, and a push that retries then introduces that commit.
+  The local copy still has the deleted branch and would hide this.
+- A writer that raises `through_seq` for a push MUST refuse the attempt if its local copy lacks a pack of that manifest, or if Git can't read a commit it needs for the answer.
+  The local copy has a pack only if the pack and its index are regular files of the sizes in the manifest.
+  This holds for a push that only deletes too.
+  Git reports a missing ref target, but it ignores a missing ancestor of an excluded one.
+  It would then list commits that an old ref reaches.
+- A writer that raises `through_seq` for a push MUST compare the SHA-384 of every local pack index with the manifest before Git reads the index for this answer, and MUST refuse the attempt if one differs.
+  Git doesn't check an index against its checksum when it looks up an object.
+  If an object ID in the index is damaged, Git reports that object as missing, writes nothing to standard error and exits 0.
+  The writer doesn't hash the pack data, which can be far larger.
+- A writer MUST refuse the attempt if a Git command that it runs to find these commits writes to standard error, even if the command exits 0.
+  Git skips a pack whose index it can't read, reports the objects in it as missing and exits 0.
+  A commit that an old ref reaches would then look new if the push brings it again.
+- A writer MUST NOT count a commit as introduced if a ref in that manifest reaches it, whatever the commit dates are.
+- A writer that raises `through_seq` for a push MUST refuse the push before it sends the compare-and-swap if the push introduces more than 1,000 commits.
+  The count includes commits that already have an introducer record.
+  A push that leaves `review` as it is, such as one under a `restored-` marker, records no introducers and has no such limit.
+
 What a writer does when it holds no marker for the repository is not specified yet.
-How a writer finds the introducers of a push is not specified yet either.
 
 The writer then uploads the new nodes, at most 32 at a time, and each request has a timeout of 10 seconds.
 The nodes need no order among themselves, because no reader can find one before a manifest names the new root.

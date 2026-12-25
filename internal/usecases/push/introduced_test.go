@@ -1,0 +1,613 @@
+package push_test
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/usecases/push"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+func update(old, next, ref string) *margitv1.RefUpdate {
+	return &margitv1.RefUpdate{Ref: []byte(ref), OldOid: old, NewOid: next}
+}
+
+// introduced runs IntroducedCommits on m, with a pack of revs in quarantine.
+func (e *env) introduced(gitDir string, m *margitv1.Manifest, updates []*margitv1.RefUpdate, revs []string) ([]string, error) {
+	e.t.Helper()
+	var q string
+	if len(revs) > 0 {
+		q = filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+		if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
+			e.t.Fatal(err)
+		}
+		defer func() { _ = os.RemoveAll(q) }()
+		git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+	}
+	got, err := push.IntroducedCommits(e.ctx, push.Request{Git: e.runner(), GitDir: gitDir, Quarantine: q}, m, updates)
+	slices.Sort(got)
+	return got, err
+}
+
+// inCache runs fn on the cache repository and the manifest it holds.
+func (e *env) inCache(fn func(gitDir string, snap manifest.Snapshot)) {
+	e.t.Helper()
+	if err := e.c.Write(e.t.Context(), e.id, func(gitDir string, snap manifest.Snapshot) error {
+		fn(gitDir, snap)
+		return nil
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// chain makes one commit per date in a row on parent, or without a parent if
+// it is empty, and returns them, oldest first.
+func (e *env) chain(parent string, dates ...int) []string {
+	e.t.Helper()
+	var in strings.Builder
+	for i, date := range dates {
+		fmt.Fprintf(&in, "commit refs/heads/chain\ncommitter t <t@example.com> %d +0000\ndata 0\n", date)
+		if i == 0 && parent != "" {
+			fmt.Fprintf(&in, "from %s\n", parent)
+		}
+	}
+	git(e.t, e.src, in.String(), "fast-import", "--quiet", "--force")
+	return strings.Fields(git(e.t, e.src, "", "rev-list", "--reverse", "--topo-order", fmt.Sprintf("--max-count=%d", len(dates)), "refs/heads/chain"))
+}
+
+// days returns n dates in a row, starting at first.
+func days(first, n int) []int {
+	dates := make([]int, n)
+	for i := range dates {
+		dates[i] = first + i
+	}
+	return dates
+}
+
+func TestIntroducedCommits(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	c2 := e.commit()
+	blob := git(t, e.src, "", "rev-parse", "HEAD:f1")
+	tree := git(t, e.src, "", "rev-parse", "HEAD^{tree}")
+	git(t, e.src, "", "tag", "-a", "blob", "-m", "blob", blob)
+	blobTag := git(t, e.src, "", "rev-parse", "blob")
+	git(t, e.src, "", "tag", "-a", "v2", "-m", "v2", c2)
+	oldTag := git(t, e.src, "", "rev-parse", "v2")
+
+	// main is at c1, and only an annotated tag reaches c2.
+	e.mustPush(line(zero, c1, "refs/heads/main")+line(zero, oldTag, "refs/tags/v2")+line(zero, blob, "refs/tags/blob"), []string{oldTag, c1, blob})
+
+	// c3 and c4 are siblings on c2, and a tag of a tag names c4.
+	c3 := e.commit()
+	git(t, e.src, "", "checkout", "-q", "--detach", c2)
+	c4 := e.commit()
+	git(t, e.src, "", "tag", "-a", "v4", "-m", "v4", c4)
+	git(t, e.src, "", "tag", "-a", "nested", "-m", "nested", "v4")
+	nested := git(t, e.src, "", "rev-parse", "nested")
+
+	for name, tc := range map[string]struct {
+		updates []*margitv1.RefUpdate
+		revs    []string
+		want    []string
+	}{
+		"one branch":              {[]*margitv1.RefUpdate{update(c1, c3, "refs/heads/main")}, []string{c3}, []string{c3}},
+		"reached by a tag":        {[]*margitv1.RefUpdate{update(c1, c2, "refs/heads/main")}, nil, nil},
+		"rewind":                  {[]*margitv1.RefUpdate{update(oldTag, c1, "refs/tags/v2")}, nil, nil},
+		"nested tag":              {[]*margitv1.RefUpdate{update("", nested, "refs/tags/nested")}, []string{nested}, []string{c4}},
+		"blob, tree and blob tag": {[]*margitv1.RefUpdate{update("", blob, "refs/x/blob"), update("", tree, "refs/x/tree"), update("", blobTag, "refs/x/tag")}, []string{blobTag, tree}, nil},
+		"delete":                  {[]*margitv1.RefUpdate{update(oldTag, "", "refs/tags/v2")}, nil, nil},
+
+		// The manifest that the push replaces still has the tag.
+		"rename": {[]*margitv1.RefUpdate{update(oldTag, "", "refs/tags/v2"), update("", c2, "refs/heads/two")}, nil, nil},
+		"several refs": {
+			[]*margitv1.RefUpdate{update(c1, c3, "refs/heads/main"), update("", c3, "refs/heads/same"), update("", c4, "refs/heads/four"), update("", nested, "refs/tags/nested"), update("", blob, "refs/x/blob")},
+			[]string{c3, nested},
+			[]string{c3, c4},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			slices.Sort(tc.want)
+			e.inCache(func(gitDir string, snap manifest.Snapshot) {
+				got, err := e.introduced(gitDir, snap.Manifest, tc.updates, tc.revs)
+				if err != nil || !slices.Equal(got, tc.want) {
+					t.Errorf("introduced %v, %v, want %v", got, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// loseTo pushes updates on the cache's manifest after another writer deleted
+// the branch other. It returns what the push introduces on its first attempt
+// and on its retry, and the error of the push. The cache keeps the deleted
+// branch throughout.
+func (e *env) loseTo(other string, updates []*margitv1.RefUpdate) (first, retry []string, err error) {
+	e.t.Helper()
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		var ferr error
+		if first, ferr = e.introduced(gitDir, snap.Manifest, updates, nil); ferr != nil {
+			e.t.Fatal(ferr)
+		}
+		del := []*margitv1.RefUpdate{update(other, "", "refs/heads/other")}
+		if _, derr := e.w.Push(e.ctx, wal.Actor{}, e.id, snap, del, nil, nil); derr != nil {
+			e.t.Fatal(derr)
+		}
+		_, err = e.w.Push(e.ctx, wal.Actor{}, e.id, snap, updates, nil, func(_, newer *margitv1.Manifest) error {
+			var rerr error
+			retry, rerr = e.introduced(gitDir, newer, updates, nil)
+			return rerr
+		})
+		if got := git(e.t, "", "", "--git-dir="+gitDir, "rev-parse", "refs/heads/other"); got != other {
+			e.t.Errorf("the cache has other at %s, want %s", got, other)
+		}
+	})
+	return first, retry, err
+}
+
+// A deletion that wins the CAS leaves the retry to introduce what the deleted
+// branch reached.
+func TestIntroducedAfterConcurrentDeletion(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	c2 := e.commit()
+	e.mustPush(line(zero, c1, "refs/heads/main")+line(zero, c2, "refs/heads/other"), []string{c2})
+
+	first, retry, err := e.loseTo(c2, []*margitv1.RefUpdate{update("", c2, "refs/heads/new")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 0 || !slices.Equal(retry, []string{c2}) {
+		t.Errorf("introduced %v, then %v, want none, then %s", first, retry, c2)
+	}
+}
+
+// The limit is 1,000 commits, and a deletion can push a retry over it.
+func TestIntroducedLimit(t *testing.T) {
+	e := newEnv(t)
+	commits := e.chain("", days(1700000000, 1001)...)
+	base, tip := commits[0], commits[1000]
+	updates := []*margitv1.RefUpdate{update("", tip, "refs/heads/new")}
+
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		if _, err := e.introduced(gitDir, snap.Manifest, updates, []string{tip}); !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "more than 1000 commits") {
+			t.Errorf("1,001 commits: %v, want a refusal", err)
+		}
+	})
+
+	// The tag brings the objects, and its deletion keeps them in the pack.
+	e.mustPush(line(zero, base, "refs/heads/other")+line(zero, tip, "refs/tags/tip"), []string{tip})
+	e.mustPush(line(tip, zero, "refs/tags/tip"), noQuarantine)
+	first, _, err := e.loseTo(base, updates)
+	if want := slices.Sorted(slices.Values(commits[1:])); !slices.Equal(first, want) {
+		t.Errorf("introduced %d commits, want the 1,000 after the base", len(first))
+	}
+	if !errors.Is(err, wal.ErrConflict) || !strings.Contains(err.Error(), "more than 1000 commits") {
+		t.Errorf("retry over the limit = %v, want ErrConflict", err)
+	}
+	if refs := e.refs(); len(refs) != 0 {
+		t.Errorf("refs = %v, want none", refs)
+	}
+}
+
+// countGit makes e run git through a script that counts its calls, until the
+// returned function reports how many there were.
+func (e *env) countGit() func() int {
+	e.t.Helper()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	dir := e.t.TempDir()
+	log := filepath.Join(dir, "log")
+	script := fmt.Sprintf("#!/bin/sh\necho >>%q\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec %q \"$@\"\n", log, gitPath)
+	exe := filepath.Join(dir, "sandbox")
+	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	saved := e.git
+	e.git = &gitexec.Runner{Exe: exe, MaxCPU: time.Hour, MaxMemory: 4 << 30}
+	return func() int {
+		e.git = saved
+		b, err := os.ReadFile(log)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		return len(b)
+	}
+}
+
+// main reaches the shared commits only through commits with much older dates,
+// where rev-list ends its walk before it gets to them.
+func TestIntroducedBackdated(t *testing.T) {
+	for name, shared := range map[string]int{
+		"under the limit": 3,
+		"over the limit":  1500,
+		"many times over": 20020,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			old := e.chain("", days(1700000000, shared)...)
+			base := old[shared-1]
+			main := e.chain(base, days(1000, 20)...)[19]
+			e.mustPush(line(zero, main, "refs/heads/main"), []string{main})
+
+			// Git lists late after every shared commit.
+			early := e.chain(base, 1800000000)[0]
+			late := e.chain(base, 1600000000)[0]
+			updates := []*margitv1.RefUpdate{update("", early, "refs/heads/early"), update("", late, "refs/heads/late")}
+			revs := []string{early, late, "^" + base}
+
+			in := early + "\n" + late + "\n^" + main + "\n"
+			if n := len(strings.Fields(git(t, e.src, in, "rev-list", "--stdin"))); n != shared+2 {
+				t.Fatalf("rev-list lists %d commits, want the %d shared ones too", n, shared)
+			}
+			e.inCache(func(gitDir string, snap manifest.Snapshot) {
+				want := []string{early, late}
+				slices.Sort(want)
+				calls := e.countGit()
+				if got, err := e.introduced(gitDir, snap.Manifest, updates, revs); err != nil || !slices.Equal(got, want) {
+					t.Errorf("introduced %d commits, %v, want only %v", len(got), err, want)
+				}
+
+				// Two rounds of at most two walks and a cat-file, however
+				// many shared commits there are.
+				if n := calls(); n == 0 || n > 6 {
+					t.Errorf("git ran %d times, want 1 to 6", n)
+				}
+			})
+
+			// 998 commits that a deleted tag left behind bring the push to the
+			// limit, and one more brings it over.
+			more := e.chain(base, days(1750000000, 999)...)
+			e.mustPush(line(zero, more[998], "refs/tags/more"), []string{more[998], "^" + base})
+			e.mustPush(line(more[998], zero, "refs/tags/more"), noQuarantine)
+			e.inCache(func(gitDir string, snap manifest.Snapshot) {
+				want := append([]string{early, late}, more[:998]...)
+				slices.Sort(want)
+				got, err := e.introduced(gitDir, snap.Manifest, append(updates, update("", more[997], "refs/heads/more")), revs)
+				if err != nil || !slices.Equal(got, want) {
+					t.Errorf("introduced %d commits, %v, want the 1,000 new ones", len(got), err)
+				}
+				_, err = e.introduced(gitDir, snap.Manifest, append(updates, update("", more[998], "refs/heads/more")), revs)
+				if !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "more than 1000 commits") {
+					t.Errorf("1,001 commits: %v, want a refusal", err)
+				}
+			})
+		})
+	}
+}
+
+// Git skips a pack whose index it can't read and exits 0. A push that brings
+// the shared commits again then makes them look new.
+func TestIntroducedUnreadableIndex(t *testing.T) {
+	e := newEnv(t)
+	base := e.chain("", days(1700000000, 3)...)[2]
+	e.mustPush(line(zero, base, "refs/heads/main"), []string{base})
+	e.inCache(func(gitDir string, _ manifest.Snapshot) {
+		files, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "pack-*.idx"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("indexes %v, %v, want one", files, err)
+		}
+
+		// main moves on in a pack of its own, which stays readable.
+		main := e.chain(base, days(1000, 20)...)[19]
+		next := e.chain(base, 1800000000)[0]
+		git(t, e.src, main+"\n^"+base+"\n", "pack-objects", "-q", "--revs", filepath.Join(gitDir, "objects", "pack", "pack"))
+		m := &margitv1.Manifest{Refs: []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: main}}}
+		updates := []*margitv1.RefUpdate{update("", next, "refs/heads/next")}
+		if got, err := e.introduced(gitDir, m, updates, []string{next}); err != nil || !slices.Equal(got, []string{next}) {
+			t.Fatalf("introduced %v, %v, want %s", got, err, next)
+		}
+
+		b, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Remove(files[0]), os.WriteFile(files[0], make([]byte, len(b)), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.introduced(gitDir, m, updates, []string{next}); err == nil || errors.Is(err, push.ErrRefused) {
+			t.Errorf("introduced %v, %v, want an error", got, err)
+		}
+	})
+}
+
+// Git says nothing about an index of the right size with wrong object IDs. A
+// push that brings the shared commits again then makes them look new.
+func TestIntroducedDamagedIndex(t *testing.T) {
+	e := newEnv(t)
+	base := e.chain("", days(1700000000, 3)...)[2]
+	e.mustPush(line(zero, base, "refs/heads/shared"), []string{base})
+	first := e.manifest().Manifest.GetPacks()[0].GetIndex().GetKey()
+	main := e.chain(base, days(1000, 20)...)[19]
+	e.mustPush(line(base, zero, "refs/heads/shared")+line(zero, main, "refs/heads/main"), []string{main, "^" + base})
+	next := e.chain(base, 1800000000)[0]
+	updates := []*margitv1.RefUpdate{update("", next, "refs/heads/next")}
+
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		if got, err := e.introduced(gitDir, snap.Manifest, updates, []string{next}); err != nil || !slices.Equal(got, []string{next}) {
+			t.Fatalf("introduced %v, %v, want %s", got, err, next)
+		}
+
+		// A version 2 index has 8 bytes of header, 256 counts of 4 bytes and
+		// then the sorted IDs. Changing their last bytes keeps the order.
+		file := filepath.Join(gitDir, "objects", "pack", "pack-"+filepath.Base(first))
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const ids = 8 + 256*4
+		for i := range int(binary.BigEndian.Uint32(b[ids-4:])) {
+			b[ids+20*i+19] ^= 1
+		}
+		if err := os.WriteFile(file, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Without its packs, the manifest gives nothing to check, and git's
+		// answer is wrong without an error.
+		unchecked := &margitv1.Manifest{Refs: snap.Manifest.GetRefs()}
+		if got, err := e.introduced(gitDir, unchecked, updates, []string{next}); err != nil || len(got) != 4 {
+			t.Fatalf("unchecked: introduced %v, %v, want the 3 shared commits too", got, err)
+		}
+		if got, err := e.introduced(gitDir, snap.Manifest, updates, []string{next}); err == nil || errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "SHA-384") {
+			t.Errorf("introduced %v, %v, want the index refused", got, err)
+		}
+
+		// The hash ends with the context, before it finds the damage.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if got, err := push.IntroducedCommits(ctx, push.Request{Git: e.runner(), GitDir: gitDir}, snap.Manifest, updates); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled: introduced %v, %v, want context.Canceled", got, err)
+		}
+	})
+}
+
+func TestIntroducedMissingObjects(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
+	c2 := e.commit()
+	c3 := e.commit()
+	create := []*margitv1.RefUpdate{update("", c3, "refs/heads/new")}
+
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		if got, err := e.introduced(gitDir, snap.Manifest, create, nil); err == nil {
+			t.Errorf("missing target: introduced %v, want an error", got)
+		}
+		if got, err := e.introduced(gitDir, snap.Manifest, create, []string{c3, "^" + c2}); err == nil {
+			t.Errorf("missing parent of the target: introduced %v, want an error", got)
+		}
+		m := proto.CloneOf(snap.Manifest)
+		m.Refs[0].Oid = c2
+		if got, err := e.introduced(gitDir, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")}, nil); err == nil {
+			t.Errorf("missing target of an old ref: introduced %v, want an error", got)
+		}
+	})
+
+	// Another writer pushes c2 and then side, a child of c2. This push has
+	// side in its own pack, so only c2, between side and c1, is missing.
+	git(t, e.src, "", "checkout", "-q", "--detach", c2)
+	side := e.commit()
+	e.inCache(func(gitDir string, _ manifest.Snapshot) {
+		other := *e
+		other.c = cache.New(t.TempDir(), e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
+		for _, p := range []struct {
+			lines string
+			revs  []string
+		}{
+			{line(zero, c2, "refs/heads/side"), []string{c2, "^" + c1}},
+			{line(c1, zero, "refs/heads/main") + line(c2, side, "refs/heads/side"), []string{side, "^" + c2}},
+		} {
+			if err := other.push(p.lines, p.revs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		back := []*margitv1.RefUpdate{update("", c1, "refs/heads/back")}
+		if got, err := e.introduced(gitDir, e.manifest().Manifest, back, []string{side, "^" + c2}); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("missing pack: introduced %v, %v, want ErrNotExist", got, err)
+		}
+	})
+
+	// With the packs, side reaches c1.
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		if got, err := e.introduced(gitDir, snap.Manifest, []*margitv1.RefUpdate{update("", c1, "refs/heads/back")}, nil); err != nil || len(got) != 0 {
+			t.Errorf("introduced %v, %v, want none", got, err)
+		}
+	})
+}
+
+// Only a compromised git answers with anything but object IDs.
+func TestIntroducedAnswer(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	for name, answer := range map[string]string{
+		"not an object ID": "x\n",
+		"no newline":       c1,
+		"past the cap":     strings.Repeat(c1+"\n", 1002),
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "answer")
+			if err := os.WriteFile(file, []byte(answer), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fakeGit(t, fmt.Sprintf("cat >/dev/null\ncat %q\n", file))
+			got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, &margitv1.Manifest{}, []*margitv1.RefUpdate{update("", c1, "refs/heads/main")})
+			if err == nil || errors.Is(err, push.ErrRefused) {
+				t.Errorf("introduced %d commits, %v, want the answer refused", len(got), err)
+			}
+		})
+	}
+}
+
+// fakeGit puts a git first in PATH that runs script.
+func fakeGit(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The walk from the old refs, the only one without an exclusion, refuses a
+// wrong answer too and ends with the context.
+func TestIntroducedOldWalk(t *testing.T) {
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	m := &margitv1.Manifest{Refs: []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: c2}}}
+	run := func(ctx context.Context, t *testing.T, walk string) ([]string, error) {
+		t.Helper()
+		fakeGit(t, fmt.Sprintf(`in=$(cat)
+case "$*" in *cat-file*) echo "%[1]s commit"; exit ;; esac
+case "$in" in *^*) echo %[1]s; exit ;; esac
+%[2]s
+`, c1, walk))
+		return push.IntroducedCommits(ctx, push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
+	}
+
+	for name, tc := range map[string]struct {
+		walk string
+		want []string
+		ok   bool
+	}{
+		"reached":          {"echo " + c2 + "; echo " + c1, nil, true},
+		"not reached":      {"echo " + c2, []string{c1}, true},
+		"not an object ID": {"echo " + strings.Repeat("x", 40), nil, false},
+		"no newline":       {"printf " + c2, nil, false},
+		"failure":          {"echo " + c2 + "; exit 1", nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := run(t.Context(), t, tc.walk)
+			if !slices.Equal(got, tc.want) || (err == nil) != tc.ok || errors.Is(err, push.ErrRefused) {
+				t.Errorf("introduced %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+
+	// Git exits 0 in each case, so only stderr shows the failure.
+	for name, match := range map[string]string{"list": "*--max-count*", "local lookup": "*cat-file*", "old walk": "*--stdin"} {
+		t.Run("stderr of "+name, func(t *testing.T) {
+			fakeGit(t, fmt.Sprintf(`in=$(cat)
+case "$*" in %[2]s) echo "error: index unavailable" >&2 ;; esac
+case "$*" in *cat-file*) echo "%[1]s commit" ;; *) echo %[1]s ;; esac
+`, c1, match))
+			got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
+			if err == nil || !strings.Contains(err.Error(), "index unavailable") {
+				t.Errorf("introduced %v, %v, want git's message", got, err)
+			}
+		})
+	}
+
+	// A git that ignores the exclusions must not keep the push going.
+	t.Run("no progress", func(t *testing.T) {
+		page := filepath.Join(t.TempDir(), "page")
+		if err := os.WriteFile(page, []byte(strings.Repeat(c1+"\n", 1001)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fakeGit(t, fmt.Sprintf(`cat >/dev/null
+case "$*" in *cat-file*) echo "%[1]s commit" ;; *--max-count*) cat %[2]q ;; *) echo %[1]s ;; esac
+`, c1, page))
+		got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
+		if err == nil || errors.Is(err, push.ErrRefused) {
+			t.Errorf("introduced %v, %v, want an error", got, err)
+		}
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		started := filepath.Join(t.TempDir(), "started")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			for ctx.Err() == nil {
+				if _, err := os.Stat(started); err == nil {
+					cancel()
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		if got, err := run(ctx, t, fmt.Sprintf("touch %q; exec sleep 60", started)); err == nil || ctx.Err() == nil {
+			t.Errorf("introduced %v, %v, want the walk canceled", got, err)
+		}
+	})
+}
+
+// A pack file that isn't the one in the manifest can lack commits that an old
+// ref reaches.
+func TestIntroducedDamagedPack(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
+	c2 := e.commit()
+	updates := []*margitv1.RefUpdate{update(c1, c2, "refs/heads/main")}
+
+	for _, ext := range []string{".pack", ".idx"} {
+		for name, replace := range map[string]func(file, saved string) error{
+			"truncated": func(file, saved string) error {
+				b, err := os.ReadFile(saved)
+				if err != nil {
+					return err
+				}
+				return os.WriteFile(file, b[:len(b)-1], 0o600)
+			},
+			"directory": func(file, _ string) error { return os.Mkdir(file, 0o700) },
+			"symlink":   func(file, saved string) error { return os.Symlink(saved, file) },
+		} {
+			t.Run(name+ext, func(t *testing.T) {
+				e.inCache(func(gitDir string, snap manifest.Snapshot) {
+					files, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "pack-*"+ext))
+					if err != nil || len(files) != 1 {
+						t.Fatalf("pack files %v, %v, want one", files, err)
+					}
+					saved := filepath.Join(gitDir, "saved")
+					if err := os.Rename(files[0], saved); err != nil {
+						t.Fatal(err)
+					}
+					if err := replace(files[0], saved); err != nil {
+						t.Fatal(err)
+					}
+					m := proto.CloneOf(snap.Manifest)
+					if name == "directory" {
+						// Only its type gives this one away.
+						fi, err := os.Lstat(files[0])
+						if err != nil {
+							t.Fatal(err)
+						}
+						ref := m.GetPacks()[0].GetData()
+						if ext == ".idx" {
+							ref = m.GetPacks()[0].GetIndex()
+						}
+						ref.Size = uint64(fi.Size())
+					}
+					if got, err := e.introduced(gitDir, m, updates, []string{c2}); err == nil || !strings.Contains(err.Error(), "isn't a regular file of") {
+						t.Errorf("introduced %v, %v, want the pack refused", got, err)
+					}
+					if _, err := e.introduced(gitDir, m, []*margitv1.RefUpdate{update(c1, "", "refs/heads/main")}, nil); err == nil {
+						t.Error("a deletion passed, want the pack refused")
+					}
+					if err := errors.Join(os.Remove(files[0]), os.Rename(saved, files[0])); err != nil {
+						t.Fatal(err)
+					}
+				})
+			})
+		}
+	}
+}
