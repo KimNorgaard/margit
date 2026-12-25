@@ -149,6 +149,7 @@ func TestRunUsage(t *testing.T) {
 		"negative cache budget":  serve(append(base, "-cache-max-bytes=-1")...),
 		"git CPU below 1s":       serve(append(base, "-git-max-cpu=500ms")...),
 		"no git memory":          serve(append(base, "-git-max-memory=0")...),
+		"empty marker file flag": serve(append(base, "-review-markers-file=")...),
 		"key without command":    {"key"},
 		"key unknown command":    {"key", "rotate"},
 		"key revoke no flags":    {"key", "revoke"},
@@ -398,6 +399,63 @@ func TestServeShortTokenKey(t *testing.T) {
 	}
 	if n.Load() != 0 {
 		t.Fatalf("%d store requests before the token key check failed", n.Load())
+	}
+}
+
+func TestReviewMarkersFlag(t *testing.T) {
+	args := []string{
+		"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir,
+		"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","),
+	}
+	c, err := parseFlags(args, io.Discard)
+	if err != nil || c.reviewMarkers != nil {
+		t.Errorf("without the flag: markers = %v, %v, want none", c.reviewMarkers, err)
+	}
+
+	p := filepath.Join(t.TempDir(), "markers.json")
+	if err := os.WriteFile(p, []byte(`{"`+markerRepo+`": "initial-`+markerULID+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = parseFlags(append(args, "-review-markers-file="+p), io.Discard)
+	if err != nil || len(c.reviewMarkers) != 1 || c.reviewMarkers[markerRepo] != "initial-"+markerULID {
+		t.Errorf("markers = %v, %v, want the one in the file", c.reviewMarkers, err)
+	}
+}
+
+// A bad marker file fails before the store sees a request.
+func TestServeBadReviewMarkers(t *testing.T) {
+	isolate(t)
+	srv, n := countingServer(t, http.StatusOK)
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	good := `{"` + markerRepo + `": "initial-` + markerULID + `"}`
+	for name, tc := range map[string]struct {
+		path string
+		want string
+	}{
+		"missing":   {filepath.Join(dir, "missing"), "read -review-markers-file"},
+		"directory": {dir, "cannot read -review-markers-file"},
+		"too large": {file("large", good+strings.Repeat(" ", maxReviewMarkers)), "over 1048576 bytes"},
+		"malformed": {file("malformed", `{"`+markerRepo+`": "initial-"}`), errReviewMarkers.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := run(t.Context(), []string{
+				"serve", "-admin-listen=127.0.0.1:0", "-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + t.TempDir(),
+				"-trusted-key-ids=" + strings.Join(trustedIDs(t), ","), "-s3-endpoint=" + srv.URL, "-s3-path-style", "-review-markers-file=" + tc.path,
+			}, io.Discard, io.Discard)
+			if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("run = %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
+	if n.Load() != 0 {
+		t.Fatalf("%d store requests before the marker file check failed", n.Load())
 	}
 }
 

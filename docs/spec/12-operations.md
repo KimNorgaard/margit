@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -9,6 +9,7 @@ This document specifies what a margit storage pod tells the system that runs it.
 Each pod serves two probes for Kubernetes and a Prometheus metrics endpoint on a listener of their own.
 The probes never ask the object store anything, because every pod shares the store and a shared failure must not empty a Service.
 The metrics carry no repository names and no secrets, so a monitoring system can hold them without learning anything about the data.
+It also specifies the file that gives a pod its review markers.
 
 ## 1. Introduction
 
@@ -189,6 +190,41 @@ A corrupt manifest has no `seq` to log.
 margit never writes a manifest that a pod refuses.
 Any increase means something other than margit wrote the manifest, the store returned damaged bytes, or an operator restored it from a backup, which lowers its `seq` until the pods restart.
 
+## 6. The review marker file
+
+A restore can bring back a manifest from before a push or a withdrawn approval, and nothing in the bucket shows that it happened.
+The operator therefore gives each repository a marker that is kept outside the bucket, and changes it at every restore ([ADR 0087](../adr/0087-review-storage.md#marker)).
+[Spec 4, Data formats](04-formats.md), section 3.5.6, says how a writer uses the marker it holds.
+
+The marker file is optional, and having one does not enable review.
+No operation enables review yet.
+A pod without the file holds no markers.
+
+The file is one JSON object of at most 1 MiB (1,048,576 bytes).
+Each member name is a repository ID, and its value is that repository's marker, `initial-<ulid>` or `restored-<ulid>`.
+Both ULIDs are 26 characters of uppercase Crockford base32.
+
+The size limit is also a limit on recovery.
+A restore of the bucket needs a new `restored-` marker for every repository in it, including those where review was never enabled.
+Without whitespace or escapes, such a member takes 66 bytes and a comma, so N of them take 67N + 1 bytes with the braces, and the file holds at most 15,650.
+Whitespace and escapes count towards the limit and lower that number.
+
+A pod reads the file once, at startup, so a change takes effect when the pod restarts.
+A wrong marker could hide a restore, so a pod never guesses what a damaged file meant.
+
+- If the operator configures a marker file, a pod MUST refuse to start when the path is empty, or when the file is missing, unreadable or larger than 1 MiB.
+- A pod MUST refuse to start if the marker file is not exactly one JSON object with at least one member.
+  An empty object more likely lost its content than was meant.
+- A pod MUST refuse to start if a repository ID appears twice in the marker file, also when the two are escaped differently.
+  Many JSON parsers keep the last of two equal members, which would silently pick one of two markers.
+- A pod MUST refuse to start if a repository ID or a marker in the marker file is malformed.
+- A pod MUST NOT put a member name or a value from the marker file in an error or a log line.
+  The operator can name the wrong file, and that file can hold credentials.
+  The pod gives the position of the member instead.
+- A pod MUST check the marker file before it sends any request to the object store.
+
+A pod does not check that the repositories in the file exist.
+
 ## References
 
 - S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
@@ -196,6 +232,7 @@ Any increase means something other than margit wrote the manifest, the store ret
 - Prometheus, "Exposition formats", <https://prometheus.io/docs/instrumenting/exposition_formats/>.
 - Prometheus, "Metric and label naming", <https://prometheus.io/docs/practices/naming/>.
 - Kubernetes, "Liveness, Readiness, and Startup Probes", <https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/>.
+- [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 10, Webhooks](10-webhooks.md).

@@ -82,6 +82,9 @@ type config struct {
 	oidc         oidcConfig
 	accounts     accountServeConfig
 	webhooks     []eventbridge.Webhook
+
+	// reviewMarkers maps repository IDs to markers, nil without the flag.
+	reviewMarkers map[string]string
 }
 
 type store interface {
@@ -93,7 +96,7 @@ type store interface {
 
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
-	var trusted, revoked, webhooks string
+	var trusted, revoked, webhooks, reviewMarkers string
 	fs := flag.NewFlagSet("margit-store serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
@@ -113,6 +116,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	addOIDCFlags(fs, &c.oidc)
 	addAccountServeFlags(fs, &c.accounts)
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
+	fs.StringVar(&reviewMarkers, "review-markers-file", "", "JSON `file` that maps repository IDs to review markers; doesn't enable review")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
 	}
@@ -159,18 +163,47 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	needsURL := c.oidc.issuer != "" || webhooks != ""
-	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer)); msg != "" {
+	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer), checkReviewMarkersFlag(fs, reviewMarkers)); msg != "" {
 		return fail("%s", msg)
 	}
 
-	// An error in the file isn't a usage error.
+	// An error in a file isn't a usage error.
 	if webhooks != "" {
 		var err error
 		if c.webhooks, err = eventbridge.LoadConfig(webhooks); err != nil {
 			return c, err
 		}
 	}
-	return c, nil
+	c.reviewMarkers, err = loadReviewMarkers(reviewMarkers)
+	return c, err
+}
+
+// checkReviewMarkersFlag returns what is wrong with -review-markers-file, or "".
+// An empty value, as from an unset variable, must not drop the markers.
+func checkReviewMarkersFlag(fs *flag.FlagSet, path string) string {
+	var set bool
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == "review-markers-file" })
+	if set && path == "" {
+		return "-review-markers-file must not be empty"
+	}
+	return ""
+}
+
+// loadReviewMarkers returns the markers in the file at path, or nil without a
+// path.
+func loadReviewMarkers(path string) (map[string]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := readSmallFile("-review-markers-file", path, maxReviewMarkers)
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseReviewMarkers(b)
+	if err != nil {
+		return nil, fmt.Errorf("-review-markers-file: %w", err)
+	}
+	return m, nil
 }
 
 // gitLimits are the rlimits of each git process.
@@ -314,7 +347,7 @@ func newWAL(st store, signer *signing.Signer, c config, reg *metrics.Registry, l
 	g.Log = log
 	g.Refused = reg.Counter("margit_manifest_refused_total", "Manifests refused because they are corrupt, their seq is below one the pod accepted or committed, or their state differs from the one the entry at their seq signs.")
 	g.Refused.Add(0)
-	return g, wal.NewWriter(st, g, signer, time.Now)
+	return g, wal.NewWriter(st, g, signer, time.Now).WithReviewMarkers(c.reviewMarkers)
 }
 
 // loadLocal loads the keys and OIDC files and prepares the cache. None of it
