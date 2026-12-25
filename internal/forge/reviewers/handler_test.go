@@ -31,6 +31,7 @@ var selfMethods = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
 type selfAPI struct {
 	*searchStorage
 	handler http.Handler
+	key     [32]byte // the CSRF key
 	log     bytes.Buffer
 }
 
@@ -47,6 +48,7 @@ func newSelfAPI(t *testing.T, db *sql.DB) *selfAPI {
 
 // useKey replaces the pod with one that has another CSRF key.
 func (a *selfAPI) useKey(key [32]byte) {
+	a.key = key
 	a.handler = reviewers.NewHandler(a.db, a.client, searchSecret, key, slog.New(slog.NewJSONHandler(&a.log, nil)))
 }
 
@@ -100,8 +102,10 @@ func (a *selfAPI) send(r *http.Request, status int) (text, link string) {
 		a.t.Errorf("%s: status %d with the Link %q", r.Method, status, link)
 	}
 	secrets := []string{alice, bob, issuer, "mgt_", searchSecret, "sentinel", "list-1", "withdraw-1"}
-	if consent := r.Header.Get("Margit-Reviewer-Consent"); consent != "" {
-		secrets = append(secrets, consent)
+	for _, name := range []string{"Margit-Reviewer-Consent", "Margit-Write-Intent"} {
+		if value := r.Header.Get(name); value != "" {
+			secrets = append(secrets, value)
+		}
 	}
 	for _, s := range secrets {
 		if strings.Contains(text+link, s) || strings.Contains(a.log.String(), s) {

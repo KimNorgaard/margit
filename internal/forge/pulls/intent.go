@@ -45,10 +45,18 @@ func (h *handler) intentWriter(ctx context.Context, c call, header http.Header) 
 	if err != nil {
 		return Actor{}, "", err
 	}
-	if err := checkIntent(header.Values(intentHeader), WriteIntent(h.csrfKey, caller.AccountID, repositoryID)); err != nil {
+	if err := RequireIntent(header, h.csrfKey, caller.AccountID, repositoryID); err != nil {
 		return Actor{}, "", err
 	}
 	return caller, repositoryID, nil
+}
+
+// RequireIntent refuses a request unless the WriteIntent for the two IDs is the
+// only intent value in its header. The error has a method HTTPStatus, and its
+// text may be shown to the caller. The caller of RequireIntent has made the checks
+// that WriteIntent requires, and looks nothing up in the database before it.
+func RequireIntent(header http.Header, csrfKey [32]byte, accountID, repositoryID string) error {
+	return checkIntent(header.Values(intentHeader), WriteIntent(csrfKey, accountID, repositoryID))
 }
 
 // checkIntent refuses values unless want is the only one.

@@ -3,6 +3,7 @@ package reviewers
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -176,6 +177,66 @@ func FuzzReadNoFields(f *testing.F) {
 			if got != want {
 				t.Fatalf("%q, %q, length %d: status %d, want %d", contentType, b, length, got, want)
 			}
+		}
+	})
+}
+
+// FuzzReadHandle checks that only a JSON object with no field but a text handle
+// is accepted and gives that handle, and that each other body gets the status of
+// its error. A missing handle is "", which Assign refuses.
+func FuzzReadHandle(f *testing.F) {
+	const (
+		jsonType = "application/json"
+		good     = `{"handle":"bob"}`
+	)
+	for _, body := range []string{
+		good, " \t\r\n" + good + "\n", good + good, good + " x", good[:len(good)-1], "", " ", "{}", "null", "[]", `"bob"`, `["bob"]`,
+		`{"handle":""}`, `{"handle":null}`, `{"handle":1}`, `{"handle":{}}`, `{"handle":["bob"]}`, `{"Handle":"bob"}`,
+		`{"handle":"ann","handle":"bob"}`, `{"handle":"ann","\u0068andle":"bob"}`, `{"handle":"bob","account_id":"x"}`,
+		`{"handle":"\u0062ob"}`, `{"handle":"bob\u0000"}`, `{"handle":"\ud800"}`, "{\"handle\":\"caf\xe9\"}", "\ufeff" + good,
+		good + strings.Repeat(" ", maxBody-len(good)), good + strings.Repeat(" ", maxBody-len(good)+1),
+	} {
+		f.Add(jsonType, []byte(body))
+	}
+	for _, contentType := range []string{"", "text/plain", "Application/JSON; charset=utf-8", jsonType + "; x", jsonType + ", text/plain"} {
+		f.Add(contentType, []byte(good))
+	}
+
+	f.Fuzz(func(t *testing.T, contentType string, b []byte) {
+		var sent map[string]*string
+		jsonErr := json.Unmarshal(b, &sent)
+		handle := ""
+		if sent["handle"] != nil {
+			handle = *sent["handle"]
+		}
+		want := 0
+		mt, _, err := mime.ParseMediaType(contentType)
+		switch {
+		case len(b) > maxBody:
+			want = http.StatusRequestEntityTooLarge
+		case err != nil || mt != jsonType:
+			want = http.StatusUnsupportedMediaType
+		case jsonErr != nil || sent == nil || len(sent) > 1 || len(sent) == 1 && sent["handle"] == nil:
+			want = http.StatusBadRequest
+		}
+		if want != 0 {
+			handle = ""
+		}
+
+		got, err := readHandle(&http.Request{
+			Header: http.Header{"Content-Type": {contentType}},
+			Body:   io.NopCloser(bytes.NewReader(b)),
+		})
+		status := 0
+		if err != nil {
+			ref, ok := errors.AsType[*searchRefusal](err)
+			if !ok {
+				t.Fatalf("error %#v", err)
+			}
+			status = ref.status
+		}
+		if status != want || got != handle {
+			t.Fatalf("%q, %q: got %q and status %d, want %q and %d", contentType, b, got, status, handle, want)
 		}
 	})
 }
