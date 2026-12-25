@@ -84,7 +84,8 @@ aws s3 cp --recursive s3://margit/names/ "s3://margit-backup/$at/names/"
 aws s3 cp --recursive s3://margit/repos/ "s3://margit-backup/$at/repos/" --exclude '*' --include '*/manifest'
 aws s3 sync s3://margit s3://margit-backup/objects \
   --exclude 'names/*' --exclude 'repos/*/manifest' \
-  --exclude 'events/*' --exclude 'maintenance/*' --exclude 'probe/*' --exclude 'sessions/*'
+  --exclude 'events/*' --exclude 'maintenance/*' --exclude 'probe/*' --exclude 'sessions/*' \
+  --exclude 'repos/*/review-observations/*'
 ```
 
 - In the other order, a push during the copy leaves a manifest that names a missing pack.
@@ -96,6 +97,8 @@ aws s3 sync s3://margit s3://margit-backup/objects \
 - Leave out `sessions/` on backup and restore.
   A backup can contain a session record without a later logout marker.
   Restoring that record with the same token keys could let a signed-out user back in.
+- Leave out `repos/<id>/review-observations/` on backup and restore ([ADR 0094](adr/0094-review-node-retention.md)).
+  They say which review nodes the live bucket named and when, which isn't true of a restored one.
 - `events/`, `maintenance/` and `probe/` hold state of running pods.
   margit creates what it needs of them again.
 
@@ -217,7 +220,8 @@ After that, GC may have deleted packs that only it names.
 1. Copy the whole repository as it is now:
 
    ```sh
-   aws s3 sync "s3://margit/repos/$id" "s3://margit-backup/before-restore/$id"
+   aws s3 sync "s3://margit/repos/$id" "s3://margit-backup/before-restore/$id" \
+     --exclude 'review-observations/*'
    ```
 
    Once the old manifest is in place, the next GC run deletes packs and entries that only the newer one names, if they are more than 7 days old.
@@ -261,6 +265,13 @@ After that, GC may have deleted packs that only it names.
    Do this within an hour of the rollout, or events of the first pushes after it are lost.
 
 To undo the restore, copy `before-restore/$id` back, the manifest last, and restart every pod again.
+Leave out `review-observations/` here too, for the reason given under [Backup](#backup).
+
+```sh
+aws s3 sync "s3://margit-backup/before-restore/$id" "s3://margit/repos/$id" \
+  --exclude manifest --exclude 'review-observations/*'
+aws s3 cp "s3://margit-backup/before-restore/$id/manifest" "s3://margit/repos/$id/manifest"
+```
 
 Event IDs repeat after a restore, because they come from the repository ID, the sequence number and the ref.
 A receiver that drops IDs it has already seen can therefore drop events of new pushes.
@@ -309,7 +320,8 @@ Use the account steps below even if you intend to restore both buckets to the sa
 
    ```sh
    at=20261217T120000Z
-   aws s3 sync s3://margit-backup/objects s3://margit-restored --exclude 'sessions/*'
+   aws s3 sync s3://margit-backup/objects s3://margit-restored \
+     --exclude 'sessions/*' --exclude 'repos/*/review-observations/*'
    aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
    aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names/
    ```

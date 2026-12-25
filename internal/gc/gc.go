@@ -1,7 +1,8 @@
 // Package gc deletes objects that no current state references once they are
 // older than the retention window. See docs/adr/0029-compaction-and-gc.md
 // and docs/adr/0072-gc-memory.md. Browser sessions follow
-// docs/adr/0075-browser-sessions.md.
+// docs/adr/0075-browser-sessions.md, and observations of review state
+// docs/adr/0094-review-node-retention.md.
 package gc
 
 import (
@@ -43,6 +44,7 @@ var errUnchecked = errors.New("the manifest has no checksum")
 type store interface {
 	objectstore.Getter
 	objectstore.Lister
+	objectstore.Putter
 	objectstore.Deleter
 }
 
@@ -64,6 +66,9 @@ type GC struct {
 
 	// sessionExpiry is nil unless GC collects browser sessions.
 	sessionExpiry func(id string, record []byte) (time.Time, error)
+
+	// observations is the zero value unless GC records review state.
+	observations Observations
 }
 
 // New returns a GC for s. now judges ages against the store's LastModified.
@@ -72,8 +77,8 @@ func New(s store, now func() time.Time, log *slog.Logger) *GC {
 }
 
 // Run makes one pass over the bucket. It skips a repository it can't read
-// whole, and returns the first listing or deletion error after finishing
-// everything else, so a failed delete is retried on the next run. It stops
+// whole, and returns every listing, deletion and observation error after
+// finishing everything else, so a failed delete is retried on the next run. It stops
 // when ctx ends.
 func (g *GC) Run(ctx context.Context) error {
 	g.cutoff = g.now().Add(-Retention)
@@ -91,7 +96,7 @@ func (g *GC) Run(ctx context.Context) error {
 			break
 		}
 		if _, ok := named[id]; ok {
-			errs = append(errs, g.repo(ctx, id))
+			errs = append(errs, g.observe(ctx, id), g.repo(ctx, id))
 		} else if allNamed {
 			errs = append(errs, g.unnamed(ctx, id))
 		}

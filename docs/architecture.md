@@ -202,6 +202,9 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   It keeps a record it can't check and logs an error, unless the record names its own ID and the fixed 8-hour lifetime.
   That exception covers records whose token key was rotated out ([ADR 0075](adr/0075-browser-sessions.md)).
   Each run lists every session of about the last 7 days, and nothing limits how many there are.
+- **Review observations** record a repository's review state once a day, so that GC can later tell how long a review node has been unreferenced ([ADR 0094](adr/0094-review-node-retention.md)).
+  GC writes one only from a manifest that `wal.Guard` accepted, with the pod's marker and a complete index.
+  `serve` doesn't turn this on yet, no manifest has review state, and GC deletes no review node and no observation.
 - WAL entries that were committed are never deleted.
 
 The leases only save duplicate work.
