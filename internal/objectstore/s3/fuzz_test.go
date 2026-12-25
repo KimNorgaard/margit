@@ -47,6 +47,8 @@ func FuzzReplies(f *testing.F) {
 	f.Add(uint8(0), `"v"`, list)
 	f.Add(uint8(0), `W/"v"`, `<ListBucketResult><Contents><Size>x</Size></Contents></ListBucketResult>`)
 	f.Add(uint8(0), `"v"`, `<`)
+	f.Add(uint8(0), `"v"`, `<PutObjectOutput><ETag>"body"</ETag></PutObjectOutput>`)
+	f.Add(uint8(0), "", `<PutObjectOutput><ETag>"body"</ETag></PutObjectOutput>`)
 	f.Add(uint8(1), "", `<Error><Code>PreconditionFailed</Code></Error>`)
 	f.Add(uint8(2), "", `<Error><Code>ConditionalRequestConflict</Code></Error>`)
 	f.Add(uint8(3), "", `<Error><Code>NoSuchKey</Code><Message>m</Message></Error>`)

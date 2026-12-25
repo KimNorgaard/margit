@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
@@ -112,7 +113,13 @@ func (s *Store) Put(ctx context.Context, key string, body io.ReadSeeker, size in
 	case err == nil:
 		// The write landed, but the caller can't replace or renew an object
 		// without its version.
-		v := objectstore.Version(aws.ToString(out.ETag))
+		var v objectstore.Version
+
+		// out.ETag can't be used, because the SDK overwrites the header's value
+		// with that of an ETag element in the body.
+		if resp, ok := awsmiddleware.GetRawResponse(out.ResultMetadata).(*smithyhttp.Response); ok {
+			v = objectstore.Version(resp.Header.Get("ETag"))
+		}
 		if v == "" {
 			return "", fmt.Errorf("%w: %s: the reply has no ETag", objectstore.ErrUnknownOutcome, key)
 		}
