@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, and comment on them, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, comment on them, and list and find reviewers, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request opened through this version of the API never counts for independent review.
 
@@ -515,17 +515,61 @@ If the client sent the same key before, whatever the answer, it is unknown wheth
 If it didn't, the request changed nothing.
 In both cases the client starts again with a GET if the person still wants the change.
 
+### 6.12. Finding reviewers
+
+A writer finds the people who listed themselves in a repository (section 6.11) by the start of their handle.
+Nobody else can be found, because a search over all profiles would show every user to anyone with a repository ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md)).
+margit doesn't serve this route yet, and answers it like any unknown path.
+
+`GET /-/forge/v1/repos/{org}/{repo}/reviewers` needs an account and write access, with the checks of section 4.
+
+| Query parameter | Value |
+| --- | --- |
+| `q` | At most 64 characters from `a-z`, `0-9`, `_` and `-`. The handle starts with exactly this text, so `_` is no wildcard. An empty or missing `q` matches every listing |
+| `limit`, `cursor` | As in [Spec 13, Storage API](13-storage-api.md), section 3.4 |
+
+A malformed query string is 400.
+A `q`, `limit` or `cursor` that is given more than once, even with the same value, and a value that breaks its rule are 422.
+As on the other routes, margit ignores a parameter that it doesn't know, also when it is repeated, and leaves it out of `Link`.
+
+The answer is 200 and a page of handles, in byte order.
+
+```json
+{
+  "reviewers": [
+    {"handle": "ann"},
+    {"handle": "ann2"}
+  ]
+}
+```
+
+`reviewers` is empty when nobody matches.
+A `Link` to the next page carries the same `q`, and its cursor is the last handle on this page.
+Someone who lists themselves while a client follows the links can be missed, and reading the list again from the start finds them.
+
+A listing is consent to be found and says nothing about access.
+A person in the answer may have lost their access to the repository since they listed themselves.
+
+- A server MUST check the caller, the repository and write access before it reads a listing, and MUST check write access and the repository ID again after its last read and before it answers, also when nobody matches, because the caller can lose access during the search.
+- A server MUST leave out a listing that has expired by the database's clock, even if it is still stored, because the consent has ended.
+- A server MUST leave out everyone whom the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2) doesn't return, because that person may be suspended.
+- A server MUST NOT show that it left someone out, in a total, a count, a page that is shorter than `limit` with a `Link`, or a `Link` that no active person follows, because the caller has no right to know who is suspended.
+  It therefore reads on until the page is full and it has found one more active person, or no listing is left.
+- A server MUST NOT log `q`, `cursor` or a handle that it found, because they say whom the caller was looking for.
+
+When storage or the database fails during the search, the answer is the error, without the handles found so far.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list or of a request for one file is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
-| 403 | Storage denied the caller, or the caller of a POST or of a route in section 6.11 is not a person with an account |
+| 403 | Storage denied the caller, or the caller of a POST or of a route in section 6.11 or 6.12 is not a person with an account |
 | 404 | Unknown path, repository, pull request, version or parent comment |
 | 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8 or 6.11, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11 or 6.12, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -555,7 +599,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
-- Searching the reviewer listings and assigning reviewers are not specified yet.
+- Assigning reviewers is not specified yet.
 
 ## References
 

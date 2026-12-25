@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,7 +19,8 @@ import (
 )
 
 const (
-	selfPath     = "/-/forge/v1/repos/acme/app/reviewers/self"
+	searchPath   = "/-/forge/v1/repos/acme/app/reviewers"
+	selfPath     = searchPath + "/self"
 	staleConsent = "consent value is stale"
 )
 
@@ -58,36 +60,51 @@ func (a *selfAPI) request(method, tok, key, consent string) *http.Request {
 	return r
 }
 
-// want sends r, checks the status and the headers, and returns the body. No
-// body or log may identify a person or hold a credential, an idempotency key or
-// text from storage. Only a GET may return a consent value.
+// want is send for a response with one text field, or none for a 204.
 func (a *selfAPI) want(r *http.Request, status int) map[string]string {
+	a.t.Helper()
+	text, _ := a.send(r, status)
+	if status == http.StatusNoContent {
+		return nil
+	}
+	var got map[string]string
+	if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 1 {
+		a.t.Fatalf("%s: got %q, %v, want one field", r.Method, text, err)
+	}
+	if status >= 400 && got["message"] == "" {
+		a.t.Errorf("%s: error body %s", r.Method, text)
+	}
+	return got
+}
+
+// send sends r, checks the status and the headers, and returns the body and
+// Link. No body, Link or log may identify a person by more than a handle or
+// hold a credential, an idempotency key or text from storage. Only a GET may
+// return a consent value, and only a 200 has a Link.
+func (a *selfAPI) send(r *http.Request, status int) (text, link string) {
 	a.t.Helper()
 	w := httptest.NewRecorder()
 	a.handler.ServeHTTP(w, r)
-	text := w.Body.String()
+	text, link = w.Body.String(), w.Header().Get("Link")
 	if w.Code != status {
 		a.t.Fatalf("%s %s: status %d, want %d: %s", r.Method, r.URL.Path, w.Code, status, text)
 	}
 	contentType := "application/json"
-	var got map[string]string
 	if status == http.StatusNoContent {
 		contentType = ""
 		if text != "" {
 			a.t.Errorf("%s: body %q with a 204", r.Method, text)
 		}
-	} else if err := json.Unmarshal([]byte(text), &got); err != nil || len(got) != 1 {
-		a.t.Fatalf("%s: got %q, %v, want one field", r.Method, text, err)
 	}
-	if status >= 400 && got["message"] == "" {
-		a.t.Errorf("%s: error body %s", r.Method, text)
+	if status != http.StatusOK && link != "" {
+		a.t.Errorf("%s: status %d with the Link %q", r.Method, status, link)
 	}
 	secrets := []string{alice, bob, issuer, "mgt_", searchSecret, "sentinel", "list-1", "withdraw-1"}
 	if consent := r.Header.Get("Margit-Reviewer-Consent"); consent != "" {
 		secrets = append(secrets, consent)
 	}
 	for _, s := range secrets {
-		if strings.Contains(text, s) || strings.Contains(a.log.String(), s) {
+		if strings.Contains(text+link, s) || strings.Contains(a.log.String(), s) {
 			a.t.Errorf("%s: %q in the body %s or the log %s", r.Method, s, text, a.log.String())
 		}
 	}
@@ -103,7 +120,7 @@ func (a *selfAPI) want(r *http.Request, status int) map[string]string {
 	if (w.Header().Get("Retry-After") != "") != retry || (w.Header().Get("WWW-Authenticate") != "") != (status == http.StatusUnauthorized) {
 		a.t.Errorf("%s: status %d with headers %v", r.Method, status, w.Header())
 	}
-	return got
+	return text, link
 }
 
 func (a *selfAPI) consent(tok string) string {
@@ -337,7 +354,7 @@ func TestHandlerSelfFails(t *testing.T) {
 func TestHandlerSelfPaths(t *testing.T) {
 	a := newSelfAPI(t, nil)
 	for _, path := range []string{
-		selfPath + "/", "/-/forge/v1/repos/acme/app/reviewers", "/-/forge/v1/repos/acme//reviewers/self",
+		selfPath + "/", searchPath + "/", "/-/forge/v1/repos/acme//reviewers/self",
 		"/-/forge/v1/repos/x/../acme/app/reviewers/self", "/-/forge/v1/repos/acme/%2e%2e/reviewers/self",
 	} {
 		for _, method := range selfMethods {
@@ -347,6 +364,11 @@ func TestHandlerSelfPaths(t *testing.T) {
 		}
 	}
 	a.want(a.request(http.MethodPut, "mgt_bob", "list-1", ""), http.StatusNotFound)
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		r := a.request(method, "mgt_bob", "list-1", "")
+		r.URL.Path = searchPath
+		a.want(r, http.StatusNotFound)
+	}
 
 	// This name would reach another route of storage.
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/forge/v1/repos/acme/app%2Fx/reviewers/self", nil)
@@ -354,5 +376,178 @@ func TestHandlerSelfPaths(t *testing.T) {
 	a.want(r, http.StatusNotFound)
 	if len(a.batches) != 0 {
 		t.Error("storage was asked for write access")
+	}
+}
+
+func (a *selfAPI) search(tok, query string) *http.Request {
+	r := httptest.NewRequestWithContext(a.t.Context(), http.MethodGet, searchPath+"?"+query, nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	return r
+}
+
+// wantReviewers checks the exact body, so that nothing but handles is in it,
+// and the exact query in Link, which is "" on the last page.
+func (a *selfAPI) wantReviewers(query, next string, handles ...string) {
+	a.t.Helper()
+	text, link := a.send(a.search("mgt_bob", query), http.StatusOK)
+	body := `{"reviewers":[`
+	for i, handle := range handles {
+		if i > 0 {
+			body += ","
+		}
+		body += `{"handle":"` + handle + `"}`
+	}
+	if body += "]}"; text != body {
+		a.t.Errorf("%q: got %s, want %s", query, text, body)
+	}
+	if next != "" {
+		next = "<" + searchPath + "?" + next + `>; rel="next"`
+	}
+	if link != next {
+		a.t.Errorf("%q: Link %q, want %q", query, link, next)
+	}
+}
+
+func TestHandlerSearch(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newSelfAPI(t, db)
+	a.wantReviewers("", "")
+	for i, handle := range []string{"p_0", "p_1", "p_2", "p_3", "p_4", "p_5", "px"} {
+		addPerson(t, db, i, repo, handle)
+	}
+	addPerson(t, db, 7, otherRepo, "p_elsewhere")
+	a.suspended[person(1)], a.suspended[person(5)] = true, true
+
+	a.wantReviewers("", "", "p_0", "p_2", "p_3", "p_4", "px")
+	a.wantReviewers("q=", "", "p_0", "p_2", "p_3", "p_4", "px")
+	a.wantReviewers("q=nobody", "")
+
+	// The next page keeps the prefix and the limit. Suspended people inside a
+	// page and after the last one leave no trace.
+	a.wantReviewers("q=p_&limit=2", "cursor=p_2&limit=2&q=p_", "p_0", "p_2")
+	a.wantReviewers("cursor=p_2&limit=2&q=p_", "", "p_3", "p_4")
+
+	// Unknown parameters are ignored, even if repeated, and aren't in Link.
+	a.wantReviewers("extra=a&extra=b&q=p_&limit=2", "cursor=p_2&limit=2&q=p_", "p_0", "p_2")
+
+	// The cursor still works once its person is suspended.
+	a.suspended[person(2)] = true
+	a.wantReviewers("cursor=p_2&limit=1&q=p_", "cursor=p_3&limit=1&q=p_", "p_3")
+
+	// The expired rows are still there.
+	age(t, db)
+	a.wantReviewers("", "")
+	wantCounts(t, db, "expired", 8, 8)
+}
+
+func TestHandlerSearchLimit(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newSelfAPI(t, db)
+	handles := make([]string, 0, 31)
+	for i := range 31 {
+		handles = append(handles, fmt.Sprintf("p%02d", i))
+		addPerson(t, db, i, repo, handles[i])
+	}
+	a.wantReviewers("", "cursor=p29&limit=30&q=", handles[:30]...)
+	a.wantReviewers("cursor=p29&limit=30&q=", "", handles[30])
+}
+
+func TestHandlerSearchRefused(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newSelfAPI(t, db)
+	addPerson(t, db, 0, repo, "zz_private")
+	const query = "q=zz_private&cursor=zz_p"
+	want := func(tok string, status int) {
+		t.Helper()
+		text, _ := a.send(a.search(tok, query), status)
+		if strings.Contains(text+a.log.String(), "zz_") {
+			t.Errorf("status %d: the search is in the body %s or the log %s", status, text, a.log.String())
+		}
+	}
+
+	// The repository is public, so mgt_reader can read it.
+	want("mgt_unknown", http.StatusUnauthorized)
+	for _, tok := range []string{"mgt_reader", "mgt_unbound", "mgt_ci"} {
+		want(tok, http.StatusForbidden)
+	}
+	for name, change := range map[string]func(*http.Request){
+		"none":        func(r *http.Request) { r.Header.Del("Authorization") },
+		"cookie only": func(r *http.Request) { r.Header.Del("Authorization"); r.Header.Set("Cookie", "session=mgt_bob") },
+		"two":         func(r *http.Request) { r.Header.Add("Authorization", "Bearer mgt_bob") },
+	} {
+		before := len(a.batches)
+		r := a.search("mgt_bob", query)
+		change(r)
+		a.want(r, http.StatusUnauthorized)
+		if len(a.batches) != before {
+			t.Errorf("%s: storage was called", name)
+		}
+	}
+
+	// Write access ends, or the name leads to another repository, after the match
+	// was read.
+	a.batches = nil
+	a.onActive = func([]string) { a.writers["mgt_bob"] = len(a.batches) < 2 }
+	want("mgt_bob", http.StatusForbidden)
+	a.writers["mgt_bob"], a.batches = true, nil
+	a.onActive = func([]string) {
+		if len(a.batches) == 2 {
+			a.repos["app"] = otherRepo
+		}
+	}
+	want("mgt_bob", http.StatusServiceUnavailable)
+	a.onActive, a.repos["app"] = nil, repo
+
+	for _, tt := range []struct {
+		step   string
+		answer http.HandlerFunc
+		status int
+	}{
+		{"caller", searchRefuse(http.StatusNotFound, ""), http.StatusServiceUnavailable},
+		{"repo", searchRefuse(http.StatusNotFound, ""), http.StatusNotFound},
+		{"active", searchRefuse(http.StatusNotFound, ""), http.StatusServiceUnavailable},
+		{"active", searchRefuse(http.StatusTooManyRequests, ""), http.StatusTooManyRequests},
+		{"active", searchRefuse(http.StatusForbidden, client.CodeInvalidReviewerClient), http.StatusServiceUnavailable},
+	} {
+		a.answers = map[string]http.HandlerFunc{tt.step: tt.answer}
+		want("mgt_bob", tt.status)
+	}
+	a.answers = nil
+
+	_ = db.Close()
+	a.log.Reset()
+	want("mgt_reader", http.StatusForbidden)
+	want("mgt_bob", http.StatusServiceUnavailable)
+	if route := `"route":"GET /-/forge/v1/repos/{org}/{repo}/reviewers"`; !strings.Contains(a.log.String(), route) {
+		t.Errorf("no %s in the log %s", route, a.log.String())
+	}
+}
+
+func TestHandlerSearchInput(t *testing.T) {
+	a := newSelfAPI(t, nil)
+	for query, status := range map[string]int{
+		"q=%zz":     http.StatusBadRequest,
+		"q=a;b":     http.StatusBadRequest,
+		"q=a&q=b":   http.StatusUnprocessableEntity,
+		"q=a&q=a":   http.StatusUnprocessableEntity,
+		"q=Ann":     http.StatusUnprocessableEntity,
+		"q=a%25":    http.StatusUnprocessableEntity,
+		"q=a%00":    http.StatusUnprocessableEntity,
+		"cursor=A":  http.StatusUnprocessableEntity,
+		"limit=":    http.StatusUnprocessableEntity,
+		"limit=0":   http.StatusUnprocessableEntity,
+		"limit=101": http.StatusUnprocessableEntity,
+		"limit=x":   http.StatusUnprocessableEntity,
+
+		"cursor=a&cursor=b":            http.StatusUnprocessableEntity,
+		"limit=1&limit=1":              http.StatusUnprocessableEntity,
+		"extra=a&extra=%zz":            http.StatusBadRequest,
+		"extra=a&extra=b&q=a&q=b":      http.StatusUnprocessableEntity,
+		"q=" + strings.Repeat("a", 65): http.StatusUnprocessableEntity,
+	} {
+		a.want(a.search("mgt_bob", query), status)
+	}
+	if len(a.batches) != 0 || a.log.Len() != 0 {
+		t.Errorf("%d requests reached storage, log %s", len(a.batches), a.log.String())
 	}
 }

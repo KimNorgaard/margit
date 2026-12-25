@@ -9,8 +9,10 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -174,6 +176,49 @@ func FuzzReadNoFields(f *testing.F) {
 			if got != want {
 				t.Fatalf("%q, %q, length %d: status %d, want %d", contentType, b, length, got, want)
 			}
+		}
+	})
+}
+
+// FuzzReadSearch checks that a query is refused with 400 if it is malformed and
+// with 422 if it repeats q, limit or cursor, and that any other gives the values
+// it holds, with the default only for an absent limit. Other parameters are
+// ignored, even if repeated.
+func FuzzReadSearch(f *testing.F) {
+	for _, seed := range []string{
+		"", "q=", "q=ann_", "q=ann&limit=2&cursor=ann2", "q=a%00b", "q=%zz", "q=a;limit=1", "q=a&q=b", "q&q", "cursor=&cursor=a",
+		"limit", "limit=", "limit=0", "limit=100", "limit=101", "limit=-1", "limit=x", "limit=99999999999999999999", "limit=1&limit=1",
+		"q=caf%C3%A9", "Q=a", "%71=a&q=b", "extra=a&extra=b", "extra=a&q=ann&extra=b", "extra=a&extra=%zz", "extra=a&q=a&q=b",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, query string) {
+		q, parseErr := url.ParseQuery(query)
+		want := 0
+		switch {
+		case parseErr != nil:
+			want = http.StatusBadRequest
+		case len(q["q"]) > 1 || len(q["limit"]) > 1 || len(q["cursor"]) > 1:
+			want = http.StatusUnprocessableEntity
+		}
+		req, err := readSearch(query)
+		if want != 0 {
+			ref, ok := errors.AsType[*searchRefusal](err)
+			if !ok || ref.status != want || req != (SearchRequest{}) {
+				t.Fatalf("%q: got %+v, %#v, want only status %d", query, req, err, want)
+			}
+			return
+		}
+		limit := defaultSearchLimit
+		if q.Has("limit") {
+			if n, err := strconv.Atoi(q.Get("limit")); err == nil {
+				limit = n
+			} else {
+				limit = 0
+			}
+		}
+		if err != nil || req != (SearchRequest{Prefix: q.Get("q"), Cursor: q.Get("cursor"), Limit: limit}) {
+			t.Fatalf("%q: got %+v, %v", query, req, err)
 		}
 	})
 }
