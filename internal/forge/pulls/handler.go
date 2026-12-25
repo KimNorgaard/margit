@@ -63,6 +63,7 @@ type handler struct {
 	db         *sql.DB
 	storage    *client.Client
 	credential string
+	csrfKey    [32]byte
 	log        *slog.Logger
 	mux        *http.ServeMux
 	slots      chan struct{}
@@ -71,12 +72,14 @@ type handler struct {
 // NewHandler returns the handler for the paths under PathPrefix. It calls
 // storage only with the bearer token of each request and never reads a cookie.
 // credential is the forge's secret for client.ActiveAccounts, which checks the
-// caller's write access.
-func NewHandler(db *sql.DB, storage *client.Client, credential string, log *slog.Logger) http.Handler {
+// caller's write access. csrfKey makes the intent values, so every pod needs the
+// same one.
+func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [32]byte, log *slog.Logger) http.Handler {
 	h := &handler{
-		db: db, storage: storage, credential: credential, log: log,
+		db: db, storage: storage, credential: credential, csrfKey: csrfKey, log: log,
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
 	}
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/write-intent", h.route(h.getIntent))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.openPull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.listPulls))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
@@ -175,7 +178,7 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 	}
 
 	ctx := r.Context()
-	req.Opener, req.RepositoryID, err = h.writer(ctx, c)
+	req.Opener, req.RepositoryID, err = h.intentWriter(ctx, c, r.Header)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -255,7 +258,7 @@ func (h *handler) closePull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	ctx := r.Context()
-	req.Closer, req.Version.RepositoryID, err = h.writer(ctx, c)
+	req.Closer, req.Version.RepositoryID, err = h.intentWriter(ctx, c, r.Header)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -296,7 +299,7 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 	}
 	req := RefreshRequest{Version: in.Version, IdempotencyKey: in.IdempotencyKey}
 	ctx := r.Context()
-	req.Author, req.Version.RepositoryID, err = h.writer(ctx, c)
+	req.Author, req.Version.RepositoryID, err = h.intentWriter(ctx, c, r.Header)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -378,7 +381,7 @@ func (h *handler) addComment(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	ctx := r.Context()
-	req.Author, req.Version.RepositoryID, err = h.writer(ctx, c)
+	req.Author, req.Version.RepositoryID, err = h.intentWriter(ctx, c, r.Header)
 	if err != nil {
 		return 0, nil, err
 	}

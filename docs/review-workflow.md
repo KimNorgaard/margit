@@ -15,7 +15,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
   The code for opting in and withdrawing checks the consent value of ADR [0097], but production code doesn't serve its routes.
-- No route of the Forge API checks the intent value that ADR [0099] requires, so a write from before a restore can still take effect afterwards.
+- The Forge API refuses to open, refresh, comment or close without the intent value of ADR [0099], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks have an accepted ADR, [0098], but nothing of it is built.
 
 ## How to update
@@ -44,7 +44,6 @@ These items can proceed at the same time.
 | Review storage | S7 | S8 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
 | Ref policy | P1 | P2, C4 | Review storage, in the manifest codec and the guard |
-| Forge API writes | B10 | B5, and the assignment routes of D1 | B1, in the open and refresh routes |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
@@ -224,13 +223,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Needs S13 and B1.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
-- [ ] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
+- [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
   [#50], [#51], ADR [0099].
-    - Needs nothing else.
-    - Done when the tests of ADR 0099 pass for these four routes, browser forms and listing routes keep their own values, and `CHANGELOG.md` has an entry for the breaking change.
-      [recovery.md](recovery.md) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest, even if D1 isn't finished.
-      They include a new CSRF key on every forge pod before the API is turned on again, because a write from before the restore still has a valid value under the old key.
-      [recovery.md](recovery.md) and [deployment.md](deployment.md) say to turn the API on after a restore only when every pod checks the value.
+    - Evidence: the pull request from branch `feat/forge-write-intent`.
+      `TestHandlerIntent`, `TestIntentAfterRestore`, `TestIntentLostReply` and `TestIntentCommentFromOlderBuild` in `internal/forge/pulls`, `TestHandlerSelfConsent` in `internal/forge/reviewers`, and `TestServePullsWithoutDatabase` and `TestServeComment` in `cmd/margit-forge`.
+      [recovery.md](recovery.md#restore-with-the-pull-request-api) has the restore steps.
+      margit has no client of the Forge API yet, so D10 owns the ADR's tests of what a client does.
       D1 owns the tests for assignments, and B5 those for merges.
 - [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
   [#50], [#51], ADRs [0076], [0078], [0092] and [0099].
@@ -347,7 +345,7 @@ The work below isn't needed for either, and stays in its milestone.
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API. Owns the tests of ADR [0099] that need a client |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31

@@ -69,6 +69,15 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - If the pull request API is on, upgrade every `margit-store` pod before `margit-forge`.
   The API has a new route for the [patch of one changed file](https://github.com/KimNorgaard/margit/blob/main/docs/spec/14-forge-api.md#651-one-file), which needs a new route in storage.
   An older storage pod answers 404 there, and the forge then answers 422 even for a file that has a patch.
+- **Breaking:** API clients must send the new header `Margit-Write-Intent` to open, refresh, comment on or close a pull request, and get 400 without it ([ADR 0099](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0099-forge-writes-after-restore.md)).
+  They get the value from the new route `GET /-/forge/v1/repos/{org}/{repo}/write-intent` before they decide on a change, and one value serves all changes of an account in a repository.
+  Reads and the forms of the web UI need no change.
+    - Update clients together with `margit-forge`.
+      Older builds don't have the route, but ignore the header.
+    - If a client sent a request without the header and never got a success, the change may exist.
+      Before it sends the same key again with a value, it must follow the [retry rules](https://github.com/KimNorgaard/margit/blob/main/docs/spec/14-forge-api.md#51-the-intent-value).
+    - After a restore of the forge database, the bucket or one manifest, give every forge pod a new CSRF key before you turn the API on again, and follow the [new steps](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#restore-with-the-pull-request-api).
+      Turn it on only when every forge pod runs a build that checks the header.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

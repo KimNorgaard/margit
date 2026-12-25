@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -258,6 +259,44 @@ func FuzzReadClose(f *testing.F) {
 		}
 		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) {
 			t.Fatalf("accepted %+v from %d bytes", req, len(b))
+		}
+	})
+}
+
+// FuzzCheckIntent checks that only the exact value is accepted, that any other
+// 64 characters of base64url are stale, and that everything else is malformed.
+func FuzzCheckIntent(f *testing.F) {
+	key := [32]byte{1}
+	const account, repository = "01JR0000000000000000000000", "01JR0000000000000000000001"
+	valid := WriteIntent(key, account, repository)
+	for _, seed := range []string{
+		valid, WriteIntent([32]byte{2}, account, repository), strings.Repeat("A", 64),
+		"", valid[1:], valid[:62] + "==", "+" + valid[1:], valid[:60] + "\r\n\r\n", valid[:63] + "\xff", valid + "\n",
+	} {
+		f.Add(seed)
+	}
+	wellFormed := regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
+	f.Fuzz(func(t *testing.T, value string) {
+		want := http.StatusBadRequest
+		switch {
+		case value == valid:
+			want = 0
+		case wellFormed.MatchString(value):
+			want = http.StatusConflict
+		}
+		got := 0
+		if err := checkIntent([]string{value}, valid); err != nil {
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok {
+				t.Fatalf("%q: error %#v", value, err)
+			}
+			got = ref.status
+		}
+		if got != want {
+			t.Fatalf("%q: status %d, want %d", value, got, want)
+		}
+		if err := checkIntent([]string{value, valid}, valid); err == nil {
+			t.Fatalf("%q and a second value were accepted", value)
 		}
 	})
 }

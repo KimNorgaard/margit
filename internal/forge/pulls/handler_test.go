@@ -42,7 +42,12 @@ const (
 
 	// A refresh has the body of a close.
 	refreshPath = pullsPath + "/" + repo + "/versions"
+
+	intentPath = "/-/forge/v1/repos/acme/app/write-intent"
 )
+
+// A restore replaces csrfKey with newKey.
+var csrfKey, newKey = [32]byte{1}, [32]byte{2}
 
 // readPaths has one path of each route that reads.
 var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noFile, noComments}
@@ -209,7 +214,9 @@ func (f *fakeStorage) listRefs(w http.ResponseWriter, r *http.Request) {
 // api is a handler with its fake storage and its log.
 type api struct {
 	*fakeStorage
+	client  *client.Client
 	handler http.Handler
+	key     [32]byte // the CSRF key of handler
 	log     bytes.Buffer
 	link    string // the Link header of the last response
 }
@@ -219,16 +226,33 @@ type api struct {
 func newAPI(t *testing.T, db *sql.DB) *api {
 	t.Helper()
 	f, c := newStorage(t)
-	a := &api{fakeStorage: f}
-	a.handler = pulls.NewHandler(db, c, secret, slog.New(slog.NewJSONHandler(&a.log, nil)))
+	a := &api{fakeStorage: f, client: c}
+	a.useKey(db, csrfKey)
 	t.Cleanup(func() {
-		for _, s := range []string{alice, bob, issuer, "acme", "mgt_", secret, "sentinel"} {
+		for _, s := range []string{alice, bob, issuer, "acme", "mgt_", secret, "sentinel", pulls.WriteIntent(a.key, alice, repo)} {
 			if strings.Contains(a.log.String(), s) {
 				t.Errorf("%q in the log:\n%s", s, a.log.String())
 			}
 		}
 	})
 	return a
+}
+
+// useKey replaces the pod with one that has another database or CSRF key.
+func (a *api) useKey(db *sql.DB, key [32]byte) {
+	a.key = key
+	a.handler = pulls.NewHandler(db, a.client, secret, key, slog.New(slog.NewJSONHandler(&a.log, nil)))
+}
+
+// setIntent gives r the current intent value of tok's account for the repository
+// in its path.
+func (a *api) setIntent(r *http.Request, tok string) {
+	name, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/-/forge/v1/repos/acme/"), "/")
+	account, ok := a.callers[tok]["account_id"].(string)
+	if !ok {
+		account = "" // The caller has none, so any value is refused.
+	}
+	r.Header.Set("Margit-Write-Intent", pulls.WriteIntent(a.key, account, a.repos[name]))
 }
 
 // request returns a valid request as tok, which is a POST if body isn't "".
@@ -242,6 +266,7 @@ func (a *api) request(tok, path, body string) *http.Request {
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Idempotency-Key", "key-1")
+		a.setIntent(r, tok)
 	}
 	return r
 }
@@ -598,6 +623,7 @@ func TestHandlerComment(t *testing.T) {
 	const text = "Caf\u00e9?\n\nSee `a`."
 	elsewhere := a.comment("mgt_bob", "key-1", id, version, text)
 	elsewhere.URL.Path = strings.Replace(elsewhere.URL.Path, "/app/", "/other/", 1)
+	a.setIntent(elsewhere, "mgt_bob")
 	for _, r := range []*http.Request{
 		elsewhere,
 		a.comment("mgt_bob", "key-1", otherID, version, text),
@@ -1207,10 +1233,10 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAPI(t, nil)
-			requests := make([]*http.Request, 0, 4+len(readPaths))
+			requests := make([]*http.Request, 0, 5+len(readPaths))
 			requests = append(requests, a.request("mgt_alice", pullsPath, openBody),
 				a.request("mgt_alice", commentPath, commentJSON), a.request("mgt_alice", closePath, closeJSON),
-				a.request("mgt_alice", refreshPath, closeJSON))
+				a.request("mgt_alice", refreshPath, closeJSON), a.request("mgt_alice", intentPath, ""))
 			for _, path := range readPaths {
 				requests = append(requests, a.request("mgt_alice", path, ""))
 			}
@@ -1232,6 +1258,7 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 		a.want(a.request(tok, commentPath, commentJSON), http.StatusForbidden)
 		a.want(a.request(tok, closePath, closeJSON), http.StatusForbidden)
 		a.want(a.request(tok, refreshPath, closeJSON), http.StatusForbidden)
+		a.want(a.request(tok, intentPath, ""), http.StatusForbidden)
 	}
 }
 
@@ -1384,6 +1411,7 @@ func TestHandlerStorageFails(t *testing.T) {
 			a.want(a.request("mgt_alice", commentPath, commentJSON), tt.status)
 			a.want(a.request("mgt_alice", closePath, closeJSON), tt.status)
 			a.want(a.request("mgt_alice", refreshPath, closeJSON), tt.status)
+			a.want(a.request("mgt_alice", intentPath, ""), tt.status)
 			if tt.step != "active" {
 				for _, path := range readPaths {
 					a.want(a.request("mgt_alice", path, ""), tt.status)
@@ -1465,7 +1493,7 @@ func TestHandlerWithoutKeyTable(t *testing.T) {
 func TestHandlerPaths(t *testing.T) {
 	a := newAPI(t, nil)
 	for _, path := range []string{
-		pullsPath + "/", pullsPath + "/" + repo + "/versions", noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
+		pullsPath + "/", intentPath + "/", pullsPath + "/" + repo + "/versions", noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
 		"/-/forge/v1/repos/x/../acme/app/pulls/" + repo, "/-/forge/v1/repos/acme/%2e%2e/pulls/" + repo,
 	} {
 		a.want(a.request("mgt_alice", path, ""), http.StatusNotFound)

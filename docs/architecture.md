@@ -866,6 +866,7 @@ To open a pull request, the handler makes these calls to storage with the caller
 1. The active accounts route checks write access and the repository ID once more, because a comparison names no repository.
 1. After the commit, the repository route checks read access and the repository ID before the handler answers.
 
+- Between the third call and the lookup, the handler checks the intent value of the request, as described below.
 - A retry makes the first three calls and the last one, and returns the recorded result without a comparison, so it works after a branch was deleted.
 - If the branches can't be compared, the handler still checks write access again and then looks the key up again, because another attempt can have committed in the meantime.
 - Reading a pull request makes the first two calls and then asks for one page of up to 100 branches, which storage answers from the manifest without git.
@@ -894,10 +895,18 @@ To open a pull request, the handler makes these calls to storage with the caller
 - `pulls.ReadChanges` and `pulls.ReadFilePatch` are the same two reads for a caller in the forge's own process.
   They also ask for the repository again after the comparison, as `pulls.ReadPull` does.
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
+- Opening, refreshing, commenting and closing need an intent value in the header `Margit-Write-Intent`, so that a request from before a restore can be refused ([ADR 0099](adr/0099-forge-writes-after-restore.md)).
+  The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-write-intent-v1`, the account ID and the repository ID, separated by NUL.
+  The forge doesn't store it, and it changes only when the operator replaces the CSRF key.
+- `GET {repo}/write-intent` returns the value after the first three calls and uses no database.
+- The value is checked in constant time after the first three calls, before the database is used and before a comparison.
+  A missing, repeated or malformed value is 400.
+  One made with another key, or for another account or repository, is 409, even if the idempotency key is recorded.
+- The request digest doesn't cover the value, so a retry with a new value and the recorded key returns the first result.
 - Cookies are never read, so a browser session can't use the API.
   The [web UI](#web-ui) has pages of its own.
 - `pulls.PostComment` and `pulls.PostClose` are the routes to comment and to close for a caller in the forge's own process.
-  They make the same checks, except that storage confirms write access through a session route and not through the active accounts route.
+  They make the same checks, except that storage confirms write access through a session route and not through the active accounts route, and that the web UI checks its form token in place of an intent value.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 

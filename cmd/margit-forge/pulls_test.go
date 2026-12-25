@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +20,9 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 )
+
+// csrfKey is the key that authArgs writes for -csrf-key-file.
+var csrfKey = [32]byte(bytes.Repeat([]byte{3}, 32))
 
 func TestReviewerSecretFlag(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
@@ -64,6 +69,8 @@ func TestServePullsWithoutDatabase(t *testing.T) {
 			writeJSON(w, map[string]any{"kind": "human", "subject": "sentinel", "account_id": testAccount})
 		case "Bearer mgt_x /-/api/v1/repos/acme/app":
 			writeJSON(w, map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "public", "default_branch": "refs/heads/main"})
+		case "Bearer mgt_x /-/api/v1/repos/acme/app/active-accounts":
+			writeJSON(w, map[string]any{"repository_id": otherAccount, "account_ids": []string{}})
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
 		}
@@ -72,7 +79,7 @@ func TestServePullsWithoutDatabase(t *testing.T) {
 	args := append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL,
 		"-database-dsn-file="+writeFile(t, "postgres://sentinel:sentinel@127.0.0.1:1/sentinel?sslmode=disable"))
 
-	send := func(method, base, path, tok string) (status int, contentType string) {
+	send := func(method, base, path, tok string) (status int, contentType, body string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), method, base+path, nil)
 		if err != nil {
@@ -86,13 +93,16 @@ func TestServePullsWithoutDatabase(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		b, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		return resp.StatusCode, resp.Header.Get("Content-Type")
+		return resp.StatusCode, resp.Header.Get("Content-Type"), string(b)
 	}
 	get := func(base, path, tok string) (status int, contentType string) {
 		t.Helper()
-		return send(http.MethodGet, base, path, tok)
+		status, contentType, _ = send(http.MethodGet, base, path, tok)
+		return status, contentType
 	}
+	intent := pulls.WriteIntent(csrfKey, testAccount, otherAccount)
 	const (
 		pulls = "/-/forge/v1/repos/acme/app/pulls"
 		pull  = pulls + "/01JP0000000000000000000000"
@@ -102,7 +112,7 @@ func TestServePullsWithoutDatabase(t *testing.T) {
 	if status, _ := get(base, pull, "mgt_x"); status != http.StatusNotFound {
 		t.Errorf("GET without the reviewer secret: status %d, want 404", status)
 	}
-	if status, _ := send(http.MethodPost, base, pulls, "mgt_x"); status != http.StatusMethodNotAllowed {
+	if status, _, _ := send(http.MethodPost, base, pulls, "mgt_x"); status != http.StatusMethodNotAllowed {
 		t.Errorf("POST without the reviewer secret: status %d, want 405", status)
 	}
 	stop()
@@ -113,6 +123,9 @@ func TestServePullsWithoutDatabase(t *testing.T) {
 	}
 	if status, ct := get(base, pull, "mgt_x"); status != http.StatusServiceUnavailable || ct != "application/json" {
 		t.Errorf("without the database: status %d, %s, want 503 and JSON", status, ct)
+	}
+	if status, _, body := send(http.MethodGet, base, "/-/forge/v1/repos/acme/app/write-intent", "mgt_x"); status != http.StatusOK || body != `{"intent":"`+intent+`"}` {
+		t.Errorf("write intent: status %d, %s, want the value under the CSRF key", status, body)
 	}
 	if status, ct := get(base, "/", ""); status != http.StatusOK || !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("home page: status %d, %s", status, ct)
@@ -424,6 +437,13 @@ func TestServeComment(t *testing.T) {
 		if status, location, body := send(route, form); status != http.StatusSeeOther || location != path {
 			t.Fatalf("status %d, Location %q:\n%s", status, location, body)
 		}
+	}
+
+	// The intent value of the API is no form token.
+	stolen := maps.Clone(form)
+	stolen.Set("csrf", pulls.WriteIntent(csrfKey, testAccount, otherAccount))
+	if status, _, body := send("/comments", stolen); status != http.StatusForbidden {
+		t.Errorf("intent value as form token: status %d, want 403:\n%s", status, body)
 	}
 
 	// A retry of the same form posts nothing new.
