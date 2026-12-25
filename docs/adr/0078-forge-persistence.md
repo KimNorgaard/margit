@@ -1,6 +1,6 @@
 # 0078. PostgreSQL owns forge collaboration data
 
-- Status: accepted, PostgreSQL's ownership of the approval operation ID for browser approval superseded by [0091](0091-browser-approval.md), the rule in "Migration and restore" that storage rejects pre-restore requests, only for browser reviewer assignment, superseded by [0095](0095-browser-reviewer-assignment.md)
+- Status: accepted, PostgreSQL's ownership of the approval operation ID for browser approval superseded by [0091](0091-browser-approval.md), the rule in "Migration and restore" that storage rejects pre-restore requests, only for browser reviewer assignment, superseded by [0095](0095-browser-reviewer-assignment.md), and only for `POST` and `DELETE {repo}/reviewers/self`, superseded by [0097](0097-reviewer-consent-after-restore.md)
 - Date: 2026-12-22
 - Feature: [PostgreSQL persistence for forge collaboration #719](https://github.com/KimNorgaard/margit/issues/719)
 

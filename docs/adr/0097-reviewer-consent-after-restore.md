@@ -1,6 +1,6 @@
 # 0097. Reviewer consent after a restore
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-25
 - Feature: [Find users and select reviewers #721](https://github.com/KimNorgaard/margit/issues/721)
 - Supersedes, only for `POST` and `DELETE {repo}/reviewers/self`: the rule in [0078](0078-forge-persistence.md#migration-and-restore) that storage is what rejects requests from before a restore, and the rule in [0084](0084-reviewer-search-and-assignment.md#forge-api) that a replay returns the recorded outcome, when the consent value is stale
