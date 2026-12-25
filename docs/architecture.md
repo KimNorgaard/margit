@@ -941,6 +941,12 @@ Comments are on a version as a whole, and these rules apply to them:
 No route calls it yet, and the documented database role has no grants on `reviewer_listings`.
 The code that calls it must authenticate the person and check write access on every request, retries included.
 
+- Listing, renewing and withdrawing need a consent value, so that a request from before a restore can be refused ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)).
+  The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-reviewer-consent-v1`, the account ID and the repository ID, separated by NUL.
+  The forge doesn't store it, and it changes only when the operator replaces the CSRF key.
+- The value is checked in constant time before the database is used.
+  A missing or malformed value is an invalid request.
+  One made with another key, or for another account or repository, is stale, even if the idempotency key is recorded.
 - One statement inserts the idempotency key and changes the listing, or does neither if the account already used the key in that repository.
   A concurrent request with the same key waits for the first one to end.
 - Listing needs a profile.
@@ -948,11 +954,11 @@ The code that calls it must authenticate the person and check write access on ev
 - A listing expires 720 hours after the transaction starts, by the database's clock.
   Renewing it replaces the expiry and the acting subject.
 - Withdrawing deletes the row, also an expired one, and succeeds if there is none.
-- The digest covers only the operation, because the repository and the account are part of the key.
-  The same key for the other operation or for a pull request is a conflict and changes nothing.
+- The digest covers the operation and the consent value, and leaves out the repository and the account, because they are part of the key.
+  The same key with a new consent value, for the other operation or for a pull request is a conflict and changes nothing.
 - The key records the acting subject of each request to list, renew or withdraw.
   It is the only record of who withdrew a listing, because the row in `reviewer_listings` is gone.
-- A retry returns the first result and doesn't touch the listing or the recorded subject, even through another login of the account.
+- A retry with the same consent value returns the first result and doesn't touch the listing or the recorded subject, even through another login of the account.
   A late retry therefore can't undo a withdrawal, remove a newer listing or bring back one that an operator deleted after a restore.
 
 ## Web UI

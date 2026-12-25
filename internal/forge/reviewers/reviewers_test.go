@@ -33,6 +33,12 @@ const (
 	consent   = 30 * 24 * time.Hour
 )
 
+// csrfKey and newKey are the forge's CSRF keys before and after a rotation.
+var (
+	csrfKey = [32]byte{1}
+	newKey  = [32]byte{2}
+)
+
 // newDatabase creates a database with the collaboration schema and a profile
 // for bob on the server that MARGIT_TEST_POSTGRES_DSN names, and drops it after
 // the test. It returns the database and the configuration to open it again.
@@ -94,12 +100,18 @@ func exec(t *testing.T, db *sql.DB, query string, args ...any) {
 // request returns a request of bob. The subject would change if it were sent as
 // text.
 func request(key string) reviewers.Request {
-	return reviewers.Request{RepositoryID: repo, AccountID: bob, Subject: issuer + "bob\x00\\000", IdempotencyKey: key}
+	return consented(csrfKey, reviewers.Request{RepositoryID: repo, AccountID: bob, Subject: issuer + "bob\x00\\000", IdempotencyKey: key})
+}
+
+// consented returns r with the consent value for its account and repository.
+func consented(key [32]byte, r reviewers.Request) reviewers.Request {
+	r.Consent = reviewers.ConsentValue(key, r.AccountID, r.RepositoryID)
+	return r
 }
 
 func mustAdd(t *testing.T, db *sql.DB, r reviewers.Request) time.Time {
 	t.Helper()
-	expires, err := reviewers.AddListing(t.Context(), db, r)
+	expires, err := reviewers.AddListing(t.Context(), db, csrfKey, r)
 	if err != nil {
 		t.Fatalf("AddListing: %v", err)
 	}
@@ -108,7 +120,7 @@ func mustAdd(t *testing.T, db *sql.DB, r reviewers.Request) time.Time {
 
 func mustWithdraw(t *testing.T, db *sql.DB, r reviewers.Request) {
 	t.Helper()
-	if err := reviewers.WithdrawListing(t.Context(), db, r); err != nil {
+	if err := reviewers.WithdrawListing(t.Context(), db, csrfKey, r); err != nil {
 		t.Fatalf("WithdrawListing: %v", err)
 	}
 }
@@ -188,6 +200,7 @@ func TestAddRenewWithdraw(t *testing.T) {
 
 	elsewhere := r
 	elsewhere.RepositoryID = otherRepo
+	elsewhere = consented(csrfKey, elsewhere)
 	other := mustAdd(t, db, elsewhere)
 
 	// The listing expired, and another login of the account renews it.
@@ -280,18 +293,95 @@ func TestReplayAfterRestore(t *testing.T) {
 	wantListing(t, db, repo, r.Subject, mustAdd(t, db, r))
 }
 
+// The value is compared with those of other pods and releases, so its encoding
+// must not change. The wanted one was made with Python's hmac module.
+func TestConsentValue(t *testing.T) {
+	const want = "_l-Rv7zMDF0pP-mkg9v0WpcbAKMhAP4EUopY_HKVRY-tbV8xWbWklxGU-5mGe3Ls"
+	if got := reviewers.ConsentValue(csrfKey, bob, repo); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// A request with a bad consent value is refused before the database is used, so
+// these calls would panic on the nil database if they got that far.
+func TestConsentRefused(t *testing.T) {
+	r := request("key-1")
+	value := reviewers.ConsentValue
+	for name, tt := range map[string]struct {
+		consent string
+		want    error
+	}{
+		"missing":            {"", reviewers.ErrInvalid},
+		"too short":          {r.Consent[1:], reviewers.ErrInvalid},
+		"too long":           {r.Consent + "AAAA", reviewers.ErrInvalid},
+		"padded":             {r.Consent[:62] + "==", reviewers.ErrInvalid},
+		"not base64url":      {"+" + r.Consent[1:], reviewers.ErrInvalid},
+		"line breaks":        {r.Consent[:60] + "\r\n\r\n", reviewers.ErrInvalid},
+		"added line break":   {r.Consent + "\n", reviewers.ErrInvalid},
+		"other key":          {value(newKey, bob, repo), reviewers.ErrStaleConsent},
+		"other account":      {value(csrfKey, alice, repo), reviewers.ErrStaleConsent},
+		"other repository":   {value(csrfKey, bob, otherRepo), reviewers.ErrStaleConsent},
+		"swapped IDs":        {value(csrfKey, repo, bob), reviewers.ErrStaleConsent},
+		"arbitrary 48 bytes": {strings.Repeat("A", 64), reviewers.ErrStaleConsent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r.Consent = tt.consent
+			if _, err := reviewers.AddListing(t.Context(), nil, csrfKey, r); !errors.Is(err, tt.want) {
+				t.Errorf("AddListing: got %v, want %v", err, tt.want)
+			}
+			if err := reviewers.WithdrawListing(t.Context(), nil, csrfKey, r); !errors.Is(err, tt.want) {
+				t.Errorf("WithdrawListing: got %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// Replacing the CSRF key refuses every earlier request, whether or not its
+// idempotency key is recorded. A recorded key can't be used with a new value.
+func TestConsentRotation(t *testing.T) {
+	db, _ := newDatabase(t)
+	add, withdraw := request("list-1"), request("withdraw-1")
+	mustAdd(t, db, add)
+	mustWithdraw(t, db, withdraw)
+	second := mustAdd(t, db, request("list-2"))
+
+	for _, key := range []string{"list-1", "withdraw-1", "unrecorded"} {
+		old := request(key)
+		if got, err := reviewers.AddListing(t.Context(), db, newKey, old); !errors.Is(err, reviewers.ErrStaleConsent) {
+			t.Errorf("AddListing, %s, old value: got %s, %v, want ErrStaleConsent", key, got, err)
+		}
+		if err := reviewers.WithdrawListing(t.Context(), db, newKey, old); !errors.Is(err, reviewers.ErrStaleConsent) {
+			t.Errorf("WithdrawListing, %s, old value: got %v, want ErrStaleConsent", key, err)
+		}
+	}
+	if got, err := reviewers.AddListing(t.Context(), db, newKey, consented(newKey, add)); !errors.Is(err, reviewers.ErrConflict) {
+		t.Errorf("AddListing, recorded key, new value: got %s, %v, want ErrConflict", got, err)
+	}
+	if err := reviewers.WithdrawListing(t.Context(), db, newKey, consented(newKey, withdraw)); !errors.Is(err, reviewers.ErrConflict) {
+		t.Errorf("WithdrawListing, recorded key, new value: got %v, want ErrConflict", err)
+	}
+	wantListing(t, db, repo, add.Subject, second)
+	wantCounts(t, db, "refused", 1, 3)
+
+	if err := reviewers.WithdrawListing(t.Context(), db, newKey, consented(newKey, request("withdraw-2"))); err != nil {
+		t.Errorf("WithdrawListing, new value and key: %v", err)
+	}
+	wantCounts(t, db, "confirmed again", 0, 4)
+}
+
 func TestNoProfile(t *testing.T) {
 	db, _ := newDatabase(t)
 	r := request("key-1")
 	r.AccountID = alice
-	if got, err := reviewers.AddListing(t.Context(), db, r); !errors.Is(err, reviewers.ErrNoProfile) {
+	r = consented(csrfKey, r)
+	if got, err := reviewers.AddListing(t.Context(), db, csrfKey, r); !errors.Is(err, reviewers.ErrNoProfile) {
 		t.Errorf("got %s, %v, want ErrNoProfile", got, err)
 	}
 	wantCounts(t, db, "refused", 0, 0)
 
 	// The refused request left the key free. There is nothing to withdraw.
 	mustWithdraw(t, db, r)
-	if got, err := reviewers.AddListing(t.Context(), db, r); !errors.Is(err, reviewers.ErrConflict) {
+	if got, err := reviewers.AddListing(t.Context(), db, csrfKey, r); !errors.Is(err, reviewers.ErrConflict) {
 		t.Errorf("key of a withdrawal: got %s, %v, want ErrConflict", got, err)
 	}
 }
@@ -315,14 +405,14 @@ func TestKeySharedByOperations(t *testing.T) {
 	mustWithdraw(t, db, request("withdraw"))
 
 	for _, key := range []string{"open", "withdraw"} {
-		if got, err := reviewers.AddListing(t.Context(), db, request(key)); !errors.Is(err, reviewers.ErrConflict) {
+		if got, err := reviewers.AddListing(t.Context(), db, csrfKey, request(key)); !errors.Is(err, reviewers.ErrConflict) {
 			t.Errorf("AddListing with the key %s: got %s, %v, want ErrConflict", key, got, err)
 		}
 	}
 	wantCounts(t, db, "refused listings", 0, 3)
 	second := mustAdd(t, db, request("list-2"))
 	for _, key := range []string{"open", "list"} {
-		if err := reviewers.WithdrawListing(t.Context(), db, request(key)); !errors.Is(err, reviewers.ErrConflict) {
+		if err := reviewers.WithdrawListing(t.Context(), db, csrfKey, request(key)); !errors.Is(err, reviewers.ErrConflict) {
 			t.Errorf("WithdrawListing with the key %s: got %v, want ErrConflict", key, err)
 		}
 	}
@@ -357,24 +447,25 @@ func TestKeySharedByOperations(t *testing.T) {
 func TestInvalid(t *testing.T) {
 	db, _ := newDatabase(t)
 	for name, key := range map[string]string{"empty": "", "too long": strings.Repeat("k", 256), "space": "a b", "newline": "a\n", "not ASCII": "\u00e9"} {
-		if _, err := reviewers.AddListing(t.Context(), db, request(key)); !errors.Is(err, reviewers.ErrInvalid) {
+		if _, err := reviewers.AddListing(t.Context(), db, csrfKey, request(key)); !errors.Is(err, reviewers.ErrInvalid) {
 			t.Errorf("AddListing, %s: got %v, want ErrInvalid", name, err)
 		}
-		if err := reviewers.WithdrawListing(t.Context(), db, request(key)); !errors.Is(err, reviewers.ErrInvalid) {
+		if err := reviewers.WithdrawListing(t.Context(), db, csrfKey, request(key)); !errors.Is(err, reviewers.ErrInvalid) {
 			t.Errorf("WithdrawListing, %s: got %v, want ErrInvalid", name, err)
 		}
 	}
 
 	badRepo, badAccount, badSubject := request("key-1"), request("key-1"), request("key-1")
 	badRepo.RepositoryID, badAccount.AccountID, badSubject.Subject = "acme/app", "bob", "serviceaccount:ci"
-	_, addRepo := reviewers.AddListing(t.Context(), db, badRepo)
-	_, addSubject := reviewers.AddListing(t.Context(), db, badSubject)
+	badRepo, badAccount = consented(csrfKey, badRepo), consented(csrfKey, badAccount)
+	_, addRepo := reviewers.AddListing(t.Context(), db, csrfKey, badRepo)
+	_, addSubject := reviewers.AddListing(t.Context(), db, csrfKey, badSubject)
 	for name, err := range map[string]error{
 		"AddListing, repository":      addRepo,
 		"AddListing, subject":         addSubject,
-		"WithdrawListing, repository": reviewers.WithdrawListing(t.Context(), db, badRepo),
-		"WithdrawListing, account":    reviewers.WithdrawListing(t.Context(), db, badAccount),
-		"WithdrawListing, subject":    reviewers.WithdrawListing(t.Context(), db, badSubject),
+		"WithdrawListing, repository": reviewers.WithdrawListing(t.Context(), db, csrfKey, badRepo),
+		"WithdrawListing, account":    reviewers.WithdrawListing(t.Context(), db, csrfKey, badAccount),
+		"WithdrawListing, subject":    reviewers.WithdrawListing(t.Context(), db, csrfKey, badSubject),
 	} {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "23514" {
 			t.Errorf("%s: got %v, want check_violation", name, err)
@@ -386,10 +477,10 @@ func TestInvalid(t *testing.T) {
 func TestRefusesOtherSchema(t *testing.T) {
 	db, _ := newDatabase(t)
 	exec(t, db, `UPDATE margit_collaboration.schema_migrations SET checksum = 'x'`)
-	if _, err := reviewers.AddListing(t.Context(), db, request("key-1")); !errors.Is(err, collabdb.ErrIncompatible) {
+	if _, err := reviewers.AddListing(t.Context(), db, csrfKey, request("key-1")); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("AddListing: got %v, want ErrIncompatible", err)
 	}
-	if err := reviewers.WithdrawListing(t.Context(), db, request("key-1")); !errors.Is(err, collabdb.ErrIncompatible) {
+	if err := reviewers.WithdrawListing(t.Context(), db, csrfKey, request("key-1")); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("WithdrawListing: got %v, want ErrIncompatible", err)
 	}
 }
@@ -413,11 +504,11 @@ func TestConcurrentKeyUse(t *testing.T) {
 		go func() {
 			<-start
 			if i%2 == 0 {
-				expires, err := reviewers.AddListing(t.Context(), db, request("shared"))
+				expires, err := reviewers.AddListing(t.Context(), db, csrfKey, request("shared"))
 				results <- attempt{result{"list", expires.UnixMicro()}, err}
 				return
 			}
-			results <- attempt{result{op: "withdraw"}, reviewers.WithdrawListing(t.Context(), db, request("shared"))}
+			results <- attempt{result{op: "withdraw"}, reviewers.WithdrawListing(t.Context(), db, csrfKey, request("shared"))}
 		}()
 	}
 	close(start)
@@ -458,11 +549,11 @@ func TestConcurrentAddAndWithdraw(t *testing.T) {
 			<-start
 			r := request("key-" + string(rune('a'+i)))
 			if i%2 == 0 {
-				_, err := reviewers.AddListing(t.Context(), db, r)
+				_, err := reviewers.AddListing(t.Context(), db, csrfKey, r)
 				results <- err
 				return
 			}
-			results <- reviewers.WithdrawListing(t.Context(), db, r)
+			results <- reviewers.WithdrawListing(t.Context(), db, csrfKey, r)
 		}()
 	}
 	close(start)
@@ -522,14 +613,14 @@ func TestLostReply(t *testing.T) {
 	broken := connect(t, faulty)
 
 	add, withdraw := request("list-1"), request("withdraw-1")
-	if got, err := reviewers.AddListing(t.Context(), broken, add); err == nil {
+	if got, err := reviewers.AddListing(t.Context(), broken, csrfKey, add); err == nil {
 		t.Errorf("AddListing: got %s without a reply to the commit", got)
 	}
 	wantCounts(t, db, "listed", 1, 1)
 	wantListing(t, db, repo, add.Subject, mustAdd(t, db, add))
 	wantCounts(t, db, "retried", 1, 1)
 
-	if err := reviewers.WithdrawListing(t.Context(), broken, withdraw); err == nil {
+	if err := reviewers.WithdrawListing(t.Context(), broken, csrfKey, withdraw); err == nil {
 		t.Error("WithdrawListing succeeded without a reply to the commit")
 	}
 	wantCounts(t, db, "withdrawn", 0, 2)
