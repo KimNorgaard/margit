@@ -576,6 +576,7 @@ The database holds the migration ledger, from schema version 2 the `profiles` ta
 From version 5, `pull_requests` also has columns for who closed a pull request.
 They are null on pull requests closed by hand, and no other data can fill them in.
 From version 6, `pull_request_comments` also has a column for the comment that a reply answers.
+From version 7, there are also the `reviewer_listings` and `reviewer_assignments` tables, which nothing writes to yet.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
 The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and pull requests and comments only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
@@ -688,7 +689,7 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
 
    `psql` must print `INSERT 0 1` twice, then `SET CONSTRAINTS` and `ROLLBACK`.
 
-1. If the ledger has version 4 or later, make the same check with a comment, its idempotency key and, from version 6, a reply to the comment:
+1. If the ledger has version 4 or later, make the same check with a comment, its idempotency key, from version 6 a reply to the comment, and from version 7 a profile with a reviewer listing and an assignment:
 
    ```sh
    psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
@@ -720,18 +721,32 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
      '00000000000000000000000001', '00000000000000000000000000',
      'oidc-00000000000000000000000000000000:drill', 'drill', '00000000000000000000000000');
    \endif
+   SELECT max(version) >= 7 AS has_reviewers FROM margit_collaboration.schema_migrations \gset
+   \if :has_reviewers
+   INSERT INTO margit_collaboration.profiles (account_id, handle)
+   VALUES ('00000000000000000000000000', 'user-aaaaaaaaaaaaaaaa');
+   INSERT INTO margit_collaboration.reviewer_listings
+     (repository_id, account_id, acting_subject, expires_at)
+   VALUES ('00000000000000000000000000', '00000000000000000000000000',
+     'oidc-00000000000000000000000000000000:drill', now());
+   INSERT INTO margit_collaboration.reviewer_assignments
+     (repository_id, pull_request_id, account_id, assigner_account_id, assigner_subject)
+   VALUES ('00000000000000000000000000', '00000000000000000000000000', '00000000000000000000000000',
+     '00000000000000000000000000', 'oidc-00000000000000000000000000000000:drill');
+   \endif
    SET CONSTRAINTS ALL IMMEDIATE;
    ROLLBACK;
    SQL
    ```
 
-   `psql` must print `INSERT 0 1` four times, or five times from version 6, then `SET CONSTRAINTS` and `ROLLBACK`.
+   `psql` must print `INSERT 0 1` four times, five times with version 6 or eight times from version 7, then `SET CONSTRAINTS` and `ROLLBACK`.
 
 1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
    Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
    The dump omits database privileges and `--no-acl` skips object privileges.
 1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
    After a real restore, run `migrate` if the deployed build is newer.
+   Then [delete all reviewer listings](#delete-reviewer-listings).
    Disable handle assignment and the [pull request API](#reconcile-with-storage) on all pods and [restore missing handles](#restore-missing-handles) before cutover.
    Point the production DSN files, including the one of `margit-forge serve`, and the `forge` service at the new database.
    Restart every forge pod, because `serve` reads its DSN file only at startup, and take a new backup.
@@ -776,6 +791,30 @@ ADR 0078 requires a restore of either store, even of one manifest, to follow thi
 1. Reopen the records that match, and keep disputed ones blocked.
 
 The epoch, the outcome lookup and the [projector](https://github.com/KimNorgaard/margit/issues/49) are not built, and editing rows by hand can't replace them.
+
+### Delete reviewer listings
+
+This section applies to every restore of a database at schema version 7 or later, also one from a physical backup or a WAL archive.
+
+A row in `reviewer_listings` is a person's consent to be found as a reviewer in one repository.
+A backup can hold a listing that the person has withdrawn since, and nothing in the restored database shows that.
+[ADR 0084](adr/0084-reviewer-search-and-assignment.md#consequences) therefore requires you to delete all of them before any forge pod uses the restored database:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
+BEGIN;
+SET LOCAL synchronous_commit = on;
+DELETE FROM margit_collaboration.reviewer_listings;
+COMMIT;
+SQL
+```
+
+If the server, database or role defaults `synchronous_commit` to `off`, a crash soon after the commit could bring the listings back, so the block sets it to `on`.
+`psql` must print `BEGIN`, `SET`, `DELETE` with the number of deleted rows, and `COMMIT`.
+The number is 0 while no build writes listings.
+If `COMMIT` is missing, run the block again before you continue.
+People list themselves again afterwards.
+Keep the rows in `reviewer_assignments`, which don't depend on a listing.
 
 ### Restore missing handles
 
@@ -826,6 +865,6 @@ They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
 
-The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request and from version 5 with a comment, the constraints of `profiles` and of the pull request, comment and key tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request, from version 5 with a comment and from version 6 with a profile and a pull request, the constraints of `profiles` and of the pull request, comment, key and reviewer tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
-That drill used schema version 1, so the inserts into `profiles` and the pull request, comment and key tables were not part of it.
+That drill used schema version 1, so the inserts into `profiles` and the pull request, comment, key and reviewer tables were not part of it.

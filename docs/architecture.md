@@ -716,7 +716,8 @@ Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076
 Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the idempotency keys and request digests of existing versions to the latter.
 Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077](adr/0077-storage-accounts.md)).
 Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
-[Forge pull requests](#forge-pull-requests) describes the code that uses these tables.
+Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#data)), which no code uses yet.
+[Forge pull requests](#forge-pull-requests) describes the code that uses the other tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
@@ -724,6 +725,8 @@ Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
 | `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id` |
+| `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
+| `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
 
 - Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
   A comment belongs to one version in the same way.
@@ -753,6 +756,14 @@ Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-
   The role that writes them must get only `SELECT` and `INSERT` on those tables.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id` and the closer columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
+- A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
+  An assigner may have no profile.
+- An assignment belongs to a pull request of the same repository, and to none of its versions, so a refresh keeps it.
+  It has no foreign key to a listing, so it stays when the person withdraws the listing.
+- `expires_at` is finite, but the table accepts any time and keeps expired listings.
+  Code must set it to 30 days ahead and check it on every lookup.
+- The tables accept the opener of a pull request as its reviewer, a new assignment on a closed one and an assignment without a listing.
+  Code must refuse all three in the transaction that inserts the assignment.
 
 Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write` transaction.
 
