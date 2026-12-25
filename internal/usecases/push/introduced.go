@@ -128,7 +128,14 @@ func revList(ctx context.Context, req Request, stdin []byte, each func(id string
 	cmd := req.Git.Command(ctx, req.GitDir, gitexec.Read, objectEnv(req.GitDir, req.Quarantine), append([]string{"--git-dir=" + req.GitDir, "rev-list", "--stdin"}, args...)...)
 	out := oidLines{each: each}
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(stdin), &out
-	if err := runSilent(cmd); err != nil {
+	err := runSilent(cmd)
+
+	// A refused line closes the pipe. If that kills git, err holds only the
+	// signal.
+	if out.err != nil {
+		return out.err
+	}
+	if err != nil {
 		return err
 	}
 	return out.end()
@@ -150,9 +157,10 @@ func runSilent(cmd *exec.Cmd) error {
 }
 
 // oidLines is a Writer that calls each for every line, which must be an object
-// ID. It holds at most one line.
+// ID. It holds at most one line, and keeps the error that ended it in err.
 type oidLines struct {
 	each func(id string) error
+	err  error
 	line [len(zeroOID) + 1]byte
 	n    int
 }
@@ -167,10 +175,11 @@ func (o *oidLines) Write(p []byte) (int, error) {
 		o.n = 0
 		id, ok := bytes.CutSuffix(o.line[:], []byte("\n"))
 		if !ok || !isOID(id) {
-			return 0, fmt.Errorf("push: rev-list answered %q", o.line)
+			o.err = fmt.Errorf("push: rev-list answered %q", o.line)
+			return 0, o.err
 		}
-		if err := o.each(string(id)); err != nil {
-			return 0, err
+		if o.err = o.each(string(id)); o.err != nil {
+			return 0, o.err
 		}
 	}
 	return len(p), nil

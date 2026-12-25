@@ -621,7 +621,8 @@ case "$*" in *cat-file*) echo "%[1]s commit" ;; *) echo %[1]s ;; esac
 		})
 	}
 
-	// A git that ignores the exclusions must not keep the push going.
+	// A git that ignores the exclusions must not keep the push going. The pause
+	// makes git write to a closed pipe, which must not hide the reason.
 	t.Run("no progress", func(t *testing.T) {
 		page := filepath.Join(t.TempDir(), "page")
 		if err := os.WriteFile(page, []byte(strings.Repeat(c1+"\n", 1001)), 0o600); err != nil {
@@ -629,7 +630,7 @@ case "$*" in *cat-file*) echo "%[1]s commit" ;; *) echo %[1]s ;; esac
 		}
 		fakeGit(t, fmt.Sprintf(`case "$*" in *cat-file*) exec sed 's/$/ commit/' ;; esac
 cat >/dev/null
-case "$*" in *--max-count*) cat %[2]q ;; *) echo %[1]s ;; esac
+case "$*" in *--max-count*) head -n 1 %[2]q; sleep 0.1; exec tail -n +2 %[2]q ;; *) echo %[1]s ;; esac
 `, c1, page))
 		got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
 		if err == nil || !strings.Contains(err.Error(), "listed the excluded commit") {
