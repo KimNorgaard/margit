@@ -731,7 +731,7 @@ No reader discovers packs, WAL entries or checkpoints by listing the bucket.
 - Enumerating repositories by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   The webhook sweep ([Spec 10, Webhooks](10-webhooks.md)) and compaction ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) enumerate repositories this way.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
-- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window, and `repos/<id>/review-observations/` to find a recent observation (Section 7).
+- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window, `repos/<id>/review-observations/` to find observations, and `repos/<id>/review/` to find review nodes named by neither the current tree nor the tree of the one observation that Section 7.2 selects (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
 - Revoking a signing key, which lists `names/` to enumerate repositories, lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, lists `audit/` to find audit events and read their `LastModified`, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
@@ -864,7 +864,35 @@ A later run can then tell which nodes were already unreferenced at that time ([A
 Two runs at once can each write an observation, which is harmless.
 A write with an unknown outcome isn't sent again, because the next run finds the observation or writes a new one.
 No manifest that this specification recognizes has `review`, so nothing writes an observation yet.
-Deleting review nodes and observations is not specified yet, so garbage collection keeps all of them, also in an unnamed repository.
+
+### 7.2. Unreferenced review nodes
+
+A node that a commit replaced may still be needed by a backup that copied the manifest before that commit.
+Its own age says nothing about that, because a node can be live for months and be replaced a minute ago.
+Garbage collection therefore judges nodes by an observation that is itself older than the retention window.
+A node that the observed tree doesn't name was unreferenced when the observation was made, or a commit had not named it yet.
+The second case is ruled out by age, because a commit names only nodes of the tree it replaces and nodes uploaded at most 1 day before.
+
+- Garbage collection MUST judge nodes by the newest valid observation whose `LastModified` is older than the window, and MUST NOT judge any without one.
+  The newest is the one with the highest ULID.
+  Two runs at once can read their manifests in the other order, and ULIDs from the same millisecond have no order in time, so its tree isn't always the one that was read last.
+  That is harmless, because each tree was read after the time in the ULID of its own observation, and the ages below count from that time.
+- It opens each observation as the listing names it, and MUST NOT collect the names of all observations first.
+  Anyone with write access to the bucket can store any number of invalid ones, and their names could take all of its memory.
+- A candidate is a node whose `LastModified` is more than 7 days before the time in the ULID of that observation.
+  Garbage collection MUST NOT treat any other node as unreferenced.
+- It lists `repos/<id>/review/` once and splits the candidates into batches at every millionth key.
+  The key ranges stay fixed for the pass, so nodes that disappear don't move a later batch past nodes that it never judged.
+- It MUST start a pass at a random batch and wrap around after the last one.
+  A restart loses the pass, so with a fixed start, frequent restarts would keep the later batches from ever being judged.
+- For each batch, it MUST read the manifest before it lists the nodes again.
+  It MUST end the pass if the manifest fails a condition of Section 7.1 for writing an observation, or if its `through_seq` is below that of the observation.
+- It MUST NOT treat a node as unreferenced if the current tree or the observed tree names it.
+  It reads and checks every node of both trees, because a damaged branch hides the nodes below it.
+- If a listing or a read fails, or a node of either tree is damaged, it MUST end the pass without a result for that batch.
+
+Garbage collection only reports what it finds.
+Deleting review nodes and observations is not specified yet, so it keeps all of them, also in an unnamed repository.
 
 ## References
 

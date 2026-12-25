@@ -64,9 +64,8 @@ func newObserved(t *testing.T) *observed {
 		Seal: func(repoID, id, marker string, review *margitv1.ReviewState) ([]byte, error) {
 			return token.SealObservation(o.key, repoID, id, marker, review)
 		},
-		Open: func(repoID, id, marker string, record []byte) error {
-			_, err := token.OpenObservation(keys, repoID, id, marker, record)
-			return err
+		Open: func(repoID, id, marker string, record []byte) (*margitv1.ReviewState, error) {
+			return token.OpenObservation(keys, repoID, id, marker, record)
 		},
 	}
 	return o

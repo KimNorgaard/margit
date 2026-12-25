@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -39,12 +40,14 @@ import (
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // crashSeed is a bucket with one repository of compact.RepackAt pushes, which
@@ -590,6 +593,7 @@ func TestCrash(t *testing.T) {
 	crashCompact(t, seed)
 	crashGC(t, seed)
 	crashObserve(t, seed)
+	crashReviewNodes(t, seed)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
@@ -761,9 +765,10 @@ func crashGCCmd(args []string) error {
 
 const crashMarker = "initial-01JF000000000000000000000M"
 
-// crashObserveCmd runs GC once on the real clock and records the review state
-// of a repository. No writer commits review state yet, so it adds one to the
-// manifest that the guard accepted.
+// crashObserveCmd runs GC once for a repository with review state, with a clock
+// that is ahead by a duration. No writer commits review state yet, so it adds
+// the given root, an encoded ObjectRef in hex, to the manifest that the guard
+// accepted.
 func crashObserveCmd(args []string) error {
 	st, err := crashStore(args)
 	if err != nil {
@@ -778,26 +783,36 @@ func crashObserveCmd(args []string) error {
 		return err
 	}
 	k := keys[slices.Min(slices.Collect(maps.Keys(keys)))]
+	b, err := hex.DecodeString(args[3])
+	if err != nil {
+		return err
+	}
+	root := &margitv1.ObjectRef{}
+	if err := proto.Unmarshal(b, root); err != nil {
+		return err
+	}
+	ahead, err := time.ParseDuration(args[4])
+	if err != nil {
+		return err
+	}
+	now := func() time.Time { return time.Now().Add(ahead) }
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	guard := guardFor(st, signer)
-	return gc.New(st, time.Now, slog.New(slog.NewJSONHandler(os.Stderr, nil))).WithObservations(gc.Observations{
+	return gc.New(st, now, log).WithObservations(gc.Observations{
 		Markers: map[string]string{args[2]: crashMarker},
 		Read: func(ctx context.Context, repoID string) (manifest.Snapshot, error) {
 			snap, err := guard.Read(ctx, repoID)
 			if err != nil {
 				return snap, err
 			}
-			snap.Manifest.Review = &margitv1.ReviewState{
-				Marker: crashMarker, ThroughSeq: snap.Manifest.GetSeq(),
-				Root: &margitv1.ObjectRef{Key: "repos/" + repoID + "/review/" + repoID, Size: 1, Sha384: make([]byte, sha512.Size384)},
-			}
+			snap.Manifest.Review = &margitv1.ReviewState{Marker: crashMarker, ThroughSeq: snap.Manifest.GetSeq(), Root: root}
 			return snap, nil
 		},
 		Seal: func(repoID, id, marker string, r *margitv1.ReviewState) ([]byte, error) {
 			return token.SealObservation(k, repoID, id, marker, r)
 		},
-		Open: func(repoID, id, marker string, record []byte) error {
-			_, err := token.OpenObservation(keys, repoID, id, marker, record)
-			return err
+		Open: func(repoID, id, marker string, record []byte) (*margitv1.ReviewState, error) {
+			return token.OpenObservation(keys, repoID, id, marker, record)
 		},
 	}).Run(context.Background())
 }
@@ -813,14 +828,19 @@ func (e *crashEnv) crashCommand(rules []faultproxy.Rule, name string, args ...st
 	e.crashDuring(func() { <-e.child.done })
 }
 
-// command runs the crash command name with args to its end.
-func (e *crashEnv) command(name string, args ...string) {
+// command runs the crash command name with args to its end, and returns its log.
+func (e *crashEnv) command(name string, args ...string) []byte {
 	e.Helper()
 	p := e.spawn("", append([]string{name, e.newProxy(name).URL(), e.bucket}, args...)...)
 	<-p.done
 	if p.err != nil {
 		e.Fatalf("%s: %v", name, p.err)
 	}
+	b, err := os.ReadFile(p.log)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return b
 }
 
 // crashCompact kills a compaction around every store request. It merges every
@@ -1053,6 +1073,119 @@ func (e *crashEnv) observations() int {
 	return n
 }
 
+// reviewIndex stores a review index of several leaves and one that replaced some
+// of its nodes. It returns the later root as crash-observe takes it, and the
+// replaced nodes.
+func (e *crashEnv) reviewIndex() (root string, replaced []string) {
+	e.Helper()
+	put := func(key string, b []byte) {
+		if _, err := e.store.Put(e.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+			e.Fatal(err)
+		}
+	}
+	parts, err := reviewindex.NewRoot(e.seed.repoID).Pack()
+	if err != nil {
+		e.Fatal(err)
+	}
+	sum := sha512.Sum384(parts[0].Bytes)
+	ref := &margitv1.ObjectRef{Key: "repos/" + e.seed.repoID + "/review/" + ulid.New(time.Now()), Size: uint64(len(parts[0].Bytes)), Sha384: sum[:]}
+	put(ref.GetKey(), parts[0].Bytes)
+
+	// The commits before the one at the manifest's seq, which GC must accept.
+	seq := e.manifest().Manifest.GetSeq() - 2
+	var trees [3]map[string]bool
+	for i, refs := range []int{0, 1000, 1} {
+		if refs > 0 {
+			records := make([]reviewindex.Record, refs)
+			for n := range records {
+				key, err := reviewindex.RefKey(fmt.Appendf(nil, "refs/heads/%04d", n))
+				if err != nil {
+					e.Fatal(err)
+				}
+				records[n] = reviewindex.Record{Key: key, Seq: seq + 1}
+			}
+			var nodes []reviewindex.NewNode
+			if ref, nodes, err = reviewindex.Update(e.Context(), e.store, e.seed.repoID, ref, seq, records); err != nil {
+				e.Fatal(err)
+			}
+			for _, n := range nodes {
+				put(n.Ref.GetKey(), n.Bytes)
+			}
+			seq++
+		}
+		trees[i] = map[string]bool{}
+		if err := reviewindex.Walk(e.Context(), e.store, e.seed.repoID, ref, seq, func(key string) error {
+			trees[i][key] = true
+			return nil
+		}); err != nil {
+			e.Fatal(err)
+		}
+	}
+	for _, tree := range trees[:2] {
+		for k := range tree {
+			if !trees[2][k] {
+				replaced = append(replaced, k)
+			}
+		}
+	}
+	if len(replaced) >= len(trees[0])+len(trees[1]) {
+		e.Fatal("the last commit kept no node")
+	}
+	slices.Sort(replaced)
+	b, err := proto.Marshal(ref)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return hex.EncodeToString(b), replaced
+}
+
+// crashReviewNodes kills a GC run at the requests with which it judges review
+// nodes. No run may delete one, and the next run finds the replaced nodes.
+func crashReviewNodes(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	const ahead = gc.Retention + 24*time.Hour
+	list := faultproxy.Rule{Op: faultproxy.OpList, Key: "repos/" + seed.repoID + "/review/"}
+	node := faultproxy.Rule{Op: faultproxy.OpGet, Key: "repos/*/review/*"}
+	for name, r := range map[string]faultproxy.Rule{
+		"observation read": {Op: faultproxy.OpGet, Key: "repos/*/review-observations/*"},
+		"range listing":    list,
+		"batch listing":    skip(list, 1),
+		"root read":        node,
+		"leaf read":        skip(node, 2),
+	} {
+		t.Run("gc review "+name, func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			root, replaced := e.reviewIndex()
+			before := e.keys()
+			kept := func(run string) {
+				after := e.keys()
+				for k := range before {
+					if !after[k] {
+						t.Fatalf("the %s run deleted %s", run, k)
+					}
+				}
+			}
+			e.crashCommand([]faultproxy.Rule{e.hold(r, true)}, "crash-observe", seed.repoID, root, ahead.String())
+			kept("killed")
+
+			var got []string
+			for line := range bytes.Lines(e.command("crash-observe", seed.repoID, root, ahead.String())) {
+				var l struct{ Msg, Key string }
+				if json.Unmarshal(line, &l, json.MatchCaseInsensitiveNames(true)) == nil && l.Msg == "gc: review node is unreferenced" {
+					got = append(got, l.Key)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, replaced) {
+				t.Fatalf("the next run found %q unreferenced, want %q", got, replaced)
+			}
+			kept("next")
+			e.recover(seed.base)
+		})
+	}
+}
+
 // crashObserve kills a GC run before and after the store applied an
 // observation. The next run writes the lost one or finds the stored one.
 func crashObserve(t *testing.T, seed *crashSeed) {
@@ -1061,9 +1194,10 @@ func crashObserve(t *testing.T, seed *crashSeed) {
 		t.Run("gc "+name+" observation", func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
+			root, _ := e.reviewIndex()
 			before := e.manifest()
 			put := faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/review-observations/*", Cond: faultproxy.CondCreateOnly}
-			e.crashCommand([]faultproxy.Rule{e.hold(put, applied)}, "crash-observe", seed.repoID)
+			e.crashCommand([]faultproxy.Rule{e.hold(put, applied)}, "crash-observe", seed.repoID, root, "0s")
 
 			want := 0
 			if applied {
@@ -1075,7 +1209,7 @@ func crashObserve(t *testing.T, seed *crashSeed) {
 			if e.manifest().Version != before.Version {
 				t.Fatal("the killed run changed the manifest")
 			}
-			e.command("crash-observe", seed.repoID)
+			e.command("crash-observe", seed.repoID, root, "0s")
 			if got := e.observations(); got != 1 {
 				t.Fatalf("the next run left %d observations, want 1", got)
 			}

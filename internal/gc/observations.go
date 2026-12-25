@@ -38,13 +38,14 @@ type Observations struct {
 	// key, turns observations off.
 	Seal func(repoID, id, marker string, review *margitv1.ReviewState) ([]byte, error)
 
-	// Open returns an error unless record is a valid observation id of repoID
-	// under marker.
-	Open func(repoID, id, marker string, record []byte) error
+	// Open returns the review state in record. It returns an error unless record
+	// is a valid observation id of repoID under marker.
+	Open func(repoID, id, marker string, record []byte) (*margitv1.ReviewState, error)
 }
 
 // WithObservations makes g record the review state of each named repository
-// once a day, and returns g. It deletes no observation and no review node.
+// once a day and log which review nodes are unreferenced, and returns g. It
+// deletes no observation and no review node.
 func (g *GC) WithObservations(o Observations) *GC {
 	g.observations = o
 	return g
@@ -53,21 +54,19 @@ func (g *GC) WithObservations(o Observations) *GC {
 // observe records the review state of the named repository id, unless it isn't
 // usable or a valid observation is younger than observeEvery.
 func (g *GC) observe(ctx context.Context, id string) error {
-	o := g.observations
-	marker := o.Markers[id]
-	if o.Seal == nil || !strings.HasPrefix(marker, "initial-") {
+	marker, ok := g.reviewMarker(id)
+	if !ok {
 		return nil
 	}
 
 	// The time comes from before the read, so an observation never claims that
 	// a tree was current later than it was.
 	at := g.now()
-	snap, err := o.Read(ctx, id)
+	r, err := g.usableReview(ctx, id, marker)
 	if err != nil {
 		return fmt.Errorf("gc: observe %s: %w", id, err)
 	}
-	r := snap.Manifest.GetReview()
-	if r == nil || r.GetMarker() != marker || r.GetThroughSeq() != snap.Manifest.GetSeq() {
+	if r == nil {
 		return nil
 	}
 	observed, err := g.observedSince(ctx, id, marker, at.Add(-observeEvery))
@@ -76,7 +75,7 @@ func (g *GC) observe(ctx context.Context, id string) error {
 	}
 
 	name := ulid.New(at)
-	record, err := o.Seal(id, name, marker, r)
+	record, err := g.observations.Seal(id, name, marker, r)
 	if err != nil {
 		return fmt.Errorf("gc: observe %s: %w", id, err)
 	}
@@ -88,6 +87,27 @@ func (g *GC) observe(ctx context.Context, id string) error {
 	}
 	g.log.InfoContext(ctx, "gc: recorded review state", "key", key)
 	return nil
+}
+
+// reviewMarker returns the marker of repository id. ok is false if GC leaves the
+// review state of the repository alone.
+func (g *GC) reviewMarker(id string) (marker string, ok bool) {
+	marker = g.observations.Markers[id]
+	return marker, g.observations.Seal != nil && strings.HasPrefix(marker, "initial-")
+}
+
+// usableReview returns the review state in the manifest of repository id. It
+// returns nil if there is none, its marker isn't marker, or it has a gap.
+func (g *GC) usableReview(ctx context.Context, id, marker string) (*margitv1.ReviewState, error) {
+	snap, err := g.observations.Read(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	r := snap.Manifest.GetReview()
+	if r.GetMarker() != marker || r.GetThroughSeq() != snap.Manifest.GetSeq() {
+		return nil, nil
+	}
+	return r, nil
 }
 
 // observedSince reports whether repository id has a valid observation that the
@@ -103,19 +123,31 @@ func (g *GC) observedSince(ctx context.Context, id, marker string, since time.Ti
 			continue
 		}
 
-		// The object may have grown since the listing. Open refuses the extra byte.
-		b, found, err := g.readMax(ctx, e.Key, maxObservation+1)
-		if err != nil {
-			return false, err
-		}
-		if !found {
-			return false, fmt.Errorf("gc: read %s: %w after it was listed", e.Key, objectstore.ErrNotFound)
-		}
-		if g.observations.Open(id, name, marker, b) == nil {
-			return true, nil
+		review, err := g.openObservation(ctx, id, name, marker)
+		if err != nil || review != nil {
+			return err == nil, err
 		}
 	}
 	return false, nil
+}
+
+// openObservation returns the review state in the listed observation name of
+// repository id, or nil if it isn't valid.
+func (g *GC) openObservation(ctx context.Context, id, name, marker string) (*margitv1.ReviewState, error) {
+	key := observationPrefix(id) + name
+
+	// The object may have grown since the listing. Open refuses the extra byte.
+	b, found, err := g.readMax(ctx, key, maxObservation+1)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("gc: read %s: %w after it was listed", key, objectstore.ErrNotFound)
+	}
+	if review, err := g.observations.Open(id, name, marker, b); err == nil {
+		return review, nil
+	}
+	return nil, nil
 }
 
 func observationPrefix(id string) string { return "repos/" + id + "/review-observations/" }
