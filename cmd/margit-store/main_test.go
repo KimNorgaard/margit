@@ -150,6 +150,7 @@ func TestRunUsage(t *testing.T) {
 		"git CPU below 1s":       serve(append(base, "-git-max-cpu=500ms")...),
 		"no git memory":          serve(append(base, "-git-max-memory=0")...),
 		"empty marker file flag": serve(append(base, "-review-markers-file=")...),
+		"empty client file flag": serve(append(base, "-forge-clients-file=")...),
 		"key without command":    {"key"},
 		"key unknown command":    {"key", "rotate"},
 		"key revoke no flags":    {"key", "revoke"},

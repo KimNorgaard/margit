@@ -26,6 +26,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
@@ -85,6 +86,9 @@ type config struct {
 
 	// reviewMarkers maps repository IDs to markers, nil without the flag.
 	reviewMarkers map[string]string
+
+	// forgeClients is nil without the flag, which refuses every credential.
+	forgeClients *forgeclient.Clients
 }
 
 type store interface {
@@ -96,7 +100,7 @@ type store interface {
 
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
-	var trusted, revoked, webhooks, reviewMarkers string
+	var trusted, revoked, webhooks, reviewMarkers, forgeClients string
 	fs := flag.NewFlagSet("margit-store serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
@@ -117,6 +121,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	addAccountServeFlags(fs, &c.accounts)
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	fs.StringVar(&reviewMarkers, "review-markers-file", "", "JSON `file` that maps repository IDs to review markers; doesn't enable review")
+	fs.StringVar(&forgeClients, "forge-clients-file", "", "JSON `file` with the ID, secret digests and repository IDs of each forge client; no route uses it yet")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
 	}
@@ -163,28 +168,37 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	needsURL := c.oidc.issuer != "" || webhooks != ""
-	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer), checkReviewMarkersFlag(fs, reviewMarkers)); msg != "" {
+	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer), checkFileFlag(fs, "review-markers-file", reviewMarkers), checkFileFlag(fs, "forge-clients-file", forgeClients)); msg != "" {
 		return fail("%s", msg)
 	}
 
 	// An error in a file isn't a usage error.
-	if webhooks != "" {
-		var err error
-		if c.webhooks, err = eventbridge.LoadConfig(webhooks); err != nil {
-			return c, err
-		}
-	}
-	c.reviewMarkers, err = loadReviewMarkers(reviewMarkers)
+	err = c.loadFiles(webhooks, reviewMarkers, forgeClients)
 	return c, err
 }
 
-// checkReviewMarkersFlag returns what is wrong with -review-markers-file, or "".
-// An empty value, as from an unset variable, must not drop the markers.
-func checkReviewMarkersFlag(fs *flag.FlagSet, path string) string {
+// loadFiles reads the optional files at the given paths into c and skips empty
+// paths.
+func (c *config) loadFiles(webhooks, reviewMarkers, forgeClients string) (err error) {
+	if webhooks != "" {
+		if c.webhooks, err = eventbridge.LoadConfig(webhooks); err != nil {
+			return err
+		}
+	}
+	if c.reviewMarkers, err = loadReviewMarkers(reviewMarkers); err != nil {
+		return err
+	}
+	c.forgeClients, err = loadForgeClients(forgeClients)
+	return err
+}
+
+// checkFileFlag returns what is wrong with the optional flag name, or "". An
+// empty value, as from an unset variable, must not drop what the file holds.
+func checkFileFlag(fs *flag.FlagSet, name, path string) string {
 	var set bool
-	fs.Visit(func(f *flag.Flag) { set = set || f.Name == "review-markers-file" })
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
 	if set && path == "" {
-		return "-review-markers-file must not be empty"
+		return "-" + name + " must not be empty"
 	}
 	return ""
 }
@@ -369,6 +383,9 @@ func loadLocal(c config) (signer *signing.Signer, tokenKeys token.Keys, setup au
 			return
 		}
 		if err = setup.readReviewerSecrets(c.accounts); err != nil {
+			return
+		}
+		if err = setup.checkForgeClients(c.forgeClients); err != nil {
 			return
 		}
 	}

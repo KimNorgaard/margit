@@ -101,7 +101,7 @@ func AccountOperationKey(accountID, operationID string) ([]byte, error) {
 
 // ForgeOperationKey returns the key for an operation that a forge client sent.
 func ForgeOperationKey(clientID, operationID string) ([]byte, error) {
-	if !validClientID(clientID) {
+	if !ValidClientID(clientID) {
 		return nil, fmt.Errorf("%w: forge client ID", ErrKey)
 	}
 	if !ulid.Valid(operationID) {
@@ -137,7 +137,7 @@ func CheckKey(key []byte) error {
 		ok = validULIDs(rest, 3)
 	case kindForgeOperation:
 		client, operation, found := bytes.Cut(rest, []byte{0})
-		ok = found && validClientID(string(client)) && ulid.Valid(string(operation))
+		ok = found && ValidClientID(string(client)) && ulid.Valid(string(operation))
 	default:
 		return fmt.Errorf("%w: unknown kind %d", ErrKey, key[0])
 	}
@@ -179,6 +179,8 @@ func validOID(oid string) bool {
 	return len(oid) == oidSize && strings.Trim(oid, "0123456789abcdef") == "" && strings.Trim(oid, "0") != ""
 }
 
-func validClientID(id string) bool {
+// ValidClientID reports whether id is a forge client ID, 1 to 64 bytes of a-z,
+// 0-9 and -.
+func ValidClientID(id string) bool {
 	return len(id) >= 1 && len(id) <= maxClientSize && strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
 }
