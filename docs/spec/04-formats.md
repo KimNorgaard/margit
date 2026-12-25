@@ -246,7 +246,8 @@ An entry signs a hash of the review state (Section 4.2), and only valid review s
 
 A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
 
-Version `3` and the values of index records are not specified yet.
+Version `3` and the values of approval, withdrawal and operation records are not specified yet.
+Section 3.5.8 defines the values of the other records that have one.
 
 #### 3.5.1. Index keys
 
@@ -313,7 +314,7 @@ Version 4,294,967,297 would then read as `1`, so `schema_version` and `level` ar
 | --- | --- | --- | --- |
 | 1 | `key` | `bytes` | The key (Section 3.5.1). |
 | 2 | `seq` | `uint64` | The WAL sequence number of the record. |
-| 3 | `value` | `bytes` | An encoded message with the rest of the record. |
+| 3 | `value` | `bytes` | An encoded message with the rest of the record (Section 3.5.8). |
 
 The kind of record decides which of these fields it has.
 An introducer or a ref is only a sequence number, so it has no `value`.
@@ -626,6 +627,60 @@ A valid observation says what `review` was.
 It doesn't show that the root is still the current one or that the nodes under it are intact, and these rules compare the time in `id` with no clock.
 [Spec 3, Bucket layout](03-bucket-layout.md), section 7.1, says when garbage collection writes one.
 Nothing deletes review nodes yet, so observations have no other use today.
+
+#### 3.5.8. Pull request and version records
+
+Independent review excludes whoever opened a pull request, and an approval counts only for the commits that the reviewer saw ([ADR 0086](../adr/0086-approval-attestations.md)).
+Storage can't take either fact from the forge's database, so the index keeps its own copy from the registration.
+A pull request record says who opened it and which two branches it is about.
+A version record says who registered the version and which commits it compares.
+
+`ReviewPullRequest` is the `value` of a pull request record.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `opener_account_id` | `string` | Account ID of the person who registered the pull request. |
+| 2 | `opener_subject` | `string` | The subject that person acted as. |
+| 3 | `source_ref` | `bytes` | Full name of the branch with the change. |
+| 4 | `target_ref` | `bytes` | Full name of the branch to merge into. |
+| 5 | `first_version_id` | `string` | ID of the version registered together with the pull request. |
+
+`ReviewVersion` is the `value` of a version record.
+The `seq` of that record is the commit that registered the version.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `author_account_id` | `string` | Account ID of the person who registered the version. |
+| 2 | `author_subject` | `string` | The subject that person acted as. |
+| 3 | `source_oid` | `string` | Commit OID of the source branch. |
+| 4 | `target_oid` | `string` | Commit OID of the target branch. |
+| 5 | `merge_base` | `string` | Commit OID of the merge base of the two. |
+
+The IDs in the key are not repeated in the value.
+Every field is required, and these rules apply to them.
+
+- An account ID or version ID is a ULID as Section 3.5.1 spells it.
+  The literal `unattributed` is not allowed, because only a person with an account can register anything.
+- A subject is that of a human, `oidc-<issuer-key>:<sub>` ([Spec 9, Authentication and authorization](09-auth.md), section 3), with a `<sub>` of 1 to 255 bytes.
+  The account directory holds no longer one (Section 5.9).
+- A ref is a valid ref name under `refs/heads/` of at most 1,000 bytes, the longest that a push can create ([Spec 8, Git over HTTP](08-git-http.md)).
+  It need not be UTF-8.
+- The two refs differ.
+- An OID follows Section 1.
+
+A writer that encodes each field once produces at most 2,358 bytes for a pull request value and 450 for a version value, so both fit in a record of 4,096 bytes.
+These two sizes are not limits for a reader.
+Protobuf also accepts longer encodings of the same message, such as one that repeats a field, so a valid stored value can be larger.
+Besides the limits on the decoded fields above, a reader limits only the size of the encoded record.
+
+- A writer MUST refuse to build a pull request or version record that breaks these rules or has an unknown field.
+- A reader MUST refuse a pull request or version record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field or breaks these rules.
+  An empty account ID that a reader let through would match nobody, and the opener could then approve their own change.
+- A reader MUST refuse to decode the `value` of a record whose key is of another kind.
+
+A valid record shows only that its fields are well formed.
+Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check, which is not specified yet.
+No commit writes these records yet.
 
 ## 4. Entries
 
@@ -1969,9 +2024,37 @@ message ReviewRecord {
   // The WAL sequence that the kind of record defines. Unset for a pull
   // request, which has none.
   uint64 seq = 2;
-  // The encoded message for the kind of record. Empty for an introducer and a
-  // ref, which have only a sequence.
+  // The encoded message for the kind of record, a ReviewPullRequest or a
+  // ReviewVersion for those two. Empty for an introducer and a ref, which have
+  // only a sequence.
   bytes value = 3;
+}
+
+// ReviewPullRequest is the value of a pull request record. Readers refuse
+// unknown fields. See docs/adr/0087-review-storage.md.
+message ReviewPullRequest {
+  // The human account that registered the pull request, a ULID.
+  string opener_account_id = 1;
+  // The subject that account acted as.
+  string opener_subject = 2;
+  // Full names of two different branches. Git allows names that aren't UTF-8.
+  bytes source_ref = 3;
+  bytes target_ref = 4;
+  // The version registered with the pull request, a ULID.
+  string first_version_id = 5;
+}
+
+// ReviewVersion is the value of a version record. Readers refuse unknown
+// fields. See docs/adr/0087-review-storage.md.
+message ReviewVersion {
+  // The human account that registered the version, a ULID.
+  string author_account_id = 1;
+  // The subject that account acted as.
+  string author_subject = 2;
+  // Hex commit IDs of both branch tips and their merge base.
+  string source_oid = 3;
+  string target_oid = 4;
+  string merge_base = 5;
 }
 
 // ReviewChild names a node one level below the branch that holds it.

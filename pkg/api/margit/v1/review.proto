@@ -31,9 +31,37 @@ message ReviewRecord {
   // The WAL sequence that the kind of record defines. Unset for a pull
   // request, which has none.
   uint64 seq = 2;
-  // The encoded message for the kind of record. Empty for an introducer and a
-  // ref, which have only a sequence.
+  // The encoded message for the kind of record, a ReviewPullRequest or a
+  // ReviewVersion for those two. Empty for an introducer and a ref, which have
+  // only a sequence.
   bytes value = 3;
+}
+
+// ReviewPullRequest is the value of a pull request record. Readers refuse
+// unknown fields. See docs/adr/0087-review-storage.md.
+message ReviewPullRequest {
+  // The human account that registered the pull request, a ULID.
+  string opener_account_id = 1;
+  // The subject that account acted as.
+  string opener_subject = 2;
+  // Full names of two different branches. Git allows names that aren't UTF-8.
+  bytes source_ref = 3;
+  bytes target_ref = 4;
+  // The version registered with the pull request, a ULID.
+  string first_version_id = 5;
+}
+
+// ReviewVersion is the value of a version record. Readers refuse unknown
+// fields. See docs/adr/0087-review-storage.md.
+message ReviewVersion {
+  // The human account that registered the version, a ULID.
+  string author_account_id = 1;
+  // The subject that account acted as.
+  string author_subject = 2;
+  // Hex commit IDs of both branch tips and their merge base.
+  string source_oid = 3;
+  string target_oid = 4;
+  string merge_base = 5;
 }
 
 // ReviewChild names a node one level below the branch that holds it.
