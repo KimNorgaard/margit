@@ -483,7 +483,8 @@ Git ends such a walk early when commit dates run backwards, and then also lists 
 Anyone who can push chooses those dates, and a commit listed in error would rule out a reviewer or refuse a push.
 
 The writer therefore takes at most 1,001 commits of that answer, with `--max-count`, and checks them.
-They all stand if the local copy, read without the quarantine, has none of them, because the local copy has every commit that an old ref reaches.
+It first asks `git cat-file --batch-check` which of them the local copy has, without the quarantine.
+They all stand if it has none of them, because the local copy has every commit that an old ref reaches.
 Otherwise the writer runs `git rev-list --stdin` with only the OIDs in the manifest's refs, and drops every commit that this walk lists too.
 Without exclusions, Git reads the whole history and no date matters.
 
@@ -493,6 +494,12 @@ Otherwise wrongly listed commits filled the answer and can hide others.
 The writer then adds the commits it dropped to the exclusions and asks the first question again from the start.
 Git now skips those commits and the history it finds behind them, so one more round is usually enough.
 Each round starts a new list and excludes at least one more commit that an old ref reaches, so the rounds end.
+
+The writer keeps the answer of `git cat-file` for each commit that the push introduces.
+A commit that the local copy has was in the repository before the push, and no ref reached it, for example because its branch was deleted.
+An earlier push can have introduced it without a record, which Section 3.5.1 answers with `unattributed`.
+A commit that only the quarantine has is new to the repository, so it has no earlier introducer.
+A push can bring a commit that the repository already has, so finding it in the quarantine doesn't make it new.
 
 Git reads the quarantine and the local copy of the repository, as in the checks of [Spec 8, Git over HTTP](08-git-http.md).
 
@@ -512,6 +519,12 @@ Git reads the quarantine and the local copy of the repository, as in the checks 
   Git skips a pack whose index it can't read, reports the objects in it as missing and exits 0.
   A commit that an old ref reaches would then look new if the push brings it again.
 - A writer MUST NOT count a commit as introduced if a ref in that manifest reaches it, whatever the commit dates are.
+- A writer that raises `through_seq` for a push MUST find out in each attempt which of the commits it introduces the repository already has, from its local copy without the quarantine.
+  Another push can bring one of these commits and delete its branch between two attempts.
+  An answer from before that would call the commit new and hide who introduced it first.
+  The checks of the packs and their indexes above come before this question, because a local copy that lacks a pack would give the same wrong answer.
+- A writer MUST refuse the attempt if Git's answer to this question isn't exactly one line for each commit it asked about, in the order it asked, with that commit's OID and either `commit` or `missing`.
+  If a line were missing or out of order, the writer would take the answer for one commit as the answer for another.
 - A writer that raises `through_seq` for a push MUST refuse the push before it sends the compare-and-swap if the push introduces more than 1,000 commits.
   The count includes commits that already have an introducer record.
   A push that leaves `review` as it is, such as one under a `restored-` marker, records no introducers and has no such limit.
