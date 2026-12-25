@@ -335,8 +335,9 @@ func digestOf(fields ...string) []byte {
 	return sum[:]
 }
 
+// selectKey reads the key of a reviewer listing too, which names no pull request.
 const selectKey = `
-SELECT request_digest, pull_request_id, version_id, comment_id
+SELECT request_digest, coalesce(pull_request_id, ''), coalesce(version_id, ''), comment_id
 FROM margit_collaboration.idempotency_keys
 WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`
 

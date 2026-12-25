@@ -719,15 +719,17 @@ Version 3 adds the `pull_requests` and `pull_request_versions` tables ([ADR 0076
 Version 4 adds `pull_request_comments` and `idempotency_keys`, and moves the idempotency keys and request digests of existing versions to the latter.
 Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077](adr/0077-storage-accounts.md)).
 Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
-Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#data)), which no code uses yet.
-[Forge pull requests](#forge-pull-requests) describes the code that uses the other tables.
+Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#data)).
+Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for [reviewer listings](#forge-reviewer-listings).
+No code uses `reviewer_assignments` yet.
+[Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
-| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id` |
+| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
 
@@ -754,7 +756,12 @@ Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/00
 - OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
-  Its row holds the SHA-384 digest of the request and names the result, which is a comment if `comment_id` is set, and otherwise the version that was opened, added or closed.
+  Its row holds the SHA-384 digest of the request and its result.
+  If `listing_operation` is null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed.
+- A key with `listing_operation` belongs to a reviewer listing and names no pull request, version or comment.
+  The operation is `list`, with the finite expiry it gave in `listing_expires_at`, or `withdraw`, without one.
+  `listing_subject` is the login that acted ([ADR 0077](adr/0077-storage-accounts.md#account-and-subject)), and both operations require it.
+  A check still requires a pull request and a version on every other key.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
   The role that writes them must get only `SELECT` and `INSERT` on those tables.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id` and the closer columns, and of no other column.
@@ -927,6 +934,26 @@ Comments are on a version as a whole, and these rules apply to them:
   A reply can come before its parent, because the clocks of two pods can differ.
 - The database code bounds neither the length of a comment nor their number.
   The route limits the request to 16 KiB, and nothing limits the number.
+
+## Forge reviewer listings
+
+`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing and withdraws it ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+No route calls it yet, and the documented database role has no grants on `reviewer_listings`.
+The code that calls it must authenticate the person and check write access on every request, retries included.
+
+- One statement inserts the idempotency key and changes the listing, or does neither if the account already used the key in that repository.
+  A concurrent request with the same key waits for the first one to end.
+- Listing needs a profile.
+  Without one, the request is refused and the key stays free.
+- A listing expires 720 hours after the transaction starts, by the database's clock.
+  Renewing it replaces the expiry and the acting subject.
+- Withdrawing deletes the row, also an expired one, and succeeds if there is none.
+- The digest covers only the operation, because the repository and the account are part of the key.
+  The same key for the other operation or for a pull request is a conflict and changes nothing.
+- The key records the acting subject of each request to list, renew or withdraw.
+  It is the only record of who withdrew a listing, because the row in `reviewer_listings` is gone.
+- A retry returns the first result and doesn't touch the listing or the recorded subject, even through another login of the account.
+  A late retry therefore can't undo a withdrawal, remove a newer listing or bring back one that an operator deleted after a restore.
 
 ## Web UI
 

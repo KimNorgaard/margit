@@ -56,10 +56,10 @@ S9 and P3 wait for it, because the release after N is the first that may turn on
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 6 hold profiles, pull requests, versions, comments and idempotency keys.
-  [#719], [#720], ADRs [0078] and [0082].
-    - Evidence: PRs 767, 806, 819, 830 and 864.
-      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints` and `TestReplyConstraints` in `internal/forge/collabdb`.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 8 hold profiles, pull requests, versions, comments, reviewer listings and assignments, and idempotency keys.
+  [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
+    - Evidence: PRs 767, 806, 819, 830, 864 and 906, and the pull request from branch `feat/reviewer-listings`.
+      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints` and `TestListingKeyConstraints` in `internal/forge/collabdb`.
 - [x] **F3. Forge API without registration.** Open, list, read, diff, refresh, close, comment and reply, with idempotent retries.
   [#50], [#51], ADR [0076].
     - Evidence: PRs 809, 818, 821, 831, 832, 859 and 870.

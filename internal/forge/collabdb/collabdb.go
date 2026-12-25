@@ -251,6 +251,36 @@ CREATE TABLE margit_collaboration.reviewer_assignments (
 		REFERENCES margit_collaboration.profiles (account_id)
 );
 `},
+
+	// See docs/adr/0077-storage-accounts.md, docs/adr/0078-forge-persistence.md
+	// and docs/adr/0084-reviewer-search-and-assignment.md. Listings share the key
+	// table, because a caller's key is unique across all operations. A listing has
+	// no pull request, so the columns that name one become nullable, and the
+	// result check still requires them for every other operation. The foreign keys
+	// ignore a row with a null, so repository_id gets its own check. The key also
+	// holds the acting subject, because a withdrawal deletes the listing.
+	{name: "add listing results to idempotency keys", sql: `
+ALTER TABLE margit_collaboration.idempotency_keys
+	ALTER COLUMN pull_request_id DROP NOT NULL,
+	ALTER COLUMN version_id DROP NOT NULL,
+	ADD COLUMN listing_operation text COLLATE "C"
+		CHECK (listing_operation IN ('list', 'withdraw')),
+	ADD COLUMN listing_expires_at timestamptz
+		CHECK (isfinite(listing_expires_at)),
+	ADD COLUMN listing_subject bytea
+		CHECK (octet_length(listing_subject) BETWEEN 39 AND 293
+			AND encode(substring(listing_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	ADD CONSTRAINT idempotency_keys_repository_id_check
+		CHECK (repository_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	ADD CONSTRAINT idempotency_keys_result_check CHECK (
+		CASE WHEN listing_operation IS NULL
+			THEN num_nulls(pull_request_id, version_id) = 0
+				AND num_nonnulls(listing_expires_at, listing_subject) = 0
+			ELSE num_nonnulls(pull_request_id, version_id, comment_id) = 0
+				AND listing_subject IS NOT NULL
+				AND (listing_operation = 'list') = (listing_expires_at IS NOT NULL)
+		END);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one
