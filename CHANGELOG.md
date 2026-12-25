@@ -17,6 +17,7 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Version 6 adds the column `parent_id` to `pull_request_comments`, for replies, and needs no new grant.
   Version 7 adds `reviewer_listings` and `reviewer_assignments`, which nothing uses yet, and needs no new grant.
   Version 8 adds three columns for reviewer listings to `idempotency_keys`, which stay null for now, and needs no new grant.
+  Version 9 adds three columns for reviewer assignments to the same table, which also stay null for now, and needs no new grant.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
   It replaces the grant on the whole `pull_requests` table with grants on single columns.
   The old grant lets the role insert pull requests that are already closed, with a forged closer.
