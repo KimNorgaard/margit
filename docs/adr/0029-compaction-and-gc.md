@@ -1,6 +1,6 @@
 # 0029. Compaction, retention and GC
 
-- Status: accepted, compaction inside the sweep in "Maintenance" superseded by [0039](0039-concurrent-sweeps.md), the repack step and the 16-pack trigger superseded by [0042](0042-geometric-repacking.md), the first row of the table in "GC" and the compaction of every due repository each minute superseded by [0066](0066-compaction-failures-and-gc-timing.md), the chain walk before the listing, the cache of every checkpoint read and the deletion of a WAL entry alone at its `seq` superseded by [0072](0072-gc-memory.md)
+- Status: accepted, compaction inside the sweep in "Maintenance" superseded by [0039](0039-concurrent-sweeps.md), the repack step and the 16-pack trigger superseded by [0042](0042-geometric-repacking.md), the first row of the table in "GC" and the compaction of every due repository each minute superseded by [0066](0066-compaction-failures-and-gc-timing.md), the chain walk before the listing, the cache of every checkpoint read and the deletion of a WAL entry alone at its `seq` superseded by [0072](0072-gc-memory.md), the deletion of every key of an unnamed repository in "GC", only for `review/` and `review-observations/`, superseded by [0094](0094-review-node-retention.md)
 - Date: 2026-12-12
 - Feature: Compaction, retention and GC (phase 1), [#21](https://github.com/KimNorgaard/margit/issues/21)
 
