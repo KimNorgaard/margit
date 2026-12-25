@@ -437,8 +437,15 @@ The old nodes stay as they are, so a reader that started from the old root still
 The writer builds every node before the first upload, so a change that it refuses while it prepares the index leaves nothing in the bucket.
 A commit without records keeps the root it has.
 
+A push that loses its compare-and-swap prepares the index again from the newer manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
+Most of the tree is usually the same, so the writer MAY use the bytes of a node that an earlier attempt of the same push read.
+Node keys are never reused, so these bytes can't be out of date, but the newer tree can name the same key with another digest or range.
+The writer limits how many bytes it keeps, because a large push can read many nodes.
+Once the limit is reached, each attempt reads the nodes that were not kept from the store again.
+
 - A writer MUST refuse a change if a node on the path to one of its records is missing, cannot be read or breaks a rule of Section 3.5.2 or 3.5.3.
   Building on a damaged node would give its contents a new and valid digest.
+- A writer that uses the bytes of a node again MUST check them against the reference and the parent that name the node in the current attempt, as if it had read them from the store.
 - A writer MUST refuse a change that has two records with the same key.
   Only one of them could stay, and nothing says which.
 - A writer MUST give each record it adds or replaces the `seq` of its own commit, except a pull request, which has none.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -807,4 +808,341 @@ func TestAttemptReviewUploadFails(t *testing.T) {
 			}
 		}
 	})
+}
+
+// countedGets counts the Gets of each key.
+type countedGets struct {
+	objectstore.Getter
+
+	mu   sync.Mutex
+	gets map[string]int
+}
+
+func (c *countedGets) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	c.mu.Lock()
+	c.gets[key]++
+	c.mu.Unlock()
+	return c.Getter.Get(ctx, key, v)
+}
+
+// take returns the counts so far and starts again from zero.
+func (c *countedGets) take() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	gets := c.gets
+	c.gets = map[string]int{}
+	return gets
+}
+
+// A push that retries on a newer manifest reads only the nodes that the other
+// push replaced, and builds the same index as one that reads all of them.
+func TestAttemptReusesReviewReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, w, snap := indexedSnapshot(t)
+		gets := &countedGets{Getter: s, gets: map[string]int{}}
+		reads := &reviewReads{g: gets}
+
+		// The records of 20 refs are spread over the leaves.
+		updates := make([]*margitv1.RefUpdate, 20)
+		for i := range updates {
+			updates[i] = moveRef(i)
+		}
+		e := pushEntry(updates...)
+		attempt := func(snap manifest.Snapshot) (*margitv1.Manifest, map[string]int) {
+			t.Helper()
+			next, err := apply(snap.Manifest, updates)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := reviewBatch{marker: podMarker, introducers: []reviewindex.Record{introducer(t, next.GetSeq(), newOID)}, reads: reads}
+
+			// The manifest encoder refuses version 3, so the attempt ends there.
+			if err := attemptReview(t, w, snap, next, e, b); !errors.Is(err, manifest.ErrSchemaVersion) {
+				t.Fatalf("attempt = %v, want ErrSchemaVersion", err)
+			}
+			checkSigned(t, s, snap, next)
+			return next, gets.take()
+		}
+
+		_, first := attempt(snap)
+		if len(first) < 3 {
+			t.Fatalf("read %d nodes, want the root and several leaves", len(first))
+		}
+		for key, n := range first {
+			if n != 1 {
+				t.Errorf("read %s %d times, want once", key, n)
+			}
+		}
+		if _, again := attempt(snap); len(again) != 0 {
+			t.Errorf("read %v again under the same root", again)
+		}
+
+		// Another push commits a ref that shares a leaf with this one.
+		const other = 500
+		newer := snap
+		var err error
+		if newer.Manifest, err = apply(snap.Manifest, []*margitv1.RefUpdate{moveRef(other)}); err != nil {
+			t.Fatal(err)
+		}
+		r := snap.Manifest.GetReview()
+		root, nodes, err := reviewindex.Update(t.Context(), s, reviewRepo, r.GetRoot(), 2, refRecords(t, 3, other))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.uploadReviewNodes(t.Context(), nodes); err != nil {
+			t.Fatal(err)
+		}
+		newer.Manifest.Review = &margitv1.ReviewState{Marker: podMarker, ThroughSeq: 3, Root: root}
+
+		next, retry := attempt(newer)
+		want := map[string]int{}
+		for _, n := range nodes {
+			want[n.Ref.GetKey()] = 1
+		}
+		if len(want) != 2 || !maps.Equal(retry, want) {
+			t.Errorf("the retry read %v, want only the new root and leaf %v", retry, want)
+		}
+		for i := range indexedRefs {
+			seq := uint64(2)
+			switch {
+			case i < len(updates):
+				seq = 4
+			case i == other:
+				seq = 3
+			}
+			got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, next.GetReview().GetRoot(), 4, refRecords(t, 0, i)[0].Key)
+			if err != nil || !found || got.Seq != seq {
+				t.Errorf("ref %d: seq %d, %t, %v, want seq %d", i, got.Seq, found, err, seq)
+			}
+		}
+
+		// Another push has its own reads, so it starts from the store.
+		reads = &reviewReads{g: gets}
+		if _, fresh := attempt(newer); len(fresh) != len(first) {
+			t.Errorf("another push read %d nodes, want %d", len(fresh), len(first))
+		}
+	})
+}
+
+// Kept bytes pass the same checks as new ones, against the reference, range and
+// sequence of the current attempt.
+func TestReviewReadsStillChecked(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit       func(root *reviewindex.Node)
+		throughSeq uint64
+		want       error
+	}{
+		"same reference": {func(*reviewindex.Node) {}, 2, nil},
+		"other digest":   {func(n *reviewindex.Node) { n.Children[0].Node.Sha384[0] ^= 1 }, 2, reviewindex.ErrNode},
+		"other size":     {func(n *reviewindex.Node) { n.Children[0].Node.Size-- }, 2, reviewindex.ErrNode},
+		"narrower range": {func(n *reviewindex.Node) {
+			// The next child starts right after the first key of this one.
+			next := bytes.Clone(n.Children[0].GetFirstKey())
+			next[len(next)-1]++
+			n.Children[1].FirstKey = next
+		}, 2, reviewindex.ErrNode},
+		"other first key":  {func(n *reviewindex.Node) { n.Children[0].FirstKey[len(n.Children[0].GetFirstKey())-1] ^= 1 }, 2, reviewindex.ErrNode},
+		"earlier sequence": {func(*reviewindex.Node) {}, 1, reviewindex.ErrNode},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				gets := &countedGets{Getter: s, gets: map[string]int{}}
+				reads := &reviewReads{g: gets}
+				root := snap.Manifest.GetReview().GetRoot()
+				n, err := reviewindex.DecodeRoot(readObject(t, s, root.GetKey()), reviewRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				leaf, key := n.Children[0].GetNode().GetKey(), bytes.Clone(n.Children[0].GetFirstKey())
+				update := func(root *margitv1.ObjectRef, throughSeq uint64) error {
+					_, _, err := reviewindex.Update(t.Context(), reads, reviewRepo, root, throughSeq, []reviewindex.Record{{Key: key, Seq: throughSeq + 1}})
+					return err
+				}
+				if err := update(root, 2); err != nil {
+					t.Fatal(err)
+				}
+				if got := gets.take(); got[leaf] != 1 {
+					t.Fatalf("read %v, want the leaf %s", got, leaf)
+				}
+
+				tc.edit(n)
+				packed, err := n.Pack()
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed, err := w.upload(t.Context(), "repos/"+reviewRepo+"/review/"+ulid.New(time.Now()), bytes.NewReader(packed[0].Bytes))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := update(changed, tc.throughSeq); !errors.Is(err, tc.want) {
+					t.Errorf("Update = %v, want %v", err, tc.want)
+				}
+				if got := gets.take(); !maps.Equal(got, map[string]int{changed.GetKey(): 1}) {
+					t.Errorf("read %v, want only the changed root", got)
+				}
+			})
+		})
+	}
+}
+
+// A preparation that fails leaves nothing for a later one to reuse.
+func TestReviewReadsAfterError(t *testing.T) {
+	errStore := errors.New("store is down")
+	for name, tc := range map[string]struct {
+		fault  *fake.Fault // nil to cancel instead
+		cancel bool
+		want   error
+	}{
+		"failed":    {fault: new(fake.Fail(errStore)), want: errStore},
+		"damaged":   {fault: new(fake.Corrupt()), want: reviewindex.ErrNode},
+		"cut short": {fault: new(fake.Truncate(10)), want: reviewindex.ErrNode},
+		"canceled":  {cancel: true, want: context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				gets := &countedGets{Getter: s, gets: map[string]int{}}
+				updates := []*margitv1.RefUpdate{moveRef(1), moveRef(2)}
+				b := reviewBatch{marker: podMarker, reads: &reviewReads{g: gets}}
+				prepare := func(ctx context.Context) error {
+					t.Helper()
+					next, err := apply(snap.Manifest, updates)
+					if err != nil {
+						t.Fatal(err)
+					}
+					e := pushEntry(updates...)
+					e.Seq, e.RepoId = next.GetSeq(), reviewRepo
+					_, err = w.prepareReview(ctx, snap.Manifest, next, e, &b)
+					return err
+				}
+
+				// Also with nodes that an earlier attempt kept.
+				if err := prepare(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				want := gets.take()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancel {
+					cancel()
+				} else {
+					b.reads.drop()
+					s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/review/*", Times: 1, Fault: *tc.fault})
+				}
+				if err := prepare(ctx); !errors.Is(err, tc.want) {
+					t.Fatalf("prepareReview = %v, want %v", err, tc.want)
+				}
+
+				gets.take()
+				if err := prepare(t.Context()); err != nil {
+					t.Errorf("prepareReview after the error = %v", err)
+				}
+				if got := gets.take(); !maps.Equal(got, want) {
+					t.Errorf("read %v after the error, want %v", got, want)
+				}
+			})
+		})
+	}
+}
+
+// Past the limit, and for an object too large for a node, every Get goes to the
+// store and still returns the whole object.
+func TestReviewReadsLimit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		size, used, gets int
+	}{
+		"last that fits": {maxReviewNode, maxReviewReads - maxReviewNode, 1},
+		"no room":        {maxReviewNode, maxReviewReads - maxReviewNode + 1, 2},
+		"too large":      {maxReviewNode + 1, 0, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(time.Now)
+			body := bytes.Repeat([]byte{1}, tc.size)
+			if _, err := s.Put(t.Context(), "node", bytes.NewReader(body), int64(len(body)), objectstore.CreateOnly()); err != nil {
+				t.Fatal(err)
+			}
+			gets := &countedGets{Getter: s, gets: map[string]int{}}
+			reads := &reviewReads{g: gets, size: tc.used}
+			for range 2 {
+				if got := readObject(t, reads, "node"); !bytes.Equal(got, body) {
+					t.Errorf("got %d other bytes, want %d", len(got), len(body))
+				}
+			}
+			if n := gets.take()["node"]; n != tc.gets {
+				t.Errorf("%d reads from the store, want %d", n, tc.gets)
+			}
+		})
+	}
+}
+
+// sizedGetter returns body under a reported size, and records what was read.
+type sizedGetter struct {
+	body   []byte
+	size   int64
+	read   int
+	closed bool
+}
+
+func (g *sizedGetter) Get(context.Context, string, objectstore.Version) (*objectstore.Object, error) {
+	g.read, g.closed = 0, false
+	return &objectstore.Object{Body: &sizedGetterBody{g: g, r: bytes.NewReader(g.body)}, Size: g.size}, nil
+}
+
+type sizedGetterBody struct {
+	g *sizedGetter
+	r io.Reader
+}
+
+func (b *sizedGetterBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.g.read += n
+	return n, err
+}
+
+func (b *sizedGetterBody) Close() error {
+	b.g.closed = true
+	return nil
+}
+
+// A body whose length isn't the reported size is refused after at most one byte
+// past that size, closed, and never kept.
+func TestReviewReadsWrongSize(t *testing.T) {
+	long := bytes.Repeat([]byte{1}, 4*maxReviewNode)
+	for name, tc := range map[string]struct {
+		body    []byte
+		size    int64
+		maxRead int
+	}{
+		"negative":          {long, -1, 0},
+		"negative, empty":   {nil, -1, 0},
+		"smallest negative": {long, math.MinInt64, 0},
+		"longer than zero":  {long, 0, 1},
+		"longer":            {long, 10, 11},
+		"longer than limit": {long, maxReviewNode, maxReviewNode + 1},
+		"shorter":           {long[:9], 10, 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &sizedGetter{body: tc.body, size: tc.size}
+			reads := &reviewReads{g: g}
+			if o, err := reads.Get(t.Context(), "node", ""); err == nil {
+				t.Errorf("Get = an object of size %d, want an error", o.Size)
+			}
+			if g.read > tc.maxRead {
+				t.Errorf("read %d bytes, want at most %d", g.read, tc.maxRead)
+			}
+			if !g.closed {
+				t.Error("the body is still open")
+			}
+			if len(reads.nodes) != 0 || reads.size != 0 {
+				t.Errorf("kept %d nodes of %d bytes, want none", len(reads.nodes), reads.size)
+			}
+
+			// The next Get goes to the store again.
+			g.body, g.size = []byte("intact"), 6
+			if got := readObject(t, reads, "node"); string(got) != "intact" {
+				t.Errorf("got %q after the error, want the intact body", got)
+			}
+		})
+	}
 }
