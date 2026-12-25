@@ -3,7 +3,7 @@
 This checklist tracks the work that is left until margit can protect a branch, assign reviewers, review a pull request in the browser and merge it.
 It adds no decisions.
 Each item restates what an accepted ADR, a spec or [features.md](features.md) already requires, and those documents win where they differ.
-Checked items were verified against `main` at `b05409e` (2026-12-25).
+Checked items were verified against `main` at `b05409e` (2026-12-25), unless their evidence names a later pull request or revision.
 
 ## State
 
@@ -12,7 +12,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25).
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
 - Nobody can search for or assign a reviewer.
-  An accepted ADR covers the API, but not the browser.
+  Accepted ADRs cover the API and the browser, but neither is finished.
+  How the API treats a delayed request or a replayed key after a restore has no accepted ADR.
 - Required checks have no accepted ADR.
 
 ## How to update
@@ -43,7 +44,7 @@ These items can proceed at the same time.
 | Forge credential | S11 | S12, B1 | None |
 | Ref policy | P1 | P2 | Review storage, in the manifest codec and the guard |
 | Required checks | C1, an ADR | C2, C3 | None until the ADR is accepted |
-| Reviewers | D1, and B8, an ADR | B9 | B1, in the forge database migrations |
+| Reviewers | D1, with an ADR before its routes are enabled | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 
@@ -216,16 +217,19 @@ All items belong to [#40].
   [#721], ADR [0084].
     - Needs nothing else.
       Storage's active accounts route is merged (PRs 790 and 807).
-    - Done when the tests of ADR 0084 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) says to delete all listings after a database restore.
-- [ ] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
-  [#53], [#721].
-    - Needs nothing else.
-      [ADR 0084](adr/0084-reviewer-search-and-assignment.md#consequences) serves API clients first and leaves the browser picker to a later decision, and [ADR 0090](adr/0090-browser-review-actions.md#decision) leaves assignment out.
-    - Done when the ADR is accepted.
-- [ ] **B9. Reviewer assignment in the browser.** Build what B8 decides.
-  [#53], [#721].
+    - Gate: no production build serves the reviewer routes of the Forge API until a separate ADR decides how they treat a delayed request or a replayed key after a restore.
+      [ADR 0095](adr/0095-browser-reviewer-assignment.md#restore) leaves that decision open, because API requests have no form token and a new CSRF key doesn't stop them.
+      Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
+      The gate doesn't block the tables, migrations and persistence code.
+    - Done when that ADR is accepted, the tests that it lists pass, and the tests of ADR 0084 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) says to delete all listings after a database restore.
+- [x] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
+  [#53], [#721], ADR [0095].
+    - Evidence: PR 907 at `1132d00`, which was merged to accept the ADR.
+      A decision has no tests of its own, and B9 owns those that the ADR lists.
+- [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and routes of ADR 0095.
+  [#53], [#721], ADR [0095].
     - Needs B8 and D1.
-    - Done when the tests that B8 lists pass.
+    - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
     - Needs B2, B3, B6, B9, C3, P3 and S9.
@@ -345,3 +349,4 @@ The work below isn't needed for either, and stays in its milestone.
 [0092]: adr/0092-browser-merge.md
 [0093]: adr/0093-ref-policy.md
 [0094]: adr/0094-review-node-retention.md
+[0095]: adr/0095-browser-reviewer-assignment.md

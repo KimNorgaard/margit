@@ -1,6 +1,6 @@
 # 0075. Browser sessions for the web UI
 
-- Status: accepted, the session routes and session contents for browser pull request forms superseded by [0090](0090-browser-review-actions.md)
+- Status: accepted, the session routes and session contents for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the three session routes for browser reviewer assignment superseded by [0095](0095-browser-reviewer-assignment.md)
 - Date: 2026-12-22
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 
