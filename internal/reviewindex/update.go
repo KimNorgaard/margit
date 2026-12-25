@@ -15,7 +15,7 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// maxRequests is how many nodes an update reads at a time.
+// maxRequests is how many nodes Update or RecordedCommits reads at a time.
 const maxRequests = 32
 
 // NewNode is a node that isn't in the store yet. The caller uploads Bytes to the

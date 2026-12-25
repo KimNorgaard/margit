@@ -385,6 +385,26 @@ The result describes the index at `through_seq`.
 It does not show that the index is current, which takes a comparison with the `seq` of the manifest, and an approval record alone does not show that the approval counts.
 A lookup also leaves the rest of the tree unchecked.
 
+A push has to know which of its commits already have an introducer record, whoever the introducer is (Section 3.5.1).
+The keys of these records start with `0x01` and the OID of the commit, and the account ID that follows is unknown to the reader.
+The reader therefore looks for any key with that prefix, and one such record is enough.
+
+The records of one commit can span several leaves, but the reader still needs only one path.
+At each branch, it follows the first child whose `first_key` has the prefix.
+If there is none, it follows the last child whose `first_key` sorts before the prefix, because only that child can hold such a record.
+If no `first_key` sorts before the prefix either, the commit has no record.
+
+A push can ask for 1,000 commits, and their paths share nodes.
+The reader takes all of them down from the root together, reads each node once, and sends at most 32 requests at a time.
+The rules above apply to every node it reads, and one refused node means no answer for any of the commits.
+
+- A reader MUST NOT report that a commit has an introducer record unless it has found one in a leaf.
+  A `first_key` with the prefix is not enough, because nothing has checked it against the child yet.
+  A record reported in error would let a push name only its own account and hide an earlier introducer.
+
+A commit without a record can be new, or the repository can have had it before review was enabled.
+The index can't tell which.
+
 #### 3.5.4. Splitting a node
 
 A node outgrows its size limit when a commit adds records or children to it.
@@ -456,7 +476,9 @@ Once the limit is reached, each attempt reads the nodes that were not kept from 
 - A writer MUST refuse a change with records if the current `through_seq` is `18446744073709551615`, the largest `uint64`.
   No later `seq` exists for the commit, and a pull request record has no `seq` of its own that would show it.
 
-The writer reads only the nodes it changes, so a commit can succeed while another part of the index is damaged.
+To change the index, the writer reads only the nodes on the paths to its records.
+A push also reads the paths that show which of its commits already have an introducer record (Section 3.5.3), and these can end in leaves that it doesn't change.
+A damaged node on any of these paths makes the commit fail, but damage elsewhere in the index does not.
 
 An index is useful only while it is complete, so a commit can extend it only if no earlier commit is missing from it ([ADR 0087](../adr/0087-review-storage.md)).
 
