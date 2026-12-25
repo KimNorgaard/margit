@@ -41,19 +41,7 @@ type CommentPost struct {
 // key is safe.
 func PostComment(ctx context.Context, db *sql.DB, storage *client.Client, p CommentPost) error {
 	c := call{client: storage, org: p.Org, repo: p.Repo}
-	author, repositoryID, err := c.writer(ctx, func(accountID, repositoryID string) error {
-		if err := p.Confirm(accountID, repositoryID); err != nil {
-			return err
-		}
-		id, err := p.WriteAccess(ctx)
-		if err != nil {
-			return sessionWriteError(err)
-		}
-		if id != repositoryID {
-			return errTwoRepositories
-		}
-		return nil
-	})
+	author, repositoryID, err := c.sessionWriter(ctx, p.Confirm, p.WriteAccess)
 	if err != nil {
 		return err
 	}
@@ -64,6 +52,58 @@ func PostComment(ctx context.Context, db *sql.DB, storage *client.Client, p Comm
 	req.Author, req.Version.RepositoryID, req.Version.PullRequestID = author, repositoryID, p.PullRequestID
 	_, err = c.comment(ctx, db, req)
 	return err
+}
+
+// ClosePost is a close that a signed-in visitor sends with a form of the web UI.
+// All its strings come from the visitor's request.
+type ClosePost struct {
+	Org, Repo, PullRequestID string
+
+	// VersionID is the version that the visitor saw as the current one.
+	VersionID string
+
+	IdempotencyKey string
+
+	// Confirm and WriteAccess are those of CommentPost.
+	Confirm     func(accountID, repositoryID string) error
+	WriteAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+// PostClose is the API's route to close a pull request, for the web UI. It
+// differs from it as PostComment does from its route, and its errors follow the
+// same rules. Status 409 means that p closed nothing. After any other error
+// but one from Confirm, the pull request may be closed.
+func PostClose(ctx context.Context, db *sql.DB, storage *client.Client, p ClosePost) error {
+	c := call{client: storage, org: p.Org, repo: p.Repo}
+	closer, repositoryID, err := c.sessionWriter(ctx, p.Confirm, p.WriteAccess)
+	if err != nil {
+		return err
+	}
+	req, err := newClose(p.IdempotencyKey, p.VersionID)
+	if err != nil {
+		return err
+	}
+	req.Closer, req.Version.RepositoryID, req.Version.PullRequestID = closer, repositoryID, p.PullRequestID
+	_, err = c.close(ctx, db, req)
+	return err
+}
+
+// sessionWriter is writer for a visitor with a session. confirm and writeAccess
+// are those of CommentPost.
+func (c call) sessionWriter(ctx context.Context, confirm func(accountID, repositoryID string) error, writeAccess func(context.Context) (string, error)) (Actor, string, error) {
+	return c.writer(ctx, func(accountID, repositoryID string) error {
+		if err := confirm(accountID, repositoryID); err != nil {
+			return err
+		}
+		id, err := writeAccess(ctx)
+		if err != nil {
+			return sessionWriteError(err)
+		}
+		if id != repositoryID {
+			return errTwoRepositories
+		}
+		return nil
+	})
 }
 
 // sessionWriteError is storageError for client.Sessions.WriteAccess. A 403

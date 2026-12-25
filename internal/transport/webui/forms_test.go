@@ -43,7 +43,8 @@ type commentStore struct {
 	before, after error
 }
 
-func (s *commentStore) add(ctx context.Context, c *client.Client, p webui.CommentPost) error {
+// checkForm makes the checks that every form needs.
+func checkForm(ctx context.Context, c *client.Client, repository string, confirm func(string, string) error, writeAccess func(context.Context) (string, error)) error {
 	caller, err := c.VerifiedCaller(ctx)
 	if e, ok := errors.AsType[*client.Error](err); ok {
 		return refused(e.StatusCode)
@@ -51,13 +52,20 @@ func (s *commentStore) add(ctx context.Context, c *client.Client, p webui.Commen
 	if err != nil || caller.AccountId == nil {
 		return refused(http.StatusForbidden)
 	}
-	if err := p.Confirm(*caller.AccountId, s.repository); err != nil {
+	if err := confirm(*caller.AccountId, repository); err != nil {
 		return err
 	}
-	if _, err := p.WriteAccess(ctx); errors.Is(err, client.ErrWriteDenied) {
+	if _, err := writeAccess(ctx); errors.Is(err, client.ErrWriteDenied) {
 		return refused(http.StatusForbidden)
 	} else if err != nil {
 		return errors.New("write check failed")
+	}
+	return nil
+}
+
+func (s *commentStore) add(ctx context.Context, c *client.Client, p webui.CommentPost) error {
+	if err := checkForm(ctx, c, s.repository, p.Confirm, p.WriteAccess); err != nil {
+		return err
 	}
 	if s.before != nil {
 		return s.before
@@ -73,6 +81,8 @@ func (s *commentStore) add(ctx context.Context, c *client.Client, p webui.Commen
 type formEnv struct {
 	*authEnv
 	comments *commentStore
+	closes   *closeStore
+	pulls    *pullStore
 	pod      http.Handler
 	b        browser
 }
@@ -83,10 +93,12 @@ func newFormEnv(t *testing.T) *formEnv {
 	e := &formEnv{authEnv: newAuthEnv(t), comments: &commentStore{posted: map[string]webui.CommentPost{}, repository: testRepository}, b: browser{}}
 	e.store.caller = callerAnswer("human", profileSubject, profileAccount)
 	e.auth.AddComment = e.comments.add
+	e.closes = &closeStore{current: testVersionID, repository: testRepository}
+	e.auth.ClosePull = e.closes.close
 	e.pods = [2]http.Handler{e.authEnv.pod(e.auth), e.authEnv.pod(e.auth)}
-	s := newPullStore()
-	s.details.VersionID = testVersionID
-	e.pod = e.pullPod(s)
+	e.pulls = newPullStore()
+	e.pulls.details.VersionID = testVersionID
+	e.pod = e.pullPod(e.pulls)
 	e.signIn(t, e.b)
 	return e
 }
@@ -199,6 +211,7 @@ func TestComment(t *testing.T) {
 	if commentForm(t, body) != nil || href(t, body, "Show the current version") != secretPull {
 		t.Errorf("a used form is offered again:\n%s", body)
 	}
+	contains(t, body, "posted nothing", "already used for another request")
 }
 
 // TestCommentRetry loses the reply to a comment in every way, and sends the
@@ -465,12 +478,12 @@ func TestCommentFormHidden(t *testing.T) {
 		change func(*sessionStore)
 		want   string
 	}{
-		"write denied":  {func(s *sessionStore) { s.writeAccess = writeDenied }, "You can&#39;t comment here."},
-		"older session": {func(s *sessionStore) { clear(s.writable) }, "You can&#39;t comment here."},
-		"no account":    {func(s *sessionStore) { s.caller = callerAnswer("human", profileSubject, nil) }, "You can&#39;t comment here."},
-		"older storage": {func(s *sessionStore) { s.writeAccess = callerStatus(404) }, "posted right now"},
-		"outage":        {func(s *sessionStore) { s.writeAccess = callerStatus(503) }, "posted right now"},
-		"caller outage": {func(s *sessionStore) { s.caller = callerStatus(503) }, "posted right now"},
+		"write denied":  {func(s *sessionStore) { s.writeAccess = writeDenied }, "You can&#39;t comment on or close pull requests here."},
+		"older session": {func(s *sessionStore) { clear(s.writable) }, "You can&#39;t comment on or close pull requests here."},
+		"no account":    {func(s *sessionStore) { s.caller = callerAnswer("human", profileSubject, nil) }, "You can&#39;t comment on or close pull requests here."},
+		"older storage": {func(s *sessionStore) { s.writeAccess = callerStatus(404) }, "close this pull request right now"},
+		"outage":        {func(s *sessionStore) { s.writeAccess = callerStatus(503) }, "close this pull request right now"},
+		"caller outage": {func(s *sessionStore) { s.caller = callerStatus(503) }, "close this pull request right now"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newFormEnv(t)
@@ -515,9 +528,9 @@ func TestCommentFormSessionRefused(t *testing.T) {
 func TestCommentsOff(t *testing.T) {
 	e := newFormEnv(t)
 	form := e.open(t)
-	e.auth.AddComment = nil
+	e.auth.AddComment, e.auth.ClosePull = nil, nil
 	off := e.pullPod(newPullStore())
-	if _, body := e.b.get(t, off, secretPull); commentForm(t, body) != nil || strings.Contains(body, "comment here") {
+	if _, body := e.b.get(t, off, secretPull); commentForm(t, body) != nil || strings.Contains(body, "You can") {
 		t.Errorf("the page offers a form:\n%s", body)
 	}
 	if w, _ := e.b.do(t, off, e.request(t, form, "SECRET")); w.Code != http.StatusMethodNotAllowed {

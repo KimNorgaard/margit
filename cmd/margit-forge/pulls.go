@@ -74,10 +74,14 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 	}
 }
 
-// allowComments turns on the web UI's comment form, which writes to db.
-func allowComments(auth *webui.Auth, db *sql.DB) {
+// allowForms turns on the web UI's forms to comment on and close a pull request,
+// which write to db.
+func allowForms(auth *webui.Auth, db *sql.DB) {
 	auth.AddComment = func(ctx context.Context, c *client.Client, p webui.CommentPost) error {
 		return pulls.PostComment(ctx, db, c, pulls.CommentPost(p))
+	}
+	auth.ClosePull = func(ctx context.Context, c *client.Client, p webui.ClosePost) error {
+		return pulls.PostClose(ctx, db, c, pulls.ClosePost(p))
 	}
 }
 

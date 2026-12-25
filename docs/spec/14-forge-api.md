@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-24
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -368,7 +368,7 @@ A new version isn't registered in storage, so `independent_review_eligible` stay
 ### 6.9. The comment form
 
 A browser has a session cookie and no access token, so it can't use the routes above.
-The web UI therefore has a form of its own to comment on the current version, which the operator turns on separately ([ADR 0090](../adr/0090-browser-review-actions.md)).
+The web UI therefore has a form of its own to comment on the current version, which the operator turns on separately, together with the close form of section 6.10 ([ADR 0090](../adr/0090-browser-review-actions.md)).
 Each comment on the page also has a form to reply to it, which differs only in the field `parent_id`.
 It makes the same record as section 6.6, under the same rules for keys.
 
@@ -413,7 +413,7 @@ Every other answer is a page.
 | 403 | The request came from another site, or `context` doesn't match | No |
 | 403 | The form token is stale, or the visitor may not write | Yes |
 | 404 | Unknown repository, pull request, version or parent comment | Yes, unless the path is malformed |
-| 409 | The key was used for another text | No |
+| 409 | The key was used for another text or another request | No |
 | 413 | The form or the text is too large | Only if the form was read whole |
 | 422 | The text is empty or holds a NUL | Yes |
 | 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
@@ -430,6 +430,38 @@ As in section 5, a 401, 403, 404, 429 or 503 can follow the commit, and the page
 Its 404 has two meanings, which the forge tells apart by the message.
 With `repository not found` the repository doesn't exist, and the form's answer is 404.
 Any other 404 comes from a storage pod of an older version, which can't say anything about the repository, so the form's answer is 503.
+
+### 6.10. The close form
+
+The web UI also has a form to close an open pull request, for the same reason and under the same flag as the comment form.
+It makes the same record as section 6.7, and closes the pull request only at the version that the page showed.
+A closed pull request has no close form, but still takes comments.
+
+The form sends `POST /{org}/{repo}/pulls/{id}/close` as `application/x-www-form-urlencoded`.
+It has the fields `csrf`, `idempotency_key`, `version_id` and `context` of section 6.9 and no others.
+The action in `context` is `close`, so the handle of a comment closes nothing, and the handle of a close posts nothing.
+Section 6.9's requirements for a form apply to this one too.
+
+A close redirects with 303 to the page of the pull request, and so does its retry, even from another pod or after a new sign-in.
+Every other answer is a page.
+
+| Status | Meaning | Form in the page |
+| --- | --- | --- |
+| 400 | The form is malformed | No |
+| 401 | There is no session, or storage refused it | Yes, with a sign-in link that opens a new tab |
+| 403 | The request came from another site, or `context` doesn't match | No |
+| 403 | The form token is stale, or the visitor may not write | Yes |
+| 404 | Unknown repository, pull request or version | Yes, unless the path is malformed |
+| 409 | Another request closed the pull request, it has another current version, or the key was used for another request | No |
+| 413 | The form is too large | No |
+| 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
+
+The visitor has nothing to enter again, so a retry is one press of the button in that page.
+A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the pull request may be closed.
+A 409 is final.
+A retry of the form that closed the pull request gets its 303, so a 409 means that this form closed nothing, and the page links to the pull request.
+The pull request can still be open and unchanged, because the key also conflicts with an API request of the same account in the repository.
+The page therefore names each of these causes and doesn't say which one applies.
 
 ## 7. Failures
 
@@ -467,7 +499,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
-- Forms to open, refresh and close a pull request are not specified yet.
+- Forms to open and refresh a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.

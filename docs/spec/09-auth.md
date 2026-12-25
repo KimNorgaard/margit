@@ -774,7 +774,7 @@ The forge is a confidential OIDC client of its own, uses the same issuer as stor
 1. It exchanges `code` at the `token_endpoint` and verifies the ID token and its nonce (Section 7.2).
    It checks no revocations, because storage does.
 1. It generates a new session secret and sends the ID token, the nonce and the secret's SHA-256 to `POST /-/sessions`.
-   When its comment form is on ([Spec 14, Forge API](14-forge-api.md), section 6.9), it adds `write: true`, which asks for a session that can prove write access.
+   When its pull request forms are on ([Spec 14, Forge API](14-forge-api.md), sections 6.9 and 6.10), it adds `write: true`, which asks for a session that can prove write access.
    The session's tokens still only read.
    Storage records which of the session's scopes could write ([Spec 4, Data formats](04-formats.md), section 5.8), and answers whether the person may write to a repository each time the forge asks ([Spec 13, Storage API](13-storage-api.md), section 14.1).
    The forge MUST NOT send a failed session creation again, because it may have taken effect.
@@ -810,8 +810,8 @@ Every response from the forge carries `Cache-Control: no-store`, so going back a
 Another site can make a browser send a form, so a logout has to prove that it came from a page of the forge.
 Every page for a request with a session cookie has a form that sends `POST /-/logout` with the field `csrf`.
 Its value is the unpadded base64url of HMAC-SHA-384, under the form key, over the value of the session cookie.
-The exception is the answer to a comment form that fails the origin check below.
-It has no form and no form token, because the request may come from another site ([Spec 14, Forge API](14-forge-api.md), section 6.9).
+The exception is the answer to a pull request form that fails the origin check below.
+It has no form and no form token, because the request may come from another site ([Spec 14, Forge API](14-forge-api.md), sections 6.9 and 6.10).
 
 1. The forge MUST refuse a logout with an `Origin` other than `null` or its own.
    With `Sec-Fetch-Site`, the value has to be `same-origin`, and without it, `Origin` has to be the forge's own.
@@ -822,7 +822,7 @@ It has no form and no form token, because the request may come from another site
 1. The forge MUST NOT clear the session cookie until storage confirms the logout.
    It then redirects with 303 to `/`.
 
-The comment form of [Spec 14, Forge API](14-forge-api.md), section 6.9, uses the same origin check and the same form token.
+The comment and close forms of [Spec 14, Forge API](14-forge-api.md), sections 6.9 and 6.10, use the same origin check and the same form token.
 
 A refused logout is a 403 page, and an unconfirmed one is a 503 page with the form, so the visitor can try again.
 Logout leaves the session at the IdP alone.
@@ -1231,7 +1231,7 @@ Leaving the cookie intact when `state` does not match prevents an attacker from 
 
 The session cookie is a bearer credential too.
 Whoever steals it reads what its owner can read, through the forge, until the session expires, is ended or is revoked, and can neither push nor administer anything.
-With the comment form on, they can also comment as its owner on pull requests in repositories the owner may write to.
+With the pull request forms on, they can also comment on and close pull requests as its owner, in repositories the owner may write to.
 Bucket read access gives no way into a session, because the record holds only the digest of the secret and the session routes also need the forge's secret.
 Bucket write access can't forge a record, because a record needs a token key.
 It can delete or roll back a logout marker, which restores an ended session until its 8 hours are over.

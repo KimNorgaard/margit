@@ -32,20 +32,24 @@ Signed-in users can list pull requests, read the comments on the current version
 - A diff over 1 MiB is never shown.
   The Changes page has the `git diff` command to run in a clone.
 
-With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version ([how it works](deployment.md#comment-form)).
+With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version, and one to close it while it is open ([how they work](deployment.md#pull-request-forms)).
 
 - Each comment shows its ID and has a Reply control that opens a form under it, without JavaScript.
   A reply names the ID of the comment it answers, with a link if that comment is on the same page.
   Replies stay in the order of the list, because a parent can be on another page or come after its reply.
-- A visitor who can't comment gets a note in place of the forms.
+- A visitor who can't write gets a note in place of the forms.
 - After posting, the visitor returns to the first page of comments on the current version.
   A new comment can be on a later page, because the oldest comments come first.
 - If the outcome of a comment is unknown, the page has an empty form that posts the same text at most once.
   It never repeats the text or the ID of the comment to reply to, so the visitor enters them again.
   For a reply, it names the original version and the API path that lists its comments, because a refresh removes them from the page of the pull request.
+- The Close pull request control opens a confirmation with a second button, without JavaScript, because nothing opens a closed pull request again.
+  Afterwards the visitor returns to the page, which shows the pull request as closed and still takes comments.
+- If the outcome of a close is unknown, the page has a button that sends the same close again.
+  If the pull request was closed or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
-The forms to open, refresh and close a pull request are not built yet.
+The forms to open and refresh a pull request are not built yet.
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal, merge and reviewer assignment are outside that decision.

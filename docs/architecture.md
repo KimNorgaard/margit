@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in, read-only repository pages, and pull request pages with an optional comment form, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -547,7 +547,7 @@ Its log names the kind of failure without the text of the store's error.
 - A session carries the user's repository scopes reduced to `read`, without groups or `host:admin`.
   They are fixed at sign-in, so a group change at the identity provider takes effect at the next one.
   If the forge sends `write: true` when it creates the session, the record also says which of those scopes had `write` or `admin` ([ADR 0090](adr/0090-browser-review-actions.md)).
-  The session's tokens stay read-only either way, and `margit-forge` sends the field only when its comment form is on.
+  The session's tokens stay read-only either way, and `margit-forge` sends the field only when its pull request forms are on.
 - `POST /-/sessions/write-access` answers whether a session's person may write to a repository, and returns only the repository ID.
   `token.Sessions.Principal` makes every check of an exchange, and `serve` then requires a human account and asks `Authorizer.Check` for `Write`.
   A refusal of either is 403 with the code `write_denied`.
@@ -857,8 +857,8 @@ To open a pull request, the handler makes these calls to storage with the caller
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
 - Cookies are never read, so a browser session can't use the API.
   The [web UI](#web-ui) has pages of its own.
-- `pulls.PostComment` is the comment route for a caller in the forge's own process.
-  It makes the same checks, except that storage confirms write access through a session route and not through the active accounts route.
+- `pulls.PostComment` and `pulls.PostClose` are the routes to comment and to close for a caller in the forge's own process.
+  They make the same checks, except that storage confirms write access through a session route and not through the active accounts route.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 
@@ -967,14 +967,16 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   This keeps a patch of very short lines from growing many times larger as HTML.
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
-  The pages show nobody's name, and change nothing unless the comment form is on.
+  The pages show nobody's name, and change nothing unless the pull request forms are on.
 - With `-browser-pull-requests` on, the page of a pull request has a comment form, and each comment has a form to reply to it ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
+  An open pull request also has a [close form](spec/14-forge-api.md#610-the-close-form).
   A sign-in then asks storage for a session that can prove write access.
   The session's tokens still only read, so the forge asks storage's write access route with the session itself.
-- A comment needs the origin check of a logout, the form token, and every access check of the API.
-  The form also has a retry handle, whose checksum binds it to the account, the repository, the version and, for a reply, the parent.
+- Each form needs the origin check of a logout, the form token, and every access check of the API.
+  It also has a retry handle, whose checksum binds it to the account, the repository, the action, the version and, for a reply, the parent.
   All of this is checked before the forge looks up the idempotency key.
-- A page after a failed comment has an empty form with the same handle, and nothing else from the request.
+- A page after a failed form has an empty form with the same handle, and nothing else from the request.
+  It has no form after a conflict, because the handle can't succeed anymore.
   After a reply, the form asks for the parent's ID again.
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.

@@ -361,6 +361,7 @@ func commentStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 	return srv
 }
 
+// TestServeComment comments, replies and closes with the forms of the page.
 func TestServeComment(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
 	db, file := newTestDatabase(t)
@@ -382,16 +383,27 @@ func TestServeComment(t *testing.T) {
 	base, stop := startForge(t, args)
 	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
 	path := "/acme/app/pulls/" + pr.ID
-	_, body := getPage(t, base, path, session)
-	form := url.Values{"body": {"Why?\r\nReally."}}
 	hidden := regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]+)">`)
-	for _, m := range hidden.FindAllStringSubmatch(body, -1) {
-		form.Set(m[1], m[2])
-	}
 
-	post := func(form url.Values) {
+	// fill adds the hidden fields of the page's first form of a class to form.
+	fill := func(class string, form url.Values) url.Values {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path+"/comments", strings.NewReader(form.Encode()))
+		_, body := getPage(t, base, path, session)
+		_, body, ok := strings.Cut(body, `<form class="`+class+`"`)
+		if !ok {
+			t.Fatalf("no %s form", class)
+		}
+		body, _, _ = strings.Cut(body, "</form>")
+		for _, m := range hidden.FindAllStringSubmatch(body, -1) {
+			form.Set(m[1], m[2])
+		}
+		return form
+	}
+	form := fill("comment", url.Values{"body": {"Why?\r\nReally."}})
+
+	send := func(route string, form url.Values) (status int, location, body string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+path+route, strings.NewReader(form.Encode()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,14 +417,18 @@ func TestServeComment(t *testing.T) {
 		}
 		b, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != path {
-			t.Fatalf("status %d, Location %q:\n%s", resp.StatusCode, resp.Header.Get("Location"), b)
+		return resp.StatusCode, resp.Header.Get("Location"), string(b)
+	}
+	post := func(route string, form url.Values) {
+		t.Helper()
+		if status, location, body := send(route, form); status != http.StatusSeeOther || location != path {
+			t.Fatalf("status %d, Location %q:\n%s", status, location, body)
 		}
 	}
 
 	// A retry of the same form posts nothing new.
-	post(form)
-	post(form)
+	post("/comments", form)
+	post("/comments", form)
 	comments, _, err := pulls.ListComments(t.Context(), db, pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID}, "", 10)
 	if err != nil || len(comments) != 1 || comments[0].Body != "Why?\nReally." || comments[0].Author.AccountID != testAccount {
 		t.Errorf("got %+v, %v, want one comment", comments, err)
@@ -422,15 +438,9 @@ func TestServeComment(t *testing.T) {
 	}
 
 	// The page now has a form to reply to the comment.
-	_, body = getPage(t, base, path, session)
-	_, body, _ = strings.Cut(body, `<form class="reply"`)
-	body, _, _ = strings.Cut(body, "</form>")
-	form = url.Values{"body": {"Really not."}}
-	for _, m := range hidden.FindAllStringSubmatch(body, -1) {
-		form.Set(m[1], m[2])
-	}
-	post(form)
-	post(form)
+	form = fill("reply", url.Values{"body": {"Really not."}})
+	post("/comments", form)
+	post("/comments", form)
 
 	// A clock adjustment can sort the reply before its parent.
 	all, _, err := pulls.ListComments(t.Context(), db, pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID}, "", 10)
@@ -440,6 +450,36 @@ func TestServeComment(t *testing.T) {
 	}
 	if _, body := getPage(t, base, path, session); !strings.Contains(body, `In reply to <a href="#comment-`+comments[0].ID+`">`) {
 		t.Errorf("no reply in:\n%s", body)
+	}
+
+	// An API comment under the key of a close form makes that form useless. The
+	// page must not claim that the pull request changed, because it is still open.
+	used := fill("close", url.Values{})
+	if _, err := pulls.AddComment(t.Context(), db, pulls.CommentRequest{
+		Version: pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID},
+		Author:  pulls.Actor{AccountID: testAccount, Subject: "oidc-0123456789abcdef0123456789abcdef:sentinel"}, IdempotencyKey: used.Get("idempotency_key"), Body: "From the API",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := send("/close", used); status != http.StatusConflict || !strings.Contains(body, "already used for another request") {
+		t.Errorf("used key: status %d, want 409:\n%s", status, body)
+	}
+	if got, err := pulls.Get(t.Context(), db, otherAccount, pr.ID); err != nil || got.State != "open" {
+		t.Errorf("got %+v, %v, want the pull request open", got, err)
+	}
+
+	// The first of two close forms wins, and its retry gets the same answer.
+	first, second := fill("close", url.Values{}), fill("close", url.Values{})
+	post("/close", first)
+	post("/close", first)
+	if status, _, body := send("/close", second); status != http.StatusConflict || !strings.Contains(body, "closed or refreshed") {
+		t.Errorf("second form: status %d, want 409:\n%s", status, body)
+	}
+	if got, err := pulls.Get(t.Context(), db, otherAccount, pr.ID); err != nil || got.State != "closed" || got.Version != pr.Version {
+		t.Errorf("got %+v, %v, want the pull request closed at its version", got, err)
+	}
+	if _, body := getPage(t, base, path, session); strings.Contains(body, `<form class="close"`) || !strings.Contains(body, `<form class="comment"`) {
+		t.Errorf("want only a comment form on a closed pull request:\n%s", body)
 	}
 	log := stop()
 	if strings.Contains(log, "Really") {

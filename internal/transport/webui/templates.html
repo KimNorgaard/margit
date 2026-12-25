@@ -18,7 +18,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login"{{if .CommentForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
+  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
 <main>
@@ -200,7 +200,9 @@
 {{end}}</ol>
 {{else}}<p>No comments found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">Current discussion</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
-{{end}}{{template "comment-form" .}}{{if .CommentNote}}<p class="muted">{{.CommentNote}}</p>
+{{end}}{{template "comment-form" .}}{{if .CloseForm}}<details><summary>Close pull request</summary>
+{{template "close-form" .}}</details>
+{{end}}{{if .FormNote}}<p class="muted">{{.FormNote}}</p>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "handle"}}  <input type="hidden" name="idempotency_key" value="{{.Key}}">
@@ -218,6 +220,12 @@
 {{else}}  <textarea name="body" rows="3" required aria-label="Comment" placeholder="Comment on this version"></textarea>
   <button type="submit">Comment</button>
 {{end}}</form>
+{{end}}{{end}}
+
+{{define "close-form"}}{{if .CloseForm}}<form class="close" action="{{.CloseForm.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+{{template "handle" .CloseForm}}  <button type="submit">Close pull request</button> <span class="muted">This merges nothing, and a closed pull request can't be opened again.</span>
+</form>
 {{end}}{{end}}
 
 {{define "file-name"}}<span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{end}}
@@ -265,7 +273,7 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{template "comment-form" .}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if .CommentForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
+{{template "comment-form" .}}{{template "close-form" .}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

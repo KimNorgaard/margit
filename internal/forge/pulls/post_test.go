@@ -175,3 +175,129 @@ func TestPostCommentRefused(t *testing.T) {
 		})
 	}
 }
+
+// closePost is a close with a session that can write to acme/app.
+func closePost(pull, version, key string) pulls.ClosePost {
+	p := commentPost(pull, version, key, "")
+	return pulls.ClosePost{
+		Org: p.Org, Repo: p.Repo, PullRequestID: pull, VersionID: version, IdempotencyKey: key,
+		Confirm: p.Confirm, WriteAccess: p.WriteAccess,
+	}
+}
+
+func TestPostClose(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "open-1")
+	_, otherID, otherDiff := a.open(pullsPath, "open-2")
+	_, version := commentsOf(diff)
+	_, otherVersion := commentsOf(otherDiff)
+
+	// The storage of the API above keeps its own answers.
+	f, c := newStorage(t)
+	c = c.WithToken("mgt_alice")
+	post := func(p pulls.ClosePost) error { return pulls.PostClose(t.Context(), db, c, p) }
+
+	// An error from Confirm stops everything after it and comes back as it is.
+	refused := errors.New("not this form")
+	p := closePost(id, version, "key-1")
+	p.Confirm = func(accountID, repositoryID string) error {
+		if accountID != alice || repositoryID != repo {
+			t.Errorf("confirm got %s and %s", accountID, repositoryID)
+		}
+		return refused
+	}
+	p.WriteAccess = func(context.Context) (string, error) {
+		t.Error("write access checked for a refused form")
+		return repo, nil
+	}
+	if err := post(p); !errors.Is(err, refused) {
+		t.Fatalf("got %v, want the error from Confirm", err)
+	}
+	wantNothingShown(t, false, post(closePost(otherID, version, "key-1")), http.StatusNotFound)
+	if got := mustGet(t, db, id); got.State != "open" {
+		t.Fatalf("state %s after refused requests, want open", got.State)
+	}
+
+	// The reply is lost, because the repository is gone right after the commit.
+	p = closePost(id, version, "key-1")
+	p.WriteAccess = func(context.Context) (string, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.answers["repo"] = refuse(http.StatusNotFound, "")
+		return repo, nil
+	}
+	wantNothingShown(t, false, post(p), http.StatusNotFound)
+	if got := mustGet(t, db, id); got.State != "closed" {
+		t.Fatalf("state %s, want closed", got.State)
+	}
+	closer := pulls.Actor{AccountID: alice, Subject: issuer + "alice"}
+	wantCloser(t, db, id, closer)
+
+	// Without access, the closed state stays hidden too.
+	wantNothingShown(t, false, post(closePost(id, version, "key-2")), http.StatusNotFound)
+	delete(f.answers, "repo")
+
+	// A retry from another login finds the close and keeps its closer.
+	c = c.WithToken("mgt_alice-cli")
+	if err := post(closePost(id, version, "key-1")); err != nil {
+		t.Errorf("retry: %v", err)
+	}
+	wantCloser(t, db, id, closer)
+	wantNothingShown(t, false, post(closePost(id, version, "key-2")), http.StatusConflict)
+	wantNothingShown(t, false, post(closePost(otherID, otherVersion, "key-1")), http.StatusConflict)
+
+	// A refresh by another user makes the form stale.
+	if _, err := pulls.Refresh(t.Context(), db, pulls.RefreshRequest{
+		Version: pulls.VersionRef{RepositoryID: repo, PullRequestID: otherID, VersionID: otherVersion},
+		Author:  pulls.Actor{AccountID: bob, Subject: issuer + "bob"}, IdempotencyKey: "refresh",
+		SourceOID: fmt.Sprintf("%040d", 4), TargetOID: fmt.Sprintf("%040d", 5), MergeBaseOID: fmt.Sprintf("%040d", 6),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantNothingShown(t, false, post(closePost(otherID, otherVersion, "key-3")), http.StatusConflict)
+	if got := mustGet(t, db, otherID); got.State != "open" {
+		t.Errorf("state %s after a stale close, want open", got.State)
+	}
+}
+
+// Nothing here reaches the database, which is nil.
+func TestPostCloseRefused(t *testing.T) {
+	storageError := func(status int) error { return &client.Error{StatusCode: status, Message: "sentinel"} }
+	for name, tt := range map[string]struct {
+		tok    string
+		id     string // from the write check, or "" for repo
+		write  error
+		change func(*pulls.ClosePost)
+		status int
+	}{
+		"token refused":      {tok: "mgt_unknown", status: 401},
+		"service account":    {tok: "mgt_ci", status: 403},
+		"write denied":       {write: fmt.Errorf("%w: %w", client.ErrWriteDenied, storageError(403)), status: 403},
+		"session ended":      {write: storageError(401), status: 401},
+		"wrong forge secret": {write: storageError(403), status: 503},
+		"older storage":      {write: client.ErrWriteAccessUnavailable, status: 503},
+		"another repository": {id: otherRepo, status: 503},
+		"malformed version":  {change: func(p *pulls.ClosePost) { p.VersionID = "x" }, status: 422},
+		"no key":             {change: func(p *pulls.ClosePost) { p.IdempotencyKey = "" }, status: 422},
+		"malformed pull":     {change: func(p *pulls.ClosePost) { p.PullRequestID = "x" }, status: 404},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, c := newStorage(t)
+			if tt.tok == "" {
+				tt.tok = "mgt_alice"
+			}
+			p := closePost(repo, repo, "key-1")
+			p.WriteAccess = func(context.Context) (string, error) {
+				if tt.id != "" {
+					return tt.id, nil
+				}
+				return repo, tt.write
+			}
+			if tt.change != nil {
+				tt.change(&p)
+			}
+			wantNothingShown(t, false, pulls.PostClose(t.Context(), nil, c.WithToken(tt.tok), p), tt.status)
+		})
+	}
+}
