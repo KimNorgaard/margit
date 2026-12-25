@@ -721,8 +721,7 @@ Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077
 Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
 Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#data)).
 Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for [reviewer listings](#forge-reviewer-listings).
-Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for reviewer assignments.
-No code uses `reviewer_assignments` or these three columns yet.
+Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -946,9 +945,9 @@ Comments are on a version as a whole, and these rules apply to them:
 
 ## Forge reviewer listings
 
-`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it and searches the listings ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 `reviewers.NewHandler` serves the consent value, listing and withdrawing as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
-`margit-forge` doesn't mount that handler yet, nothing calls search, and the documented database role has no grants on `reviewer_listings`.
+`margit-forge` doesn't mount that handler yet, nothing calls search or assignment, and the documented database role has no grants on `reviewer_listings`.
 
 The handler first refuses a request without a bearer token, or a POST or DELETE with a malformed body or idempotency key.
 For every other request, retries included, it makes these calls to storage with the caller's own token:
@@ -994,6 +993,41 @@ Search returns the handles of listed people whose handle starts with a given tex
   A page that leaves out suspended people is filled from later listings, so neither the page nor the cursor shows that they exist.
 - The database's clock decides whether a listing has expired.
 - If storage or the database fails at any step, the search returns an error and no handles.
+
+## Forge reviewer assignments
+
+`internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
+No route calls it yet, no code removes an assignment, and the documented database role has no grants on `reviewer_assignments`.
+The code that calls it must do these steps on every request, retries included:
+
+1. Authenticate the assigner and check write access.
+1. Call `StartAssignment`, which returns the recorded result of a retry, or the account ID of the person with the handle.
+1. For a new request, ask storage whether that account is active, and refuse an inactive one in the same way as an unknown handle.
+1. Call `Assign` with that account ID.
+
+No database transaction is open while storage answers, so `Assign` checks everything again in one transaction:
+
+- It locks the pull request, inserts the idempotency key and locks the listing, in this order.
+  A close, a renewal or a withdrawal waits for the assignment, or the assignment waits and then sees the change.
+  Other operations take their locks in the same order, so they can't deadlock with it.
+- If there is no listing to lock, the assignment is refused, even if the person lists themselves again before the next check.
+  That newer listing isn't locked, so it could be withdrawn before the assignment commits.
+- The pull request must be open, and the handle and the account ID must belong to one person with an unexpired listing in the same repository.
+  The database's clock decides that after the locks are held.
+- The opener is refused by account ID, so another login of the same account doesn't help.
+- An unknown handle, a prefix, a missing or expired listing and the opener all get the same error.
+  If the opener had an error of their own, a caller could tell a suspended opener's listing from no listing.
+- A refusal rolls back, so the key stays free.
+
+An assignment and its key record who made it:
+
+- The assignment holds the assigner's account ID and acting subject, and the key holds the acting subject of its own request.
+- If the person is already assigned, the key records `keep` and the assignment keeps its first assigner.
+  This needs an unexpired listing and an open pull request too.
+- Code that adds or removes an assignment must lock the pull request first, because the choice between `assign` and `keep` depends on it.
+- The digest covers the operation, the pull request ID and the handle.
+  The same key for another pull request, another handle or another operation is a conflict and changes nothing.
+- A retry returns the first result and changes nothing, also after a close, a withdrawal, a removal or a changed handle, or through another login of the assigner's account.
 
 ## Web UI
 
