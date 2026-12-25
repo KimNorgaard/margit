@@ -1752,6 +1752,8 @@ Version 6 adds the column `parent_id` to `pull_request_comments`, for replies.
 It is null on every existing comment, and it needs no new grant.
 Version 7 adds the `reviewer_listings` and `reviewer_assignments` tables, which stay empty because nothing writes to them yet.
 Don't grant the role of `serve` anything on them.
+Version 8 adds the columns `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for reviewer listings.
+They are null on every existing key, and the migration needs no new grant.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after a migration from version 4 or earlier, before you start the new `serve` pods.
 
@@ -2073,7 +2075,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh or close a pull request or comment.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh or close a pull request or to comment is 503.
-- The [forge database](#forge-database) at schema version 7.
+- The [forge database](#forge-database) at schema version 8.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 

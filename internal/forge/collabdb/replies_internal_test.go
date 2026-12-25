@@ -41,7 +41,7 @@ FROM margit_collaboration.pull_request_comments`)
 
 	const rows = `
 SELECT concat((SELECT (to_jsonb(c) - 'parent_id')::text FROM margit_collaboration.pull_request_comments c),
-	(SELECT to_jsonb(k)::text FROM margit_collaboration.idempotency_keys k))`
+	(SELECT (to_jsonb(k) - '{listing_operation,listing_expires_at,listing_subject}'::text[])::text FROM margit_collaboration.idempotency_keys k))`
 	before := query[string](t, db, rows)
 	wantErr(t, "Read before", Read(ctx, db, noQuery), ErrOutdated)
 	wantErr(t, "Write before", Write(ctx, db, noQuery), ErrOutdated)
