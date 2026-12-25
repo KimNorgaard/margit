@@ -7,10 +7,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sync"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -22,6 +24,16 @@ const reviewPrefix = "margit.v1.Review\x00"
 // time. See docs/adr/0089-review-index.md.
 const maxReviewUploads = 32
 
+const (
+	// maxReviewReads bounds the node bytes that one push keeps for its retries.
+	// A large push can read more than this. Each attempt then reads the nodes
+	// that weren't kept from the store again.
+	maxReviewReads = 16 << 20
+
+	// maxReviewNode is the largest object worth keeping, the size limit of a node.
+	maxReviewNode = 16 << 10
+)
+
 // ErrReviewState means a manifest's review state is missing or invalid, so it
 // has no hash.
 var ErrReviewState = errors.New("wal: invalid review state")
@@ -32,7 +44,7 @@ var errReviewBatch = errors.New("wal: review index can't advance")
 
 // reviewBatch is what the caller of one commit attempt knows about its review
 // records. Each attempt needs its own, because introducers depend on the
-// manifest it replaces.
+// manifest it replaces. Only reads is the same for all attempts of a push.
 type reviewBatch struct {
 	// marker is the pod's marker for the repository. It must equal the one in
 	// the manifest.
@@ -42,6 +54,77 @@ type reviewBatch struct {
 	// keeps the earlier seq of one that it already holds. Nothing here can tell whether one is missing, so the caller answers for that. Ref
 	// records don't belong here, because the attempt derives them from its entry.
 	introducers []reviewindex.Record
+
+	// reads keeps the nodes that earlier attempts of the same push read. Nil
+	// reads every node from the store.
+	reads *reviewReads
+}
+
+// reviewReads is a Getter for review nodes that keeps those it reads from g, up
+// to maxReviewReads. One push creates it and passes it to all its attempts, and
+// nothing else shares it. Node keys are never reused, so kept bytes can't be
+// stale.
+//
+// It checks only that a body has the size the store reports. reviewindex checks
+// the bytes of every Get against the reference and key range that led to them,
+// kept or not.
+type reviewReads struct {
+	g objectstore.Getter
+
+	mu    sync.Mutex
+	nodes map[string][]byte
+	size  int
+}
+
+// Get implements objectstore.Getter for a caller that passes no version and
+// needs none back.
+func (r *reviewReads) Get(ctx context.Context, key string, _ objectstore.Version) (*objectstore.Object, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	b, ok := r.nodes[key]
+	r.mu.Unlock()
+	if !ok {
+		o, err := r.g.Get(ctx, key, "")
+		if err != nil || o.Size > maxReviewNode {
+			return o, err
+		}
+		if o.Size < 0 {
+			_ = o.Body.Close()
+			return nil, fmt.Errorf("wal: review node %s: store reports size %d", key, o.Size)
+		}
+
+		// SizedBody refuses any other length, and one byte past the size is
+		// enough for it to tell that the body is too long.
+		b, err = io.ReadAll(io.LimitReader(objectstore.SizedBody(o.Body, o.Size), o.Size+1))
+		_ = o.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		r.keep(key, b)
+	}
+	return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(b)), Size: int64(len(b))}, nil
+}
+
+func (r *reviewReads) keep(key string, b []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.nodes[key]; ok || r.size+len(b) > maxReviewReads {
+		return
+	}
+	if r.nodes == nil {
+		r.nodes = map[string][]byte{}
+	}
+	r.nodes[key] = b
+	r.size += len(b)
+}
+
+// drop forgets every node.
+func (r *reviewReads) drop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nodes, r.size = nil, 0
 }
 
 // ReviewHash returns the SHA-384 of the review state in m, the manifest of
@@ -119,9 +202,18 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 		return nil, err
 	}
 
+	g := w.guard.g
+	if b.reads != nil {
+		g = b.reads
+	}
+
 	// Without records, Update returns the same root and sends no request.
-	root, nodes, err := reviewindex.Update(ctx, w.guard.g, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), records)
+	root, nodes, err := reviewindex.Update(ctx, g, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), records)
 	if err != nil {
+		// The error can come from damaged bytes that reads kept.
+		if b.reads != nil {
+			b.reads.drop()
+		}
 		return nil, err
 	}
 	next.Review = &margitv1.ReviewState{Marker: r.GetMarker(), ThroughSeq: next.GetSeq(), Root: root}
