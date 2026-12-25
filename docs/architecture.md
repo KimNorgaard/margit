@@ -277,6 +277,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - HEAD and the default branch come from the manifest.
   The cache rewrites its copy whenever it reads a new manifest version, before any git process runs against that version.
 - Each WAL entry signs the hash of the refs, default branch and visibility its manifest holds after the entry commits ([ADR 0052](adr/0052-signed-state-hash.md)).
+  If the manifest has review state, the entry signs its hash too ([ADR 0089](adr/0089-review-index.md)).
   A pod reads every manifest it serves, authorizes on or commits on top of through `wal.Guard`.
   The guard refuses a manifest whose `seq` is below the highest the pod accepted or committed before the read, or whose state differs from the hash in the entry at its `seq`.
   It also refuses a manifest whose review state, or its absence, doesn't match the review hash in that entry ([ADR 0089](adr/0089-review-index.md)).

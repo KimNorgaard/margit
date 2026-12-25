@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-24
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -527,7 +527,7 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 5 | `actor_token_id` | `string` | ID of the access token the actor authenticated with, empty when none was used. |
 | 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
-| 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty in this specification. |
+| 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty when the manifest has none. |
 | 9 | `actor_account_id` | `string` | ULID of the actor's human account, empty when authentication found none. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
@@ -598,9 +598,14 @@ It is SHA-384 over these bytes, in order:
 
 The root's digest covers the digests of its children, so one hash covers the whole index.
 
+- A writer MUST set `review_sha384` to the hash of `review` in the manifest that the entry's compare-and-swap writes, including when it retries on a newer manifest, and MUST leave it empty when that manifest has no `review`.
+
+A hash left over from an earlier attempt would make every pod refuse the manifest that the retry commits.
+A writer that finds invalid `review` stops before it uploads the entry or any review node.
+
 A manifest matches the entry at its `seq` in two cases.
 It has no `review` and the entry has an empty `review_sha384`, or it has valid `review` (Section 3.5) whose hash equals `review_sha384`.
-A manifest that this specification recognizes has no `review`, so any non-empty `review_sha384` in that entry is a mismatch today, and no writer sets the field yet.
+A manifest that this specification recognizes has no `review`, so every entry that commits has an empty `review_sha384` today, and any other value is a mismatch.
 A pod refuses a manifest that doesn't match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports it ([Spec 13, Storage API](13-storage-api.md), section 12).
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
