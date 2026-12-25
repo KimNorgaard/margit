@@ -937,9 +937,10 @@ Comments are on a version as a whole, and these rules apply to them:
 
 ## Forge reviewer listings
 
-`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing and withdraws it ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it and searches the listings ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 No route calls it yet, and the documented database role has no grants on `reviewer_listings`.
-The code that calls it must authenticate the person and check write access on every request, retries included.
+The code that lists or withdraws must authenticate the person and check write access on every request, retries included.
+Search makes these checks itself.
 
 - Listing, renewing and withdrawing need a consent value, so that a request from before a restore can be refused ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)).
   The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-reviewer-consent-v1`, the account ID and the repository ID, separated by NUL.
@@ -960,6 +961,21 @@ The code that calls it must authenticate the person and check write access on ev
   It is the only record of who withdrew a listing, because the row in `reviewer_listings` is gone.
 - A retry with the same consent value returns the first result and doesn't touch the listing or the recorded subject, even through another login of the account.
   A late retry therefore can't undo a withdrawal, remove a newer listing or bring back one that an operator deleted after a restore.
+
+Search returns the handles of listed people whose handle starts with a given text, in byte order.
+
+- It asks storage for the caller, who must be a person with an account, and for the repository ID.
+  It then calls the active accounts route with an empty list, which checks write access before the first database read.
+- Each step reads up to 100 unexpired listings of that repository ID and sends their account IDs to the active accounts route.
+  It repeats until the page is full and one more active person is found, or no listings are left.
+  An empty batch is sent too, so storage always checks write access after the last read.
+- Every answer must name the same repository ID, or the search fails.
+- No database transaction is open while storage answers.
+- The prefix is matched literally, so `_` is no wildcard.
+- The cursor is the last handle returned.
+  A page that leaves out suspended people is filled from later listings, so neither the page nor the cursor shows that they exist.
+- The database's clock decides whether a listing has expired.
+- If storage or the database fails at any step, the search returns an error and no handles.
 
 ## Web UI
 
