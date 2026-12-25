@@ -22,6 +22,10 @@ const SchemaVersion = 2
 // it, and the next write stores SchemaVersion.
 const uncheckedVersion = 1
 
+// reviewVersion is the schema version of a manifest with review state. Only
+// encodeReview and decodeReview accept it.
+const reviewVersion = 3
+
 // checksumTag starts the last field of a manifest, which is sha384 (field 10,
 // length-delimited) with a length of 48.
 const checksumTag = "\x52\x30"
@@ -71,7 +75,13 @@ func Encode(m *margitv1.Manifest) ([]byte, error) {
 	if err := Validate(m); err != nil {
 		return nil, err
 	}
-	m.SchemaVersion, m.Sha384 = SchemaVersion, nil
+	return seal(m, SchemaVersion)
+}
+
+// seal sets m's schema version and encodes m with a checksum. The caller has
+// validated m.
+func seal(m *margitv1.Manifest, version uint32) ([]byte, error) {
+	m.SchemaVersion, m.Sha384 = version, nil
 	b, err := proto.Marshal(m)
 	if err != nil {
 		return nil, fmt.Errorf("manifest: encode: %w", err)
@@ -93,6 +103,20 @@ func Checked(m *margitv1.Manifest) bool {
 // Decode checks a manifest's checksum, if its schema version has one, and
 // decodes and validates it. The result has no checksum.
 func Decode(b []byte) (*margitv1.Manifest, error) {
+	m, err := open(b, SchemaVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := Validate(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// open decodes a manifest and removes its checksum, which it checks only in
+// schema version checked. The caller must refuse every other version except
+// uncheckedVersion.
+func open(b []byte, checked uint32) (*margitv1.Manifest, error) {
 	m := &margitv1.Manifest{}
 	if err := proto.Unmarshal(b, m); err != nil {
 		return nil, fmt.Errorf("%w: decode: %w", ErrCorrupt, err)
@@ -101,7 +125,7 @@ func Decode(b []byte) (*margitv1.Manifest, error) {
 	// The checksum covers the stored bytes, because encoding m again can give
 	// others.
 	switch m.GetSchemaVersion() {
-	case SchemaVersion:
+	case checked:
 		if !checksumMatches(b, m.GetSha384()) {
 			return nil, fmt.Errorf("%w: checksum mismatch", ErrCorrupt)
 		}
@@ -112,9 +136,6 @@ func Decode(b []byte) (*margitv1.Manifest, error) {
 		}
 	}
 	m.Sha384 = nil
-	if err := Validate(m); err != nil {
-		return nil, err
-	}
 	return m, nil
 }
 
@@ -142,6 +163,12 @@ func Validate(m *margitv1.Manifest) error {
 	if m.GetReview() != nil {
 		return fmt.Errorf("%w: review state in schema version %d", ErrCorrupt, m.GetSchemaVersion())
 	}
+	return checkRefs(m)
+}
+
+// checkRefs checks the default branch and the refs, which have the same rules
+// in every schema version.
+func checkRefs(m *margitv1.Manifest) error {
 	if err := refname.CheckBranch(m.GetDefaultBranch()); err != nil {
 		return fmt.Errorf("%w: %w", ErrDefaultBranch, err)
 	}
