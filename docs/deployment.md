@@ -2322,7 +2322,7 @@ A restore of the bucket needs a `restored-` marker for every repository in it, i
 - The pod reads the file only at startup, so a changed file needs a rollout.
 - Give every pod the same file.
   During a rollout, old and new pods hold different markers.
-- Once review can be enabled, don't remove the `initial-` marker of an enabled repository, and change it only for a restore.
+- Once review can be enabled, don't remove the `initial-` marker of an enabled repository, and change it only for a restore or to [give up its review index](recovery.md#give-up-a-review-index).
   While the repository's review index is complete, a pod that holds no marker for it, or another `initial-` marker, refuses pushes and changes of its visibility or default branch.
 
 ### Markers in a restore

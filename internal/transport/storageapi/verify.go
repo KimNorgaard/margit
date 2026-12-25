@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -115,6 +117,7 @@ func damage(err error) bool {
 	for _, target := range []error{
 		objectstore.ErrNotFound, wal.ErrCorrupt, checkpoint.ErrCorrupt, checkpoint.ErrRepoID,
 		manifest.ErrCorrupt, manifest.ErrRefs, manifest.ErrDefaultBranch, signing.ErrSignature,
+		reviewindex.ErrNode,
 	} {
 		if errors.Is(err, target) {
 			return true
@@ -157,6 +160,8 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 	want := m.GetSeq()
 	holder := manifest.Key(v.repoID)
 	descs, older := m.GetEntries(), m.GetCheckpoint()
+	headPrefix := fmt.Sprintf("repos/%s/wal/%020d-", v.repoID, m.GetSeq())
+	headFound := false
 	for {
 		for i := len(descs) - 1; i >= 0; i-- {
 			seq, err := entrySeq(v.repoID, descs[i])
@@ -170,6 +175,12 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 				v.replay.end()
 			}
 			want = seq - 1
+
+			// Only the entry that wal.Guard takes as the head vouches for the
+			// review index. Guard matches the padded key, and entrySeq also
+			// accepts other paddings.
+			head := !headFound && strings.HasPrefix(descs[i].GetKey(), headPrefix)
+			headFound = headFound || head
 			_, e, err := wal.Read(ctx, v.h.Store, v.h.Verifier, v.repoID, descs[i])
 			switch {
 			case damage(err):
@@ -181,6 +192,10 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 				if e.GetSeq() == m.GetSeq() {
 					if err := wal.CheckReviewHash(v.repoID, m, e); err != nil {
 						v.problem(descs[i].GetKey(), "the entry %v", err)
+					} else if head {
+						if err := v.review(ctx, m.GetReview()); err != nil {
+							return err
+						}
 					}
 				}
 				if msg := v.replay.undo(e); msg != "" {
@@ -210,6 +225,39 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 	}
 	v.replay.end()
 	return nil
+}
+
+// review reads every node of the index that r names, or nothing without review
+// state. The caller has checked r against the signed head entry. An index that
+// ends below the manifest's seq is valid, and its nodes are checked too.
+//
+// A missing node is always a problem, because nothing deletes nodes yet. Before
+// GC does, this has to handle a node that a commit replaced during the walk. A
+// missing node alone doesn't show that, so it must never be skipped unchecked.
+func (v *check) review(ctx context.Context, r *margitv1.ReviewState) error {
+	if r == nil {
+		return nil
+	}
+	g := &lastGet{Getter: v.h.Store}
+	err := reviewindex.Walk(ctx, g, v.repoID, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil })
+	if damage(err) {
+		// The nodes below a damaged one can't be found, and Walk stops there.
+		v.problem(g.key, "review index: %v", err)
+		return nil
+	}
+	return err
+}
+
+// lastGet remembers the key of the last request. Walk reads one node at a time
+// and stops at the first bad one, so that is the key of the bad node.
+type lastGet struct {
+	objectstore.Getter
+	key string
+}
+
+func (g *lastGet) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	g.key = key
+	return g.Getter.Get(ctx, key, ifNoneMatch)
 }
 
 // packs reads each pack's data and index and compares them with the
