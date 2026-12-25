@@ -1,0 +1,103 @@
+package manifest
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/KimNorgaard/margit/internal/refname"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const (
+	maxRefPolicyRules    = 100
+	maxRequiredApprovals = 100
+
+	// maxRefPolicyJSON leaves 4 KiB of the Storage API's 64 KiB request body for
+	// the rest of a request that sets the rules.
+	maxRefPolicyJSON = 60 << 10
+)
+
+// ErrRefPolicy means a ref policy is missing or invalid. Its errors give the
+// position of a rule and never its ref name, which can have any length.
+var ErrRefPolicy = errors.New("manifest: invalid ref policy")
+
+// CheckRefPolicy returns ErrRefPolicy unless p is a valid ref policy. One invalid
+// rule refuses the whole policy. A policy without rules is valid, and a nil one
+// isn't. See docs/adr/0093-ref-policy.md.
+func CheckRefPolicy(p *margitv1.RefPolicy) error {
+	switch {
+	case p == nil:
+		return fmt.Errorf("%w: missing", ErrRefPolicy)
+	case len(p.ProtoReflect().GetUnknown()) > 0:
+		return fmt.Errorf("%w: unknown field", ErrRefPolicy)
+	case !ulid.Valid(p.GetRevision()):
+		return fmt.Errorf("%w: revision isn't a ULID", ErrRefPolicy)
+	case len(p.GetRules()) > maxRefPolicyRules:
+		return fmt.Errorf("%w: more than %d rules", ErrRefPolicy, maxRefPolicyRules)
+	}
+
+	// Strictly increasing names make each branch unique.
+	var prev []byte
+	refBytes := 0
+	for i, r := range p.GetRules() {
+		var reason string
+		switch {
+		case len(r.ProtoReflect().GetUnknown()) > 0:
+			reason = "unknown field"
+		case !bytes.HasPrefix(r.GetRef(), []byte("refs/heads/")) || !refname.Valid(r.GetRef()):
+			reason = "ref isn't a valid name under refs/heads/"
+		case r.GetRequiredApprovals() > maxRequiredApprovals:
+			reason = fmt.Sprintf("required_approvals isn't 0 to %d", maxRequiredApprovals)
+		case bytes.Compare(prev, r.GetRef()) >= 0:
+			reason = "ref isn't after the one before it"
+		}
+		if reason != "" {
+			return fmt.Errorf("%w: rule %d: %s", ErrRefPolicy, i, reason)
+		}
+
+		// The JSON is always longer than the names, so this refuses nothing that
+		// fits, and it bounds what rulesJSONSize allocates. Adding first could
+		// overflow a 32-bit int.
+		if len(r.GetRef()) > maxRefPolicyJSON-refBytes {
+			return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, maxRefPolicyJSON)
+		}
+		refBytes += len(r.GetRef())
+		prev = r.GetRef()
+	}
+
+	n, err := rulesJSONSize(p.GetRules())
+	if err != nil {
+		return fmt.Errorf("%w: rules as JSON: %w", ErrRefPolicy, err)
+	}
+	if n > maxRefPolicyJSON {
+		return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, maxRefPolicyJSON)
+	}
+	return nil
+}
+
+// rulesJSONSize returns the size of rules as compact JSON, with ref names in the
+// form of docs/adr/0034-storage-api-git-read.md. Stored policies depend on the
+// result, so a new rule field must not change it for rules that don't use it.
+func rulesJSONSize(rules []*margitv1.RefPolicyRule) (int, error) {
+	type rule struct {
+		Ref               string `json:"ref"`
+		RefRaw            []byte `json:"ref_raw"`
+		RequiredApprovals uint64 `json:"required_approvals"`
+	}
+	out := make([]rule, len(rules))
+	for i, r := range rules {
+		out[i] = rule{strings.ToValidUTF8(string(r.GetRef()), "\uFFFD"), r.GetRef(), r.GetRequiredApprovals()}
+	}
+
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		return 0, err
+	}
+	return b.Len() - len("\n"), nil
+}

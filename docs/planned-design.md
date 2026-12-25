@@ -128,10 +128,11 @@ Policy data comes from three places:
 
 ### Ref policy
 
-[ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches, which is not built yet.
+[ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
+[architecture.md](architecture.md#ref-policy-format) covers the format, which exists.
+Storing and enforcing a policy are not built yet.
 
-- A repository's policy is a list of rules in its manifest.
-  Each rule names one exact branch and the number of approvals it requires.
+- The manifest holds the repository's policy, and each WAL entry signs its hash.
 - A branch with a rule can't be deleted or force-pushed.
   If the rule requires approvals, the branch moves only through a merge.
 - The check runs after authorization and git's object checks, on every push and merge.

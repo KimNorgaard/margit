@@ -6,7 +6,7 @@ Stateless pods serve Git over HTTP and keep every durable byte in one bucket, so
 This document describes how the parts that run today fit together, and why.
 The [specs](spec/01-overview.md) define formats, protocols and limits, and the [ADRs](adr/) record the decisions.
 Where this document and a spec disagree, the spec is right.
-The design of features that are not built yet, such as SSH, OpenFGA, ref policy, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
+The design of features that are not built yet, such as SSH, OpenFGA, ref policy enforcement, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
 
@@ -663,6 +663,20 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
   Only a principal who is allowed the requested action learns that it is missing or broken, so a refused client can't tell which repositories exist.
 
 [Spec 9](spec/09-auth.md#8-authorization) defines scopes, the authorizer and admission.
+
+### Ref policy format
+
+A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
+The format, its validation and its hash exist, but nothing stores or enforces a policy yet ([planned design](planned-design.md#ref-policy)).
+
+- Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
+- A policy has at most 100 rules, one per branch and sorted by name, and a revision that is new on every write.
+- The rules take at most 60 KiB as JSON, so an admin can send every policy back in one Storage API request ([ADR 0098](adr/0098-required-status-checks.md)).
+- One invalid rule or unknown field refuses the whole policy, because skipping a rule would unprotect its branch.
+- The hash is a SHA-384 of the revision and the rules in a fixed byte form.
+  An invalid policy has no hash.
+
+[Spec 4](spec/04-formats.md#36-ref-policy) defines the format.
 
 ## Audit
 
