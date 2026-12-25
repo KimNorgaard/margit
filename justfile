@@ -196,7 +196,7 @@ conformance: _tlc
     mkdir histories
     MARGIT_TLC_JAR="$PWD/{{ tlc_jar }}" go test -race -count=1 -tags e2e -run '^TestConformance' -v -artifacts -outputdir "$PWD/histories" ./internal/wal/
 
-# Check the TLA+ model in model/ with TLC, which needs Java. Without arguments, run every configuration and every variant in model/broken.txt, about 7 minutes.
+# Check the TLA+ model in model/ with TLC, which needs Java. Without arguments, run every configuration and every variant in model/broken.txt, about 9 minutes.
 [positional-arguments]
 model *configs: _tlc
     #!/usr/bin/env bash
@@ -207,6 +207,7 @@ model *configs: _tlc
     tlc() {
         local module=model/Margit.tla
         if [[ "$config" == sessions/* ]]; then module=model/sessions/Sessions.tla; fi
+        if [[ "$config" == review/* ]]; then module=model/review/Review.tla; fi
         java -XX:+UseParallelGC -cp "{{ tlc_jar }}" tlc2.TLC -workers auto -metadir "$tmp/states" -config "$1" "$module" > "$tmp/out" 2>&1
     }
 
@@ -235,11 +236,12 @@ model *configs: _tlc
             fi
             rm -rf "$tmp/states"
         done < model/broken.txt
-        set -- model/*.cfg model/sessions/*.cfg
+        set -- model/*.cfg model/sessions/*.cfg model/review/*.cfg
     fi
     for config in "$@"; do
         case "$config" in
             sessions/*|*/sessions/*) config="sessions/$(basename "$config" .cfg)" ;;
+            review/*|*/review/*) config="review/$(basename "$config" .cfg)" ;;
             *) config="$(basename "$config" .cfg)" ;;
         esac
         if tlc "model/$config.cfg"; then
