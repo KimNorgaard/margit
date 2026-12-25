@@ -111,6 +111,10 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
 - [ ] **S7. GC of review nodes.** Write daily observations and delete only the nodes that ADR 0094 allows.
   ADRs [0089] and [0094].
     - Needs S6.
+    - Merged so far: the observations that GC can write (PR 905), which `serve` doesn't turn on yet.
+      The pull request from branch `feat/review-index-parallel-walk` adds `WalkParallel` in `internal/reviewindex`, which reads a tree with up to 32 reads at a time.
+      GC doesn't call it yet.
+      It has to read the current and the observed tree with it, and delete nothing in a batch if either walk fails.
     - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
       `verify` still reports the first node it finds missing from the index it started with, even if GC deleted that node during the walk ([Spec 13, section 12](spec/13-storage-api.md#12-verify)).
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
@@ -257,6 +261,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
         - Pushes of 5,000 refs without commits, and of 1,000 commits into full leaves.
         - A GC pass with 1.1 million live nodes, a day's dead nodes, 20 ms of store latency, 1 push per second and a pod restart during the pass.
           Record the pass time, the garbage left, the memory and the push p95.
+          `BenchmarkWalk` in `internal/reviewindex` covers only a small tree in memory and doesn't replace this run.
         - The heap under concurrent pushes, and the cost of index hashing and repeated history walks (left open by PRs 892 and 888).
 - [ ] **R3. Failure tests and formal model.** Cover the paths that cross several items.
   [#36], [#39], [#51], ADRs [0086], [0087], [0093] and [0094].

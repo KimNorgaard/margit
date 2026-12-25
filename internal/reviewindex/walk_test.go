@@ -89,6 +89,12 @@ func TestWalkInvalidInput(t *testing.T) {
 		if !errors.Is(err, reviewindex.ErrNode) || g.gets != 0 {
 			t.Errorf("%s: got %v after %d requests, want ErrNode and none", name, err, g.gets)
 		}
+
+		l := &keyLog{Getter: s}
+		got, err := walkParallel(t, l, tt.repo, tt.root, tt.through)
+		if !errors.Is(err, reviewindex.ErrNode) || len(got)+len(l.keys) != 0 {
+			t.Errorf("%s, parallel: got %v after %d nodes and %d requests, want ErrNode and none", name, err, len(got), len(l.keys))
+		}
 	}
 }
 
@@ -128,6 +134,19 @@ func TestWalkUnreadableNode(t *testing.T) {
 			if !slices.Equal(got, keys[:i]) || g.gets != i+1 {
 				t.Errorf("%s node %d: %d nodes and %d requests, want %d and %d", name, i, len(got), g.gets, i, i+1)
 			}
+
+			s.Add(fake.Rule{Op: fake.OpGet, Key: keys[i], Times: 1, Fault: tt.fault})
+			got, err = walkParallel(t, s, idA, root, treeThrough)
+			if !errors.Is(err, tt.want) || errors.Is(err, reviewindex.ErrNode) != errors.Is(tt.want, reviewindex.ErrNode) {
+				t.Errorf("%s node %d, parallel: got %v, want %v", name, i, err, tt.want)
+				continue
+			}
+			if i > 0 && !strings.Contains(err.Error(), keys[i]) {
+				t.Errorf("%s node %d, parallel: error doesn't name the object: %v", name, i, err)
+			}
+			if slices.Contains(got, keys[i]) {
+				t.Errorf("%s node %d, parallel: visited the bad node", name, i)
+			}
 		}
 	}
 }
@@ -153,14 +172,23 @@ func TestWalkMalformedNode(t *testing.T) {
 		"seq past the end":     leaf(record(refKey2, 6, "")),
 		"later seq is too big": leaf(record(refKey2, 5, ""), record(refKey3, 6, "")),
 	} {
-		keys, _, err := walk(t, s, second(child), 5)
+		root := second(child)
+		keys, _, err := walk(t, s, root, 5)
 		if !errors.Is(err, reviewindex.ErrNode) || len(keys) != 2 {
 			t.Errorf("%s: got %v after %d nodes, want ErrNode after 2", name, err, len(keys))
 		}
+		// The good child can come before or after the error.
+		if keys, err := walkParallel(t, s, idA, root, 5); !errors.Is(err, reviewindex.ErrNode) || len(keys) > 2 {
+			t.Errorf("%s, parallel: got %v after %d nodes, want ErrNode after at most 2", name, err, len(keys))
+		}
 	}
 
-	if keys, _, err := walk(t, s, putNode(t, s, leaf(record(refKey1, 6, ""))), 5); !errors.Is(err, reviewindex.ErrNode) || len(keys) != 0 {
+	root := putNode(t, s, leaf(record(refKey1, 6, "")))
+	if keys, _, err := walk(t, s, root, 5); !errors.Is(err, reviewindex.ErrNode) || len(keys) != 0 {
 		t.Errorf("root with a seq past the end: got %v after %d nodes, want ErrNode after none", err, len(keys))
+	}
+	if keys, err := walkParallel(t, s, idA, root, 5); !errors.Is(err, reviewindex.ErrNode) || len(keys) != 0 {
+		t.Errorf("root with a seq past the end, parallel: got %v after %d nodes, want ErrNode after none", err, len(keys))
 	}
 }
 
