@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +67,49 @@ func FuzzOIDLines(f *testing.F) {
 		}
 		if (err == nil) != valid || valid && !bytes.Equal(got, b) {
 			t.Fatalf("%q read as %q, %v", b, got, err)
+		}
+	})
+}
+
+// FuzzParseLookUp checks that cat-file's answer is taken only if it says for
+// every commit, in order, whether the repository held it. A wrong answer could
+// hide that an earlier introducer is unknown.
+func FuzzParseLookUp(f *testing.F) {
+	commits := []string{testOID, strings.Repeat("2", 40), strings.Repeat("3", 40)}
+	f.Add([]byte(commits[0]+" commit\n"+commits[1]+" missing\n"+commits[2]+" commit\n"), uint8(3))
+	f.Add([]byte(commits[1]+" missing\n"+commits[0]+" commit\n"), uint8(2))
+	f.Add([]byte(commits[0]+" commit\n"), uint8(2))
+	f.Add([]byte(commits[0]+" commit\n"+commits[1]+" missing\n"), uint8(1))
+	f.Add([]byte(commits[0]+" tree\n"), uint8(1))
+	f.Add([]byte(commits[0]+" missing"), uint8(1))
+	f.Add([]byte(commits[0]+" missing\r\n"), uint8(1))
+	f.Add([]byte{}, uint8(0))
+	f.Fuzz(func(t *testing.T, b []byte, n uint8) {
+		asked := commits[:int(n)%(len(commits)+1)]
+
+		// Every valid answer, as each commit is either held or missing.
+		var want []introducedCommit
+		valid := false
+		for set := range 1 << len(asked) {
+			var answer string
+			found := make([]introducedCommit, 0, len(asked))
+			for i, c := range asked {
+				held := set>>i&1 == 1
+				if held {
+					answer += c + " commit\n"
+				} else {
+					answer += c + " missing\n"
+				}
+				found = append(found, introducedCommit{OID: c, Held: held})
+			}
+			if answer == string(b) {
+				want, valid = found, true
+			}
+		}
+
+		got, err := parseLookUp(b, asked)
+		if (err == nil) != valid || !slices.Equal(got, want) {
+			t.Fatalf("%q for %d commits read as %v, %v, want %v", b, len(asked), got, err, want)
 		}
 	})
 }

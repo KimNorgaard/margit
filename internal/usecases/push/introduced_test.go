@@ -30,8 +30,24 @@ func update(old, next, ref string) *margitv1.RefUpdate {
 	return &margitv1.RefUpdate{Ref: []byte(ref), OldOid: old, NewOid: next}
 }
 
-// introduced runs IntroducedCommits on m, with a pack of revs in quarantine.
+// oids returns the sorted object IDs of commits.
+func oids(commits []push.IntroducedCommit, err error) ([]string, error) {
+	ids := make([]string, 0, len(commits))
+	for _, c := range commits {
+		ids = append(ids, c.OID)
+	}
+	slices.Sort(ids)
+	return ids, err
+}
+
+// introduced returns the object IDs that lookUp finds.
 func (e *env) introduced(gitDir string, m *margitv1.Manifest, updates []*margitv1.RefUpdate, revs []string) ([]string, error) {
+	e.t.Helper()
+	return oids(e.lookUp(gitDir, m, updates, revs))
+}
+
+// lookUp runs IntroducedCommits on m, with a pack of revs in quarantine.
+func (e *env) lookUp(gitDir string, m *margitv1.Manifest, updates []*margitv1.RefUpdate, revs []string) ([]push.IntroducedCommit, error) {
 	e.t.Helper()
 	var q string
 	if len(revs) > 0 {
@@ -42,9 +58,7 @@ func (e *env) introduced(gitDir string, m *margitv1.Manifest, updates []*margitv
 		defer func() { _ = os.RemoveAll(q) }()
 		git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 	}
-	got, err := push.IntroducedCommits(e.ctx, push.Request{Git: e.runner(), GitDir: gitDir, Quarantine: q}, m, updates)
-	slices.Sort(got)
-	return got, err
+	return push.IntroducedCommits(e.ctx, push.Request{Git: e.runner(), GitDir: gitDir, Quarantine: q}, m, updates)
 }
 
 // inCache runs fn on the cache repository and the manifest it holds.
@@ -161,6 +175,54 @@ func (e *env) loseTo(other string, updates []*margitv1.RefUpdate) (first, retry 
 		}
 	})
 	return first, retry, err
+}
+
+// A commit that a deleted branch left behind stays apart from one that only the
+// quarantine has, even if the push brings both.
+func TestIntroducedHeld(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
+	c2 := e.commit()
+	c3 := e.commit()
+	updates := []*margitv1.RefUpdate{update(c1, c3, "refs/heads/main")}
+	both := []string{c3, "^" + c1}
+
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		want := []push.IntroducedCommit{{OID: c3}, {OID: c2}}
+		if got, err := e.lookUp(gitDir, snap.Manifest, updates, both); err != nil || !slices.Equal(got, want) {
+			t.Errorf("before: %v, %v, want %v", got, err, want)
+		}
+
+		// Another pod commits c2 and deletes its branch again. This cache
+		// still lacks the pack, so it can't tell that the repository has c2.
+		other := *e
+		other.c = cache.New(t.TempDir(), e.s, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
+		if err := other.push(line(zero, c2, "refs/heads/gone"), []string{c2, "^" + c1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := other.push(line(c2, zero, "refs/heads/gone"), noQuarantine); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.lookUp(gitDir, e.manifest().Manifest, updates, both); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("out of date cache: %v, %v, want ErrNotExist", got, err)
+		}
+	})
+
+	e.inCache(func(gitDir string, snap manifest.Snapshot) {
+		want := []push.IntroducedCommit{{OID: c3}, {OID: c2, Held: true}}
+		for name, revs := range map[string][]string{"both in quarantine": both, "only c3 in quarantine": {c3, "^" + c2}} {
+			calls := e.countGit()
+			if got, err := e.lookUp(gitDir, snap.Manifest, updates, revs); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s: %v, %v, want %v", name, got, err, want)
+			}
+
+			// The two walks and one cat-file.
+			if n := calls(); n != 3 {
+				t.Errorf("%s: git ran %d times, want 3", name, n)
+			}
+		}
+	})
 }
 
 // A deletion that wins the CAS leaves the retry to introduce what the deleted
@@ -481,7 +543,7 @@ case "$*" in *cat-file*) echo "%[1]s commit"; exit ;; esac
 case "$in" in *^*) echo %[1]s; exit ;; esac
 %[2]s
 `, c1, walk))
-		return push.IntroducedCommits(ctx, push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
+		return oids(push.IntroducedCommits(ctx, push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")}))
 	}
 
 	for name, tc := range map[string]struct {
@@ -523,11 +585,12 @@ case "$*" in *cat-file*) echo "%[1]s commit" ;; *) echo %[1]s ;; esac
 		if err := os.WriteFile(page, []byte(strings.Repeat(c1+"\n", 1001)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fakeGit(t, fmt.Sprintf(`cat >/dev/null
-case "$*" in *cat-file*) echo "%[1]s commit" ;; *--max-count*) cat %[2]q ;; *) echo %[1]s ;; esac
+		fakeGit(t, fmt.Sprintf(`case "$*" in *cat-file*) exec sed 's/$/ commit/' ;; esac
+cat >/dev/null
+case "$*" in *--max-count*) cat %[2]q ;; *) echo %[1]s ;; esac
 `, c1, page))
 		got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
-		if err == nil || errors.Is(err, push.ErrRefused) {
+		if err == nil || !strings.Contains(err.Error(), "listed the excluded commit") {
 			t.Errorf("introduced %v, %v, want an error", got, err)
 		}
 	})
@@ -548,6 +611,43 @@ case "$*" in *cat-file*) echo "%[1]s commit" ;; *--max-count*) cat %[2]q ;; *) e
 			t.Errorf("introduced %v, %v, want the walk canceled", got, err)
 		}
 	})
+}
+
+// Only a compromised git answers a lookup with anything but one line per commit.
+func TestIntroducedLookUpAnswer(t *testing.T) {
+	c1, c2 := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	for name, tc := range map[string]struct {
+		answer string
+		want   []push.IntroducedCommit
+	}{
+		"mixed":             {c1 + " commit\n" + c2 + " missing\n", []push.IntroducedCommit{{OID: c1, Held: true}, {OID: c2}}},
+		"none held":         {c1 + " missing\n" + c2 + " missing\n", []push.IntroducedCommit{{OID: c1}, {OID: c2}}},
+		"empty":             {"", nil},
+		"line left out":     {c1 + " commit\n", nil},
+		"wrong order":       {c2 + " missing\n" + c1 + " commit\n", nil},
+		"same commit":       {c1 + " commit\n" + c1 + " commit\n", nil},
+		"another type":      {c1 + " commit\n" + c2 + " tree\n", nil},
+		"no state":          {c1 + " commit\n" + c2 + "\n", nil},
+		"no newline":        {c1 + " commit\n" + c2 + " missing", nil},
+		"line too many":     {c1 + " commit\n" + c2 + " commit\n\n", nil},
+		"longer than asked": {strings.Repeat(c1+" commit\n", 3), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "answer")
+			if err := os.WriteFile(file, []byte(tc.answer), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			// The manifest has no refs, so the old walk lists nothing.
+			fakeGit(t, fmt.Sprintf(`cat >/dev/null
+case "$*" in *cat-file*) cat %q ;; *--max-count*) echo %s; echo %s ;; esac
+`, file, c1, c2))
+			got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, &margitv1.Manifest{}, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
+			if !slices.Equal(got, tc.want) || (err == nil) != (tc.want != nil) || errors.Is(err, push.ErrRefused) {
+				t.Errorf("introduced %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
 }
 
 // A pack file that isn't the one in the manifest can lack commits that an old
