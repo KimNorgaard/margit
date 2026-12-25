@@ -454,7 +454,8 @@ It takes them down from the root, reads each node on their paths once, and sends
 It then builds the changed leaves, the branches above them, and last the root.
 Each new node has a key with a fresh ULID, and a branch keeps its reference to every child that did not change.
 The old nodes stay as they are, so a reader that started from the old root still finds the old index.
-The writer builds every node before the first upload, so a change that it refuses while it prepares the index leaves nothing in the bucket.
+The writer builds every node before the first upload, the pack of a push included, so a change that it refuses while it prepares the index leaves nothing in the bucket.
+A retry builds its nodes after the uploads of the earlier attempts.
 A commit without records keeps the root it has.
 
 A push that loses its compare-and-swap prepares the index again from the newer manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
@@ -492,6 +493,9 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - A writer MUST NOT change `review` if its `through_seq` differs from the `seq` of the manifest that the commit replaces, or if the writer holds a `restored-` marker for the repository.
   The first case means that an earlier commit left its records out, and a higher `through_seq` would hide that.
   In the second case, a restore can have dropped records.
+- If `through_seq` equals the `seq` of the manifest that a push replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the push unless the marker it holds equals `marker` in `review`.
+  This includes a writer that holds no marker or a malformed one.
+  It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -568,13 +572,13 @@ The writer then turns these commits into introducer records (Section 3.5.1).
 - A writer MUST refuse to raise `through_seq` for a push if the `actor_account_id` of the entry is neither empty nor a ULID.
   The literal `unattributed` in that field is refused too, because no account check returns it.
 
-What a writer does when it holds no marker for the repository is not specified yet.
-
 The writer then uploads the new nodes, at most 32 at a time, and each request has a timeout of 10 seconds.
 The nodes need no order among themselves, because no reader can find one before a manifest names the new root.
 What does matter is that all of them are stored before the commit goes on.
 A root that names a missing node would make every later change on that path fail.
 
+- In the first attempt of a push that raises `through_seq`, the writer MUST find the introduced commits and build every new node before it uploads the pack.
+  A push that can't advance the index then leaves no pack behind.
 - A writer MUST upload each new node with a create-only PUT.
 - A writer MUST stop the commit attempt if the upload of any node fails, including with precondition failed or an unknown outcome, and MUST NOT send that upload again.
   A second PUT after a lost reply would fail on the writer's own node, and a new attempt has fresh keys anyway.

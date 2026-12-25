@@ -224,6 +224,50 @@ func TestPushRetryBounds(t *testing.T) {
 	}
 }
 
+// TestPushRetrySlowRecheck checks that a recheck which uses up the ten seconds
+// since the first CAS, or the caller's deadline, ends the push as a conflict
+// before it signs another entry.
+func TestPushRetrySlowRecheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		recheck, deadline time.Duration
+		cas               int
+	}{
+		"just inside": {recheck: 10*time.Second - time.Nanosecond, deadline: time.Hour, cas: 2},
+		"ten seconds": {recheck: 10 * time.Second, deadline: time.Hour, cas: 1},
+		"deadline":    {recheck: 5 * time.Second, deadline: 5 * time.Second, cas: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := fake.New(nil)
+				snap := setup(t, s)
+				r := &rival{writerStore: s, s: s, t: t, times: math.MaxInt, write: rewrite}
+				ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+				defer cancel()
+				slow := func(_, _ *margitv1.Manifest) error {
+					time.Sleep(tc.recheck)
+					synctest.Wait()
+					return nil
+				}
+				_, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), time.Now).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil, slow)
+				if !errors.Is(err, wal.ErrConflict) {
+					t.Errorf("got %v, want ErrConflict", err)
+				}
+
+				// One entry is setup's.
+				entries := -1
+				for _, k := range keys(t, s) {
+					if strings.Contains(k, "/wal/") {
+						entries++
+					}
+				}
+				if r.cas != tc.cas || entries != tc.cas {
+					t.Errorf("%d CAS requests and %d entries, want %d of each", r.cas, entries, tc.cas)
+				}
+			})
+		})
+	}
+}
+
 // TestPushRetryForged checks that a CAS retry onto a forged manifest is
 // refused before it signs an entry, and that the refusal isn't read again.
 func TestPushRetryForged(t *testing.T) {

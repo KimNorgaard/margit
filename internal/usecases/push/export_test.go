@@ -6,5 +6,8 @@ import "github.com/KimNorgaard/margit/internal/wal"
 // WAL.
 var IntroducedCommits = introducedCommits
 
+// Review is what Commit passes to the WAL.
+var Review = review
+
 // IntroducedCommit is what IntroducedCommits returns.
 type IntroducedCommit = wal.IntroducedCommit

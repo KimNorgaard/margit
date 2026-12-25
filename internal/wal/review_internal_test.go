@@ -3,6 +3,8 @@ package wal
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
+	"crypto/sha1"
 	"errors"
 	"fmt"
 	"io"
@@ -441,6 +443,13 @@ func TestWriterRefusesReview(t *testing.T) {
 		if _, err := w.Push(t.Context(), Actor{}, reviewRepo, snap, updates, nil, nil); !errors.Is(err, want) {
 			t.Errorf("version %d: Push = %v, want %v", version, err, want)
 		}
+		review := Review{Marker: podMarker, Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+			t.Errorf("version %d: looked for introduced commits", version)
+			return nil, nil
+		}}
+		if _, err := w.PushReview(t.Context(), Actor{}, reviewRepo, snap, updates, nil, nil, review); !errors.Is(err, want) {
+			t.Errorf("version %d: PushReview = %v, want %v", version, err, want)
+		}
 		if _, err := w.SetVisibility(t.Context(), Actor{}, reviewRepo, snap, margitv1.Visibility_VISIBILITY_PUBLIC); !errors.Is(err, want) {
 			t.Errorf("version %d: SetVisibility = %v, want %v", version, err, want)
 		}
@@ -541,7 +550,7 @@ func introducer(t *testing.T, seq uint64, oid, account string) reviewindex.Recor
 	return reviewindex.Record{Key: key, Seq: seq}
 }
 
-// attemptReview runs one attempt to commit next on snap with e and b, as the
+// attemptReview prepares and runs one attempt to commit next on snap with e and b, as the
 // account in e and a subject that never replaces a missing account. It checks
 // that the attempt changed neither snap nor b.
 func attemptReview(t *testing.T, w *Writer, snap manifest.Snapshot, next *margitv1.Manifest, e *margitv1.Entry, b reviewBatch) error { //nolint:revive // argument-limit: the arguments of attempt that vary.
@@ -549,7 +558,11 @@ func attemptReview(t *testing.T, w *Writer, snap manifest.Snapshot, next *margit
 	before := proto.CloneOf(snap.Manifest)
 	introduced := slices.Clone(b.introduced)
 
-	_, _, err := w.attempt(t.Context(), Actor{Subject: "oidc-key:alice", AccountID: e.GetActorAccountId()}, reviewRepo, snap, next, time.Now(), e, &b, nil, true)
+	e.Seq, e.RepoId = next.GetSeq(), reviewRepo
+	nodes, err := w.prepareReview(t.Context(), snap.Manifest, next, e, &b)
+	if err == nil {
+		_, _, err = w.attempt(t.Context(), Actor{Subject: "oidc-key:alice", AccountID: e.GetActorAccountId()}, reviewRepo, snap, next, time.Now(), e, nodes, nil, true)
+	}
 	if !proto.Equal(snap.Manifest, before) {
 		t.Error("the attempt changed the snapshot")
 	}
@@ -778,7 +791,6 @@ func TestAttemptAttributesRetry(t *testing.T) {
 
 				// Push passes the same entry and reads to every attempt.
 				e := pushEntry(updates...)
-				e.ActorAccountId = alice
 				reads := &reviewReads{g: s}
 				attempt := func(snap manifest.Snapshot, held bool) *margitv1.Manifest {
 					t.Helper()
@@ -786,8 +798,18 @@ func TestAttemptAttributesRetry(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					b := reviewBatch{marker: podMarker, introduced: []IntroducedCommit{{OID: newOID, Held: held}}, reads: reads}
-					if err := attemptReview(t, w, snap, next, e, b); !errors.Is(err, manifest.ErrSchemaVersion) {
+					a := Actor{AccountID: alice}
+					r := Review{Marker: podMarker, Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+						if m != snap.Manifest {
+							t.Errorf("looked for commits on seq %d, want the manifest that the attempt replaces", m.GetSeq())
+						}
+						return []IntroducedCommit{{OID: newOID, Held: held}}, nil
+					}}
+					nodes, err := w.prepareAttempt(t.Context(), a, reviewRepo, snap.Manifest, next, e, r, reads)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := w.attempt(t.Context(), a, reviewRepo, snap, next, time.Now(), e, nodes, nil, true); !errors.Is(err, manifest.ErrSchemaVersion) {
 						t.Fatalf("attempt = %v, want ErrSchemaVersion", err)
 					}
 					checkSigned(t, s, snap, next)
@@ -950,6 +972,336 @@ func TestAttemptReviewRefused(t *testing.T) {
 				}
 				if len(s.puts) != 0 {
 					t.Errorf("%d objects sent, want none", len(s.puts))
+				}
+			})
+		})
+	}
+}
+
+// Without review state, after a gap and under a restored marker, an attempt
+// leaves the review state as it is and doesn't look for commits. Otherwise the
+// pod's marker must be the manifest's.
+func TestReviewBatch(t *testing.T) {
+	const restored = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	errGit := errors.New("git failed")
+	gap := func(m *margitv1.Manifest) { m.Review.ThroughSeq = 1 }
+	for name, tc := range map[string]struct {
+		marker string
+		edit   func(m *margitv1.Manifest)
+		none   bool  // Introduced is nil.
+		git    error // Introduced returns it.
+		skip   bool
+		calls  int
+		want   error
+	}{
+		"complete index":            {marker: podMarker, calls: 1},
+		"not enabled":               {marker: podMarker, edit: func(m *margitv1.Manifest) { m.Review = nil }, skip: true},
+		"not enabled, no marker":    {edit: func(m *margitv1.Manifest) { m.Review = nil }, skip: true},
+		"gap":                       {marker: podMarker, edit: gap, skip: true},
+		"gap, no marker":            {edit: gap, skip: true},
+		"restored marker":           {marker: restored, skip: true},
+		"restored marker and gap":   {marker: restored, edit: gap, skip: true},
+		"no marker":                 {want: errReviewBatch},
+		"other marker":              {marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAX", want: errReviewBatch},
+		"malformed restored marker": {marker: "restored-", want: errReviewBatch},
+		"no function":               {marker: podMarker, none: true, want: errReviewBatch},
+		"git fails":                 {marker: podMarker, git: errGit, calls: 1, want: errGit},
+		"invalid state":             {marker: podMarker, edit: func(m *margitv1.Manifest) { m.Review.ThroughSeq = 3 }, want: ErrReviewState},
+		"invalid state, restored":   {marker: restored, edit: func(m *margitv1.Manifest) { m.Review.Root = nil }, want: ErrReviewState},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, snap := reviewSnapshot(t)
+			m := withReview(t, snap.Manifest, 1)
+			m.Review.ThroughSeq = m.GetSeq()
+			if tc.edit != nil {
+				tc.edit(m)
+			}
+			updates := []*margitv1.RefUpdate{moveRef(1)}
+			commits := []IntroducedCommit{{OID: newOID, Held: true}}
+			calls := 0
+			r := Review{Marker: tc.marker, Introduced: func(ctx context.Context, got *margitv1.Manifest, u []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+				calls++
+				if ctx != t.Context() || got != m || !slices.Equal(u, updates) {
+					t.Errorf("called with %v and %v, want the attempt's manifest and updates", got, u)
+				}
+				return commits, tc.git
+			}}
+			if tc.none {
+				r.Introduced = nil
+			}
+
+			reads := &reviewReads{}
+			b, err := r.batch(t.Context(), reviewRepo, m, updates, reads)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("batch: %v, want %v", err, tc.want)
+			}
+			if calls != tc.calls {
+				t.Errorf("looked for commits %d times, want %d", calls, tc.calls)
+			}
+			if (b == nil) != (tc.skip || tc.want != nil) {
+				t.Fatalf("batch = %v", b)
+			}
+			if b != nil && (b.marker != podMarker || !slices.Equal(b.introduced, commits) || b.reads != reads) {
+				t.Errorf("batch = %v, want the marker, commits and reads of the push", b)
+			}
+		})
+	}
+}
+
+// testPack returns a pack and an index that pass Upload's checks.
+func testPack() *Pack {
+	seal := func(s string) string {
+		var h [sha1.Size]byte
+		fips140.WithoutEnforcement(func() { h = sha1.Sum([]byte(s)) })
+		return s + string(h[:])
+	}
+	data := seal("pack")
+	return &Pack{Data: strings.NewReader(data), Index: strings.NewReader(seal("index" + data[len("pack"):]))}
+}
+
+// A push builds its review nodes once, before it uploads its pack, so a push
+// that can't build them uploads nothing. The encoder refuses version 3, so a
+// push that builds them ends after its entry upload.
+func TestPushPreparesReviewFirst(t *testing.T) {
+	errGit := errors.New("git failed")
+	found := func(context.Context) ([]IntroducedCommit, error) {
+		return []IntroducedCommit{{OID: newOID, Held: true}}, nil
+	}
+	for name, tc := range map[string]struct {
+		marker     string
+		account    string
+		introduced func(ctx context.Context) ([]IntroducedCommit, error)
+		edit       func(m *margitv1.Manifest)
+		fault      *fake.Fault // of a node read
+		calls      int
+		nodes      bool
+		want       error
+	}{
+		"complete index":    {marker: podMarker, account: alice, introduced: found, calls: 1, nodes: true, want: manifest.ErrSchemaVersion},
+		"gap":               {account: alice, introduced: found, edit: func(m *margitv1.Manifest) { m.Review.ThroughSeq = 1 }, want: manifest.ErrSchemaVersion},
+		"no marker":         {account: alice, introduced: found, want: errReviewBatch},
+		"malformed account": {marker: podMarker, account: "alice", introduced: found, calls: 1, want: errReviewBatch},
+		"missing node":      {marker: podMarker, account: alice, introduced: found, fault: new(fake.Fail(objectstore.ErrNotFound)), calls: 1, want: objectstore.ErrNotFound},
+		"too many commits": {marker: podMarker, account: alice, introduced: func(context.Context) ([]IntroducedCommit, error) {
+			return manyIntroduced(MaxIntroduced + 1), nil
+		}, calls: 1, want: errReviewBatch},
+		"git fails": {marker: podMarker, account: alice, introduced: func(context.Context) ([]IntroducedCommit, error) { return nil, errGit }, calls: 1, want: errGit},
+		"git hangs": {marker: podMarker, account: alice, introduced: func(ctx context.Context) ([]IntroducedCommit, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, calls: 1, want: context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				if tc.edit != nil {
+					tc.edit(snap.Manifest)
+				}
+				if tc.fault != nil {
+					s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/review/*", Fault: *tc.fault})
+				}
+				gets := &countedGets{Getter: s, gets: map[string]int{}}
+				w.guard.g = gets
+				updates := []*margitv1.RefUpdate{moveRef(1)}
+				next, err := apply(snap.Manifest, updates)
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				r := Review{Marker: tc.marker, Introduced: func(ctx context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+					calls++
+					if m != snap.Manifest || len(s.puts) != 0 {
+						t.Errorf("looked for commits on seq %d after %d uploads, want the snapshot's and none", m.GetSeq(), len(s.puts))
+					}
+					return tc.introduced(ctx)
+				}}
+
+				_, err = w.push(t.Context(), Actor{AccountID: tc.account}, reviewRepo, snap, next, updates, testPack(), noRecheck, r)
+				if !errors.Is(err, tc.want) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnknownOutcome) {
+					t.Errorf("push = %v, want %v and a definite error", err, tc.want)
+				}
+				if calls != tc.calls {
+					t.Errorf("looked for commits %d times, want %d", calls, tc.calls)
+				}
+				for key, n := range gets.take() {
+					if n != 1 {
+						t.Errorf("read %s %d times, want once", key, n)
+					}
+				}
+				if !errors.Is(tc.want, manifest.ErrSchemaVersion) {
+					if len(s.puts) != 0 {
+						t.Errorf("sent %v, want nothing", s.puts)
+					}
+					return
+				}
+
+				p, last := next.GetPacks()[0], len(s.stored)-1
+				if want := []string{p.GetData().GetKey(), p.GetIndex().GetKey()}; last < 2 || !slices.Equal(s.stored[:2], want) {
+					t.Fatalf("stored %q, want %q first", s.stored, want)
+				}
+				nodes := s.stored[2:last]
+				if s.stored[last] != next.GetEntries()[0].GetKey() || len(nodes) > 0 != tc.nodes || tc.nodes && !slices.Contains(nodes, next.GetReview().GetRoot().GetKey()) {
+					t.Errorf("stored %q after the pack, want new nodes: %t, and then the entry", s.stored[2:], tc.nodes)
+				}
+				_, e, err := Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), reviewRepo, next.GetEntries()[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := CheckReviewHash(reviewRepo, next, e); err != nil || !proto.Equal(e.GetPush().GetPack(), p) {
+					t.Errorf("the entry has pack %v, %v, want %v", e.GetPush().GetPack(), err, p)
+				}
+				if tc.nodes {
+					checkIntroducers(t, s, next, newOID, map[string]uint64{alice: 3, reviewindex.Unattributed: 3})
+				} else if !proto.Equal(next.GetReview(), snap.Manifest.GetReview()) {
+					t.Errorf("review state = %v, want it unchanged", next.GetReview())
+				}
+			})
+		})
+	}
+}
+
+// slowClose holds each object for delay when it is closed, whatever its context
+// says.
+type slowClose struct {
+	objectstore.Getter
+	delay time.Duration
+}
+
+func (s *slowClose) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := s.Getter.Get(ctx, key, v)
+	if err == nil {
+		o.Body = &slowCloseBody{ReadCloser: o.Body, delay: s.delay}
+	}
+	return o, err
+}
+
+type slowCloseBody struct {
+	io.ReadCloser
+	delay time.Duration
+}
+
+func (b *slowCloseBody) Close() error {
+	time.Sleep(b.delay)
+	synctest.Wait()
+	return b.ReadCloser.Close()
+}
+
+// Nothing checks the context after the last node read, here of a root without
+// children. A push whose preparation finishes past CommitTimeout still uploads
+// nothing.
+func TestPushPrepareOverrun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		delay time.Duration
+		want  error
+	}{
+		"just inside": {CommitTimeout - time.Nanosecond, manifest.ErrSchemaVersion},
+		"overrun":     {CommitTimeout, context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := indexedSnapshot(t)
+				packed, err := reviewindex.NewRoot(reviewRepo).Pack()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if snap.Manifest.Review.Root, err = w.upload(t.Context(), "repos/"+reviewRepo+"/review/"+ulid.New(time.Now()), bytes.NewReader(packed[0].Bytes)); err != nil {
+					t.Fatal(err)
+				}
+				s.puts = map[string]int{}
+				w.guard.g = &slowClose{Getter: s, delay: tc.delay}
+				updates := []*margitv1.RefUpdate{moveRef(1)}
+				next, err := apply(snap.Manifest, updates)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := Review{Marker: podMarker, Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+					return nil, nil
+				}}
+				_, err = w.push(t.Context(), Actor{AccountID: alice}, reviewRepo, snap, next, updates, testPack(), noRecheck, r)
+				if !errors.Is(err, tc.want) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnknownOutcome) {
+					t.Errorf("push = %v, want %v and a definite error", err, tc.want)
+				}
+				if sent := len(s.puts) > 0; sent != errors.Is(tc.want, manifest.ErrSchemaVersion) {
+					t.Errorf("sent %v", s.puts)
+				}
+			})
+		})
+	}
+}
+
+func noRecheck(_, _ *margitv1.Manifest) error { return nil }
+
+// A retry looks for its commits on the manifest it read back, from which
+// another push deleted the only branch that reached the commit. If that fails,
+// the push is a conflict. It sends no second entry, and the pack only once.
+//
+// No version 3 manifest can be stored, so the recheck adds the review state to
+// the manifest that Push read back. manifest.Validate refuses the next one,
+// which ends the retry even if its nodes are ready.
+func TestPushRetryPreparesReview(t *testing.T) {
+	errGit := errors.New("git failed")
+	for name, tc := range map[string]struct {
+		marker string
+		git    error
+		fault  *fake.Fault // of a node read
+		calls  int
+		text   error // The conflict holds its text, and doesn't wrap it.
+	}{
+		"prepared":     {marker: podMarker, calls: 1, text: manifest.ErrSchemaVersion},
+		"no marker":    {text: errReviewBatch},
+		"git fails":    {marker: podMarker, git: errGit, calls: 1, text: errGit},
+		"missing node": {marker: podMarker, fault: new(fake.Fail(objectstore.ErrNotFound)), calls: 1, text: objectstore.ErrNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, indexed := indexedSnapshot(t)
+				w.guard = NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+				snap, err := manifest.Read(t.Context(), s, reviewRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				other := []byte("refs/heads/other")
+				if snap, err = w.Push(t.Context(), Actor{}, reviewRepo, snap, []*margitv1.RefUpdate{{Ref: other, NewOid: newOID}}, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := w.Push(t.Context(), Actor{}, reviewRepo, snap, []*margitv1.RefUpdate{{Ref: other, OldOid: newOID}}, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				if tc.fault != nil {
+					s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/review/*", Fault: *tc.fault})
+				}
+				s.puts = map[string]int{}
+
+				var back *margitv1.Manifest
+				recheck := func(_, newer *margitv1.Manifest) error {
+					back = newer
+					newer.SchemaVersion = 3
+					newer.Review = &margitv1.ReviewState{Marker: podMarker, ThroughSeq: newer.GetSeq(), Root: indexed.Manifest.GetReview().GetRoot()}
+					return nil
+				}
+				calls := 0
+				r := Review{Marker: tc.marker, Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+					calls++
+					if m != back || len(m.GetRefs()) != 0 {
+						t.Errorf("looked for commits on seq %d with refs %v, want the manifest without the deleted branch", m.GetSeq(), m.GetRefs())
+					}
+					return []IntroducedCommit{{OID: newOID, Held: true}}, tc.git
+				}}
+				updates := []*margitv1.RefUpdate{{Ref: refName(1), NewOid: newOID}}
+
+				_, err = w.PushReview(t.Context(), Actor{AccountID: alice}, reviewRepo, snap, updates, testPack(), recheck, r)
+				if !errors.Is(err, ErrConflict) || errors.Is(err, tc.text) || !strings.Contains(err.Error(), tc.text.Error()) {
+					t.Errorf("PushReview = %v, want ErrConflict with the text of %v", err, tc.text)
+				}
+				if calls != tc.calls {
+					t.Errorf("looked for commits %d times, want %d", calls, tc.calls)
+				}
+				sent := map[string]int{}
+				for key, n := range s.puts {
+					sent[strings.Split(key, "/")[2]] += n
+				}
+				if want := map[string]int{"packs": 2, "wal": 1, "manifest": 1}; !maps.Equal(sent, want) {
+					t.Errorf("sent %v, want %v", sent, want)
 				}
 			})
 		})
@@ -1378,7 +1730,7 @@ func TestReviewReadsUpdateOverflow(t *testing.T) {
 }
 
 // Past the limit, and for an object too large for a node, every Get goes to the
-// store and still returns the whole object.
+// store.
 func TestReviewReadsLimit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		size, used, gets int
@@ -1474,6 +1826,111 @@ func TestReviewReadsWrongSize(t *testing.T) {
 			if got := readObject(t, reads, "node"); string(got) != "intact" {
 				t.Errorf("got %q after the error, want the intact body", got)
 			}
+		})
+	}
+}
+
+// An object too large for a node is read to one byte past the limit and closed.
+// What is left is still larger than any reference allows.
+func TestReviewReadsTooLarge(t *testing.T) {
+	g := &sizedGetter{body: bytes.Repeat([]byte{1}, 4*maxReviewNode), size: 4 * maxReviewNode}
+	reads := &reviewReads{g: g}
+	o, err := reads.Get(t.Context(), "node", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Size != maxReviewNode+1 || g.read != maxReviewNode+1 || !g.closed || len(reads.nodes) != 0 {
+		t.Errorf("size %d after %d bytes, closed: %t, %d kept, want %d bytes, closed and none", o.Size, g.read, g.closed, len(reads.nodes), maxReviewNode+1)
+	}
+}
+
+// slowBody holds the first Read of each body for delay, or until the context of
+// its Get ends, as an HTTP body does.
+type slowBody struct {
+	objectstore.Getter
+	delay  time.Duration
+	closed bool
+}
+
+func (s *slowBody) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := s.Getter.Get(ctx, key, v)
+	if err == nil {
+		o.Body = &slowBodyReader{ReadCloser: o.Body, ctx: ctx, s: s}
+	}
+	return o, err
+}
+
+type slowBodyReader struct {
+	io.ReadCloser
+	ctx  context.Context //nolint:containedctx // An HTTP body keeps its request's context too.
+	s    *slowBody
+	done bool
+}
+
+func (b *slowBodyReader) Read(p []byte) (int, error) {
+	if !b.done {
+		b.done = true
+		select {
+		case <-b.ctx.Done():
+		case <-time.After(b.s.delay):
+		}
+	}
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return b.ReadCloser.Read(p)
+}
+
+func (b *slowBodyReader) Close() error {
+	b.s.closed = true
+	return b.ReadCloser.Close()
+}
+
+// A node read ends after requestTimeout, which the reply and the body share,
+// also when ctx has no deadline. An object too large for a node is no exception.
+func TestReviewReadsTimeout(t *testing.T) {
+	const over = requestTimeout + time.Second
+	for name, tc := range map[string]struct {
+		reply, body time.Duration
+		size        int
+		ok          bool
+	}{
+		"just inside":     {6 * time.Second, 4*time.Second - time.Nanosecond, 100, true},
+		"slow reply":      {over, 0, 100, false},
+		"slow body":       {0, over, 100, false},
+		"slow together":   {6 * time.Second, 6 * time.Second, 100, false},
+		"slow large body": {0, over, maxReviewNode + 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := fake.New(time.Now)
+				want := bytes.Repeat([]byte{1}, tc.size)
+				if _, err := s.Put(t.Context(), "node", bytes.NewReader(want), int64(len(want)), objectstore.CreateOnly()); err != nil {
+					t.Fatal(err)
+				}
+				s.Add(fake.Rule{Op: fake.OpGet, Fault: fake.DelayReply(tc.reply)})
+				g := &slowBody{Getter: s, delay: tc.body}
+				reads := &reviewReads{g: g}
+
+				start := time.Now()
+				o, err := reads.Get(t.Context(), "node", "")
+				took := time.Since(start)
+				if g.closed != (tc.reply < requestTimeout) {
+					t.Errorf("body closed: %t", g.closed)
+				}
+				if !tc.ok {
+					if !errors.Is(err, context.DeadlineExceeded) || took != requestTimeout || len(reads.nodes) != 0 {
+						t.Errorf("Get = %v after %v with %d kept, want a timeout after %v and none", err, took, len(reads.nodes), requestTimeout)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := io.ReadAll(o.Body); err != nil || !bytes.Equal(got, want) {
+					t.Errorf("read %d bytes, %v, want %d", len(got), err, len(want))
+				}
+			})
 		})
 	}
 }
