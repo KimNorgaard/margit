@@ -281,6 +281,44 @@ ALTER TABLE margit_collaboration.idempotency_keys
 				AND (listing_operation = 'list') = (listing_expires_at IS NOT NULL)
 		END);
 `},
+
+	// See docs/adr/0077-storage-accounts.md, docs/adr/0078-forge-persistence.md
+	// and docs/adr/0084-reviewer-search-and-assignment.md. An assignment belongs
+	// to a pull request and to none of its versions, so its key has no version. The
+	// foreign key to the version ignores such a row, so the pull request gets its
+	// own. The key holds the reviewer and the acting subject, because a removal
+	// deletes the assignment. A request for someone who is already assigned is
+	// 'keep', so the record never credits it with another person's assignment.
+	{name: "add assignment results to idempotency keys", sql: `
+ALTER TABLE margit_collaboration.idempotency_keys
+	ADD COLUMN assignment_operation text COLLATE "C"
+		CHECK (assignment_operation IN ('assign', 'keep', 'remove')),
+	ADD COLUMN assignment_account_id text COLLATE "C",
+	ADD COLUMN assignment_subject bytea
+		CHECK (octet_length(assignment_subject) BETWEEN 39 AND 293
+			AND encode(substring(assignment_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	ADD CONSTRAINT idempotency_keys_pull_request_fkey
+		FOREIGN KEY (repository_id, pull_request_id)
+		REFERENCES margit_collaboration.pull_requests (repository_id, id),
+	ADD CONSTRAINT idempotency_keys_assignment_profile_fkey
+		FOREIGN KEY (assignment_account_id)
+		REFERENCES margit_collaboration.profiles (account_id),
+	DROP CONSTRAINT idempotency_keys_result_check,
+	ADD CONSTRAINT idempotency_keys_result_check CHECK (
+		CASE
+			WHEN assignment_operation IS NOT NULL
+				THEN num_nulls(pull_request_id, assignment_account_id, assignment_subject) = 0
+					AND num_nonnulls(version_id, comment_id, listing_operation, listing_expires_at, listing_subject) = 0
+			WHEN num_nonnulls(assignment_account_id, assignment_subject) > 0
+				THEN false
+			WHEN listing_operation IS NOT NULL
+				THEN num_nonnulls(pull_request_id, version_id, comment_id) = 0
+					AND listing_subject IS NOT NULL
+					AND (listing_operation = 'list') = (listing_expires_at IS NOT NULL)
+			ELSE num_nulls(pull_request_id, version_id) = 0
+				AND num_nonnulls(listing_expires_at, listing_subject) = 0
+		END);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

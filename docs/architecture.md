@@ -721,7 +721,8 @@ Version 5 adds the closer's account ID and subject to `pull_requests` ([ADR 0077
 Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
 Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#data)).
 Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for [reviewer listings](#forge-reviewer-listings).
-No code uses `reviewer_assignments` yet.
+Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for reviewer assignments.
+No code uses `reviewer_assignments` or these three columns yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -729,7 +730,7 @@ No code uses `reviewer_assignments` yet.
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
-| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject` |
+| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
 
@@ -757,11 +758,19 @@ No code uses `reviewer_assignments` yet.
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
   Its row holds the SHA-384 digest of the request and its result.
-  If `listing_operation` is null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed.
+  If `listing_operation` and `assignment_operation` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed.
 - A key with `listing_operation` belongs to a reviewer listing and names no pull request, version or comment.
   The operation is `list`, with the finite expiry it gave in `listing_expires_at`, or `withdraw`, without one.
   `listing_subject` is the login that acted ([ADR 0077](adr/0077-storage-accounts.md#account-and-subject)), and both operations require it.
-  A check still requires a pull request and a version on every other key.
+- A key with `assignment_operation` belongs to a reviewer assignment.
+  It names the pull request but no version, because an assignment belongs to none.
+  A foreign key requires that pull request to be in the same repository.
+    - The operation is `assign`, `remove`, or `keep` for a request to assign someone who was already assigned.
+      `keep` changes nothing, so the key doesn't say that this caller made the assignment.
+    - `assignment_account_id` is the reviewer, with a foreign key to `profiles`.
+    - `assignment_subject` is the login that acted, and `account_id` is its account.
+      The key keeps both after a removal, which deletes the row in `reviewer_assignments`.
+- A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing nor an assignment.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
   The role that writes them must get only `SELECT` and `INSERT` on those tables.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id` and the closer columns, and of no other column.
