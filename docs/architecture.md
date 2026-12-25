@@ -955,9 +955,9 @@ Comments are on a version as a whole, and these rules apply to them:
 
 ## Forge reviewer listings
 
-`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns and removes reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 `reviewers.NewHandler` serves search, the consent value, listing and withdrawing as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
-`margit-forge` doesn't mount that handler yet, assignment is only a library that no handler calls, and the documented database role has no grants on `reviewer_listings`.
+`margit-forge` doesn't mount that handler yet, assignment and removal are only library functions that no handler calls, and the documented database role has no grants on `reviewer_listings`.
 
 The handler first refuses a request without a bearer token, a POST or DELETE with a malformed body or idempotency key, or a search with an invalid query.
 For every other request, retries included, it makes these calls to storage with the caller's own token:
@@ -1008,11 +1008,13 @@ Search returns the handles of listed people whose handle starts with a given tex
 
 ## Forge reviewer assignments
 
-`internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
-No route calls it yet, no code removes an assignment, and the documented database role has no grants on `reviewer_assignments`.
-The code that calls it must do these steps on every request, retries included:
+`internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer, and removes an assignment ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
+No route calls either yet, and the documented database role has no grants on `reviewer_assignments`.
+The code that assigns must do these steps on every request, retries included:
 
 1. Authenticate the assigner and check write access.
+1. Check the [intent value](adr/0099-forge-writes-after-restore.md#api) of an API request, or the [form token](adr/0095-browser-reviewer-assignment.md#restore) of a browser form, and refuse a stale one even if the key is recorded.
+   Otherwise a delayed request from before a restore could assign a reviewer who was removed.
 1. Call `StartAssignment`, which returns the recorded result of a retry, or the account ID of the person with the handle.
 1. For a new request, ask storage whether that account is active, and refuse an inactive one in the same way as an unknown handle.
 1. Call `Assign` with that account ID.
@@ -1029,7 +1031,8 @@ No database transaction is open while storage answers, so `Assign` checks everyt
 - The opener is refused by account ID, so another login of the same account doesn't help.
 - An unknown handle, a prefix, a missing or expired listing and the opener all get the same error.
   If the opener had an error of their own, a caller could tell a suspended opener's listing from no listing.
-- A refusal rolls back, so the key stays free.
+- A refusal rolls back and doesn't record the key.
+  A key that an earlier request used stays used, so a conflict doesn't free it.
 
 An assignment and its key record who made it:
 
@@ -1039,7 +1042,32 @@ An assignment and its key record who made it:
 - Code that adds or removes an assignment must lock the pull request first, because the choice between `assign` and `keep` depends on it.
 - The digest covers the operation, the pull request ID and the handle.
   The same key for another pull request, another handle or another operation is a conflict and changes nothing.
+- A malformed pull request ID or handle is refused before the key is looked up, so it gets the error of an unknown one even if the key was used.
+  A handle is malformed if it isn't 1 to 64 characters from `a-z`, `0-9`, `_` and `-`, so `Bob` is malformed.
 - A retry returns the first result and changes nothing, also after a close, a withdrawal, a removal or a changed handle, or through another login of the assigner's account.
+
+The code that removes an assignment must do these steps on every request, retries included:
+
+1. Authenticate the person and check write access.
+1. Check the intent value or the form token, as for an assignment.
+   Otherwise a delayed request from before a restore could remove an assignment that was made after it.
+1. Call `Remove`.
+
+Any writer can remove any assignment, whoever made it.
+
+- `Remove` doesn't look at the listing, and the caller doesn't ask storage whether the reviewer is active.
+  An assignment can therefore be removed after the reviewer withdrew or was suspended.
+- It locks the pull request like `Assign`.
+  One statement then inserts the key and deletes the assignment, or does neither.
+- The pull request must be open, as for an assignment, so a closed one keeps its reviewers.
+- If nobody with the handle is assigned, the request is refused with the same error whether or not somebody has the handle.
+  It isn't a success that changed nothing, because the key would then record a removal that never happened.
+- A refusal doesn't record the key, and a key that an earlier request used stays used.
+- The key records `remove`, the reviewer and the acting subject.
+  It is the only record of who removed the assignment.
+- The digest covers the operation, the pull request ID and the handle.
+  The rules for conflicts and malformed requests are those of an assignment.
+  A retry succeeds and changes nothing, also after a close or a changed handle, and it leaves an assignment that was made after the removal.
 
 ## Web UI
 

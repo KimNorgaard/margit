@@ -23,6 +23,9 @@ const (
 	missingPull = "01JP0000000000000000000009"
 )
 
+// malformedHandles can't belong to a profile.
+var malformedHandles = []string{"", "Bob", "bob\x00", strings.Repeat("b", 65)}
+
 // newAssignable opens a pull request of alice and lists bob.
 func newAssignable(t *testing.T, db *sql.DB) pulls.PullRequest {
 	t.Helper()
@@ -263,6 +266,17 @@ func TestAssignKeyConflicts(t *testing.T) {
 		wantRefused(t, db, name, r, reviewers.ErrConflict)
 	}
 
+	// Malformed requests are refused before the key is looked up.
+	for _, handle := range malformedHandles {
+		malformed := r
+		malformed.Handle = handle
+		wantRefused(t, db, fmt.Sprintf("used key with the handle %q", handle), malformed, reviewers.ErrNotAssignable)
+	}
+	malformedPull := r
+	malformedPull.PullRequestID = "1"
+	wantRefused(t, db, "used key with a malformed pull request ID", malformedPull, reviewers.ErrNotFound)
+	wantRecorded(t, db, "retry after the refusals", r, true)
+
 	mine := consented(csrfKey, reviewers.Request{RepositoryID: repo, AccountID: alice, Subject: issuer + "alice", IdempotencyKey: "assign"})
 	if err := reviewers.WithdrawListing(t.Context(), db, csrfKey, mine); !errors.Is(err, reviewers.ErrConflict) {
 		t.Errorf("WithdrawListing with the key of an assignment: got %v, want ErrConflict", err)
@@ -481,6 +495,15 @@ func TestAssignWithoutDeadlock(t *testing.T) {
 				r := assignBob(pr.ID, key)
 				r.AssignerAccountID = bob
 				_, err := reviewers.Assign(t.Context(), db, r)
+				return err
+			},
+			"remove": func() error {
+				r := removeBob(pr.ID, key)
+				r.RemoverAccountID = bob
+				err := reviewers.Remove(t.Context(), db, r)
+				if errors.Is(err, reviewers.ErrNotAssigned) {
+					return nil
+				}
 				return err
 			},
 			"list": func() error {
