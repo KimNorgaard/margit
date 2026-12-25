@@ -3,11 +3,14 @@ package wal_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +26,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -154,7 +158,8 @@ type writerStore interface {
 // With wrap set, writer c pushes through wrap(c, s). A writer whose store
 // crashed stops. With compacting set, the pushes carry no pack, a compactor
 // folds entries while the writers run, counted as "compact <result>", and GC
-// runs alongside, counted as "gc deleted", "gc observed" and "gc lost".
+// runs alongside, counted as "gc deleted", "gc observed", "gc lost" and
+// "gc unreferenced".
 func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting bool, wrap func(c int, s writerStore) writerStore) map[string]int { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	h := &history{start: time.Now()}
@@ -388,10 +393,97 @@ type gcStore interface {
 
 const obsMarker = "initial-01JF000000000000000000000M"
 
-// observations makes GC record main. No writer commits review state yet, so
-// Read adds one to the manifest that the guard accepted, and its root's hash
-// holds the OID of main.
-func observations(t *testing.T, s objectstore.Getter) (o gc.Observations, open func(id string, record []byte) (oid string, err error)) {
+// reviewTrees holds the review index that commits would have written. No writer
+// commits review state yet, so only GC's reads of the manifest build it.
+type reviewTrees struct {
+	s     gcStore
+	start time.Time
+	root  *margitv1.ObjectRef
+	seq   uint64
+
+	// keys are those of the refs, in the order of the index. A key has a digest
+	// of the ref, so the order isn't that of the names.
+	keys [][]byte
+
+	// oids maps the key of each root to the OID of main in its manifest, and
+	// named each node to the last time a manifest that GC read named it.
+	oids  map[string]string
+	named map[string]time.Time
+}
+
+// newReviewTrees stores an index of several leaves at seq 2.
+func newReviewTrees(ctx context.Context, s gcStore) (*reviewTrees, error) {
+	r := &reviewTrees{s: s, start: time.Now(), seq: 1, oids: map[string]string{}, named: map[string]time.Time{}}
+	parts, err := reviewindex.NewRoot(repo).Pack()
+	if err != nil {
+		return nil, err
+	}
+	sum := sha512.Sum384(parts[0].Bytes)
+	r.root = &margitv1.ObjectRef{Key: "repos/" + repo + "/review/" + ulid.New(time.Now()), Size: uint64(len(parts[0].Bytes)), Sha384: sum[:]}
+	if err := r.put(ctx, r.root, parts[0].Bytes); err != nil {
+		return nil, err
+	}
+	for i := range 1000 {
+		key, err := reviewindex.RefKey(fmt.Appendf(nil, "refs/heads/%d", i))
+		if err != nil {
+			return nil, err
+		}
+		r.keys = append(r.keys, key)
+	}
+	slices.SortFunc(r.keys, bytes.Compare)
+	return r, r.commit(ctx, 2, r.keys...)
+}
+
+func (r *reviewTrees) put(ctx context.Context, ref *margitv1.ObjectRef, b []byte) error {
+	_, err := r.s.Put(ctx, ref.GetKey(), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly())
+	return err
+}
+
+// commit records the refs with the given keys at seq.
+func (r *reviewTrees) commit(ctx context.Context, seq uint64, keys ...[]byte) error {
+	records := make([]reviewindex.Record, len(keys))
+	for i, key := range keys {
+		records[i] = reviewindex.Record{Key: key, Seq: seq}
+	}
+	root, nodes, err := reviewindex.Update(ctx, r.s, repo, r.root, seq-1, records)
+	if err != nil {
+		return err
+	}
+	for _, n := range nodes {
+		if err := r.put(ctx, n.Ref, n.Bytes); err != nil {
+			return err
+		}
+	}
+	r.root, r.seq = root, seq
+	return nil
+}
+
+// add gives m the review state of its seq. A new seq replaces one of the four
+// leaves, and each leaf has its turn for about 4*pushTimeout. When GC first finds
+// nodes to judge, some that old are still live, and some were just replaced.
+func (r *reviewTrees) add(ctx context.Context, m *margitv1.Manifest) error {
+	seq := m.GetSeq()
+	if seq <= 2 {
+		return nil
+	}
+	if seq != r.seq {
+		i := int(time.Since(r.start)*250/(4*pushTimeout)) % len(r.keys)
+		if err := r.commit(ctx, seq, r.keys[i]); err != nil {
+			return err
+		}
+	}
+	r.oids[r.root.GetKey()] = refOf(m)
+	m.Review = &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: seq, Root: r.root}
+	now := time.Now()
+	return reviewindex.Walk(ctx, r.s, repo, r.root, seq, func(key string) error {
+		r.named[key] = now
+		return nil
+	})
+}
+
+// observations makes GC record review state that trees adds to each manifest
+// the guard accepted. open returns the OID of main when a record was made.
+func observations(t *testing.T, s gcStore, trees *reviewTrees) (o gc.Observations, open func(id string, record []byte) (oid string, err error)) {
 	t.Helper()
 	k, err := token.NewKey(bytes.Repeat([]byte{1}, 32))
 	if err != nil {
@@ -405,30 +497,40 @@ func observations(t *testing.T, s objectstore.Getter) (o gc.Observations, open f
 			if err != nil {
 				return snap, err
 			}
-			sum := make([]byte, 48)
-			copy(sum, refOf(snap.Manifest))
-			snap.Manifest.Review = &margitv1.ReviewState{
-				Marker: obsMarker, ThroughSeq: snap.Manifest.GetSeq(),
-				Root: &margitv1.ObjectRef{Key: "repos/" + id + "/review/" + repo, Size: 1, Sha384: sum},
-			}
-			return snap, nil
+			return snap, trees.add(ctx, snap.Manifest)
 		},
 		Seal: func(repoID, id, marker string, r *margitv1.ReviewState) ([]byte, error) {
 			return token.SealObservation(k, repoID, id, marker, r)
 		},
-		Open: func(repoID, id, marker string, record []byte) error {
-			_, err := token.OpenObservation(token.Keys{k.ID: k}, repoID, id, marker, record)
-			return err
+		Open: func(repoID, id, marker string, record []byte) (*margitv1.ReviewState, error) {
+			return token.OpenObservation(token.Keys{k.ID: k}, repoID, id, marker, record)
 		},
 	}
 	return o, func(id string, record []byte) (string, error) {
 		r, err := token.OpenObservation(token.Keys{k.ID: k}, repo, id, obsMarker, record)
-		return string(bytes.TrimRight(r.GetRoot().GetSha384(), "\x00")), err
+		return trees.oids[r.GetRoot().GetKey()], err
+	}
+}
+
+// unreferenced returns the review nodes that a GC run logged as unreferenced.
+func unreferenced(log io.Reader) ([]string, error) {
+	var nodes []string
+	for d := json.NewDecoder(log); ; {
+		var line struct{ Msg, Key string }
+		if err := d.Decode(&line); errors.Is(err, io.EOF) {
+			return nodes, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if line.Msg == "gc: review node is unreferenced" {
+			nodes = append(nodes, line.Key)
+		}
 	}
 }
 
 // gcLoop runs GC until done is closed and returns the number of deletes,
-// observations and runs that lost the reply to an observation. Each observation
+// observations, runs that lost the reply to an observation and review nodes
+// found unreferenced. No such node may have been named recently. Each observation
 // goes in h as a read of main between the time in its ID and the end of the run
 // that wrote it. GC's clock runs ahead, so it deletes unreferenced objects 4*pushTimeout old.
 // Pushes and compactions send their last CAS within pushTimeout, as
@@ -451,18 +553,34 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 	}
 	d := &deleting{gcStore: gs}
 	ahead := gc.Retention - 4*pushTimeout
-	o, open := observations(t, s)
-	g := gc.New(d, func() time.Time { return time.Now().Add(ahead) }, slog.New(slog.DiscardHandler)).WithObservations(o)
+	trees, err := newReviewTrees(context.Background(), gs)
+	if err != nil {
+		t.Errorf("review index: %v", err)
+		return nil
+	}
+	o, open := observations(t, gs, trees)
+	var out bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	g := gc.New(d, func() time.Time { return time.Now().Add(ahead) }, log).WithObservations(o)
 	counts := map[string]int{}
+	dead := map[string]bool{}
 	seen := map[string]bool{}
 	prefix := "repos/" + repo + "/review-observations/"
 	for {
+		time.Sleep(50 * time.Millisecond)
+
+		// On a fast machine the writers can finish before a replaced node is old
+		// enough to judge.
 		select {
 		case <-done:
-			counts["deleted"] = int(d.n.Load())
-			return counts
-		case <-time.After(50 * time.Millisecond):
+			if len(dead) > 0 || time.Since(h.start) > time.Minute {
+				counts["deleted"] = int(d.n.Load())
+				return counts
+			}
+		default:
 		}
+		out.Reset()
+		start := time.Now()
 		err := g.Run(context.Background())
 		ret := h.now()
 		if errors.Is(err, objectstore.ErrUnknownOutcome) {
@@ -471,6 +589,19 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 			t.Errorf("gc: %v", err)
 			return counts
 		}
+		nodes, err := unreferenced(&out)
+		if err != nil {
+			t.Errorf("gc log: %v", err)
+			return counts
+		}
+		for _, k := range nodes {
+			// GC waits 4*pushTimeout, and the rest is margin for LastModified.
+			if age := start.Sub(trees.named[k]); age < pushTimeout {
+				t.Errorf("gc found %s unreferenced, which a manifest named %v before the run", k, age)
+			}
+			dead[k] = true
+		}
+		counts["unreferenced"] = len(dead)
 		for e, err := range gs.List(context.Background(), prefix, "") {
 			if err != nil {
 				t.Errorf("list observations: %v", err)
@@ -517,9 +648,9 @@ func TestLinearizableCompact(t *testing.T) {
 		fake.DropResponse(),
 		fake.Fail(objectstore.ErrUnknownOutcome),
 	)
-	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 {
-		t.Fatalf("results %v, want commits, compactions, deletes, observations and lost replies", counts)
+	counts := runWriters(t, s, 8, 100, true, nil)
+	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 || counts["gc unreferenced"] == 0 {
+		t.Fatalf("results %v, want commits, compactions, deletes, observations, lost replies and unreferenced review nodes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)

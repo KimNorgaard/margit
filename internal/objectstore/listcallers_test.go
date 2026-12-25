@@ -22,6 +22,8 @@ var listCallers = map[string]string{
 	"internal/gc/gc.go (*GC).unnamed":                                "GC",
 	"internal/gc/gc.go (*GC).probes":                                 "GC",
 	"internal/gc/observations.go (*GC).observedSince":                "GC",
+	"internal/gc/reviewnodes.go (*GC).oldObservation":                "GC",
+	"internal/gc/reviewnodes.go (*GC).nodeCandidates":                "GC",
 	"internal/maintenance/maintenance.go (*Maintainer).sweep":        "enumerates names",
 	"internal/eventbridge/bridge.go (*Bridge).list":                  "enumerates names",
 	"internal/transport/storageapi/repos.go (*handler).listRepos":    "enumerates repositories",

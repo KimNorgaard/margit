@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"regexp"
 	"slices"
@@ -69,11 +70,22 @@ type GC struct {
 
 	// observations is the zero value unless GC records review state.
 	observations Observations
+
+	// reviewBatch is the constant of that name, except in tests.
+	reviewBatch int
+
+	// firstRange picks the range that a pass over n ranges of review nodes
+	// starts at. It is random, except in tests.
+	firstRange func(n int) int
 }
 
 // New returns a GC for s. now judges ages against the store's LastModified.
 func New(s store, now func() time.Time, log *slog.Logger) *GC {
-	return &GC{s: s, now: now, log: log, chains: map[string]*chain{}}
+	return &GC{
+		s: s, now: now, log: log, chains: map[string]*chain{},
+		reviewBatch: reviewBatch,
+		firstRange:  rand.IntN, // #nosec G404 -- Spreading work needs no secure randomness.
+	}
 }
 
 // Run makes one pass over the bucket. It skips a repository it can't read
@@ -96,7 +108,7 @@ func (g *GC) Run(ctx context.Context) error {
 			break
 		}
 		if _, ok := named[id]; ok {
-			errs = append(errs, g.observe(ctx, id), g.repo(ctx, id))
+			errs = append(errs, g.observe(ctx, id), g.reviewNodes(ctx, id), g.repo(ctx, id))
 		} else if allNamed {
 			errs = append(errs, g.unnamed(ctx, id))
 		}
