@@ -16,7 +16,7 @@ TLC, the model checker, needs Java 8 or later.
 The recipe downloads TLC on the first run and checks its checksum.
 
 ```sh
-just model             # every configuration and broken variant, about 7 minutes
+just model             # every configuration and broken variant, about 9 minutes
 just model commit read # only these configurations
 ```
 
@@ -91,3 +91,46 @@ The model checks that a confirmed logout stays effective until every pod conside
 It assumes a bounded clock difference and a bounded delay between checking the session and writing its marker.
 It excludes bucket restores, operator deletion and token revocation.
 Run `just model sessions/expiry sessions/skew` for the two configurations, or `just model` to include the variants that must fail.
+
+## Review node collection
+
+[Review.tla](review/Review.tla) models garbage collection of the nodes of one review index ([ADR 0094](../docs/adr/0094-review-node-retention.md)).
+Commits change the tree, enable review or fail and leave their nodes behind, while GC records observations and deletes nodes.
+
+The model checks three properties:
+
+- `LiveExists` says that every node the manifest names exists.
+- `BackupKept` says that a backup that ends at most `B` ticks after it copied the manifest finds every node that manifest names.
+- `UploadKept` says that GC deletes no node until more than `R - S` ticks after its upload, which is the retention less the clock skew.
+  It covers the nodes of an enable that never commits, which the other two don't.
+
+| Configuration | Bounds |
+|---|---|
+| `review/nodes` | 2 commits, repeated GC runs, 6 ticks |
+| `review/two-gcs` | 1 commit, 2 GC runs at once, 5 ticks |
+| `review/enable` | An enable and a push with 1 retry each, repeated GC runs, 6 ticks |
+
+Retention is 3 ticks, a backup takes 2, and the commit bound, the delivery delay and the clock skew are 1 each.
+These margins are tight.
+One tick less retention, or one more of any other, violates a property, and `broken.txt` has a variant for each.
+
+The model follows the ADR, which goes further than the Go code.
+There, GC writes observations and logs unreferenced nodes, but deletes neither ([Spec 3, section 7.2](../docs/spec/03-bucket-layout.md#72-unreferenced-review-nodes)).
+`just conformance` doesn't cover either.
+
+The model allows more than the ADR does, which needs fewer states.
+A pass may use any observation from before the cutoff, skip any node and end at any point, and it overlaps the observation of its own run.
+So the model covers a crash and a failed batch, but doesn't show that a pass reaches every node.
+
+It leaves out:
+
+- The shape of the tree, which here is a root and one leaf, and damaged nodes.
+- Bucket restores, restored nodes, `restored-` markers and gaps in `through_seq`.
+  It therefore has no second listing, which only protects a node that an operator put back.
+- A manifest that a bucket writer replaced, and the check of the signed head entry that refuses it.
+- Unnamed repositories.
+
+`LiveExists` and `BackupKept` also hold without the check against the current tree, because a node outside the observed tree that is old enough can't become live again.
+The ADR keeps that check as a second safeguard, and no variant covers it.
+
+Run `just model review/nodes review/two-gcs review/enable` for the three configurations.

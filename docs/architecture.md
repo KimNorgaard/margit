@@ -295,7 +295,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 
 | Check | Shows |
 |---|---|
-| [Formal model](../model/README.md) ([ADR 0056](adr/0056-formal-model.md)) | No interleaving within the bounds of its configurations loses an acknowledged push, for commit, compaction, GC and cache reads |
+| [Formal model](../model/README.md) ([ADR 0056](adr/0056-formal-model.md)) | No interleaving within the bounds of its configurations loses an acknowledged push, for commit, compaction, GC and cache reads, and no interleaving of review node GC deletes a live node, one that a backup still needs or one younger than the retention less the clock skew |
 | [Conformance](../model/README.md#conformance) | Recorded runs of the Go code for pushes, compaction, GC and cache reads, with lost writes and pod restarts, are ones the formal model allows |
 | Startup probe ([ADR 0007](adr/0007-cas-probe.md), [ADR 0062](adr/0062-probe-concurrent-writers.md)) | The store enforces conditional writes when a pod starts, including in a small race between writers |
 | Crash failpoints ([ADR 0059](adr/0059-crash-failpoints.md)) | A pod killed at the tested points of a push, a compaction, a GC run or a cache update leaves nothing partial for readers, and a restart recovers |

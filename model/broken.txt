@@ -26,3 +26,27 @@ sessions/skew    LoggedOut      Broken="noSkew"
 sessions/skew    MarkerCovered  Broken="noMarkerCheck"
 sessions/skew    LoggedOut      Broken="noAge"
 sessions/expiry  LoggedOut      Broken="noExpiry"
+
+# Review nodes. The first two show that GC deletes something.
+review/nodes   KeepsReplaced   Broken="none"
+review/enable  KeepsAbandoned  Broken="none"
+review/nodes   LiveExists      Broken="noAge"
+review/nodes   BackupKept      Broken="uploadAge"
+review/nodes   BackupKept      Broken="noObservedTree"
+review/nodes   BackupKept      Broken="youngObservation"
+review/nodes   BackupKept      Broken="observationClock"
+review/nodes   BackupKept      Broken="lateObservation"
+review/nodes   BackupKept      Broken="nodeCutoff"
+review/nodes   BackupKept      Broken="noMac"
+review/nodes   BackupKept      R=2
+review/nodes   BackupKept      D=2
+review/nodes   BackupKept      F=2
+review/nodes   BackupKept      S=2
+review/nodes   BackupKept      B=3
+review/enable  UploadKept      Broken="abandonedAge"
+review/enable  LiveExists      Broken="lateClock"
+review/enable  LiveExists      Broken="noCommitBound"
+review/enable  LiveExists      R=2
+review/enable  LiveExists      D=2
+review/enable  LiveExists      F=2
+review/enable  LiveExists      S=2
