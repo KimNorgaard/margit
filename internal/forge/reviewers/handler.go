@@ -1,0 +1,271 @@
+package reviewers
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+const (
+	selfPath = "/-/forge/v1/repos/{org}/{repo}/reviewers/self"
+
+	// requestTimeout bounds the storage and database work of one request.
+	requestTimeout = 30 * time.Second
+
+	// maxRequests bounds the requests that run at once.
+	maxRequests = 16
+
+	maxBody = 16 << 10
+)
+
+var bearerToken = regexp.MustCompile(`^(?i:bearer) ([A-Za-z0-9._~+/-]+=*)$`)
+
+type handler struct {
+	db         *sql.DB
+	storage    *client.Client
+	credential string
+	csrfKey    [32]byte
+	log        *slog.Logger
+	mux        *http.ServeMux
+	slots      chan struct{}
+}
+
+// NewHandler returns the handler for the routes with which a person lists
+// themselves as a reviewer or withdraws. It calls storage only with the bearer
+// token of each request and never reads a cookie. credential is the forge's
+// secret for client.ActiveAccounts, which checks the caller's write access.
+// csrfKey makes the consent values, so every pod needs the same one.
+func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [32]byte, log *slog.Logger) http.Handler {
+	h := &handler{
+		db: db, storage: storage, credential: credential, csrfKey: csrfKey, log: log,
+		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
+	}
+	h.mux.HandleFunc("GET "+selfPath, h.route(h.getConsent))
+	h.mux.HandleFunc("POST "+selfPath, h.route(h.addSelf))
+	h.mux.HandleFunc("DELETE "+selfPath, h.route(h.withdrawSelf))
+	return h
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+
+	// ServeMux redirects a path that isn't clean, and answers what it doesn't
+	// match with a text error.
+	if _, pattern := h.mux.Handler(r); pattern == "" || path.Clean(r.URL.Path) != r.URL.Path {
+		h.fail(w, r, &searchRefusal{http.StatusNotFound, "not found"})
+		return
+	}
+	h.mux.ServeHTTP(w, r)
+}
+
+// route adapts fn, which returns the JSON body of a 200, or nil for a 204.
+func (h *handler) route(fn func(*http.Request, *client.Client) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := bearer(r)
+		if tok == "" {
+			h.fail(w, r, &searchRefusal{http.StatusUnauthorized, "a bearer token is required"})
+			return
+		}
+		select {
+		case h.slots <- struct{}{}:
+			defer func() { <-h.slots }()
+		default:
+			h.fail(w, r, &searchRefusal{http.StatusServiceUnavailable, "the server is busy, try again later"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+
+		v, err := fn(r.WithContext(ctx), h.storage.WithToken(tok))
+		switch {
+		case r.Context().Err() != nil: // The client is gone.
+		case err != nil:
+			h.fail(w, r, err)
+		case v == nil:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			h.write(w, r, http.StatusOK, v)
+		}
+	}
+}
+
+// bearer returns the request's token, or "" unless it has exactly one
+// well-formed Bearer header.
+func bearer(r *http.Request) string {
+	values := r.Header.Values("Authorization")
+	if len(values) != 1 {
+		return ""
+	}
+	m := bearerToken.FindStringSubmatch(values[0])
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// getConsent doesn't look the listing up, so its answer can't say whether the
+// caller is listed.
+func (h *handler) getConsent(r *http.Request, storage *client.Client) (any, error) {
+	req, err := h.writer(r, storage)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		Consent string `json:"consent"`
+	}{ConsentValue(h.csrfKey, req.AccountID, req.RepositoryID)}, nil
+}
+
+func (h *handler) addSelf(r *http.Request, storage *client.Client) (any, error) {
+	req, err := h.readChange(r, storage)
+	if err != nil {
+		return nil, err
+	}
+	expiresAt, err := AddListing(r.Context(), h.db, h.csrfKey, req)
+	if err != nil {
+		return nil, changeError(err)
+	}
+	return struct {
+		ExpiresAt time.Time `json:"expires_at"`
+	}{expiresAt.UTC()}, nil
+}
+
+func (h *handler) withdrawSelf(r *http.Request, storage *client.Client) (any, error) {
+	req, err := h.readChange(r, storage)
+	if err != nil {
+		return nil, err
+	}
+	return nil, changeError(WithdrawListing(r.Context(), h.db, h.csrfKey, req))
+}
+
+// readChange returns the request to list or withdraw the caller, who can write
+// to the repository. AddListing and WithdrawListing check the consent value.
+func (h *handler) readChange(r *http.Request, storage *client.Client) (Request, error) {
+	// The body comes first, because the server's read timeout can pass while
+	// storage answers.
+	if err := readNoFields(r); err != nil {
+		return Request{}, err
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 {
+		return Request{}, &searchRefusal{http.StatusBadRequest, "exactly one Idempotency-Key header is required"}
+	}
+	if err := checkKey(keys[0]); err != nil {
+		return Request{}, &searchRefusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
+	}
+
+	req, err := h.writer(r, storage)
+	if err != nil {
+		return Request{}, err
+	}
+	req.IdempotencyKey = keys[0]
+
+	// Any other number of values leaves the consent empty, which is malformed.
+	if consents := r.Header.Values("Margit-Reviewer-Consent"); len(consents) == 1 {
+		req.Consent = consents[0]
+	}
+	return req, nil
+}
+
+// writer returns a Request with only the caller and the repository. It refuses
+// anyone but a person with an account and write access.
+func (h *handler) writer(r *http.Request, storage *client.Client) (Request, error) {
+	ctx, org, repo := r.Context(), r.PathValue("org"), r.PathValue("repo")
+	caller, repositoryID, err := access(ctx, storage, org, repo)
+	if err != nil {
+		return Request{}, err
+	}
+
+	// Without IDs this checks only write access and the repository ID.
+	if _, err := (search{storage, h.credential, org, repo, repositoryID}).active(ctx, nil); err != nil {
+		return Request{}, err
+	}
+	return Request{RepositoryID: repositoryID, AccountID: *caller.AccountId, Subject: caller.Subject}, nil
+}
+
+// readNoFields refuses a body other than an empty JSON object. The routes need
+// no body.
+func readNoFields(r *http.Request) error {
+	if r.ContentLength == 0 {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	switch {
+	case err != nil:
+		return &searchRefusal{http.StatusBadRequest, "can't read body"}
+	case len(b) == 0: // The length was unknown.
+		return nil
+	case len(b) > maxBody:
+		return &searchRefusal{http.StatusRequestEntityTooLarge, "body too large"}
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		return &searchRefusal{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
+	}
+
+	// Unmarshal takes null for an object.
+	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' ||
+		json.Unmarshal(b, &struct{}{}, json.RejectUnknownMembers(true)) != nil {
+		return &searchRefusal{http.StatusBadRequest, "the body must be empty or a JSON object without fields"}
+	}
+	return nil
+}
+
+// changeError maps an error of AddListing or WithdrawListing whose idempotency
+// key is well-formed. It returns nil for nil.
+func changeError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrInvalid):
+		return &searchRefusal{http.StatusBadRequest, "exactly one Margit-Reviewer-Consent header with the value from a GET of this path is required"}
+	case errors.Is(err, ErrStaleConsent):
+		return &searchRefusal{http.StatusConflict, "consent value is stale"}
+	case errors.Is(err, ErrConflict):
+		return &searchRefusal{http.StatusConflict, "the Idempotency-Key was used for another request"}
+	case errors.Is(err, ErrNoProfile):
+		return &searchRefusal{http.StatusUnprocessableEntity, "only a person with a profile can be listed"}
+	}
+	return searchDatabaseError(err)
+}
+
+func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
+	ref, ok := errors.AsType[*searchRefusal](err)
+	if !ok {
+		h.log.ErrorContext(r.Context(), "forge api", "route", r.Pattern, "error", err)
+		ref = &searchRefusal{http.StatusServiceUnavailable, "storage or the database is unavailable, try again later"}
+	}
+	switch ref.status {
+	case http.StatusUnauthorized:
+		w.Header().Set("WWW-Authenticate", `Bearer realm="margit"`)
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		w.Header().Set("Retry-After", "10")
+	}
+	h.write(w, r, ref.status, struct {
+		Message string `json:"message"`
+	}{ref.message})
+}
+
+func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		h.log.ErrorContext(r.Context(), "forge api: can't encode the response", "route", r.Pattern)
+		status, b = http.StatusInternalServerError, []byte(`{"message":"internal error"}`)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -65,7 +66,7 @@ func Search(ctx context.Context, db *sql.DB, storage *client.Client, credential 
 		return nil, "", &searchRefusal{http.StatusUnprocessableEntity, fmt.Sprintf("limit must be an integer from 1 to %d", maxSearchLimit)}
 	}
 
-	repositoryID, err := searchRepository(ctx, storage, r.Org, r.Repo)
+	_, repositoryID, err := access(ctx, storage, r.Org, r.Repo)
 	if err != nil {
 		return nil, "", err
 	}
@@ -139,27 +140,27 @@ WHERE l.repository_id = $1 AND l.expires_at > statement_timestamp()
 ORDER BY p.handle
 LIMIT $4`
 
-// searchRepository returns the ID of the repository, which storage lets the
-// caller read. It refuses anyone but a person with an account.
-func searchRepository(ctx context.Context, storage *client.Client, org, repo string) (string, error) {
+// access returns the caller and the ID of the repository, which storage lets
+// them read. It refuses anyone but a person with an account, so AccountId is set.
+func access(ctx context.Context, storage *client.Client, org, repo string) (*storageapiv1.Caller, string, error) {
 	caller, err := storage.VerifiedCaller(ctx)
 	if err != nil {
-		return "", searchStorageError("caller", err)
+		return nil, "", searchStorageError("caller", err)
 	}
 	if caller.Kind != "human" || caller.AccountId == nil {
-		return "", &searchRefusal{http.StatusForbidden, "only a person with an account can do this"}
+		return nil, "", &searchRefusal{http.StatusForbidden, "only a person with an account can do this"}
 	}
 	got, err := storage.GetRepo(ctx, org, repo)
 	if e, ok := errors.AsType[*client.Error](err); errors.Is(err, client.ErrName) || ok && e.StatusCode == http.StatusNotFound {
-		return "", &searchRefusal{http.StatusNotFound, "repository not found"}
+		return nil, "", &searchRefusal{http.StatusNotFound, "repository not found"}
 	}
 	if err != nil {
-		return "", searchStorageError("repository", err)
+		return nil, "", searchStorageError("repository", err)
 	}
 	if !searchULID.MatchString(got.Id) {
-		return "", errors.New("reviewers: storage sent a missing or malformed repository ID")
+		return nil, "", errors.New("reviewers: storage sent a missing or malformed repository ID")
 	}
-	return got.Id, nil
+	return caller, got.Id, nil
 }
 
 // search is what every active accounts request of one Search shares.

@@ -947,9 +947,18 @@ Comments are on a version as a whole, and these rules apply to them:
 ## Forge reviewer listings
 
 `internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it and searches the listings ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
-No route calls it yet, and the documented database role has no grants on `reviewer_listings`.
-The code that lists or withdraws must authenticate the person and check write access on every request, retries included.
-Search makes these checks itself.
+`reviewers.NewHandler` serves the consent value, listing and withdrawing as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
+`margit-forge` doesn't mount that handler yet, nothing calls search, and the documented database role has no grants on `reviewer_listings`.
+
+The handler first refuses a request without a bearer token, or a POST or DELETE with a malformed body or idempotency key.
+For every other request, retries included, it makes these calls to storage with the caller's own token:
+
+1. The caller route names the person, who needs an account.
+1. The repository route checks read access and gives the repository ID.
+1. The active accounts route, with an empty list and the reviewer secret, checks write access and must return the same repository ID.
+
+Only then does it compare the consent value, and after that it uses the database.
+Getting the consent value uses no database.
 
 - Listing, renewing and withdrawing need a consent value, so that a request from before a restore can be refused ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)).
   The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-reviewer-consent-v1`, the account ID and the repository ID, separated by NUL.

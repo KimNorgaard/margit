@@ -1,13 +1,43 @@
 package reviewers
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/KimNorgaard/margit/pkg/client"
 )
+
+// Nothing listens at the storage URL, so a request that gets a slot is a 503
+// with another message.
+func TestHandlerSelfBusy(t *testing.T) {
+	h, ok := NewHandler(nil, client.New("https://127.0.0.1:1", nil, nil), "", [32]byte{1}, slog.New(slog.DiscardHandler)).(*handler)
+	if !ok {
+		t.Fatal("NewHandler returned another type")
+	}
+	for range maxRequests {
+		h.slots <- struct{}{}
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/forge/v1/repos/acme/app/reviewers/self", nil)
+	r.Header.Set("Authorization", "Bearer x")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if want := `{"message":"the server is busy, try again later"}`; w.Code != http.StatusServiceUnavailable || w.Body.String() != want {
+		t.Errorf("status %d, %s, want 503, %s", w.Code, w.Body, want)
+	}
+	if len(h.slots) != maxRequests {
+		t.Errorf("%d slots taken, want %d", len(h.slots), maxRequests)
+	}
+}
 
 // The database holds digests in this encoding, so a retry of an older request
 // must produce the same one.
@@ -64,6 +94,86 @@ func FuzzCheckConsent(f *testing.F) {
 		err := checkConsent(key, Request{AccountID: account, RepositoryID: repository, Consent: consent})
 		if !errors.Is(err, want) {
 			t.Fatalf("%q: got %v, want %v", consent, err, want)
+		}
+	})
+}
+
+// FuzzBearer checks that a token is the whole rest of its header, and that a
+// second header always refuses the request.
+func FuzzBearer(f *testing.F) {
+	for _, seed := range []string{
+		"", "Bearer", "Bearer ", "Bearer mgt_x", "bearer a.b-c~d+e/f==", "Bearer  x", "Bearer x ", "Bearer x y",
+		"Bearer x,Bearer y", "Bearer =", "Bearer x=y", "Bearer x\n", "Basic eDp5", "Bearer caf\u00e9", "Bearer \xff",
+	} {
+		f.Add(seed)
+	}
+	const tokenChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/"
+	f.Fuzz(func(t *testing.T, value string) {
+		want := ""
+		if scheme, tok, _ := strings.Cut(value, " "); strings.EqualFold(scheme, "Bearer") {
+			if chars := strings.TrimRight(tok, "="); chars != "" && strings.Trim(chars, tokenChars) == "" {
+				want = tok
+			}
+		}
+		r := &http.Request{Header: http.Header{"Authorization": {value}}}
+		if tok := bearer(r); tok != want {
+			t.Fatalf("%q: token %q, want %q", value, tok, want)
+		}
+		r.Header.Add("Authorization", "Bearer x")
+		if tok := bearer(r); tok != "" {
+			t.Fatalf("%q and a second header: token %q", value, tok)
+		}
+	})
+}
+
+// FuzzReadNoFields checks that only an empty body and a JSON object without
+// fields are accepted, and that each other body gets the status of its error.
+func FuzzReadNoFields(f *testing.F) {
+	const jsonType = "application/json"
+	for _, body := range []string{
+		"", " ", "{}", " \t\r\n{ \n} ", "{}{}", "{} x", "{", "null", "[]", `""`, "0", `{"a":1}`, `{"":null}`, `{"a":1,"a":1}`,
+		"\ufeff{}", "\v{}", "{\x00}", "{\xff}", "{}" + strings.Repeat(" ", maxBody-2), "{}" + strings.Repeat(" ", maxBody-1),
+	} {
+		f.Add(jsonType, []byte(body))
+	}
+	for _, contentType := range []string{"", "text/plain", "Application/JSON; charset=utf-8", jsonType + "; x", jsonType + ", text/plain"} {
+		f.Add(contentType, []byte("{}"))
+	}
+	f.Add("text/plain", []byte(""))
+
+	noFields := regexp.MustCompile(`^[ \t\r\n]*\{[ \t\r\n]*\}[ \t\r\n]*$`)
+	f.Fuzz(func(t *testing.T, contentType string, b []byte) {
+		want := http.StatusBadRequest
+		mt, _, err := mime.ParseMediaType(contentType)
+		switch {
+		case len(b) == 0:
+			want = 0
+		case len(b) > maxBody:
+			want = http.StatusRequestEntityTooLarge
+		case err != nil || mt != jsonType:
+			want = http.StatusUnsupportedMediaType
+		case noFields.Match(b):
+			want = 0
+		}
+
+		// The length is -1 when the client doesn't send it.
+		for _, length := range []int64{int64(len(b)), -1} {
+			err := readNoFields(&http.Request{
+				Header:        http.Header{"Content-Type": {contentType}},
+				Body:          io.NopCloser(bytes.NewReader(b)),
+				ContentLength: length,
+			})
+			got := 0
+			if err != nil {
+				ref, ok := errors.AsType[*searchRefusal](err)
+				if !ok {
+					t.Fatalf("error %#v", err)
+				}
+				got = ref.status
+			}
+			if got != want {
+				t.Fatalf("%q, %q, length %d: status %d, want %d", contentType, b, length, got, want)
+			}
 		}
 	})
 }
