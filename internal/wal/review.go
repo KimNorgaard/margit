@@ -55,45 +55,44 @@ const restoredPrefix = "restored-"
 
 // Review is what a push needs to advance a review index.
 type Review struct {
-	// Marker is the pod's marker for the repository, from the operator's
-	// configuration. Never take it from a manifest, because a restore rewinds
-	// that one. If it is empty, a push that has to advance an index is refused.
-	Marker string
-
 	// Introduced returns every commit that updates introduce on m, the
 	// manifest that one commit attempt replaces. It must not change either.
 	// Only an attempt that advances the index calls it.
 	Introduced func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]IntroducedCommit, error)
 }
 
-// batch returns the batch for one attempt to commit updates on m, or nil if the
+// batch returns the batch for one attempt to commit e on m, or nil if the
 // attempt must leave m's review state as it is. That is so without review state,
 // after a gap in the index and under a restored marker. m is the manifest of
-// repoID.
-func (r Review) batch(ctx context.Context, repoID string, m *margitv1.Manifest, updates []*margitv1.RefUpdate, reads *reviewReads) (*reviewBatch, error) {
+// repoID. Only a push asks review for commits.
+func (w *Writer) batch(ctx context.Context, repoID string, m *margitv1.Manifest, e *margitv1.Entry, review Review, reads *reviewReads) (*reviewBatch, error) { //nolint:revive // argument-limit: the arguments of prepareAttempt that it needs.
 	if m.GetReview() == nil {
 		return nil, nil
 	}
 	if err := manifest.CheckReview(repoID, m); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
 	}
-	restored, ok := strings.CutPrefix(r.Marker, restoredPrefix)
+	marker := w.reviewMarkers[repoID]
+	restored, ok := strings.CutPrefix(marker, restoredPrefix)
 	if ok && ulid.Valid(restored) || m.GetReview().GetThroughSeq() != m.GetSeq() {
 		return nil, nil
 	}
 
 	// prepareReview checks the marker too, but only after Introduced ran.
-	if r.Marker != m.GetReview().GetMarker() {
+	if marker != m.GetReview().GetMarker() {
 		return nil, fmt.Errorf("%w: the pod's marker isn't the manifest's", errReviewBatch)
 	}
-	if r.Introduced == nil {
+	if e.GetPush() == nil {
+		return &reviewBatch{reads: reads}, nil
+	}
+	if review.Introduced == nil {
 		return nil, fmt.Errorf("%w: nothing finds the introduced commits", errReviewBatch)
 	}
-	introduced, err := r.Introduced(ctx, m, updates)
+	introduced, err := review.Introduced(ctx, m, e.GetPush().GetUpdates())
 	if err != nil {
 		return nil, err
 	}
-	return &reviewBatch{marker: r.Marker, introduced: introduced, reads: reads}, nil
+	return &reviewBatch{introduced: introduced, reads: reads}, nil
 }
 
 // IntroducedCommit is a commit that a push introduces.
@@ -110,10 +109,6 @@ type IntroducedCommit struct {
 // records. Each attempt needs its own, because introducers depend on the
 // manifest it replaces. Only reads is the same for all attempts of a push.
 type reviewBatch struct {
-	// marker is the pod's marker for the repository. It must equal the one in
-	// the manifest.
-	marker string
-
 	// introduced are all commits that a push introduces. Nothing here can tell
 	// whether one is missing, so the caller answers for that. The attempt takes
 	// the account that introduced them from its entry, and refuses more than
@@ -280,12 +275,13 @@ func CheckReviewHash(repoID string, m *margitv1.Manifest, e *margitv1.Entry) err
 	return nil
 }
 
-// prepareAttempt finds the commits that the push in e introduces on cur and
-// builds the review index of next, the manifest to commit on cur. It returns the
-// nodes to upload before the entry, or none if next must keep the review state
-// of cur. Every attempt needs its own call, and it uploads nothing.
+// prepareAttempt builds the review index of next, the manifest to commit on cur
+// with e. If e is a push, it first finds the commits that e introduces on cur. It
+// returns the nodes to upload before the entry, and none if e has no records or
+// next must keep the review state of cur. Every attempt needs its own call, and
+// it uploads nothing.
 func (w *Writer) prepareAttempt(ctx context.Context, a Actor, repoID string, cur, next *margitv1.Manifest, e *margitv1.Entry, review Review, reads *reviewReads) ([]reviewindex.NewNode, error) { //nolint:revive // argument-limit: the arguments of attempt, and what a push keeps for its retries.
-	b, err := review.batch(ctx, repoID, cur, e.GetPush().GetUpdates(), reads)
+	b, err := w.batch(ctx, repoID, cur, e, review, reads)
 	if err != nil || b == nil {
 		return nil, err
 	}
@@ -313,7 +309,7 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 		return nil, fmt.Errorf("%w: it ends at seq %d and the manifest is at %d", errReviewBatch, r.GetThroughSeq(), cur.GetSeq())
 	case cur.GetSeq() == math.MaxUint64 || next.GetSeq() != cur.GetSeq()+1:
 		return nil, fmt.Errorf("%w: seq %d doesn't follow %d", errReviewBatch, next.GetSeq(), cur.GetSeq())
-	case b.marker != r.GetMarker():
+	case w.reviewMarkers[e.GetRepoId()] != r.GetMarker():
 		return nil, fmt.Errorf("%w: the pod's marker isn't the manifest's", errReviewBatch)
 	}
 	records, err := reviewRecords(e, b.introduced)

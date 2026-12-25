@@ -436,14 +436,17 @@ func TestAttemptInvalidReview(t *testing.T) {
 func TestWriterRefusesReview(t *testing.T) {
 	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
+		w = w.WithReviewMarkers(podMarkers(podMarker))
 		snap.Manifest = withReview(t, snap.Manifest, 1)
 		snap.Manifest.SchemaVersion = version
+		snap.Manifest.Review.ThroughSeq = snap.Manifest.GetSeq()
+		snap.Manifest.Refs = []*margitv1.Ref{{Name: refName(1), Oid: oldOID}}
 
 		updates := []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: "1111111111111111111111111111111111111111"}}
 		if _, err := w.Push(t.Context(), Actor{}, reviewRepo, snap, updates, nil, nil); !errors.Is(err, want) {
 			t.Errorf("version %d: Push = %v, want %v", version, err, want)
 		}
-		review := Review{Marker: podMarker, Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+		review := Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
 			t.Errorf("version %d: looked for introduced commits", version)
 			return nil, nil
 		}}
@@ -452,6 +455,9 @@ func TestWriterRefusesReview(t *testing.T) {
 		}
 		if _, err := w.SetVisibility(t.Context(), Actor{}, reviewRepo, snap, margitv1.Visibility_VISIBILITY_PUBLIC); !errors.Is(err, want) {
 			t.Errorf("version %d: SetVisibility = %v, want %v", version, err, want)
+		}
+		if _, err := w.SetDefaultBranch(t.Context(), Actor{}, reviewRepo, snap, refName(1)); !errors.Is(err, want) {
+			t.Errorf("version %d: SetDefaultBranch = %v, want %v", version, err, want)
 		}
 		if n := countObjects(t, s); n != 1 {
 			t.Errorf("version %d: %d objects stored, want only the manifest", version, n)
@@ -485,13 +491,13 @@ const (
 )
 
 // indexedSnapshot returns a snapshot at seq 2 whose review index is complete,
-// and a store that is slow from then on. The stored manifest stays at version 2,
+// a writer with its marker, and a store that is slow from then on. The stored manifest stays at version 2,
 // because the encoder refuses version 3.
 func indexedSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 	t.Helper()
 	f, _, snap := reviewSnapshot(t)
 	s := &slowStore{Store: f, puts: map[string]int{}}
-	w := NewWriter(s, NewGuard(s, nil), signingtest.Signer(), time.Now)
+	w := NewWriter(s, NewGuard(s, nil), signingtest.Signer(), time.Now).WithReviewMarkers(podMarkers(podMarker))
 
 	packed, err := reviewindex.NewRoot(reviewRepo).Pack()
 	if err != nil {
@@ -524,6 +530,16 @@ func indexedSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 }
 
 const podMarker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+
+// podMarkers are the markers of a pod that has marker for reviewRepo, or none if
+// it is empty. Another repository always has the marker of the test manifests.
+func podMarkers(marker string) map[string]string {
+	markers := map[string]string{"01ARYZ6S41TSV4RRFFQ69G5FZZ": podMarker}
+	if marker != "" {
+		markers[reviewRepo] = marker
+	}
+	return markers
+}
 
 func pushEntry(updates ...*margitv1.RefUpdate) *margitv1.Entry {
 	return &margitv1.Entry{Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates}}}
@@ -604,7 +620,6 @@ func TestAttemptAdvancesReview(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
 				old := snap.Manifest.GetReview()
 				var b reviewBatch
-				b.marker = podMarker
 				for _, oid := range oids {
 					b.introduced = append(b.introduced, IntroducedCommit{OID: oid})
 				}
@@ -722,7 +737,7 @@ func TestAttemptAttributesCommits(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
 				var records []reviewindex.Record
-				b := reviewBatch{marker: podMarker}
+				b := reviewBatch{}
 				for _, c := range commits {
 					for by, seq := range c.before {
 						records = append(records, introducer(t, seq, c.OID, by))
@@ -799,7 +814,7 @@ func TestAttemptAttributesRetry(t *testing.T) {
 						t.Fatal(err)
 					}
 					a := Actor{AccountID: alice}
-					r := Review{Marker: podMarker, Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+					r := Review{Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
 						if m != snap.Manifest {
 							t.Errorf("looked for commits on seq %d, want the manifest that the attempt replaces", m.GetSeq())
 						}
@@ -833,35 +848,119 @@ func TestAttemptAttributesRetry(t *testing.T) {
 }
 
 // A settings change has no records. It keeps the root and reads and writes no
-// node, but it advances through_seq, or the next push would find a gap.
-func TestAttemptSettingsAdvanceReview(t *testing.T) {
-	for name, e := range map[string]*margitv1.Entry{
+// node, but it advances the seq of a complete index, or the next push would find
+// a gap. It follows the same marker rules as a push.
+func TestSettingsAdvanceReview(t *testing.T) {
+	const restored = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	bodies := map[string]*margitv1.Entry{
 		"visibility":     {Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{New: margitv1.Visibility_VISIBILITY_PUBLIC}}},
 		"default branch": {Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{New: refName(1)}}},
+	}
+	for name, tc := range map[string]struct {
+		marker  string
+		through uint64 // of the snapshot at seq 2
+		want    uint64 // through_seq after the commit at seq 3, 0 for a refusal
+	}{
+		"complete index":            {podMarker, 2, 3},
+		"gap":                       {podMarker, 1, 1},
+		"gap, no marker":            {"", 1, 1},
+		"restored marker":           {restored, 2, 2},
+		"restored marker and gap":   {restored, 1, 1},
+		"no marker":                 {"", 2, 0},
+		"other marker":              {"initial-01ARYZ6S41TSV4RRFFQ69G5FAX", 2, 0},
+		"malformed restored marker": {"restored-", 2, 0},
 	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s, w, snap := indexedSnapshot(t)
-				s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/review/*", Fault: fake.Fail(errors.New("node was read"))})
-				next, err := nextManifest(snap.Manifest)
-				if err != nil {
-					t.Fatal(err)
-				}
+		for body, e := range bodies {
+			t.Run(name+"/"+body, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s, w, snap := indexedSnapshot(t)
+					w = w.WithReviewMarkers(podMarkers(tc.marker))
+					gets := &countedGets{Getter: s, gets: map[string]int{}}
+					w.guard.g = gets
+					snap.Manifest.Review.ThroughSeq = tc.through
+					before := proto.CloneOf(snap.Manifest)
+					next, err := nextManifest(snap.Manifest)
+					if err != nil {
+						t.Fatal(err)
+					}
 
-				if err := attemptReview(t, w, snap, next, e, reviewBatch{marker: podMarker}); !errors.Is(err, manifest.ErrSchemaVersion) {
-					t.Fatalf("attempt = %v, want ErrSchemaVersion", err)
-				}
-				want := proto.CloneOf(snap.Manifest.GetReview())
-				want.ThroughSeq = 3
-				if !proto.Equal(next.GetReview(), want) {
-					t.Errorf("review state = %v, want %v", next.GetReview(), want)
-				}
-				checkSigned(t, s, snap, next)
-				if key := next.GetEntries()[0].GetKey(); len(s.puts) != 1 || s.puts[key] != 1 {
-					t.Errorf("sent %v, want only the entry", s.puts)
-				}
+					// The manifest encoder refuses version 3, so a commit that isn't
+					// refused earlier ends there.
+					wantErr := manifest.ErrSchemaVersion
+					if tc.want == 0 {
+						wantErr = errReviewBatch
+					}
+					_, err = w.commitValid(t.Context(), Actor{AccountID: alice}, reviewRepo, snap, next, time.Now(), proto.CloneOf(e))
+					if !errors.Is(err, wantErr) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnknownOutcome) {
+						t.Fatalf("commit = %v, want %v and a definite error", err, wantErr)
+					}
+					if !proto.Equal(snap.Manifest, before) {
+						t.Error("the commit changed the snapshot")
+					}
+					if read := gets.take(); len(read) != 0 {
+						t.Errorf("read %v, want nothing", read)
+					}
+					if tc.want == 0 {
+						if len(s.puts) != 0 {
+							t.Errorf("sent %v, want nothing", s.puts)
+						}
+						return
+					}
+
+					want := proto.CloneOf(before.GetReview())
+					want.ThroughSeq = tc.want
+					if !proto.Equal(next.GetReview(), want) {
+						t.Errorf("review state = %v, want %v", next.GetReview(), want)
+					}
+					if len(next.GetEntries()) != 1 || len(s.puts) != 1 || s.puts[next.GetEntries()[0].GetKey()] != 1 {
+						t.Fatalf("sent %v, want only the entry", s.puts)
+					}
+					_, signed, err := Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), reviewRepo, next.GetEntries()[0])
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := CheckReviewHash(reviewRepo, next, signed); err != nil {
+						t.Errorf("the entry %v", err)
+					}
+				})
 			})
-		})
+		}
+	}
+}
+
+// A writer keeps the markers it got, and the writer it was made from has none.
+func TestWithReviewMarkers(t *testing.T) {
+	_, plain, snap := reviewSnapshot(t)
+	m := withReview(t, snap.Manifest, 1)
+	m.Review.ThroughSeq = m.GetSeq()
+	markers := podMarkers(podMarker)
+	w := plain.WithReviewMarkers(markers)
+	delete(markers, reviewRepo)
+
+	e := &margitv1.Entry{Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}}
+	if b, err := w.batch(t.Context(), reviewRepo, m, e, Review{}, nil); err != nil || b == nil {
+		t.Errorf("batch = %v, %v, want one after the caller changed its map", b, err)
+	}
+	if _, err := plain.batch(t.Context(), reviewRepo, m, e, Review{}, nil); !errors.Is(err, errReviewBatch) {
+		t.Errorf("batch of the first writer = %v, want errReviewBatch", err)
+	}
+	if w.guard != plain.guard {
+		t.Error("the writers have different guards")
+	}
+}
+
+// A marker for a repository doesn't enable review when it is created.
+func TestCreateIgnoresReviewMarker(t *testing.T) {
+	for _, marker := range []string{podMarker, "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"} {
+		s := fake.New(time.Now)
+		w := NewWriter(s, NewGuard(s, nil), signingtest.Signer(), time.Now).WithReviewMarkers(podMarkers(marker))
+		snap, err := w.Create(t.Context(), Actor{}, reviewRepo, "acme", "app", []byte("refs/heads/main"))
+		if err != nil {
+			t.Fatalf("%s: %v", marker, err)
+		}
+		if m := snap.Manifest; m.GetReview() != nil || m.GetSchemaVersion() != manifest.SchemaVersion {
+			t.Errorf("%s: manifest = %v, want version %d without review state", marker, m, manifest.SchemaVersion)
+		}
 	}
 }
 
@@ -871,10 +970,11 @@ func TestAttemptSettingsAdvanceReview(t *testing.T) {
 func TestAttemptReviewRefused(t *testing.T) {
 	errStore := errors.New("store is down")
 	for name, tc := range map[string]struct {
-		edit  func(m *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch)
-		seq   uint64      // of the next manifest, 0 for the one after the snapshot's
-		fault *fake.Fault // of a node read
-		want  error
+		edit   func(m *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch)
+		marker *string     // of the pod, nil for the manifest's
+		seq    uint64      // of the next manifest, 0 for the one after the snapshot's
+		fault  *fake.Fault // of a node read
+		want   error
 	}{
 		"no body": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.Body = nil }, want: errReviewBatch},
 		"unsupported body": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
@@ -919,13 +1019,9 @@ func TestAttemptReviewRefused(t *testing.T) {
 			e.Body = &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{}}
 		}, want: errReviewBatch},
 
-		"no marker": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) { b.marker = "" }, want: errReviewBatch},
-		"restored marker": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
-			b.marker = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
-		}, want: errReviewBatch},
-		"other marker": {edit: func(_ *margitv1.Manifest, _ *margitv1.Entry, b *reviewBatch) {
-			b.marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAX"
-		}, want: errReviewBatch},
+		"no marker":       {marker: new(""), want: errReviewBatch},
+		"restored marker": {marker: new("restored-01ARYZ6S41TSV4RRFFQ69G5FAV"), want: errReviewBatch},
+		"other marker":    {marker: new("initial-01ARYZ6S41TSV4RRFFQ69G5FAX"), want: errReviewBatch},
 
 		"gap":         {edit: func(m *margitv1.Manifest, _ *margitv1.Entry, _ *reviewBatch) { m.Review.ThroughSeq = 1 }, want: errReviewBatch},
 		"same seq":    {seq: 2, want: errReviewBatch},
@@ -948,9 +1044,12 @@ func TestAttemptReviewRefused(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
 				e := pushEntry(moveRef(1), moveRef(2))
-				b := reviewBatch{marker: podMarker, introduced: []IntroducedCommit{{OID: newOID}}}
+				b := reviewBatch{introduced: []IntroducedCommit{{OID: newOID}}}
 				if tc.edit != nil {
 					tc.edit(snap.Manifest, e, &b)
+				}
+				if tc.marker != nil {
+					w = w.WithReviewMarkers(podMarkers(*tc.marker))
 				}
 				if tc.fault != nil {
 					s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/review/*", Fault: *tc.fault})
@@ -1010,7 +1109,8 @@ func TestReviewBatch(t *testing.T) {
 		"invalid state, restored":   {marker: restored, edit: func(m *margitv1.Manifest) { m.Review.Root = nil }, want: ErrReviewState},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, snap := reviewSnapshot(t)
+			_, w, snap := reviewSnapshot(t)
+			w = w.WithReviewMarkers(podMarkers(tc.marker))
 			m := withReview(t, snap.Manifest, 1)
 			m.Review.ThroughSeq = m.GetSeq()
 			if tc.edit != nil {
@@ -1019,7 +1119,7 @@ func TestReviewBatch(t *testing.T) {
 			updates := []*margitv1.RefUpdate{moveRef(1)}
 			commits := []IntroducedCommit{{OID: newOID, Held: true}}
 			calls := 0
-			r := Review{Marker: tc.marker, Introduced: func(ctx context.Context, got *margitv1.Manifest, u []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+			r := Review{Introduced: func(ctx context.Context, got *margitv1.Manifest, u []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
 				calls++
 				if ctx != t.Context() || got != m || !slices.Equal(u, updates) {
 					t.Errorf("called with %v and %v, want the attempt's manifest and updates", got, u)
@@ -1031,7 +1131,7 @@ func TestReviewBatch(t *testing.T) {
 			}
 
 			reads := &reviewReads{}
-			b, err := r.batch(t.Context(), reviewRepo, m, updates, reads)
+			b, err := w.batch(t.Context(), reviewRepo, m, pushEntry(updates...), r, reads)
 			if !errors.Is(err, tc.want) {
 				t.Errorf("batch: %v, want %v", err, tc.want)
 			}
@@ -1041,8 +1141,8 @@ func TestReviewBatch(t *testing.T) {
 			if (b == nil) != (tc.skip || tc.want != nil) {
 				t.Fatalf("batch = %v", b)
 			}
-			if b != nil && (b.marker != podMarker || !slices.Equal(b.introduced, commits) || b.reads != reads) {
-				t.Errorf("batch = %v, want the marker, commits and reads of the push", b)
+			if b != nil && (!slices.Equal(b.introduced, commits) || b.reads != reads) {
+				t.Errorf("batch = %v, want the commits and reads of the push", b)
 			}
 		})
 	}
@@ -1094,6 +1194,7 @@ func TestPushPreparesReviewFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
+				w = w.WithReviewMarkers(podMarkers(tc.marker))
 				if tc.edit != nil {
 					tc.edit(snap.Manifest)
 				}
@@ -1108,7 +1209,7 @@ func TestPushPreparesReviewFirst(t *testing.T) {
 					t.Fatal(err)
 				}
 				calls := 0
-				r := Review{Marker: tc.marker, Introduced: func(ctx context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+				r := Review{Introduced: func(ctx context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
 					calls++
 					if m != snap.Manifest || len(s.puts) != 0 {
 						t.Errorf("looked for commits on seq %d after %d uploads, want the snapshot's and none", m.GetSeq(), len(s.puts))
@@ -1214,7 +1315,7 @@ func TestPushPrepareOverrun(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				r := Review{Marker: podMarker, Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+				r := Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
 					return nil, nil
 				}}
 				_, err = w.push(t.Context(), Actor{AccountID: alice}, reviewRepo, snap, next, updates, testPack(), noRecheck, r)
@@ -1255,6 +1356,7 @@ func TestPushRetryPreparesReview(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, indexed := indexedSnapshot(t)
+				w = w.WithReviewMarkers(podMarkers(tc.marker))
 				w.guard = NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
 				snap, err := manifest.Read(t.Context(), s, reviewRepo)
 				if err != nil {
@@ -1280,7 +1382,7 @@ func TestPushRetryPreparesReview(t *testing.T) {
 					return nil
 				}
 				calls := 0
-				r := Review{Marker: tc.marker, Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+				r := Review{Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
 					calls++
 					if m != back || len(m.GetRefs()) != 0 {
 						t.Errorf("looked for commits on seq %d with refs %v, want the manifest without the deleted branch", m.GetSeq(), m.GetRefs())
@@ -1318,7 +1420,7 @@ func TestAttemptReviewUploadFails(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = attemptReview(t, w, snap, next, pushEntry(updates...), reviewBatch{marker: podMarker})
+		err = attemptReview(t, w, snap, next, pushEntry(updates...), reviewBatch{})
 		if !errors.Is(err, objectstore.ErrUnknownOutcome) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnknownOutcome) {
 			t.Errorf("attempt = %v, want the store's error as a definite one", err)
 		}
@@ -1380,7 +1482,7 @@ func TestAttemptReusesReviewReads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b := reviewBatch{marker: podMarker, introduced: []IntroducedCommit{{OID: newOID}}, reads: reads}
+			b := reviewBatch{introduced: []IntroducedCommit{{OID: newOID}}, reads: reads}
 
 			// The manifest encoder refuses version 3, so the attempt ends there.
 			if err := attemptReview(t, w, snap, next, e, b); !errors.Is(err, manifest.ErrSchemaVersion) {
@@ -1537,7 +1639,7 @@ func TestReviewReadsAfterError(t *testing.T) {
 				s, w, snap := indexedSnapshot(t)
 				gets := &countedGets{Getter: s, gets: map[string]int{}}
 				updates := []*margitv1.RefUpdate{moveRef(1), moveRef(2)}
-				b := reviewBatch{marker: podMarker, introduced: tc.introduced, reads: &reviewReads{g: gets}}
+				b := reviewBatch{introduced: tc.introduced, reads: &reviewReads{g: gets}}
 				prepare := func(ctx context.Context) error {
 					t.Helper()
 					next, err := apply(snap.Manifest, updates)
@@ -1644,7 +1746,7 @@ func TestReviewReadsOverflow(t *testing.T) {
 					}
 					e := pushEntry(updates...)
 					e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), reviewRepo, alice
-					_, err = w.prepareReview(ctx, snap.Manifest, next, e, &reviewBatch{marker: podMarker, introduced: introduced, reads: reads})
+					_, err = w.prepareReview(ctx, snap.Manifest, next, e, &reviewBatch{introduced: introduced, reads: reads})
 					return err
 				}
 
