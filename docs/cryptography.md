@@ -24,6 +24,8 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | WAL entries, audit events and endorsements | ML-DSA-87 and ECDSA P-384 with SHA-384, and both must verify ([Spec 7](spec/07-signatures.md)) | `internal/signing` |
 | Access tokens | HMAC-SHA-384 ([Spec 9](spec/09-auth.md)) | `internal/authn/token/token.go` |
 | Browser login cookie | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
+| Browser session records ([Spec 4](spec/04-formats.md#58-browsersession)) | HMAC-SHA-384 with the token key | `internal/authn/token/session.go` |
+| Review observations, which nothing writes yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
 | Webhook deliveries | HMAC-SHA-256 ([Spec 10](spec/10-webhooks.md)) | `internal/eventbridge/event.go` |
 | ID tokens, verified only | RS256, RS384, RS512, PS256, PS384, PS512, ES384 and ES512. `-oidc-algorithms` can add ES256 and EdDSA. | `internal/authn/oidc`, with go-oidc and go-jose |
 | S3 requests | AWS Signature Version 4, which is HMAC-SHA-256 | AWS SDK |
@@ -31,7 +33,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 
 - ML-DSA-87 signs with an empty context string and is randomized.
   ECDSA mixes the random source with the private key and the message, so a failed random source doesn't repeat a nonce.
-- Each signed or MACed message of margit's own formats starts with a domain prefix: `margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccessToken` or `margit.v1.LoginState`, followed by a zero byte.
+- Each signed or MACed message of margit's own formats starts with a domain prefix: `margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession` or `margit.v1.ReviewObservation`, followed by a zero byte.
   A message of one kind therefore never verifies as another.
   Webhook MACs cover the body alone, because receivers expect GitHub's scheme.
 - Token and cookie MACs are compared with `hmac.Equal`, and the login `state` with `subtle.ConstantTimeCompare`.

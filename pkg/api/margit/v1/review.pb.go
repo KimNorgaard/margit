@@ -227,6 +227,84 @@ func (x *ReviewChild) GetNode() *ObjectRef {
 	return nil
 }
 
+// ReviewObservation records the review state that GC read from a manifest. The
+// object at repos/<id>/review-observations/<ulid> holds it in a SignedToken, is
+// written once and never changes. Readers refuse unknown fields anywhere in it.
+// See docs/adr/0094-review-node-retention.md.
+type ReviewObservation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1 in this release. Readers refuse versions they don't know. It is uint64
+	// for the reason ReviewNode gives.
+	SchemaVersion uint64 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	// The repository ID in the object key.
+	RepoId string `protobuf:"bytes,2,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	// The ULID in the object key. Its time is from just before GC read the
+	// manifest.
+	Id string `protobuf:"bytes,3,opt,name=id,proto3" json:"id,omitempty"`
+	// A copy of Manifest.review.
+	Review        *ReviewState `protobuf:"bytes,4,opt,name=review,proto3" json:"review,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReviewObservation) Reset() {
+	*x = ReviewObservation{}
+	mi := &file_margit_v1_review_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewObservation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewObservation) ProtoMessage() {}
+
+func (x *ReviewObservation) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_review_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewObservation.ProtoReflect.Descriptor instead.
+func (*ReviewObservation) Descriptor() ([]byte, []int) {
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ReviewObservation) GetSchemaVersion() uint64 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *ReviewObservation) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *ReviewObservation) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ReviewObservation) GetReview() *ReviewState {
+	if x != nil {
+		return x.Review
+	}
+	return nil
+}
+
 var File_margit_v1_review_proto protoreflect.FileDescriptor
 
 const file_margit_v1_review_proto_rawDesc = "" +
@@ -245,7 +323,12 @@ const file_margit_v1_review_proto_rawDesc = "" +
 	"\x05value\x18\x03 \x01(\fR\x05value\"T\n" +
 	"\vReviewChild\x12\x1b\n" +
 	"\tfirst_key\x18\x01 \x01(\fR\bfirstKey\x12(\n" +
-	"\x04node\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x04nodeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x04node\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x04node\"\x93\x01\n" +
+	"\x11ReviewObservation\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\x04R\rschemaVersion\x12\x17\n" +
+	"\arepo_id\x18\x02 \x01(\tR\x06repoId\x12\x0e\n" +
+	"\x02id\x18\x03 \x01(\tR\x02id\x12.\n" +
+	"\x06review\x18\x04 \x01(\v2\x16.margit.v1.ReviewStateR\x06reviewB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_review_proto_rawDescOnce sync.Once
@@ -259,22 +342,25 @@ func file_margit_v1_review_proto_rawDescGZIP() []byte {
 	return file_margit_v1_review_proto_rawDescData
 }
 
-var file_margit_v1_review_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_margit_v1_review_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_margit_v1_review_proto_goTypes = []any{
-	(*ReviewNode)(nil),   // 0: margit.v1.ReviewNode
-	(*ReviewRecord)(nil), // 1: margit.v1.ReviewRecord
-	(*ReviewChild)(nil),  // 2: margit.v1.ReviewChild
-	(*ObjectRef)(nil),    // 3: margit.v1.ObjectRef
+	(*ReviewNode)(nil),        // 0: margit.v1.ReviewNode
+	(*ReviewRecord)(nil),      // 1: margit.v1.ReviewRecord
+	(*ReviewChild)(nil),       // 2: margit.v1.ReviewChild
+	(*ReviewObservation)(nil), // 3: margit.v1.ReviewObservation
+	(*ObjectRef)(nil),         // 4: margit.v1.ObjectRef
+	(*ReviewState)(nil),       // 5: margit.v1.ReviewState
 }
 var file_margit_v1_review_proto_depIdxs = []int32{
 	1, // 0: margit.v1.ReviewNode.records:type_name -> margit.v1.ReviewRecord
 	2, // 1: margit.v1.ReviewNode.children:type_name -> margit.v1.ReviewChild
-	3, // 2: margit.v1.ReviewChild.node:type_name -> margit.v1.ObjectRef
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	4, // 2: margit.v1.ReviewChild.node:type_name -> margit.v1.ObjectRef
+	5, // 3: margit.v1.ReviewObservation.review:type_name -> margit.v1.ReviewState
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_review_proto_init() }
@@ -289,7 +375,7 @@ func file_margit_v1_review_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_review_proto_rawDesc), len(file_margit_v1_review_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
