@@ -42,3 +42,20 @@ message ReviewChild {
   bytes first_key = 1;
   ObjectRef node = 2;
 }
+
+// ReviewObservation records the review state that GC read from a manifest. The
+// object at repos/<id>/review-observations/<ulid> holds it in a SignedToken, is
+// written once and never changes. Readers refuse unknown fields anywhere in it.
+// See docs/adr/0094-review-node-retention.md.
+message ReviewObservation {
+  // 1 in this release. Readers refuse versions they don't know. It is uint64
+  // for the reason ReviewNode gives.
+  uint64 schema_version = 1;
+  // The repository ID in the object key.
+  string repo_id = 2;
+  // The ULID in the object key. Its time is from just before GC read the
+  // manifest.
+  string id = 3;
+  // A copy of Manifest.review.
+  ReviewState review = 4;
+}

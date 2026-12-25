@@ -589,6 +589,43 @@ The nodes that were stored before such a failure stay in the bucket, and no comm
 Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
 No commit changes the index yet.
 
+#### 3.5.7. Observations
+
+A backup copies the manifests first and the nodes they name later, so a node has to stay for a while after the last manifest that names it is replaced.
+Nothing in a manifest or a node says when that happened.
+An observation is a dated record of the `review` that garbage collection read from a manifest, and it shows later which nodes were already unreferenced at that time ([ADR 0094](../adr/0094-review-node-retention.md)).
+
+An observation is a `SignedToken` ([Spec 9, Authentication and authorization](09-auth.md)) in a write-once object at `repos/<id>/review-observations/<ulid>`.
+Its `token` field holds the exact encoded `ReviewObservation` bytes.
+The MAC covers the ASCII string `margit.v1.ReviewObservation`, one zero byte and those bytes, in that order.
+It uses HMAC-SHA-384 with the token key named by the MAC.
+Without the MAC, a bucket writer could store an older `review` under a newer key, and garbage collection would delete nodes that a backup still needs.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint64` | Format version, `1` in this specification. |
+| 2 | `repo_id` | `string` | The repository ID in the object key. |
+| 3 | `id` | `string` | The ULID in the object key. Its time is from before the manifest was read. |
+| 4 | `review` | `ReviewState` | A copy of `Manifest.review`. |
+
+- A reader MUST refuse a record of more than 1,024 bytes before it decodes it.
+  This bounds the memory that decoding takes, and every valid record is well below the limit.
+- It MUST refuse a record whose `mac` doesn't verify under a token key it has.
+- It MUST refuse a `schema_version` of `0` or any other value it does not recognize.
+- It MUST refuse an unknown field, including one in the `SignedToken`, its `mac`, `review` or `root`.
+  The MAC doesn't cover a field outside `token`, and a field inside it that a reader ignores could change what the record means.
+- It MUST refuse a `repo_id` or `id` that is not a valid ULID or that differs from the one in the object key.
+  A bucket writer could otherwise copy a record to a newer key or to another repository.
+- It MUST refuse a `marker` in `review` that differs from the marker it holds for the repository.
+  A `restored-` marker therefore refuses every observation, because `review` never holds one.
+- It MUST refuse a `review` that breaks the rules of Section 3.5, except that nothing here bounds `through_seq` from above.
+  The record doesn't hold the `seq` of the manifest.
+- A writer MUST NOT store an observation that these rules refuse.
+
+A valid observation says what `review` was.
+It doesn't show that the root is still the current one or that the nodes under it are intact, and these rules compare the time in `id` with no clock.
+Garbage collection doesn't write or read observations yet.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
@@ -631,7 +668,7 @@ After checking the `ObjectRef` size and SHA-384 digest, a reader MUST verify the
 
 Each `Signature` names its algorithm, identifies the key by hash, and carries the raw signature or MAC bytes.
 Every WAL entry carries two signatures today, one `ML-DSA-87` and one `ECDSA-P384-SHA384`, which together add about 5 KB per entry ([ADR 0012](../adr/0012-signing.md)).
-`Signature` is also reused as `SignedToken.mac` with `"HMAC-SHA-384"` for access tokens and OIDC login state ([Spec 9, Authentication and authorization](09-auth.md)).
+`Signature` is also reused as `SignedToken.mac` with `"HMAC-SHA-384"` for access tokens, OIDC login state, session records (Section 5.8) and observations (Section 3.5.7) ([Spec 9, Authentication and authorization](09-auth.md)).
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -1229,6 +1266,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
 - [ADR 0087, Review storage](../adr/0087-review-storage.md).
 - [ADR 0089, Review index format](../adr/0089-review-index.md).
+- [ADR 0094, Retention of review nodes](../adr/0094-review-node-retention.md).
 
 ## Appendix A. Protobuf definitions
 
@@ -1940,5 +1978,22 @@ message ReviewChild {
   // The first key in the child.
   bytes first_key = 1;
   ObjectRef node = 2;
+}
+
+// ReviewObservation records the review state that GC read from a manifest. The
+// object at repos/<id>/review-observations/<ulid> holds it in a SignedToken, is
+// written once and never changes. Readers refuse unknown fields anywhere in it.
+// See docs/adr/0094-review-node-retention.md.
+message ReviewObservation {
+  // 1 in this release. Readers refuse versions they don't know. It is uint64
+  // for the reason ReviewNode gives.
+  uint64 schema_version = 1;
+  // The repository ID in the object key.
+  string repo_id = 2;
+  // The ULID in the object key. Its time is from just before GC read the
+  // manifest.
+  string id = 3;
+  // A copy of Manifest.review.
+  ReviewState review = 4;
 }
 ```

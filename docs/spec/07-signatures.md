@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -73,6 +73,7 @@ The domain prefix separates WAL entry signatures from other messages signed with
 Each signed or MAC-authenticated message type uses its own prefix, so a valid signature or MAC for one type cannot verify as another.
 Endorsements of messages signed by a revoked key use `margit.v1.Endorsement` (section 9).
 The MACs and key IDs in [Spec 9, Authentication and authorization](09-auth.md) follow the same convention, using `margit.v1.AccessToken`, `margit.v1.LoginState`, and the key ID prefix `margit.v1.TokenKeyID`, each followed by `0x00`.
+So do the MACs of session records, with `margit.v1.BrowserSession`, and of review observations, with `margit.v1.ReviewObservation` ([Spec 4, Data formats](04-formats.md), sections 5.8 and 3.5.7).
 We place the prefix in the signed message rather than in the ML-DSA context string because ECDSA has no context-string parameter, so one rule covers both algorithms ([ADR 0012](../adr/0012-signing.md)).
 
 Protobuf serialization is not canonical.
