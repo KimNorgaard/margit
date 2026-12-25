@@ -22,6 +22,11 @@ const (
 	maxAPIBody = 16 << 10
 
 	actionComment = "comment"
+	actionClose   = "close"
+
+	// The last segment of the path that each form posts to.
+	routeComments = "comments"
+	routeClose    = "close"
 )
 
 // These errors never wrap their cause, because it can quote what the visitor
@@ -108,40 +113,23 @@ type commentForm struct {
 // without the comment, so the page can offer the handle again. Otherwise the
 // form is empty.
 func readCommentForm(w http.ResponseWriter, r *http.Request) (commentForm, error) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
-	if err := r.ParseForm(); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return commentForm{}, errFormTooLarge
-		}
-		return commentForm{}, errForm
+	if err := parseForm(w, r); err != nil {
+		return commentForm{}, err
 	}
-
-	// PostForm leaves out the query, and is empty for another content type.
-	fields := []string{"csrf", "idempotency_key", "version_id", "context", "body"}
+	fields := []string{"body"}
 	reply := r.PostForm.Has("parent_id")
 	if reply {
 		fields = append(fields, "parent_id")
 	}
-	if len(r.PostForm) != len(fields) {
-		return commentForm{}, errForm
+	csrf, handle, err := readHandle(r, fields...)
+	if err != nil {
+		return commentForm{}, err
 	}
-	for _, name := range fields {
-		if len(r.PostForm[name]) != 1 {
-			return commentForm{}, errForm
-		}
-	}
-	f := commentForm{csrf: r.PostForm.Get("csrf"), handle: retryHandle{
-		key:       r.PostForm.Get("idempotency_key"),
-		versionID: r.PostForm.Get("version_id"),
-		context:   r.PostForm.Get("context"),
-	}, parentID: r.PostForm.Get("parent_id")}
+	f := commentForm{csrf: csrf, handle: handle, parentID: r.PostForm.Get("parent_id")}
 
-	// A version ID and a comment ID are ULIDs, like a session ID. An empty parent
-	// would turn a reply into a comment of its own.
+	// A comment ID is a ULID, like a session ID. An empty parent would turn a
+	// reply into a comment of its own.
 	if reply && !sessionID.MatchString(f.parentID) {
-		return commentForm{}, errForm
-	}
-	if !validRetryKey(f.handle.key) || !sessionID.MatchString(f.handle.versionID) || !retryContext.MatchString(f.handle.context) {
 		return commentForm{}, errForm
 	}
 
@@ -163,6 +151,54 @@ func readCommentForm(w http.ResponseWriter, r *http.Request) (commentForm, error
 	return f, nil
 }
 
+// readCloseForm reads the body of a close form, as readCommentForm does. A form
+// with an error is empty, because only its handle and form token can be at fault.
+func readCloseForm(w http.ResponseWriter, r *http.Request) (csrf string, handle retryHandle, err error) {
+	if err := parseForm(w, r); err != nil {
+		return "", retryHandle{}, err
+	}
+	return readHandle(r)
+}
+
+// parseForm parses the body of a pull request form of at most maxFormBody bytes.
+func parseForm(w http.ResponseWriter, r *http.Request) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBody)
+	if err := r.ParseForm(); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return errFormTooLarge
+		}
+		return errForm
+	}
+	return nil
+}
+
+// readHandle returns the form token and the retry handle of a parsed form. It
+// refuses a form that doesn't have each of their fields and of others once, or
+// that has any other field.
+func readHandle(r *http.Request, others ...string) (csrf string, handle retryHandle, err error) {
+	// PostForm leaves out the query, and is empty for another content type.
+	fields := append([]string{"csrf", "idempotency_key", "version_id", "context"}, others...)
+	if len(r.PostForm) != len(fields) {
+		return "", retryHandle{}, errForm
+	}
+	for _, name := range fields {
+		if len(r.PostForm[name]) != 1 {
+			return "", retryHandle{}, errForm
+		}
+	}
+	h := retryHandle{
+		key:       r.PostForm.Get("idempotency_key"),
+		versionID: r.PostForm.Get("version_id"),
+		context:   r.PostForm.Get("context"),
+	}
+
+	// A version ID is a ULID, like a session ID.
+	if !validRetryKey(h.key) || !sessionID.MatchString(h.versionID) || !retryContext.MatchString(h.context) {
+		return "", retryHandle{}, errForm
+	}
+	return r.PostForm.Get("csrf"), h, nil
+}
+
 // CommentPost is a submitted comment. Its strings come from the visitor.
 type CommentPost struct {
 	Org, Repo, PullRequestID, VersionID string
@@ -182,8 +218,23 @@ type CommentPost struct {
 	WriteAccess func(ctx context.Context) (repositoryID string, err error)
 }
 
-// commentFormView is an empty comment form with its retry handle.
-type commentFormView struct {
+// ClosePost is a submitted close. Its strings come from the visitor.
+type ClosePost struct {
+	Org, Repo, PullRequestID string
+
+	// VersionID is the version that the page showed as the current one.
+	VersionID string
+
+	IdempotencyKey string
+
+	// Confirm and WriteAccess are those of CommentPost.
+	Confirm     func(accountID, repositoryID string) error
+	WriteAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+// pullFormView is a form that changes a pull request, with its retry handle and
+// without any input.
+type pullFormView struct {
 	URL, Key, Version, Context string
 
 	// Pull is the URL of the pull request.
@@ -194,27 +245,29 @@ type commentFormView struct {
 	AskParent bool
 }
 
-func newCommentFormView(r *http.Request, h retryHandle) *commentFormView {
-	pull := pullURL(&storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}, r.PathValue("id"))
-	return &commentFormView{
-		URL: pull + "/comments", Pull: pull,
+// newPullFormView returns the form that posts to route under the pull request.
+func newPullFormView(r *http.Request, route string, h retryHandle) *pullFormView {
+	pull := requestPullURL(r)
+	return &pullFormView{
+		URL: pull + "/" + route, Pull: pull,
 		Key: h.key, Version: h.versionID, Context: h.context,
 	}
 }
 
-// offerComment adds a comment form to the page of pr and a reply form to each of
-// its comments, or a note if the visitor can't comment. An outage costs only the form, but a session that storage
-// refuses costs the page, so that error is returned. This check spares a visitor
-// from writing a comment in vain, and postComment repeats it.
-func (h *handler) offerComment(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
-	const denied = "You can't comment here. Commenting needs an account with write access. If you have both, sign out and sign in again."
+// offerForms adds a comment form to the page of pr, a reply form to each of its
+// comments and, while pr is open, a close form, or a note if the visitor can't
+// write. An outage costs only the forms, but a session that storage refuses costs
+// the page, so that error is returned. This check spares a visitor from writing a
+// comment in vain, and every submission repeats it.
+func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
+	const denied = "You can't comment on or close pull requests here. That needs an account with write access. If you have both, sign out and sign in again."
 	s, err := h.session(r)
 	if err != nil || s == nil {
 		return err
 	}
 	caller, err := h.client.VerifiedCaller(ctx)
 	if err == nil && (caller.Kind != storageapiv1.Human || caller.AccountId == nil) {
-		v.CommentNote = denied
+		v.FormNote = denied
 		return nil
 	}
 	repositoryID := ""
@@ -225,20 +278,23 @@ func (h *handler) offerComment(ctx context.Context, r *http.Request, v *view, pr
 	case statusCode(err) == http.StatusUnauthorized:
 		return err
 	case errors.Is(err, client.ErrWriteDenied):
-		v.CommentNote = denied
+		v.FormNote = denied
 	case err != nil:
 		// The text of a caller error can name the subject and the account.
 		h.log.WarnContext(ctx, "pull request page without a comment form", "status", statusCode(err),
 			"no_route", errors.Is(err, client.ErrWriteAccessUnavailable), "timeout", ctx.Err() != nil)
-		v.CommentNote = "Comments can't be posted right now. Reload the page to try again."
+		v.FormNote = "You can't comment on or close this pull request right now. Reload the page to try again."
 	default:
-		form := func(parentID string) *commentFormView {
-			use := formUse{*caller.AccountId, repositoryID, commentAction(parentID), pr.ID}
-			return newCommentFormView(r, newRetryHandle(use, pr.VersionID))
+		form := func(route, action string) *pullFormView {
+			use := formUse{*caller.AccountId, repositoryID, action, pr.ID}
+			return newPullFormView(r, route, newRetryHandle(use, pr.VersionID))
 		}
-		v.CommentForm = form("")
+		v.CommentForm = form(routeComments, commentAction(""))
 		for i := range v.Pull.Comments {
-			v.Pull.Comments[i].Reply = form(v.Pull.Comments[i].ID)
+			v.Pull.Comments[i].Reply = form(routeComments, commentAction(v.Pull.Comments[i].ID))
+		}
+		if !pr.Closed {
+			v.CloseForm = form(routeClose, actionClose)
 		}
 	}
 	return nil
@@ -250,8 +306,7 @@ func (h *handler) postComment(w http.ResponseWriter, r *http.Request) {
 		h.failComment(w, r, commentForm{}, errFormOrigin)
 		return
 	}
-	org, id := r.PathValue("org"), r.PathValue("id")
-	if !orgName.MatchString(org) || org == reservedOrg || !sessionID.MatchString(id) {
+	if !validPullPath(r) {
 		h.fail(w, r, errNotFound)
 		return
 	}
@@ -266,13 +321,86 @@ func (h *handler) postComment(w http.ResponseWriter, r *http.Request) {
 		h.failComment(w, r, f, err)
 		return
 	}
-	redirect(w, pullURL(&storageapiv1.Repository{Org: org, Name: r.PathValue("repo")}, id))
+	redirect(w, requestPullURL(r))
+}
+
+// postClose closes a pull request and returns to it.
+func (h *handler) postClose(w http.ResponseWriter, r *http.Request) {
+	if !h.auth.sameOrigin(r) {
+		h.failClose(w, r, retryHandle{}, errFormOrigin)
+		return
+	}
+	if !validPullPath(r) {
+		h.fail(w, r, errNotFound)
+		return
+	}
+
+	// The body comes first, as in postComment.
+	csrf, handle, err := readCloseForm(w, r)
+	if err == nil {
+		err = h.submit(r, submission{csrf, handle, actionClose, nil}, func(ctx context.Context, c *client.Client, a formAccess) error {
+			return h.auth.ClosePull(ctx, c, ClosePost{
+				Org: r.PathValue("org"), Repo: r.PathValue("repo"), PullRequestID: r.PathValue("id"),
+				VersionID: handle.versionID, IdempotencyKey: handle.key,
+				Confirm: a.confirm, WriteAccess: a.writeAccess,
+			})
+		})
+	}
+	if err != nil {
+		h.failClose(w, r, handle, err)
+		return
+	}
+	redirect(w, requestPullURL(r))
+}
+
+// validPullPath reports whether the path of r can name a pull request.
+func validPullPath(r *http.Request) bool {
+	org, repo := r.PathValue("org"), r.PathValue("repo")
+	return orgName.MatchString(org) && org != reservedOrg &&
+		repoName.MatchString(repo) && !strings.HasSuffix(repo, ".git") &&
+		sessionID.MatchString(r.PathValue("id"))
+}
+
+// requestPullURL returns the page of the pull request that the path of r names.
+func requestPullURL(r *http.Request) string {
+	return pullURL(&storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}, r.PathValue("id"))
 }
 
 // addComment makes every check of f and then posts it. formErr is what
-// readCommentForm returned with f. It and a stale form token refuse f only once
-// the context matches, because their pages offer the handle again.
+// readCommentForm returned with f.
 func (h *handler) addComment(r *http.Request, f commentForm, formErr error) error {
+	var parentID *string
+	if f.parentID != "" {
+		parentID = &f.parentID
+	}
+	return h.submit(r, submission{f.csrf, f.handle, commentAction(f.parentID), formErr}, func(ctx context.Context, c *client.Client, a formAccess) error {
+		return h.auth.AddComment(ctx, c, CommentPost{
+			Org: r.PathValue("org"), Repo: r.PathValue("repo"), PullRequestID: r.PathValue("id"),
+			VersionID: f.handle.versionID, IdempotencyKey: f.handle.key, Body: f.body, ParentID: parentID,
+			Confirm: a.confirm, WriteAccess: a.writeAccess,
+		})
+	})
+}
+
+// formAccess has the functions Confirm and WriteAccess of CommentPost.
+type formAccess struct {
+	confirm     func(accountID, repositoryID string) error
+	writeAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+// submission is what the checks of a form need. err is what is wrong with its
+// other fields, or nil.
+type submission struct {
+	csrf   string
+	handle retryHandle
+	action string // as in formUse
+	err    error
+}
+
+// submit calls send with a client for the visitor's session and the checks of f.
+// f.err and a stale form token refuse f only once the context matches, because
+// their pages offer the handle again.
+func (h *handler) submit(r *http.Request, f submission, send func(context.Context, *client.Client, formAccess) error) error {
 	select {
 	case h.pages <- struct{}{}:
 		defer func() { <-h.pages }()
@@ -294,25 +422,18 @@ func (h *handler) addComment(r *http.Request, f commentForm, formErr error) erro
 		return err
 	}
 
-	org, repo, id := r.PathValue("org"), r.PathValue("repo"), r.PathValue("id")
-	var parentID *string
-	if f.parentID != "" {
-		parentID = &f.parentID
-	}
-	return h.auth.AddComment(ctx, c, CommentPost{
-		Org: org, Repo: repo, PullRequestID: id, VersionID: f.handle.versionID,
-		IdempotencyKey: f.handle.key, Body: f.body, ParentID: parentID,
-		Confirm: func(accountID, repositoryID string) error {
+	return send(ctx, c, formAccess{
+		confirm: func(accountID, repositoryID string) error {
 			switch {
-			case !f.handle.matches(formUse{accountID, repositoryID, commentAction(f.parentID), id}):
+			case !f.handle.matches(formUse{accountID, repositoryID, f.action, r.PathValue("id")}):
 				return errOtherForm
 			case !valid:
 				return errStaleForm
 			}
-			return formErr
+			return f.err
 		},
-		WriteAccess: func(ctx context.Context) (string, error) {
-			return h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, org, repo)
+		writeAccess: func(ctx context.Context) (string, error) {
+			return h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, r.PathValue("org"), r.PathValue("repo"))
 		},
 	})
 }
@@ -322,26 +443,57 @@ func (h *handler) addComment(r *http.Request, f commentForm, formErr error) erro
 // handle is empty or err makes it useless. The form for a reply asks for the
 // parent again.
 func (h *handler) failComment(w http.ResponseWriter, r *http.Request, f commentForm, err error) {
+	status, v := commentFailure(err)
+	if keepsHandle(f.handle, status, err) {
+		v.CommentForm = newPullFormView(r, routeComments, f.handle)
+		v.CommentForm.AskParent = f.parentID != ""
+	}
+	h.failForm(w, r, formFailure{"comment", status, v}, err)
+}
+
+// failClose answers a refused or failed close, as failComment does.
+func (h *handler) failClose(w http.ResponseWriter, r *http.Request, handle retryHandle, err error) {
+	status, v := closeFailure(err)
+	if keepsHandle(handle, status, err) {
+		v.CloseForm = newPullFormView(r, routeClose, handle)
+	}
+	h.failForm(w, r, formFailure{"close", status, v}, err)
+}
+
+// uselessHandle reports whether the handle of a form that failed with status and
+// err can't succeed later, so the visitor has to start from the pull request.
+func uselessHandle(status int, err error) bool {
+	return errors.Is(err, errOtherForm) || status == http.StatusConflict
+}
+
+func keepsHandle(handle retryHandle, status int, err error) bool {
+	return handle != (retryHandle{}) && !uselessHandle(status, err)
+}
+
+// formFailure is the answer to a form that failed. form names it in the log.
+type formFailure struct {
+	form   string
+	status int
+	view   *view
+}
+
+// failForm logs err and sends the page of f.
+func (h *handler) failForm(w http.ResponseWriter, r *http.Request, f formFailure, err error) {
 	if r.Context().Err() != nil {
 		return // The browser is gone.
 	}
-	status, v := commentFailure(err)
+	status, v := f.status, f.view
 	v.NoForms = errors.Is(err, errFormOrigin)
-	if errors.Is(err, errOtherForm) || status == http.StatusConflict {
-		f.handle = retryHandle{}
-		v.Restart = pullURL(&storageapiv1.Repository{Org: r.PathValue("org"), Name: r.PathValue("repo")}, r.PathValue("id"))
-	}
-	if f.handle != (retryHandle{}) {
-		v.CommentForm = newCommentFormView(r, f.handle)
-		v.CommentForm.AskParent = f.parentID != ""
+	if uselessHandle(status, err) {
+		v.Restart = requestPullURL(r)
 	}
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "10")
 	}
 	if status >= http.StatusInternalServerError {
-		h.log.ErrorContext(r.Context(), "comment failed", "route", r.Pattern, "status", status, "error", err)
+		h.log.ErrorContext(r.Context(), f.form+" failed", "route", r.Pattern, "status", status, "error", err)
 	} else {
-		h.log.InfoContext(r.Context(), "comment refused", "route", r.Pattern, "status", status, "reason", err)
+		h.log.InfoContext(r.Context(), f.form+" refused", "route", r.Pattern, "status", status, "reason", err)
 	}
 	h.render(w, r, status, v)
 }
@@ -385,11 +537,55 @@ func commentFailure(err error) (int, *view) {
 	case http.StatusNotFound:
 		return page(code, "Not found", "The pull request or the comment to reply to doesn't exist, or you don't have access to it."+maybe)
 	case http.StatusConflict:
-		return page(code, "Form already used", "This form already posted a comment with another text, and that comment stays. Open the pull request to post a new one.")
+		return page(code, "Form already used", "This attempt posted nothing, because the key of this form was already used for another request, such as a comment with another text. What that request did stays. Open the pull request to post a new comment.")
 	case http.StatusUnprocessableEntity:
 		return page(code, "Comment refused", "A comment can't be empty or hold a NUL character. This attempt posted nothing.")
 	case http.StatusTooManyRequests:
 		return page(code, "Storage busy", "The storage server is busy. Wait a few seconds."+maybe)
 	}
 	return page(http.StatusServiceUnavailable, "Comment not confirmed", "Storage or the database didn't answer as expected. Wait a few seconds."+maybe)
+}
+
+// closeFailure is commentFailure for postClose.
+func closeFailure(err error) (int, *view) {
+	const maybe = " The pull request may be closed. To make sure, send this form again. It closes the pull request only once."
+	page := func(status int, title, message string) (int, *view) {
+		return status, &view{Template: errorPage, Title: title, Message: message}
+	}
+	switch {
+	case errors.Is(err, errFormOrigin):
+		return page(http.StatusForbidden, "Close refused", "The request didn't come from a page of this site. Open the pull request and close it from there.")
+	case errors.Is(err, errOtherForm):
+		return page(http.StatusForbidden, "Close refused", "The form belongs to another account, repository or pull request, so this attempt closed nothing. An earlier attempt may have closed the pull request. Open it to see its state.")
+	case errors.Is(err, errStaleForm):
+		return page(http.StatusForbidden, "Form out of date", "This attempt closed nothing, because you signed in again or the form expired. Send this form to close the pull request. If an earlier attempt closed it, nothing more changes.")
+	case errors.Is(err, errForm):
+		return page(http.StatusBadRequest, "Close refused", "The form is malformed, so this attempt closed nothing.")
+	case errors.Is(err, errFormTooLarge):
+		return page(http.StatusRequestEntityTooLarge, "Close refused", "The form is too large, so this attempt closed nothing.")
+	case errors.Is(err, errBusy), errors.Is(err, errUnavailable):
+		return page(http.StatusServiceUnavailable, "Close not confirmed", "The server is busy or can't check your sign-in."+maybe)
+	}
+
+	code := statusCode(err)
+	if errors.Is(err, errSession) {
+		code = http.StatusUnauthorized
+	}
+	switch code {
+	case http.StatusUnauthorized:
+		status, v := page(code, "Session ended", "Sign in again in the new tab, and then return to this page."+maybe)
+		v.OfferSignIn = true
+		return status, v
+	case http.StatusForbidden:
+		status, v := page(code, "Close refused", "Closing needs an account with write access. If you have both, sign in again in the new tab, and then return to this page."+maybe)
+		v.OfferSignIn = true
+		return status, v
+	case http.StatusNotFound:
+		return page(code, "Not found", "The pull request doesn't exist, or you don't have access to it."+maybe)
+	case http.StatusConflict:
+		return page(code, "Close refused", "This form closed nothing. Either the pull request was closed or refreshed after this form was made, or the key of this form was already used for another request. Open the pull request to see its current state.")
+	case http.StatusTooManyRequests:
+		return page(code, "Storage busy", "The storage server is busy. Wait a few seconds."+maybe)
+	}
+	return page(http.StatusServiceUnavailable, "Close not confirmed", "Storage or the database didn't answer as expected. Wait a few seconds."+maybe)
 }

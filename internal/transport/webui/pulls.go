@@ -89,7 +89,7 @@ type commentRow struct {
 	Parent crumb
 
 	// Reply is nil if the visitor can't comment.
-	Reply *commentFormView
+	Reply *pullFormView
 }
 
 func (h *handler) pulls(ctx context.Context, r *http.Request) (*view, error) {
@@ -150,7 +150,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		v.Pull.Changes = changesURL(repo, pr.ID, pr.VersionID)
 	}
 	if h.auth.AddComment != nil {
-		if err := h.offerComment(ctx, r, v, pr); err != nil {
+		if err := h.offerForms(ctx, r, v, pr); err != nil {
 			return nil, err
 		}
 	}

@@ -53,6 +53,59 @@ func TestRetryContext(t *testing.T) {
 	if got := h.contextFor(formUse{"account", "repo", commentAction("parent"), "pull"}); got != wantReply {
 		t.Fatalf("reply: got %s, want %s", got, wantReply)
 	}
+
+	// The same command with close in place of comment.
+	const wantClose = "dh8AgZS3yetvOcMxx3Gd-Iy0PZasVrXsilpd6CtJytLZIkBkkWioP-YVRjEgv4Ed"
+	if got := h.contextFor(formUse{"account", "repo", actionClose, "pull"}); got != wantClose {
+		t.Fatalf("close: got %s, want %s", got, wantClose)
+	}
+}
+
+// TestReadCloseForm also checks that a comment form isn't taken for a close.
+func TestReadCloseForm(t *testing.T) {
+	h := newRetryHandle(testUse, testVersion)
+	form := commentValues(h, "SECRET")
+	comment := form.Encode()
+	form.Del("body")
+	good := form.Encode()
+	for name, tt := range map[string]struct {
+		target, contentType, body string
+		err                       error
+	}{
+		"form":          {"/", formType, good, nil},
+		"query ignored": {"/?body=x&csrf=y", formType, good, nil},
+		"comment":       {"/", formType, comment, errForm},
+		"repeated":      {"/", formType, good + "&csrf=SECRET", errForm},
+		"unknown field": {"/", formType, good + "&SECRET=x", errForm},
+		"empty":         {"/", formType, "", errForm},
+		"JSON":          {"/", "application/json", good, errForm},
+		"over 64 KiB":   {"/", formType, good + "&x=" + strings.Repeat("x", maxFormBody), errFormTooLarge},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tt.target, strings.NewReader(tt.body))
+		r.Header.Set("Content-Type", tt.contentType)
+		csrf, got, err := readCloseForm(httptest.NewRecorder(), r)
+		want, wantToken := h, "token"
+		if tt.err != nil {
+			want, wantToken = retryHandle{}, ""
+		}
+		if got != want || csrf != wantToken || !errors.Is(err, tt.err) {
+			t.Errorf("%s: got %q, %q, %v", name, csrf, got, err)
+		}
+	}
+	for field := range form {
+		without := url.Values{}
+		for k, v := range form {
+			if k != field {
+				without[k] = v
+			}
+		}
+		without.Set("other", "x") // The number of fields stays right.
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(without.Encode()))
+		r.Header.Set("Content-Type", formType)
+		if _, got, err := readCloseForm(httptest.NewRecorder(), r); got != (retryHandle{}) || !errors.Is(err, errForm) {
+			t.Errorf("another field for %s: got %q, %v", field, got, err)
+		}
+	}
 }
 
 func TestRetryHandle(t *testing.T) {
@@ -70,7 +123,7 @@ func TestRetryHandle(t *testing.T) {
 	for name, change := range map[string]func(*retryHandle, *formUse){
 		"account":      func(_ *retryHandle, u *formUse) { u.accountID = "other" },
 		"repository":   func(_ *retryHandle, u *formUse) { u.repositoryID = "other" },
-		"action":       func(_ *retryHandle, u *formUse) { u.action = "close" },
+		"action":       func(_ *retryHandle, u *formUse) { u.action = actionClose },
 		"reply":        func(_ *retryHandle, u *formUse) { u.action = commentAction(testParent) },
 		"pull request": func(_ *retryHandle, u *formUse) { u.pullRequestID = "other" },
 		"no pull":      func(_ *retryHandle, u *formUse) { u.pullRequestID = "" },
@@ -274,6 +327,48 @@ func FuzzReadCommentForm(f *testing.F) {
 		b, err := json.Marshal(fields)
 		if err != nil || len(b) > maxAPIBody {
 			t.Fatalf("%q: %d bytes for the API, %v", sent, len(b), err)
+		}
+	})
+}
+
+// FuzzReadCloseForm checks that a form is either refused with nothing, or holds
+// a well-formed handle and exactly the fields sent.
+func FuzzReadCloseForm(f *testing.F) {
+	h := newRetryHandle(testUse, testVersion)
+	form := commentValues(h, "x")
+	comment := form.Encode()
+	form.Del("body")
+	good := form.Encode()
+	for _, seed := range []string{
+		good, "", comment, good + "&csrf=x", good + "&x=y", good + ";", good + "%zz", good + "%00", good + "%ff",
+		strings.Replace(good, "csrf=", "Csrf=", 1),
+		strings.Replace(good, testVersion, strings.ToLower(testVersion), 1),
+		strings.Replace(good, h.key, strings.Repeat("A", 42)+"B", 1),
+		good + strings.Repeat("x", maxFormBody),
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, sent string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(sent))
+		r.Header.Set("Content-Type", formType)
+		csrf, got, err := readCloseForm(httptest.NewRecorder(), r)
+		if err != nil {
+			if !errors.Is(err, errForm) && !errors.Is(err, errFormTooLarge) || csrf != "" || got != (retryHandle{}) {
+				t.Fatalf("%q: got %q, %q, %v", sent, csrf, got, err)
+			}
+			return
+		}
+		key, err := base64.RawURLEncoding.DecodeString(got.key)
+		if err != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != got.key || !sessionID.MatchString(got.versionID) || !retryContext.MatchString(got.context) {
+			t.Fatalf("%q: malformed handle %q", sent, got)
+		}
+		q, err := url.ParseQuery(sent)
+		if err != nil || len(sent) > maxFormBody {
+			t.Fatalf("accepted %q: %v", sent, err)
+		}
+		want := url.Values{"csrf": {csrf}, "idempotency_key": {got.key}, "version_id": {got.versionID}, "context": {got.context}}
+		if q.Encode() != want.Encode() {
+			t.Fatalf("%q: got %q, %q", sent, csrf, got)
 		}
 	})
 }

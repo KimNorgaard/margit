@@ -137,6 +137,12 @@ type Auth struct {
 	// access.
 	AddComment func(ctx context.Context, c *client.Client, p CommentPost) error
 
+	// ClosePull closes a pull request, and is set or nil together with AddComment.
+	// The rules are the same, except that status 409 means that the form closed
+	// nothing, because the pull request is closed already or has another current
+	// version, or because the key was used for another request.
+	ClosePull func(ctx context.Context, c *client.Client, p ClosePost) error
+
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
 

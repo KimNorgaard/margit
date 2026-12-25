@@ -8,7 +8,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25).
 ## State
 
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
-  The browser shows them and can post comments and replies.
+  The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
 - Nobody can search for or assign a reviewer.
@@ -43,8 +43,9 @@ These items can proceed at the same time.
 | Forge credential | S11 | S12, B1 | None |
 | Ref policy | P1 | P2 | Review storage, in the manifest codec and the guard |
 | Required checks | C1, an ADR | C2, C3 | None until the ADR is accepted |
-| Browser | B2 | B3, B4 | None |
 | Reviewers | D1, and B8, an ADR | B9 | B1, in the forge database migrations |
+
+B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 
 Release N (R1) joins the first, second and fourth lanes.
 S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
@@ -188,11 +189,10 @@ All items belong to [#40].
   [#50], [#51], ADRs [0076] and [0090].
     - Needs S12.
     - Done when a lost reply resumes only on an exact match, `independent_review_eligible` is true only for registered pull requests, and the API works as before where storage can't register.
-- [ ] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
+- [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
-    - Needs F5.
-      It can ship before the other forms, because closing needs no registration.
-    - Done when a retry after a lost reply returns the first result, and a stale version gets 409.
+    - Evidence: the pull request from branch `feat/browser-close`.
+      `TestCloseRetry`, `TestCloseRetryStaleToken`, `TestCloseStale`, `TestPostClose` and `TestServeComment`.
 - [ ] **B3. Open and refresh forms.** They register through the session routes.
   [#51], [#53], ADR [0090].
     - Needs B1, B2, S13 and S15.

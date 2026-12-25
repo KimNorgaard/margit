@@ -260,22 +260,30 @@ func (h *handler) closePull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	req.Version.PullRequestID = r.PathValue("id")
+	pr, err := c.close(ctx, h.db, req)
+	return http.StatusOK, body(pr), err
+}
+
+// close is Close with the checks that don't depend on how the caller proved
+// write access. req comes from newClose, and the caller has set the rest of it
+// as for comment.
+func (c call) close(ctx context.Context, db *sql.DB, req CloseRequest) (PullRequest, error) {
 	if !ulid.MatchString(req.Version.PullRequestID) {
-		return 0, nil, databaseError(ErrNotFound)
+		return PullRequest{}, databaseError(ErrNotFound)
 	}
-	pr, closeErr := Close(ctx, h.db, req)
+	pr, closeErr := Close(ctx, db, req)
 
 	// ErrClosed and ErrStale tell the caller about the pull request, as a success
 	// does. The close stays after a refusal, as in created.
 	if closeErr == nil || errors.Is(closeErr, ErrClosed) || errors.Is(closeErr, ErrStale) {
 		if err := c.checkRead(ctx, req.Version.RepositoryID); err != nil {
-			return 0, nil, err
+			return PullRequest{}, err
 		}
 	}
 	if closeErr != nil {
-		return 0, nil, databaseError(closeErr)
+		return PullRequest{}, databaseError(closeErr)
 	}
-	return http.StatusOK, body(pr), nil
+	return pr, nil
 }
 
 // refreshPull adds a version with the commits that the branches of the current
@@ -727,13 +735,19 @@ func readClose(r *http.Request) (CloseRequest, error) {
 	if err != nil {
 		return CloseRequest{}, err
 	}
-	if !ulid.MatchString(in.VersionID) {
+	return newClose(key, in.VersionID)
+}
+
+// newClose checks what the client sends to close or refresh a pull request,
+// whatever encoding it came in.
+func newClose(key, versionID string) (CloseRequest, error) {
+	if !ulid.MatchString(versionID) {
 		return CloseRequest{}, &refusal{http.StatusUnprocessableEntity, "version_id must be the ID of a version"}
 	}
 	if err := checkKey(key); err != nil {
 		return CloseRequest{}, invalid(err)
 	}
-	return CloseRequest{Version: VersionRef{VersionID: in.VersionID}, IdempotencyKey: key}, nil
+	return CloseRequest{Version: VersionRef{VersionID: versionID}, IdempotencyKey: key}, nil
 }
 
 // readPage reads the query of a list. cursor is "" for the first page.

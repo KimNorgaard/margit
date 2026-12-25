@@ -1,7 +1,7 @@
 // Package webui serves the forge's repository browser and its pull request
 // pages. It reads everything but profiles and pull requests through the Storage
-// API, and escapes all repository text. Its only form that changes a pull request
-// posts a comment. See docs/adr/0074-web-ui-architecture.md,
+// API, and escapes all repository text. Its forms comment on and close pull
+// requests. See docs/adr/0074-web-ui-architecture.md,
 // docs/adr/0075-browser-sessions.md, docs/adr/0082-forge-profiles.md and
 // docs/adr/0090-browser-review-actions.md.
 package webui
@@ -77,6 +77,10 @@ var orgName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`)
 
 const reservedOrg = "api"
 
+// repoName is the repository name rule of Spec 6 section 2, which also refuses
+// the suffix .git.
+var repoName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
+
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // errorPage is the template of every page about a failure.
@@ -128,17 +132,19 @@ type view struct {
 	Pull      *pullDetails
 
 	// CommentForm is the comment form of a pull request page or of an error page
-	// after sending one, which can be a reply. CommentNote says why a pull request
-	// page has none.
-	CommentForm *commentFormView
-	CommentNote string
+	// after sending one, which can be a reply. CloseForm is the form to close an
+	// open pull request on the same pages. FormNote says why a pull request page
+	// has neither.
+	CommentForm *pullFormView
+	CloseForm   *pullFormView
+	FormNote    string
 
 	// Changes belongs to the pages of a version's changes.
 	Changes *changes
 
 	// Restart is the URL of the pull request on the error pages for
-	// errStalePage, errNoChanges and a used comment form, and empty on every
-	// other page.
+	// errStalePage, errNoChanges and a pull request form that can't succeed
+	// anymore, and empty on every other page.
 	Restart string
 
 	// Message says what went wrong, on the home and error pages, and why a
@@ -272,6 +278,7 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 			mux.HandleFunc("GET /{org}/{repo}/pulls/{id}", h.page((*handler).pull))
 			if auth.AddComment != nil {
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/comments", h.postComment)
+				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/close", h.postClose)
 			}
 			if auth.ReadChanges != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))

@@ -75,7 +75,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	var pc profileConfig
 	addProfileFlags(fs, &pc)
 	reviewerSecretFile := fs.String("reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
-	forms := fs.Bool("browser-pull-requests", false, "let signed-in users comment on pull requests in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access route")
+	forms := fs.Bool("browser-pull-requests", false, "let signed-in users comment on and close pull requests in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access route")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
@@ -127,7 +127,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		if reviewerSecret != "" {
 			showPulls(auth, store.db)
 			if *forms {
-				allowComments(auth, store.db)
+				allowForms(auth, store.db)
 			}
 		}
 	}
