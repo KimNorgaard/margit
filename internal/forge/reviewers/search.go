@@ -57,13 +57,11 @@ type SearchRequest struct {
 // answer. No error holds text from either, or the search. There is never a
 // partial result.
 func Search(ctx context.Context, db *sql.DB, storage *client.Client, credential string, r SearchRequest) (handles []string, next string, err error) {
-	switch {
-	case !searchText.MatchString(r.Prefix):
+	if !searchText.MatchString(r.Prefix) {
 		return nil, "", &searchRefusal{http.StatusUnprocessableEntity, "q must be at most 64 characters from a-z, 0-9, _ and -"}
-	case !searchText.MatchString(r.Cursor):
-		return nil, "", &searchRefusal{http.StatusUnprocessableEntity, "invalid cursor"}
-	case r.Limit < 1 || r.Limit > maxSearchLimit:
-		return nil, "", &searchRefusal{http.StatusUnprocessableEntity, fmt.Sprintf("limit must be an integer from 1 to %d", maxSearchLimit)}
+	}
+	if err := checkPage(r.Cursor, r.Limit); err != nil {
+		return nil, "", err
 	}
 
 	_, repositoryID, err := access(ctx, storage, r.Org, r.Repo)
@@ -103,6 +101,17 @@ func Search(ctx context.Context, db *sql.DB, storage *client.Client, credential 
 		}
 		after = batch[len(batch)-1].handle
 	}
+}
+
+// checkPage checks the cursor, which is a handle or "", and the limit of a page.
+func checkPage(cursor string, limit int) error {
+	switch {
+	case !searchText.MatchString(cursor):
+		return &searchRefusal{http.StatusUnprocessableEntity, "invalid cursor"}
+	case limit < 1 || limit > maxSearchLimit:
+		return &searchRefusal{http.StatusUnprocessableEntity, fmt.Sprintf("limit must be an integer from 1 to %d", maxSearchLimit)}
+	}
+	return nil
 }
 
 type listing struct{ accountID, handle string }
@@ -163,7 +172,7 @@ func access(ctx context.Context, storage *client.Client, org, repo string) (*sto
 	return caller, got.Id, nil
 }
 
-// search is what every active accounts request of one Search shares.
+// search is what every active accounts request of one Search or Assigned shares.
 type search struct {
 	storage                             *client.Client
 	credential, org, repo, repositoryID string

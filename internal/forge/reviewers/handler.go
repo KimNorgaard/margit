@@ -25,6 +25,8 @@ const (
 	searchPath = "/-/forge/v1/repos/{org}/{repo}/reviewers"
 	selfPath   = searchPath + "/self"
 
+	assignedPath = "/-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers"
+
 	defaultSearchLimit = 30
 
 	// requestTimeout bounds the storage and database work of one request.
@@ -49,21 +51,18 @@ type handler struct {
 }
 
 // NewHandler returns the handler for the routes with which a person lists
-// themselves as a reviewer, withdraws or searches the listings. It calls storage
-// only with the bearer token of each request and never reads a cookie. credential
-// is the forge's secret for client.ActiveAccounts, which checks the caller's
-// write access. csrfKey makes the consent values, so every pod needs the same
-// one.
+// themselves as a reviewer, withdraws, searches the listings or reads who is
+// assigned to a pull request. It calls storage only with the bearer token of
+// each request and never reads a cookie. credential is the forge's secret for
+// client.ActiveAccounts, which checks the caller's write access. csrfKey makes
+// the consent values, so every pod needs the same one.
 func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [32]byte, log *slog.Logger) http.Handler {
 	h := &handler{
 		db: db, storage: storage, credential: credential, csrfKey: csrfKey, log: log,
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
 	}
-	h.mux.HandleFunc("GET "+searchPath, func(w http.ResponseWriter, r *http.Request) {
-		h.route(func(r *http.Request, storage *client.Client) (any, error) {
-			return h.searchListed(r, storage, w.Header())
-		})(w, r)
-	})
+	h.mux.HandleFunc("GET "+searchPath, h.list(h.searchListed))
+	h.mux.HandleFunc("GET "+assignedPath, h.list(h.listAssigned))
 	h.mux.HandleFunc("GET "+selfPath, h.route(h.getConsent))
 	h.mux.HandleFunc("POST "+selfPath, h.route(h.addSelf))
 	h.mux.HandleFunc("DELETE "+selfPath, h.route(h.withdrawSelf))
@@ -115,6 +114,15 @@ func (h *handler) route(fn func(*http.Request, *client.Client) (any, error)) htt
 	}
 }
 
+// list is route for a fn that also sets Link in the header of the response.
+func (h *handler) list(fn func(*http.Request, *client.Client, http.Header) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h.route(func(r *http.Request, storage *client.Client) (any, error) {
+			return fn(r, storage, w.Header())
+		})(w, r)
+	}
+}
+
 // bearer returns the request's token, or "" unless it has exactly one
 // well-formed Bearer header.
 func bearer(r *http.Request) string {
@@ -149,35 +157,67 @@ func (h *handler) searchListed(r *http.Request, storage *client.Client, header h
 	if err != nil {
 		return nil, err
 	}
+	return reviewerPage(r, header, handles, next, url.Values{"q": {req.Prefix}, "limit": {strconv.Itoa(req.Limit)}}), nil
+}
+
+// listAssigned sets Link as searchListed does.
+func (h *handler) listAssigned(r *http.Request, storage *client.Client, header http.Header) (any, error) {
+	q, limit, err := readPage(r.URL.RawQuery, "limit", "cursor")
+	if err != nil {
+		return nil, err
+	}
+	handles, next, err := Assigned(r.Context(), h.db, storage, h.credential, AssignedRequest{
+		Org: r.PathValue("org"), Repo: r.PathValue("repo"), PullRequestID: r.PathValue("id"),
+		Cursor: q.Get("cursor"), Limit: limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return reviewerPage(r, header, handles, next, url.Values{"limit": {strconv.Itoa(limit)}}), nil
+}
+
+// reviewerPage returns the body of a page. Unless next is "", it sets Link in
+// header to query with next as the cursor.
+func reviewerPage(r *http.Request, header http.Header, handles []string, next string, query url.Values) reviewerList {
 	list := reviewerList{make([]reviewer, len(handles))}
 	for i, handle := range handles {
 		list.Reviewers[i].Handle = handle
 	}
 	if next != "" {
-		q := url.Values{"q": {req.Prefix}, "limit": {strconv.Itoa(req.Limit)}, "cursor": {next}}
-		header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+		query.Set("cursor", next)
+		header.Set("Link", "<"+r.URL.EscapedPath()+"?"+query.Encode()+`>; rel="next"`)
 	}
-	return list, nil
+	return list
 }
 
 // readSearch reads the query string of a search. Search checks the values.
 func readSearch(query string) (SearchRequest, error) {
-	q, err := url.ParseQuery(query)
+	q, limit, err := readPage(query, "q", "limit", "cursor")
 	if err != nil {
-		return SearchRequest{}, &searchRefusal{http.StatusBadRequest, "malformed query string"}
+		return SearchRequest{}, err
 	}
-	for _, name := range []string{"q", "limit", "cursor"} {
+	return SearchRequest{Prefix: q.Get("q"), Cursor: q.Get("cursor"), Limit: limit}, nil
+}
+
+// readPage parses the query string of a list and refuses a repeated parameter
+// among names. An invalid limit is 0, which checkPage refuses.
+func readPage(query string, names ...string) (q url.Values, limit int, err error) {
+	q, err = url.ParseQuery(query)
+	if err != nil {
+		return nil, 0, &searchRefusal{http.StatusBadRequest, "malformed query string"}
+	}
+	for _, name := range names {
 		if len(q[name]) > 1 {
-			return SearchRequest{}, &searchRefusal{http.StatusUnprocessableEntity, name + " must not be repeated"}
+			return nil, 0, &searchRefusal{http.StatusUnprocessableEntity, name + " must not be repeated"}
 		}
 	}
-	req := SearchRequest{Prefix: q.Get("q"), Cursor: q.Get("cursor"), Limit: defaultSearchLimit}
-	if q.Has("limit") {
-		if req.Limit, err = strconv.Atoi(q.Get("limit")); err != nil {
-			req.Limit = 0 // Search refuses it.
-		}
+	if !q.Has("limit") {
+		return q, defaultSearchLimit, nil
 	}
-	return req, nil
+	if limit, err = strconv.Atoi(q.Get("limit")); err != nil {
+		limit = 0
+	}
+	return q, limit, nil
 }
 
 // getConsent doesn't look the listing up, so its answer can't say whether the
