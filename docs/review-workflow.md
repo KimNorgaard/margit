@@ -13,7 +13,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
-  How the API treats a delayed request or a replayed key after a restore has no accepted ADR.
+  No route checks the consent value that ADR [0097] requires for opting in and withdrawing.
 - Required checks have no accepted ADR.
 
 ## How to update
@@ -44,7 +44,7 @@ These items can proceed at the same time.
 | Forge credential | S11 | S12, B1 | None |
 | Ref policy | P1 | P2 | Review storage, in the manifest codec and the guard |
 | Required checks | C1, an ADR | C2, C3 | None until the ADR is accepted |
-| Reviewers | D1, with an ADR before its routes are enabled | B9 | B1, in the forge database migrations |
+| Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 
@@ -214,14 +214,14 @@ All items belong to [#40].
     - Needs B4 and B5.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
-  [#721], ADR [0084].
+  [#721], ADRs [0084] and [0097].
     - Needs nothing else.
       Storage's active accounts route is merged (PRs 790 and 807).
-    - Gate: no production build serves the reviewer routes of the Forge API until a separate ADR decides how they treat a delayed request or a replayed key after a restore.
-      [ADR 0095](adr/0095-browser-reviewer-assignment.md#restore) leaves that decision open, because API requests have no form token and a new CSRF key doesn't stop them.
+      The tables and the code that stores listings are merged too (PRs 906 and 908), but the request digest doesn't cover the consent value yet.
+    - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
-      The gate doesn't block the tables, migrations and persistence code.
-    - Done when that ADR is accepted, the tests that it lists pass, and the tests of ADR 0084 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) says to delete all listings after a database restore.
+      The value doesn't cover assignment, which ADR [0078] still blocks after a restore.
+    - Done when the tests of ADRs 0084 and 0097 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
 - [x] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
   [#53], [#721], ADR [0095].
     - Evidence: PR 907 at `1132d00`, which was merged to accept the ADR.
@@ -350,3 +350,4 @@ The work below isn't needed for either, and stays in its milestone.
 [0093]: adr/0093-ref-policy.md
 [0094]: adr/0094-review-node-retention.md
 [0095]: adr/0095-browser-reviewer-assignment.md
+[0097]: adr/0097-reviewer-consent-after-restore.md
