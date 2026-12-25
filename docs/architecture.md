@@ -207,6 +207,7 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   It then lists the review nodes and logs those that are unreferenced.
   Such a node is more than 7 days older than the newest valid observation from before the window, and neither that observation's tree nor the current one names it.
   GC judges up to a million nodes at a time, starting at a random batch, and a check, listing or read that fails ends the pass.
+  For each batch it reads the current tree and then the observed one, with up to 32 reads at a time.
   `serve` doesn't turn this on yet, no manifest has review state, and GC deletes no review node and no observation.
 - WAL entries that were committed are never deleted.
 

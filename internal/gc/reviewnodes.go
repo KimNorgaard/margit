@@ -142,8 +142,8 @@ func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r n
 		return nil, err
 	}
 	for _, tree := range []*margitv1.ReviewState{current, seen.review} {
-		err := reviewindex.Walk(ctx, g.s, id, tree.GetRoot(), tree.GetThroughSeq(), func(key string) error {
-			// Walk refuses a reference whose key doesn't end in a ULID.
+		err := reviewindex.WalkParallel(ctx, g.s, id, tree.GetRoot(), tree.GetThroughSeq(), func(key string) error {
+			// WalkParallel refuses a reference whose key doesn't end in a ULID.
 			delete(dead, [26]byte([]byte(strings.TrimPrefix(key, nodePrefix(id)))))
 			return nil
 		})

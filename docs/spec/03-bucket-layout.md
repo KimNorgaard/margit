@@ -889,6 +889,7 @@ The second case is ruled out by age, because a commit names only nodes of the tr
   It MUST end the pass if the manifest fails a condition of Section 7.1 for writing an observation, or if its `through_seq` is below that of the observation.
 - It MUST NOT treat a node as unreferenced if the current tree or the observed tree names it.
   It reads and checks every node of both trees, because a damaged branch hides the nodes below it.
+  It reads one tree after the other and sends at most 32 requests at a time.
 - If a listing or a read fails, or a node of either tree is damaged, it MUST end the pass without a result for that batch.
 
 Garbage collection only reports what it finds.
