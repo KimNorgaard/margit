@@ -214,6 +214,43 @@ ALTER TABLE margit_collaboration.pull_request_comments
 		FOREIGN KEY (repository_id, pull_request_id, version_id, parent_id)
 		REFERENCES margit_collaboration.pull_request_comments (repository_id, pull_request_id, version_id, id);
 `},
+
+	// See docs/adr/0084-reviewer-search-and-assignment.md. An assignment outlives
+	// the listing it was made from, so it doesn't refer to one. Both refer to the
+	// profile, which holds the handle. An assigner need not have a profile.
+	{name: "create reviewer listings and assignments", sql: `
+CREATE TABLE margit_collaboration.reviewer_listings (
+	repository_id  text        COLLATE "C" NOT NULL
+		CHECK (repository_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	account_id     text        COLLATE "C" NOT NULL,
+	acting_subject bytea       NOT NULL
+		CHECK (octet_length(acting_subject) BETWEEN 39 AND 293
+			AND encode(substring(acting_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	expires_at     timestamptz NOT NULL CHECK (isfinite(expires_at)),
+	PRIMARY KEY (repository_id, account_id),
+	CONSTRAINT reviewer_listings_profile_fkey
+		FOREIGN KEY (account_id)
+		REFERENCES margit_collaboration.profiles (account_id)
+);
+CREATE TABLE margit_collaboration.reviewer_assignments (
+	repository_id       text        COLLATE "C" NOT NULL,
+	pull_request_id     text        COLLATE "C" NOT NULL,
+	account_id          text        COLLATE "C" NOT NULL,
+	assigner_account_id text        COLLATE "C" NOT NULL
+		CHECK (assigner_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	assigner_subject    bytea       NOT NULL
+		CHECK (octet_length(assigner_subject) BETWEEN 39 AND 293
+			AND encode(substring(assigner_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	created_at          timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, pull_request_id, account_id),
+	CONSTRAINT reviewer_assignments_pull_request_fkey
+		FOREIGN KEY (repository_id, pull_request_id)
+		REFERENCES margit_collaboration.pull_requests (repository_id, id),
+	CONSTRAINT reviewer_assignments_profile_fkey
+		FOREIGN KEY (account_id)
+		REFERENCES margit_collaboration.profiles (account_id)
+);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one
