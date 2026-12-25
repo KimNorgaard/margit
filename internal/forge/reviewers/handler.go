@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +22,10 @@ import (
 )
 
 const (
-	selfPath = "/-/forge/v1/repos/{org}/{repo}/reviewers/self"
+	searchPath = "/-/forge/v1/repos/{org}/{repo}/reviewers"
+	selfPath   = searchPath + "/self"
+
+	defaultSearchLimit = 30
 
 	// requestTimeout bounds the storage and database work of one request.
 	requestTimeout = 30 * time.Second
@@ -44,15 +49,21 @@ type handler struct {
 }
 
 // NewHandler returns the handler for the routes with which a person lists
-// themselves as a reviewer or withdraws. It calls storage only with the bearer
-// token of each request and never reads a cookie. credential is the forge's
-// secret for client.ActiveAccounts, which checks the caller's write access.
-// csrfKey makes the consent values, so every pod needs the same one.
+// themselves as a reviewer, withdraws or searches the listings. It calls storage
+// only with the bearer token of each request and never reads a cookie. credential
+// is the forge's secret for client.ActiveAccounts, which checks the caller's
+// write access. csrfKey makes the consent values, so every pod needs the same
+// one.
 func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [32]byte, log *slog.Logger) http.Handler {
 	h := &handler{
 		db: db, storage: storage, credential: credential, csrfKey: csrfKey, log: log,
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
 	}
+	h.mux.HandleFunc("GET "+searchPath, func(w http.ResponseWriter, r *http.Request) {
+		h.route(func(r *http.Request, storage *client.Client) (any, error) {
+			return h.searchListed(r, storage, w.Header())
+		})(w, r)
+	})
 	h.mux.HandleFunc("GET "+selfPath, h.route(h.getConsent))
 	h.mux.HandleFunc("POST "+selfPath, h.route(h.addSelf))
 	h.mux.HandleFunc("DELETE "+selfPath, h.route(h.withdrawSelf))
@@ -116,6 +127,57 @@ func bearer(r *http.Request) string {
 		return ""
 	}
 	return m[1]
+}
+
+type reviewerList struct {
+	Reviewers []reviewer `json:"reviewers"`
+}
+
+type reviewer struct {
+	Handle string `json:"handle"`
+}
+
+// searchListed sets Link in header, which is that of the response, if there is
+// another page.
+func (h *handler) searchListed(r *http.Request, storage *client.Client, header http.Header) (any, error) {
+	req, err := readSearch(r.URL.RawQuery)
+	if err != nil {
+		return nil, err
+	}
+	req.Org, req.Repo = r.PathValue("org"), r.PathValue("repo")
+	handles, next, err := Search(r.Context(), h.db, storage, h.credential, req)
+	if err != nil {
+		return nil, err
+	}
+	list := reviewerList{make([]reviewer, len(handles))}
+	for i, handle := range handles {
+		list.Reviewers[i].Handle = handle
+	}
+	if next != "" {
+		q := url.Values{"q": {req.Prefix}, "limit": {strconv.Itoa(req.Limit)}, "cursor": {next}}
+		header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+	}
+	return list, nil
+}
+
+// readSearch reads the query string of a search. Search checks the values.
+func readSearch(query string) (SearchRequest, error) {
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return SearchRequest{}, &searchRefusal{http.StatusBadRequest, "malformed query string"}
+	}
+	for _, name := range []string{"q", "limit", "cursor"} {
+		if len(q[name]) > 1 {
+			return SearchRequest{}, &searchRefusal{http.StatusUnprocessableEntity, name + " must not be repeated"}
+		}
+	}
+	req := SearchRequest{Prefix: q.Get("q"), Cursor: q.Get("cursor"), Limit: defaultSearchLimit}
+	if q.Has("limit") {
+		if req.Limit, err = strconv.Atoi(q.Get("limit")); err != nil {
+			req.Limit = 0 // Search refuses it.
+		}
+	}
+	return req, nil
 }
 
 // getConsent doesn't look the listing up, so its answer can't say whether the

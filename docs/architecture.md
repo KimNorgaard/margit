@@ -946,17 +946,17 @@ Comments are on a version as a whole, and these rules apply to them:
 ## Forge reviewer listings
 
 `internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
-`reviewers.NewHandler` serves the consent value, listing and withdrawing as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
-`margit-forge` doesn't mount that handler yet, nothing calls search or assignment, and the documented database role has no grants on `reviewer_listings`.
+`reviewers.NewHandler` serves search, the consent value, listing and withdrawing as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
+`margit-forge` doesn't mount that handler yet, assignment is only a library that no handler calls, and the documented database role has no grants on `reviewer_listings`.
 
-The handler first refuses a request without a bearer token, or a POST or DELETE with a malformed body or idempotency key.
+The handler first refuses a request without a bearer token, a POST or DELETE with a malformed body or idempotency key, or a search with an invalid query.
 For every other request, retries included, it makes these calls to storage with the caller's own token:
 
 1. The caller route names the person, who needs an account.
 1. The repository route checks read access and gives the repository ID.
 1. The active accounts route, with an empty list and the reviewer secret, checks write access and must return the same repository ID.
 
-Only then does it compare the consent value, and after that it uses the database.
+Only then does it compare the consent value, which a search doesn't need, and after that it uses the database.
 Getting the consent value uses no database.
 
 - Listing, renewing and withdrawing need a consent value, so that a request from before a restore can be refused ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)).
@@ -993,6 +993,8 @@ Search returns the handles of listed people whose handle starts with a given tex
   A page that leaves out suspended people is filled from later listings, so neither the page nor the cursor shows that they exist.
 - The database's clock decides whether a listing has expired.
 - If storage or the database fails at any step, the search returns an error and no handles.
+- The `Link` header of a page repeats the prefix and the limit and carries the cursor.
+- The log of a failed search names the route and the step, and never the prefix, the cursor or a handle.
 
 ## Forge reviewer assignments
 
