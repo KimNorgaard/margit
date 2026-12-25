@@ -231,9 +231,9 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 // state. The caller has checked r against the signed head entry. An index that
 // ends below the manifest's seq is valid, and its nodes are checked too.
 //
-// A missing node is always a problem, because nothing deletes nodes yet. Before
-// GC does, this has to handle a node that a commit replaced during the walk. A
-// missing node alone doesn't show that, so it must never be skipped unchecked.
+// A missing node is always a problem, even if a commit replaced it and GC deleted
+// it during a very long walk. The nodes below it go unchecked, so skipping it
+// would pass an index that nobody read. A new run checks the current index.
 func (v *check) review(ctx context.Context, r *margitv1.ReviewState) error {
 	if r == nil {
 		return nil
