@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"sync"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -47,6 +48,53 @@ var ErrReviewState = errors.New("wal: invalid review state")
 // errReviewBatch means a commit attempt may not advance the review index with
 // the entry and the batch it got.
 var errReviewBatch = errors.New("wal: review index can't advance")
+
+// restoredPrefix starts the marker of a repository after a restore. See
+// docs/adr/0087-review-storage.md.
+const restoredPrefix = "restored-"
+
+// Review is what a push needs to advance a review index.
+type Review struct {
+	// Marker is the pod's marker for the repository, from the operator's
+	// configuration. Never take it from a manifest, because a restore rewinds
+	// that one. If it is empty, a push that has to advance an index is refused.
+	Marker string
+
+	// Introduced returns every commit that updates introduce on m, the
+	// manifest that one commit attempt replaces. It must not change either.
+	// Only an attempt that advances the index calls it.
+	Introduced func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]IntroducedCommit, error)
+}
+
+// batch returns the batch for one attempt to commit updates on m, or nil if the
+// attempt must leave m's review state as it is. That is so without review state,
+// after a gap in the index and under a restored marker. m is the manifest of
+// repoID.
+func (r Review) batch(ctx context.Context, repoID string, m *margitv1.Manifest, updates []*margitv1.RefUpdate, reads *reviewReads) (*reviewBatch, error) {
+	if m.GetReview() == nil {
+		return nil, nil
+	}
+	if err := manifest.CheckReview(repoID, m); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
+	}
+	restored, ok := strings.CutPrefix(r.Marker, restoredPrefix)
+	if ok && ulid.Valid(restored) || m.GetReview().GetThroughSeq() != m.GetSeq() {
+		return nil, nil
+	}
+
+	// prepareReview checks the marker too, but only after Introduced ran.
+	if r.Marker != m.GetReview().GetMarker() {
+		return nil, fmt.Errorf("%w: the pod's marker isn't the manifest's", errReviewBatch)
+	}
+	if r.Introduced == nil {
+		return nil, fmt.Errorf("%w: nothing finds the introduced commits", errReviewBatch)
+	}
+	introduced, err := r.Introduced(ctx, m, updates)
+	if err != nil {
+		return nil, err
+	}
+	return &reviewBatch{marker: r.Marker, introduced: introduced, reads: reads}, nil
+}
 
 // IntroducedCommit is a commit that a push introduces.
 type IntroducedCommit struct {
@@ -104,7 +152,9 @@ type reviewReads struct {
 }
 
 // Get implements objectstore.Getter for a caller that passes no version and
-// needs none back.
+// needs none back. It reads the whole body itself, so that requestTimeout covers
+// the body too. An object too large for a node is cut to one byte over the limit,
+// which is still more than any reference allows, and isn't kept.
 func (r *reviewReads) Get(ctx context.Context, key string, _ objectstore.Version) (*objectstore.Object, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -116,23 +166,26 @@ func (r *reviewReads) Get(ctx context.Context, key string, _ objectstore.Version
 	}
 	r.mu.Unlock()
 	if !ok {
-		o, err := r.g.Get(ctx, key, "")
-		if err != nil || o.Size > maxReviewNode {
-			return o, err
+		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+		o, err := r.g.Get(rctx, key, "")
+		if err != nil {
+			return nil, err
 		}
+		defer func() { _ = o.Body.Close() }()
 		if o.Size < 0 {
-			_ = o.Body.Close()
 			return nil, fmt.Errorf("wal: review node %s: store reports size %d", key, o.Size)
 		}
 
 		// SizedBody refuses any other length, and one byte past the size is
 		// enough for it to tell that the body is too long.
-		b, err = io.ReadAll(io.LimitReader(objectstore.SizedBody(o.Body, o.Size), o.Size+1))
-		_ = o.Body.Close()
+		b, err = io.ReadAll(io.LimitReader(objectstore.SizedBody(o.Body, o.Size), min(o.Size, maxReviewNode)+1))
 		if err != nil {
 			return nil, err
 		}
-		r.keep(key, b)
+		if len(b) <= maxReviewNode {
+			r.keep(key, b)
+		}
 	}
 	return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(b)), Size: int64(len(b))}, nil
 }
@@ -227,6 +280,19 @@ func CheckReviewHash(repoID string, m *margitv1.Manifest, e *margitv1.Entry) err
 	return nil
 }
 
+// prepareAttempt finds the commits that the push in e introduces on cur and
+// builds the review index of next, the manifest to commit on cur. It returns the
+// nodes to upload before the entry, or none if next must keep the review state
+// of cur. Every attempt needs its own call, and it uploads nothing.
+func (w *Writer) prepareAttempt(ctx context.Context, a Actor, repoID string, cur, next *margitv1.Manifest, e *margitv1.Entry, review Review, reads *reviewReads) ([]reviewindex.NewNode, error) { //nolint:revive // argument-limit: the arguments of attempt, and what a push keeps for its retries.
+	b, err := review.batch(ctx, repoID, cur, e.GetPush().GetUpdates(), reads)
+	if err != nil || b == nil {
+		return nil, err
+	}
+	e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), repoID, a.AccountID
+	return w.prepareReview(ctx, cur, next, e, b)
+}
+
 // prepareReview builds the review index of next, the manifest to commit on cur
 // with e, from the index of cur, e and b. It sets next's review state and
 // returns the nodes to upload before the entry. It uploads nothing, and changes
@@ -235,7 +301,7 @@ func CheckReviewHash(repoID string, m *margitv1.Manifest, e *margitv1.Entry) err
 //
 // It refuses an index with a gap, a marker other than the one in cur, and a next
 // that doesn't follow cur. A commit that must leave the index as it is, such as
-// one under a restored marker, passes no batch to attempt instead. See
+// one under a restored marker, doesn't call it. See
 // docs/adr/0087-review-storage.md.
 func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) ([]reviewindex.NewNode, error) {
 	if err := manifest.CheckReview(e.GetRepoId(), cur); err != nil {

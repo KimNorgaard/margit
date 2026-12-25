@@ -46,7 +46,8 @@ func (e *env) introduced(gitDir string, m *margitv1.Manifest, updates []*margitv
 	return oids(e.lookUp(gitDir, m, updates, revs))
 }
 
-// lookUp runs IntroducedCommits on m, with a pack of revs in quarantine.
+// lookUp asks what Commit passes to the WAL for the commits that updates
+// introduce on m, with a pack of revs in quarantine.
 func (e *env) lookUp(gitDir string, m *margitv1.Manifest, updates []*margitv1.RefUpdate, revs []string) ([]push.IntroducedCommit, error) {
 	e.t.Helper()
 	var q string
@@ -58,7 +59,7 @@ func (e *env) lookUp(gitDir string, m *margitv1.Manifest, updates []*margitv1.Re
 		defer func() { _ = os.RemoveAll(q) }()
 		git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 	}
-	return push.IntroducedCommits(e.ctx, push.Request{Git: e.runner(), GitDir: gitDir, Quarantine: q}, m, updates)
+	return push.Review(push.Request{Git: e.runner(), GitDir: gitDir, Quarantine: q}).Introduced(e.ctx, m, updates)
 }
 
 // inCache runs fn on the cache repository and the manifest it holds.
@@ -154,11 +155,11 @@ func TestIntroducedCommits(t *testing.T) {
 // the branch other. It returns what the push introduces on its first attempt
 // and on its retry, and the error of the push. The cache keeps the deleted
 // branch throughout.
-func (e *env) loseTo(other string, updates []*margitv1.RefUpdate) (first, retry []string, err error) {
+func (e *env) loseTo(other string, updates []*margitv1.RefUpdate) (first, retry []push.IntroducedCommit, err error) {
 	e.t.Helper()
 	e.inCache(func(gitDir string, snap manifest.Snapshot) {
 		var ferr error
-		if first, ferr = e.introduced(gitDir, snap.Manifest, updates, nil); ferr != nil {
+		if first, ferr = e.lookUp(gitDir, snap.Manifest, updates, nil); ferr != nil {
 			e.t.Fatal(ferr)
 		}
 		del := []*margitv1.RefUpdate{update(other, "", "refs/heads/other")}
@@ -167,7 +168,7 @@ func (e *env) loseTo(other string, updates []*margitv1.RefUpdate) (first, retry 
 		}
 		_, err = e.w.Push(e.ctx, wal.Actor{}, e.id, snap, updates, nil, func(_, newer *margitv1.Manifest) error {
 			var rerr error
-			retry, rerr = e.introduced(gitDir, newer, updates, nil)
+			retry, rerr = e.lookUp(gitDir, newer, updates, nil)
 			return rerr
 		})
 		if got := git(e.t, "", "", "--git-dir="+gitDir, "rev-parse", "refs/heads/other"); got != other {
@@ -237,8 +238,48 @@ func TestIntroducedAfterConcurrentDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first) != 0 || !slices.Equal(retry, []string{c2}) {
-		t.Errorf("introduced %v, then %v, want none, then %s", first, retry, c2)
+	if want := []push.IntroducedCommit{{OID: c2, Held: true}}; len(first) != 0 || !slices.Equal(retry, want) {
+		t.Errorf("introduced %v, then %v, want none, then %v", first, retry, want)
+	}
+}
+
+// A repository without review state costs no Git command beyond the checks of
+// every push, even with a marker and on a retry.
+func TestNoReviewNoGit(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	snap := e.manifest()
+	e.mustPush(line(zero, c1, "refs/heads/dev"), []string{c1})
+	retried := 0
+	e.retried = func() { retried++ }
+
+	calls := e.countGit()
+	err := e.pushOn(snap, line(zero, c1, "refs/heads/main"), []string{c1})
+
+	// checkTypes and checkConnected.
+	if n := calls(); err != nil || retried != 1 || n != 2 {
+		t.Errorf("Commit = %v after %d retries and %d git commands, want nil, 1 and 2", err, retried, n)
+	}
+}
+
+// Commit still refuses a repository with review enabled, whatever the marker.
+func TestReviewRefused(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	before := e.manifest()
+	snap := before
+	snap.Manifest = proto.CloneOf(before.Manifest)
+	snap.Manifest.SchemaVersion = 3
+	snap.Manifest.Review = &margitv1.ReviewState{
+		Marker:     reviewMarker,
+		ThroughSeq: snap.Manifest.GetSeq(),
+		Root:       &margitv1.ObjectRef{Key: "repos/" + e.id + "/review/01ARYZ6S41TSV4RRFFQ69G5FAW", Size: 1, Sha384: make([]byte, 48)},
+	}
+	if err := e.pushOn(snap, line(zero, c1, "refs/heads/main"), []string{c1}); !errors.Is(err, manifest.ErrSchemaVersion) {
+		t.Errorf("Commit = %v, want ErrSchemaVersion", err)
+	}
+	if got := e.manifest(); got.Version != before.Version {
+		t.Errorf("the push replaced the manifest with %v", got.Manifest)
 	}
 }
 
@@ -259,8 +300,9 @@ func TestIntroducedLimit(t *testing.T) {
 	e.mustPush(line(zero, base, "refs/heads/other")+line(zero, tip, "refs/tags/tip"), []string{tip})
 	e.mustPush(line(tip, zero, "refs/tags/tip"), noQuarantine)
 	first, _, err := e.loseTo(base, updates)
-	if want := slices.Sorted(slices.Values(commits[1:])); !slices.Equal(first, want) {
-		t.Errorf("introduced %d commits, want the 1,000 after the base", len(first))
+	got, _ := oids(first, nil)
+	if want := slices.Sorted(slices.Values(commits[1:])); !slices.Equal(got, want) {
+		t.Errorf("introduced %d commits, want the 1,000 after the base", len(got))
 	}
 	if !errors.Is(err, wal.ErrConflict) || !strings.Contains(err.Error(), "more than 1000 commits") {
 		t.Errorf("retry over the limit = %v, want ErrConflict", err)

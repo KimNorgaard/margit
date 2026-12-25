@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-24
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -127,6 +127,7 @@ An unknown stored value differs from both, so setting private over it writes an 
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
 Those failures are reported as failed before commit rather than stale, and none of them writes any object to the bucket.
+The same holds for a push that has to advance the review index and can't prepare its new nodes ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 
 ### 3.2. Manifest construction and upload order
 
@@ -208,9 +209,12 @@ A commit separates pack uploads from metadata writes because their transfer size
 A Git push request body can be up to 2 GiB ([Spec 8, Git over HTTP](08-git-http.md)), so pack data and pack index uploads MUST NOT be bound by the short metadata deadlines.
 Pack uploads run under the caller's request deadline instead.
 
-Once any pack uploads finish, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
+A push that advances the review index has 60 seconds to prepare its first attempt, before any upload.
+If the preparation takes longer, the writer uploads nothing, even if it finished.
+Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
-Each individual object-store request inside that phase (each review node PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back) MUST carry its own 10-second timeout.
+Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
+These requests are each review node GET and PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
 The 60-second commit bound also sets the minimum age compaction must respect before folding an entry out of `Manifest.entries`, as specified in Section 8.2.
 
@@ -225,8 +229,9 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | Phase or request | Time bound | Reason |
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
-| Review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
-| Each review node PUT, entry PUT, manifest PUT, or manifest GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
+| Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
+| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
 ## 5. Resolving a failed CAS
@@ -353,6 +358,9 @@ Before a retry, the writer checks the push again on the read-back manifest:
 - No ref that the push deleted while it was absent exists now.
   Spec 8 drops such a line before the commit, so the commit protocol never saw it.
 - The next manifest passes manifest validation.
+- If the retry has to advance the review index, the writer can find the commits that the push introduces on the read-back manifest, and prepare the new nodes ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+  The other write can have deleted the only branch that reached a commit, and an answer from an earlier attempt would then leave out an introducer.
+  A local copy that lacks a pack of the read-back manifest can't give this answer.
 
 If any check fails, the writer reports conflict and doesn't retry.
 The object checks of Spec 8, branch types and connectivity, aren't repeated, because a newer manifest keeps every object that the older one had.
@@ -365,6 +373,8 @@ The one-day bound of Section 4 still counts from the first upload, so it keeps c
 
 A writer MUST NOT retry more than 5 times, and MUST NOT start a retry once 10 seconds have passed since its first compare-and-swap.
 Other pushes to the repository on the pod wait behind this one for up to 30 seconds ([Spec 8, Git over HTTP](08-git-http.md)), and 10 seconds leaves them most of that.
+The checks above take time too, so the writer looks at the clock and at its deadline again after them, before it signs the new entry.
+If either has run out, it reports conflict.
 A push whose retries run out reports conflict.
 Two pushes to the same ref still conflict, as they must.
 
