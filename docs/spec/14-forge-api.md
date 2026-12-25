@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, comment on them, and list and find reviewers, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, comment on them, list and find reviewers, and read who is assigned, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request opened through this version of the API never counts for independent review.
 
@@ -559,17 +559,43 @@ A person in the answer may have lost their access to the repository since they l
 
 When storage or the database fails during the search, the answer is the error, without the handles found so far.
 
+### 6.13. Reading assigned reviewers
+
+A writer can see who is assigned to a pull request as a reviewer ([ADR 0095](../adr/0095-browser-reviewer-assignment.md#reading-assignments)).
+Readers can't, because an assignment is visible only to the writers of the repository, also when the repository is public.
+margit doesn't serve this route yet, and answers it like any unknown path.
+
+`GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers` needs an account and write access, with the checks of section 4.
+It changes nothing, and it answers for an open and for a closed pull request.
+
+The query parameters `limit` and `cursor` are those of [Spec 13, Storage API](13-storage-api.md), section 3.4.
+A malformed query string is 400.
+A `limit` or `cursor` that is given more than once or breaks its rule is 422, and margit ignores any other parameter and leaves it out of `Link`.
+
+The answer is 200 and a page of handles in byte order, in the form of section 6.12.
+`reviewers` is empty when nobody is assigned.
+The cursor of the next page is the last handle on this one.
+Someone who is assigned or whose handle changes while a client follows the links can be missed or come twice, and reading the list again from the start corrects it.
+
+An assignment stays when the person withdraws their listing, when it expires, when their account is suspended and when they lose access to the repository.
+The list therefore holds everyone who is assigned, and a handle in it doesn't mean that the person can review.
+
+- A server MUST check the caller, the repository and write access before it looks the pull request up, and MUST check write access and the repository ID again after the last read and before it answers, also with an empty list or a 404 for the pull request, because the caller can lose access during the read.
+- A server MUST look the pull request up by the repository ID and the pull request ID together, and answer 404 unless both belong together, because the caller could otherwise read the reviewers of another repository.
+- A server MUST NOT show in the answer that a person's listing has ended, or that their account is suspended, because the caller has no right to know either.
+- A server MUST NOT log `cursor` or a handle that it found, because they say who reviews the pull request.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
 | 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
-| 403 | Storage denied the caller, or the caller of a POST or of a route in section 6.11 or 6.12 is not a person with an account |
+| 403 | Storage denied the caller, or the caller of a POST or of a route in section 6.11, 6.12 or 6.13 is not a person with an account |
 | 404 | Unknown path, repository, pull request, version or parent comment |
 | 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11 or 6.12, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12 or 6.13, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -612,4 +638,5 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0078](../adr/0078-forge-persistence.md).
 - [ADR 0084](../adr/0084-reviewer-search-and-assignment.md).
 - [ADR 0090](../adr/0090-browser-review-actions.md).
+- [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).

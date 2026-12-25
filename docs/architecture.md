@@ -955,18 +955,18 @@ Comments are on a version as a whole, and these rules apply to them:
 
 ## Forge reviewer listings
 
-`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns and removes reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
-`reviewers.NewHandler` serves search, the consent value, listing and withdrawing as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
+`internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns, lists and removes reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+`reviewers.NewHandler` serves search, the consent value, listing, withdrawing and the reviewers of a pull request as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
 `margit-forge` doesn't mount that handler yet, assignment and removal are only library functions that no handler calls, and the documented database role has no grants on `reviewer_listings`.
 
-The handler first refuses a request without a bearer token, a POST or DELETE with a malformed body or idempotency key, or a search with an invalid query.
+The handler first refuses a request without a bearer token, a POST or DELETE with a malformed body or idempotency key, or a search or a list of assigned reviewers with an invalid query.
 For every other request, retries included, it makes these calls to storage with the caller's own token:
 
 1. The caller route names the person, who needs an account.
 1. The repository route checks read access and gives the repository ID.
 1. The active accounts route, with an empty list and the reviewer secret, checks write access and must return the same repository ID.
 
-Only then does it compare the consent value, which a search doesn't need, and after that it uses the database.
+Only then does it compare the consent value, which only listing and withdrawing need, and after that it uses the database.
 Getting the consent value uses no database.
 
 - Listing, renewing and withdrawing need a consent value, so that a request from before a restore can be refused ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)).
@@ -1008,8 +1008,8 @@ Search returns the handles of listed people whose handle starts with a given tex
 
 ## Forge reviewer assignments
 
-`internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer, and removes an assignment ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
-No route calls either yet, and the documented database role has no grants on `reviewer_assignments`.
+`internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer, removes an assignment and lists who is assigned ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
+No route assigns or removes anyone yet, and the documented database role has no grants on `reviewer_assignments`.
 The code that assigns must do these steps on every request, retries included:
 
 1. Authenticate the assigner and check write access.
@@ -1068,6 +1068,15 @@ Any writer can remove any assignment, whoever made it.
 - The digest covers the operation, the pull request ID and the handle.
   The rules for conflicts and malformed requests are those of an assignment.
   A retry succeeds and changes nothing, also after a close or a changed handle, and it leaves an assignment that was made after the removal.
+
+`Assigned` returns the handles of a pull request's reviewers to a writer, in byte order ([ADR 0095](adr/0095-browser-reviewer-assignment.md#reading-assignments), [Spec 14](spec/14-forge-api.md#613-reading-assigned-reviewers)).
+
+- It makes the three storage calls of a search before it reads the database.
+  After the read it calls the active accounts route again, which checks write access and the repository ID, also if there is no such pull request.
+- One query finds the pull request, open or closed, by repository ID and pull request ID, and reads one page.
+  The cursor is the last handle returned.
+- It sends storage no account IDs and doesn't look at the listing, so a reviewer who withdrew or was suspended stays in the list like anyone else.
+- The log of a failure names the route and the step, and never the cursor or a handle.
 
 ## Web UI
 

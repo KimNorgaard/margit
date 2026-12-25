@@ -379,17 +379,24 @@ func TestHandlerSelfPaths(t *testing.T) {
 	}
 }
 
-func (a *selfAPI) search(tok, query string) *http.Request {
-	r := httptest.NewRequestWithContext(a.t.Context(), http.MethodGet, searchPath+"?"+query, nil)
+func (a *selfAPI) search(tok, query string) *http.Request { return a.get(tok, searchPath, query) }
+
+func (a *selfAPI) get(tok, path, query string) *http.Request {
+	r := httptest.NewRequestWithContext(a.t.Context(), http.MethodGet, path+"?"+query, nil)
 	r.Header.Set("Authorization", "Bearer "+tok)
 	return r
 }
 
-// wantReviewers checks the exact body, so that nothing but handles is in it,
-// and the exact query in Link, which is "" on the last page.
 func (a *selfAPI) wantReviewers(query, next string, handles ...string) {
 	a.t.Helper()
-	text, link := a.send(a.search("mgt_bob", query), http.StatusOK)
+	a.wantHandles(searchPath, query, next, handles...)
+}
+
+// wantHandles checks the exact body, so that nothing but handles is in it, and
+// the exact query in Link, which is "" on the last page.
+func (a *selfAPI) wantHandles(path, query, next string, handles ...string) {
+	a.t.Helper()
+	text, link := a.send(a.get("mgt_bob", path, query), http.StatusOK)
 	body := `{"reviewers":[`
 	for i, handle := range handles {
 		if i > 0 {
@@ -401,7 +408,7 @@ func (a *selfAPI) wantReviewers(query, next string, handles ...string) {
 		a.t.Errorf("%q: got %s, want %s", query, text, body)
 	}
 	if next != "" {
-		next = "<" + searchPath + "?" + next + `>; rel="next"`
+		next = "<" + path + "?" + next + `>; rel="next"`
 	}
 	if link != next {
 		a.t.Errorf("%q: Link %q, want %q", query, link, next)
