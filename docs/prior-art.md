@@ -877,10 +877,12 @@ A check name alone doesn't show who reported it.
 - Test a required check posted by the author of the change with an ordinary write token.
 - Test two reporters that post different results under one name.
 
-**Not covered.**
-ADR 0076 requires checks from trusted reporters (`docs/adr/0076-pull-request-versions.md:82`) but doesn't define them.
-The WAL has no entry type for a check (`pkg/api/margit/v1/wal.proto:39-44`).
-Repository scopes grant only `read`, `write` and `admin` (`internal/authz/builtin/builtin.go:86-95`), so no scope sets a reporter apart from a developer.
+**Partly covered.**
+[ADR 0098](adr/0098-required-status-checks.md) lets only a service account with the scope `check` report a result, and a rule names the reporter of each check.
+Two reporters that use one name therefore have separate results.
+None of it is built.
+The WAL has no entry type for a check (`pkg/api/margit/v1/wal.proto:46-51`).
+Repository scopes grant only `read`, `write` and `admin` (`internal/authz/builtin/builtin.go:86-95`), so no scope sets a reporter apart from a developer yet.
 
 ### Signature trust
 

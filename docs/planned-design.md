@@ -112,7 +112,7 @@ Policy data comes from three places:
 | Data | Source | Evaluated |
 |---|---|---|
 | Ref rules (protected refs, required signatures, approvals and checks) | The repository's manifest ([ADR 0093](adr/0093-ref-policy.md)), plus the host baseline | Locally, against the same manifest snapshot as the CAS |
-| Attestations (approvals, status checks) | Typed WAL entries | Locally, from the manifest snapshot and the WAL |
+| Attestations (approvals, status checks) | Typed WAL entries | Locally, from the [review index](adr/0089-review-index.md) that the manifest snapshot names |
 | Identity relations (members, teams, roles) | OpenFGA | Remote call, with a short-TTL decision cache |
 
 - A host baseline policy applies to every repository from the first push.
@@ -138,7 +138,13 @@ Policy data comes from three places:
 - An admin reads and replaces the policy through the Storage API, and no role bypasses it.
 - Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
 
-Rules for tags, the host baseline, status checks and signatures need their own decisions.
+[ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks, which is not built yet either.
+
+- A rule names each required check and the service account that reports it.
+- A branch with required checks moves only through a merge, which needs `success` from that account for the exact source commit.
+- Reporting a check needs its own token scope, which grants nothing else.
+
+Rules for tags, the host baseline and signatures need their own decisions.
 
 ### CODEOWNERS
 
@@ -186,7 +192,7 @@ The Storage API gains rename, transfer, provenance, ref policy, approvals, statu
 
 | API | Served by | Covers |
 |---|---|---|
-| Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified |
+| Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified. Needs its own decision on the order of reports ([ADR 0098](adr/0098-required-status-checks.md#consequences)) |
 | Forge API | Forge | Reviews and line comments, besides opening, listing, reading, refreshing and closing pull requests, their diffs, and comments on a version |
 
 - Browse and compare need git objects, so they stay in storage.
@@ -213,19 +219,24 @@ The Storage API gains rename, transfer, provenance, ref policy, approvals, statu
   After a restore, the same sequence can name a different entry.
   On rewind or entry identity mismatch, block affected collaboration operations and reconcile with storage before rebuilding the projection.
 - Before restoring either store, even one repository manifest, stop affected collaboration writes and drain in-flight operations.
-  After restore, storage must reject delayed requests from before the restore using a new operation epoch.
-  Reconcile identities, versions and operation outcomes before reopening affected records.
+  After the restore, reconcile identities, versions and operation outcomes before reopening affected records.
   Keep disputed results blocked.
+- Storage and the forge each refuse delayed requests from before a restore.
+    - Storage refuses delayed registrations, approvals and merges, because the operator gives every affected repository a new `restored-` marker ([ADR 0087](adr/0087-review-storage.md#restore)).
+    - The forge refuses delayed collaboration writes, such as comments, closes and reviewer assignments, which storage never processes.
+      The operator replaces the forge's CSRF key, which makes the intent value of a Forge API write ([ADR 0099](adr/0099-forge-writes-after-restore.md)), the consent value of a listing request ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)) and the token of a browser form stale.
 - Storage verifies identity, permissions and admission independently of PostgreSQL.
   It records the facts needed to enforce independent review and decides whether a fast-forward can commit.
-  The forge records a pending merge before contacting storage.
+  Before the forge reserves a merge, it requests the registration from storage again, with the marker that the merge will use.
+  Unless storage returns the matching registration, the forge reserves nothing and the pull request stays open, because after a restore storage would refuse both the merge and its cancellation ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
+  The forge then records the pending merge before it asks storage to merge.
+  A retry whose key already has a reservation skips the registration check.
   If the reply is lost, resolve or cancel the operation through storage before releasing the reservation.
   Only a matching committed result proves success.
 
 ## Open questions
 
 - The admission contract in detail: inputs, timeouts and webhook payloads.
-- How admission looks up attestations for a commit efficiently, through an index in the manifest or in checkpoints.
 - The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
 - Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands.
 - Whether the Storage API can start a compaction or a GC run on demand.
