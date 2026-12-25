@@ -156,8 +156,23 @@ Two IDs mean that one creation failed partway, and the one to use is the one tha
 Packs, indexes, WAL entries, checkpoints and review index nodes are written once, so any intact copy is the right one.
 `verify` prints the key.
 It names only the first bad node of a review index, so run it again after each restored node.
-Nothing deletes review index nodes yet, so never dismiss a missing one as a node that a push replaced.
+If it reports a missing review index node, run it again before you restore anything.
+Nothing deletes these nodes yet, but once GC does, a run that takes more than about 7 days can miss a node that a commit replaced in the meantime.
+The new run checks the index that the manifest names now.
+If it reports a missing node too, that is the one to restore.
+Never dismiss a missing node without a new run that finishes and reports no problem with the review index.
 If the copy in the backup is damaged too, take an older version of it.
+
+**Never restore a review index node while pods run**, whether it is missing or damaged.
+A delete that GC sent earlier can still land and remove the restored copy ([ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups)).
+
+1. Stop every storage pod and every other writer to the bucket, such as `margit-store` commands, and wait until all have exited.
+   This stops all Git access.
+1. Get confirmation from the object store's provider, or from whoever runs the store, that no request sent before then can still land.
+   Without it, don't restore the node, and keep every pod stopped.
+1. Copy the node back as below, start the pods and run `verify`.
+
+For any other object, the pods can keep running.
 
 ```sh
 key=repos/01JF.../packs/01JG....pack
@@ -165,7 +180,6 @@ aws s3 cp "s3://margit-backup/objects/$key" "s3://margit/$key"
 margit admin verify acme/widgets
 ```
 
-Pods need no restart.
 GC keeps a restored pack for at least 7 days after the restore, even one that compaction had replaced.
 If the object was deleted and the bucket has versioning, copy the last version back, as [Restore a manifest](#restore-a-manifest) shows.
 

@@ -290,6 +290,8 @@ func problemKeys(ps []storageapiv1.Problem) []string {
 
 // TestVerifyReviewNode damages the root or a leaf. A damaged node is a problem
 // under its own key and hides none of the entries. A store error is no problem.
+// The stored manifest names no node, so a missing one is a problem even when the
+// current manifest no longer names it.
 func TestVerifyReviewNode(t *testing.T) {
 	errStore := errors.New("store is down")
 	v := newReviewVerify(t, 8, false)

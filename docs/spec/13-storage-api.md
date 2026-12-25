@@ -727,10 +727,12 @@ The server sets no time bound on it, and the client sets its own timeout.
    The check ends at the first bad node, because the nodes below it can't be found, so one report names at most one node.
    The walk of the WAL then goes on.
    An index whose `through_seq` is below the manifest's `seq` is no problem, and its nodes get the same check.
-   Nothing deletes index nodes yet, so a missing one is always damage.
    Verify walks the tree of the manifest it read at the start, and a commit during the walk can replace nodes of that tree.
-   Once garbage collection deletes replaced nodes, one of them can be missing without damage.
-   How verify tells such a node from a lost one is not specified yet, and garbage collection can't delete nodes before it is.
+   A server MUST report a missing node even if a commit may have replaced it, because the nodes below it were never checked.
+   The problem says that verify couldn't check the index it started with, and it doesn't say why the node is missing.
+   Nothing deletes index nodes yet.
+   Once garbage collection does, it keeps a replaced node for at least 7 days, apart from clock errors ([ADR 0094](../adr/0094-review-node-retention.md)), so only an unusually long run can miss a node for that reason.
+   An operator SHOULD run verify again before treating a missing node as lost, because a new run checks the index that the manifest names then.
    Without `review`, verify sends no request for this step.
    No server recognizes a manifest with `review` yet (Spec 4, section 3.5), so verify of such a repository fails with 500 before it gets here.
 1. During the walk, it replays the entries backward from the manifest's refs, default branch and visibility, undoing each entry ([ADR 0052](../adr/0052-signed-state-hash.md)).
@@ -753,7 +755,7 @@ Any other failure, such as a store error, fails the request with 500.
 A server MUST NOT report a store failure as a problem, because an operator would then look for damage that isn't there.
 Verify writes nothing to the bucket.
 
-`VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and their indexes, and `problems`, which is empty for a repository without damage.
+`VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and their indexes, and `problems`, which is empty when no check found a problem.
 It doesn't count the nodes of the review index.
 It has `replay_stopped_at` only when the replay stopped at an entry of an unknown type.
 It has `git_checked` or `git_error` only with `git=true`.

@@ -112,7 +112,7 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
   ADRs [0089] and [0094].
     - Needs S6.
     - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
-      `verify` must no longer report a node that a commit replaced during its walk, as `(*check).review` in `internal/transport/storageapi/verify.go` notes.
+      `verify` still reports the first node it finds missing from the index it started with, even if GC deleted that node during the walk ([Spec 13, section 12](spec/13-storage-api.md#12-verify)).
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
   ADRs [0087] and [0089].
     - Needs S7, because the codec stays private until [every writer and GC maintain the index](../internal/manifest/review.go).
