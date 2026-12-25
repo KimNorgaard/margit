@@ -1284,7 +1284,7 @@ Both commands work in every provisioning mode, once every pod has accounts on.
 
 `POST /-/api/v1/repos/<org>/<repo>/active-accounts` tells the forge which of the account IDs it sends are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 It is closed by default, and the [pull request API](#pull-request-api) of `margit-forge` needs it to check write access.
-Without the secret on storage, every attempt to open, refresh or close a pull request or to comment through that API is 503.
+Without the secret on storage, every attempt to open, refresh or close a pull request or to comment through that API is 503, and so is every [reviewer route](#reviewers).
 Set the same secret in `-reviewer-secret-file` of `margit-forge serve`, which turns that API on.
 
 The same secret opens `POST /-/sessions/active-accounts`, which takes a browser session in place of the access token ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
@@ -1755,14 +1755,14 @@ Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_req
 They stay null on every pull request that was closed before, including those you closed by hand.
 Version 6 adds the column `parent_id` to `pull_request_comments`, for replies.
 It is null on every existing comment, and it needs no new grant.
-Version 7 adds the `reviewer_listings` and `reviewer_assignments` tables, which stay empty because nothing writes to them yet.
-Don't grant the role of `serve` anything on them.
+Version 7 adds the `reviewer_listings` and `reviewer_assignments` tables, which stay empty until somebody uses the [reviewer routes](#reviewers) of the API.
 Version 8 adds the columns `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for reviewer listings.
-They are null on every existing key, and the migration needs no new grant.
+They are null on every existing key.
 Version 9 adds the columns `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for reviewer assignments.
-They are null on every key, because nothing writes them yet, and the migration needs no new grant.
+They are null on every existing key.
 Without the API, the role of `serve` needs no grants on these tables.
-With it, run the whole [SQL block of the pull request API](#pull-request-api) after a migration from version 4 or earlier, before you start the new `serve` pods.
+With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
+Also run it if the schema already has version 9 but an earlier build served the API, because older blocks have no grants on the reviewer tables.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -1771,6 +1771,7 @@ With it, run the whole [SQL block of the pull request API](#pull-request-api) af
   Without the one on `pull_request_comments`, adding and listing comments is 503.
   Without `UPDATE` on `state` and the closer columns, only closing is 503.
   Without `UPDATE` on `current_version_id`, only refreshing is 503.
+  Without those on `reviewer_listings` and `reviewer_assignments`, the reviewer routes are 503, except `GET {repo}/reviewers/self`, which returns the consent value without using the database.
   Earlier builds with version 5 had a block without one or both of these grants, so run the block again if you used it.
   Successful reads therefore don't show that the upgrade is complete.
 
@@ -1868,7 +1869,7 @@ The forge needs every flag here except the last two, or none of them:
 | `-oidc-client-secret-file` | empty | File with that client's secret |
 | `-session-secret-file` | empty | File with the session secret, the same as on storage |
 | `-login-key-file` | empty | File with the key that encrypts the login cookie |
-| `-csrf-key-file` | empty | File with the key that protects the sign-out and pull request forms, and makes the intent values of the [pull request API](#pull-request-api) |
+| `-csrf-key-file` | empty | File with the key that protects the sign-out and pull request forms, and makes the intent and consent values of the [pull request API](#pull-request-api) |
 | `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included |
 | `-oidc-algorithms` | As on storage | Accepted ID token signature algorithms, which must match storage's if you set them there |
 
@@ -1942,7 +1943,7 @@ The forge accepts one value of each of its other secrets:
 | Secret | Effect of replacing it |
 |---|---|
 | Login key | Sign-ins in progress fail, and the user starts again |
-| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment or close from such a page is refused once, and the answer has a new form. The [pull request API](#pull-request-api) refuses every earlier intent value with 409 |
+| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment or close from such a page is refused once, and the answer has a new form. The [pull request API](#pull-request-api) refuses every earlier intent and consent value with 409 |
 | OIDC client secret | Sign-ins fail on pods whose secret the IdP doesn't accept, so let the IdP accept both during the rollout if it can |
 
 None of them ends a session.
@@ -2039,7 +2040,8 @@ The forge logs the cause of a 503 without the user's identity.
 
 #### Database role
 
-Give `serve` a role of its own that can't change the schema or existing profiles:
+Give `serve` a role of its own that can't change the schema or existing profiles.
+It must have no administrative attributes, own nothing and be a member of no other role:
 
 ```sql
 GRANT USAGE ON SCHEMA margit_collaboration TO forge_serve;
@@ -2062,7 +2064,7 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open, list, read, refresh and close pull requests, read their diffs, and add and list comments on a version ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list, read, refresh and close pull requests, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and turning it on also turns on the web UI's [pull request pages](#pull-request-pages).
 
 These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
@@ -2080,9 +2082,9 @@ Upgrade every storage pod before the forge, because this route is 422 for every 
 
 The API needs all of these:
 
-- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh or close a pull request or comment.
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh or close a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
-  While storage has no secret or another one, every attempt to open, refresh or close a pull request or to comment is 503.
+  While storage has no secret or another one, every attempt to open, refresh or close a pull request or to comment is 503, and so is every reviewer route.
 - The [forge database](#forge-database) at schema version 9.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
@@ -2097,7 +2099,23 @@ The API needs all of these:
     ON margit_collaboration.pull_requests TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
-  GRANT SELECT, INSERT ON margit_collaboration.idempotency_keys TO forge_serve;
+  REVOKE SELECT ON margit_collaboration.idempotency_keys FROM forge_serve;
+  GRANT
+    SELECT (repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
+      listing_expires_at, listing_subject, assignment_operation, assignment_account_id),
+    INSERT
+    ON margit_collaboration.idempotency_keys TO forge_serve;
+  GRANT
+    SELECT (repository_id, account_id, acting_subject, expires_at),
+    INSERT (repository_id, account_id, acting_subject, expires_at),
+    UPDATE (acting_subject, expires_at),
+    DELETE
+    ON margit_collaboration.reviewer_listings TO forge_serve;
+  GRANT
+    SELECT (repository_id, pull_request_id, account_id),
+    INSERT (repository_id, pull_request_id, account_id, assigner_account_id, assigner_subject),
+    DELETE
+    ON margit_collaboration.reviewer_assignments TO forge_serve;
   COMMIT;
   ```
 
@@ -2107,12 +2125,72 @@ The API needs all of these:
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
   They can also make another version of the same pull request the current one.
   The role can't read the closer columns, and the API never returns them.
-  The `REVOKE` is needed because a column grant doesn't narrow a grant on the whole table.
-  It has no effect on a new role.
-  It doesn't remove privileges that the role gets from another role, from `PUBLIC` or from another grantor, so check that this query returns `f`:
+  On the reviewer tables, the role can't change whom a listing or an assignment names.
+  It can't read the assigner in `reviewer_assignments`, or the subject that assigned or removed a reviewer in `idempotency_keys`.
+  It can still find out which account did either, because `idempotency_keys` names that account, the reviewer and the pull request, and a retry has to read them.
+  It reads `acting_subject` and `listing_subject` only because PostgreSQL requires that to list a person or renew a listing.
+  Whoever has the role's credentials can still list, assign or remove anyone who has a profile.
+  Each `REVOKE` is needed because a column grant doesn't narrow a grant on the whole table.
+  They have no effect on a new role.
+  They don't remove privileges that the role gets from another role, from `PUBLIC` or from another grantor.
+  Such a grant can cover the whole table or a single column, so check that this query returns no rows.
+  It lists every privilege on the schema's tables that the role has beyond this block and the one for [profiles](#database-role), whichever grant it comes from.
+  `acldefault` names the table privileges that the server knows, so `MAINTAIN` is included from PostgreSQL 17.
+  A line that ends in `WITH GRANT OPTION` means that the role can give that privilege to others.
+  Remove only that right with `REVOKE GRANT OPTION FOR` if the role needs the privilege itself.
+  The query also lists `CREATE` on the schema and every role that the role is a member of, because it can use that role's privileges with `SET ROLE` even when it doesn't inherit them.
+  Revoke what it lists, and grant the role directly what it still needs.
 
   ```sql
-  SELECT has_table_privilege('forge_serve', 'margit_collaboration.pull_requests', 'SELECT, INSERT');
+  WITH allowed (tab, privilege, cols) AS (VALUES
+    ('schema_migrations', 'SELECT', '{*}'::text[]),
+    ('profiles', 'SELECT', '{*}'),
+    ('profiles', 'INSERT', '{*}'),
+    ('pull_requests', 'SELECT',
+      '{repository_id, id, opener_account_id, opener_subject, title, state, current_version_id, created_at}'),
+    ('pull_requests', 'INSERT', '{repository_id, id, opener_account_id, opener_subject, title, current_version_id}'),
+    ('pull_requests', 'UPDATE', '{state, current_version_id, closer_account_id, closer_subject}'),
+    ('pull_request_versions', 'SELECT', '{*}'),
+    ('pull_request_versions', 'INSERT', '{*}'),
+    ('pull_request_comments', 'SELECT', '{*}'),
+    ('pull_request_comments', 'INSERT', '{*}'),
+    ('idempotency_keys', 'SELECT',
+      '{repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
+        listing_expires_at, listing_subject, assignment_operation, assignment_account_id}'),
+    ('idempotency_keys', 'INSERT', '{*}'),
+    ('reviewer_listings', 'SELECT', '{repository_id, account_id, acting_subject, expires_at}'),
+    ('reviewer_listings', 'INSERT', '{repository_id, account_id, acting_subject, expires_at}'),
+    ('reviewer_listings', 'UPDATE', '{acting_subject, expires_at}'),
+    ('reviewer_listings', 'DELETE', '{*}'),
+    ('reviewer_assignments', 'SELECT', '{repository_id, pull_request_id, account_id}'),
+    ('reviewer_assignments', 'INSERT',
+      '{repository_id, pull_request_id, account_id, assigner_account_id, assigner_subject}'),
+    ('reviewer_assignments', 'DELETE', '{*}')
+  ), tables AS (
+    SELECT oid, relname, relowner FROM pg_class
+    WHERE relnamespace = 'margit_collaboration'::regnamespace AND relkind = 'r'
+  ), options (opt) AS (VALUES (''), (' WITH GRANT OPTION'))
+  SELECT 'role ' || roleid::regrole AS object, 'MEMBER' AS privilege
+  FROM pg_auth_members WHERE member = 'forge_serve'::regrole
+  UNION ALL
+  SELECT 'schema margit_collaboration', privilege
+  FROM unnest('{CREATE, CREATE WITH GRANT OPTION, USAGE WITH GRANT OPTION}'::text[]) AS p (privilege)
+  WHERE has_schema_privilege('forge_serve', 'margit_collaboration', privilege)
+  UNION ALL
+  SELECT 'table ' || t.relname, p.privilege_type || opt
+  FROM tables t, aclexplode(acldefault('r', t.relowner)) AS p, options
+  WHERE p.privilege_type NOT IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES') -- checked for each column below
+    AND has_table_privilege('forge_serve', t.oid, p.privilege_type || opt)
+    AND NOT EXISTS (SELECT FROM allowed a WHERE opt = '' AND a.tab = t.relname AND a.privilege = p.privilege_type)
+  UNION ALL
+  SELECT 'column ' || t.relname || '.' || c.attname, p.privilege || opt
+  FROM tables t
+  JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum > 0 AND NOT c.attisdropped,
+    unnest('{SELECT, INSERT, UPDATE, REFERENCES}'::text[]) AS p (privilege), options
+  WHERE has_column_privilege('forge_serve', t.oid, c.attnum, p.privilege || opt)
+    AND NOT EXISTS (SELECT FROM allowed a WHERE opt = '' AND a.tab = t.relname AND a.privilege = p.privilege
+      AND (a.cols = '{*}' OR c.attname = ANY (a.cols)))
+  ORDER BY object, privilege;
   ```
 
 The secret is 32 random bytes in unpadded URL-safe base64, made like the [other secrets](#secrets).
@@ -2129,6 +2207,7 @@ curl --fail-with-body -H @auth-header \
 ```
 
 One value serves every change of one account in one repository, until the forge's CSRF key is replaced.
+Assigning and removing a reviewer need it too, but listing oneself needs [another value](#reviewers).
 In the examples below, the file `auth-header` holds the caller's access token as `Authorization: Bearer <token>`.
 
 Generate an idempotency key once for each pull request, each comment, each refresh and each close, and keep it until the request has succeeded:
@@ -2188,13 +2267,164 @@ To reply to a comment, add its `id` to the body as `parent_id`, with the `versio
 - Opening or refreshing a pull request makes up to six Storage API calls, and closing one or commenting makes four.
   Getting an intent value makes three.
   Reading a pull request makes four, or five if the first 100 branches of the repository don't show whether its version is outdated.
-  Reading a diff and each kind of list make three.
+  Reading a diff and each kind of list of pull requests or comments make three.
   Opening and refreshing a pull request, reading a diff and that fifth call each compare commits, which takes one of storage's read slots.
-  A pod runs 16 requests at once and answers 503 to more.
+  A pod runs 16 of these requests at once, and 16 more of the reviewer routes, and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.
 - Remove the flag from every forge pod before you restore the database, the bucket or one manifest, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
   Follow those steps also if the API was on earlier and is off now.
+
+#### Reviewers
+
+Writers can agree to be found as a reviewer in a repository, search the people who did, and assign them to a pull request ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer), [ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
+The routes come with the API and have no flag of their own.
+The web UI has no page for them yet.
+
+- Every route needs an account and write access, also in a public repository.
+- Nobody is listed until they list themselves, and nobody can list someone else.
+  A listing ends after 30 days unless the person renews it.
+- An assignment grants no access and doesn't count as an approval.
+  It stays when the listing ends, when the account is suspended and when the person loses access.
+- The answers don't say why somebody can't be found or assigned, and the forge logs neither the search nor a handle.
+  An ingress that logs URLs records search prefixes, and the handles of removed reviewers.
+
+Both values below depend on the CSRF key, so a [restore](recovery.md#restore-with-the-pull-request-api) makes them stale:
+
+| Routes | Header | Value from |
+|---|---|---|
+| `POST` and `DELETE {repo}/reviewers/self` | `Margit-Reviewer-Consent` | `GET {repo}/reviewers/self` |
+| `POST {repo}/pulls/{id}/reviewers` and `DELETE {repo}/pulls/{id}/reviewers/{handle}` | `Margit-Write-Intent` | `GET {repo}/write-intent` |
+
+Before you list yourself, note that every writer of the repository can then find your handle and assign you, and that assignments stay visible to writers after the listing ends.
+Get the consent value first, decide, and then send it with a new idempotency key:
+
+```sh
+curl --fail-with-body -H @auth-header \
+  https://forge.example.com/-/forge/v1/repos/acme/app/reviewers/self | jq -r .consent > consent
+uuidgen > listing-idempotency-key
+```
+
+```sh
+curl --fail-with-body -X POST -H @auth-header \
+  -H "Idempotency-Key: $(cat listing-idempotency-key)" \
+  -H "Margit-Reviewer-Consent: $(cat consent)" \
+  https://forge.example.com/-/forge/v1/repos/acme/app/reviewers/self
+```
+
+To withdraw, send a `DELETE` to the same path with another new key.
+Another writer then finds the person by the start of the handle, and assigns them by the whole one, with that writer's own token and `write-intent`:
+
+```sh
+curl --fail-with-body -H @auth-header \
+  'https://forge.example.com/-/forge/v1/repos/acme/app/reviewers?q=bo'
+uuidgen > assignment-idempotency-key
+```
+
+```sh
+curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(cat assignment-idempotency-key)" \
+  -H "Margit-Write-Intent: $(cat write-intent)" \
+  -d '{"handle":"bob"}' \
+  "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id/reviewers"
+```
+
+A `GET` of that path lists who is assigned, and a `DELETE` of it with `/bob` added removes the assignment.
+
+- A 409 with `consent value is stale` after an earlier send with the same key means that it is unknown whether that send took effect.
+  Get a new value and decide again.
+- Getting a consent value, listing and withdrawing make three Storage API calls, and reading or removing reviewers makes four.
+  Assigning makes five, and a search makes four or more, one for each 100 listings it reads.
+- A person who has lost write access can't withdraw through the API.
+  On their request, [remove them by hand](#remove-a-reviewer-by-hand).
+
+To roll out the routes, upgrade every storage pod, then migrate the database and run the SQL block above, and then upgrade the forge.
+Until every forge pod has the new build, an older one answers these paths with 404.
+Going back to an older forge build with the same schema version turns the routes off and keeps the listings and assignments.
+
+#### Remove a reviewer by hand
+
+Use this only for a person who asks to withdraw and can't do it through the API.
+
+1. Look up the [repository ID](recovery.md#find-the-repository-id), and the person's account ID, which is in the `profiles` table next to their handle.
+   The deletion needs both, because the account ID alone also matches the person's listings in other repositories.
+1. Set `pull_request_ids` to `none` to remove only the listing.
+   If the person also asks to be removed from pull requests, set it to the IDs of those they name, separated by single spaces.
+   Set it to `all` only if they want all their assignments in that repository removed.
+1. Run the block with the [`forge` service](recovery.md#forge-database), as the owner of the tables.
+   It shows where it is connected and what it would delete, and waits for your answer:
+
+   ```sh
+   repository_id=
+   account_id=
+   pull_request_ids=none
+   psql -X -v ON_ERROR_STOP=1 -d service=forge \
+     -v repository_id="${repository_id:?set it to the repository ID}" \
+     -v account_id="${account_id:?set it to the account ID}" \
+     -v pull_request_ids="${pull_request_ids:?set it to none, all or the IDs}" <<'SQL'
+   \conninfo
+   BEGIN ISOLATION LEVEL REPEATABLE READ;
+   SET LOCAL synchronous_commit = on;
+   SELECT repository_id, account_id, expires_at
+   FROM margit_collaboration.reviewer_listings
+   WHERE repository_id = :'repository_id' AND account_id = :'account_id';
+   SELECT pull_request_id, account_id, created_at
+   FROM margit_collaboration.reviewer_assignments
+   WHERE repository_id = :'repository_id' AND account_id = :'account_id'
+     AND (:'pull_request_ids' = 'all' OR pull_request_id = ANY (string_to_array(:'pull_request_ids', ' ')))
+   ORDER BY pull_request_id;
+   \prompt 'Type remove to delete these rows on this server: ' answer
+   SELECT :'answer' = 'remove' AS confirmed \gset
+   \if :confirmed
+   DELETE FROM margit_collaboration.reviewer_listings
+   WHERE repository_id = :'repository_id' AND account_id = :'account_id';
+   DELETE FROM margit_collaboration.reviewer_assignments
+   WHERE repository_id = :'repository_id' AND account_id = :'account_id'
+     AND (:'pull_request_ids' = 'all' OR pull_request_id = ANY (string_to_array(:'pull_request_ids', ' ')));
+   COMMIT;
+   \else
+   ROLLBACK;
+   \echo 'Nothing was deleted.'
+   \endif
+   SQL
+   ```
+
+   The two IDs are empty on purpose, so the command fails until you fill them in.
+
+1. Before you answer, compare the database, host, address and port with the DSN file of `margit-forge serve`.
+   After a failover, compare the address with the promoted server too, because the `forge` service or a host name can still lead to the old one.
+   Check that the rows are those the person asked about.
+   No rows means that there is nothing to remove or that an ID is wrong.
+   If anything is wrong, press Enter, which deletes nothing.
+1. Save the rows with their times, and then type `remove`.
+   `psql` must print `DELETE` twice, with the numbers of listings and assignments it showed, and then `COMMIT`.
+1. After `COMMIT`, run the block again with the same values, and compare the server as before.
+   Another writer can have assigned the person while the first run waited for your answer, and that run doesn't delete such an assignment.
+
+    - If there are no rows, press Enter and tell the person that what they asked for is removed.
+      Don't tell them before this.
+    - If there are any rows, press Enter, tell the person what is left, and ask what they want now.
+      Treat the answer as a new request, and repeat all these steps for it.
+
+If you typed `remove` and `COMMIT` is missing, the rows can be gone or still there.
+The person can also have listed themselves again since, so don't answer `remove` a second time without this check:
+
+1. Run the block again and compare the server as before.
+1. Compare the rows with the saved ones, including the times.
+   A new or renewed listing has another `expires_at`, and a new assignment another `created_at`.
+
+    - If there are no rows, the person is removed.
+      Press Enter.
+    - If every row is among the saved ones, nothing is new.
+      Type `remove`, and make the check after `COMMIT` as above.
+    - If any row is new or has another time, or you don't have the saved rows, press Enter and ask the person what they want now.
+      Treat the answer as a new request.
+
+The transaction deletes only rows that it has shown.
+Rows added while it waits for your answer stay, and it still prints `COMMIT`.
+If a row that it has shown changes in that time, it fails with `could not serialize access` and deletes nothing.
+Keep the block as it is and don't type the statements into an interactive `psql`, which can reconnect to another server by itself.
+If the server, database or role defaults `synchronous_commit` to `off`, a crash soon after the commit could bring the listing back, so the block sets it to `on`.
 
 #### Pull request pages
 

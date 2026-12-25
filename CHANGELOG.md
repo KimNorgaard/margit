@@ -15,9 +15,7 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Version 5 adds the columns `closer_account_id` and `closer_subject` to `pull_requests`, which record who closes a pull request through the API.
   They stay null on pull requests that you closed by hand.
   Version 6 adds the column `parent_id` to `pull_request_comments`, for replies, and needs no new grant.
-  Version 7 adds `reviewer_listings` and `reviewer_assignments`, which nothing uses yet, and needs no new grant.
-  Version 8 adds three columns for reviewer listings to `idempotency_keys`, which stay null for now, and needs no new grant.
-  Version 9 adds three columns for reviewer assignments to the same table, which also stay null for now, and needs no new grant.
+  Version 7 adds `reviewer_listings` and `reviewer_assignments`, and versions 8 and 9 add six columns for them to `idempotency_keys`.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
   It replaces the grant on the whole `pull_requests` table with grants on single columns.
   The old grant lets the role insert pull requests that are already closed, with a forged closer.
@@ -78,6 +76,19 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
       Before it sends the same key again with a value, it must follow the [retry rules](https://github.com/KimNorgaard/margit/blob/main/docs/spec/14-forge-api.md#51-the-intent-value).
     - After a restore of the forge database, the bucket or one manifest, give every forge pod a new CSRF key before you turn the API on again, and follow the [new steps](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#restore-with-the-pull-request-api).
       Turn it on only when every forge pod runs a build that checks the header.
+
+- If the pull request API is on, `margit-forge` now also serves [reviewer routes](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#reviewers), without a new flag.
+  Writers can list themselves in a repository, search the people who did, and assign them to pull requests through the API.
+    - After upgrading every `margit-store` pod and before upgrading `margit-forge`, run the [whole SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) again, even if the schema already has version 9.
+      It has new grants on `reviewer_listings` and `reviewer_assignments`.
+      The query below the block must then return no rows, which also requires that the role is a member of no other role.
+      It lists every privilege on the tables that the block and the one for profiles don't grant, and every right to grant one to others.
+      Without them these routes are 503, except `GET {repo}/reviewers/self`, which doesn't use the database.
+      A 200 from that route therefore doesn't show that the grants are there.
+      Everything else works as before.
+    - The block also replaces `SELECT` on the whole `idempotency_keys` table with `SELECT` on single columns, so that the role can't read which login assigned or removed a reviewer.
+    - Every [restore](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#restore-with-the-pull-request-api) of the forge database, the bucket or one manifest now has listings to delete, and needs a new CSRF key before the API is on again.
+      Otherwise a delayed request can list a person who has withdrawn, or assign a reviewer who was removed.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

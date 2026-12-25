@@ -802,7 +802,7 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
       The key keeps both after a removal, which deletes the row in `reviewer_assignments`.
 - A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing nor an assignment.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
-  The role that writes them must get only `SELECT` and `INSERT` on those tables.
+  The role that writes them must get only `SELECT` and `INSERT` on those tables, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id` and the closer columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
 - A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
@@ -823,7 +823,7 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 - A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
 
 The browser and Git paths do not call the migrator.
-With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests) and the web UI's pull request pages when that API is on.
+With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests), its [reviewer routes](#forge-reviewer-listings) and the web UI's pull request pages when that API is on.
 Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
 ## Forge profiles
@@ -987,7 +987,10 @@ Comments are on a version as a whole, and these rules apply to them:
 
 `internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns, lists and removes reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 `reviewers.NewHandler` serves search, the consent value, listing, withdrawing, and assigning, reading and removing the reviewers of a pull request as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
-`margit-forge` doesn't mount that handler yet, and the documented database role has no grants on `reviewer_listings`.
+`margit-forge` serves it next to the [pull request API](#forge-pull-requests), on the same condition and with the same reviewer secret and CSRF key.
+It picks the handler by the path, with the same matching of escaped characters as the handlers' own routes, and each handler answers a path that it doesn't know with 404.
+The two handlers bound their requests separately, at 16 each.
+The [documented database role](deployment.md#pull-request-api) can insert, renew and delete a listing, but can't change whom it names.
 
 The handler first refuses a request without a bearer token, a POST or DELETE with a malformed body or idempotency key, or a search or a list of assigned reviewers with an invalid query.
 For every other request, retries included, it makes these calls to storage with the caller's own token:
@@ -1039,7 +1042,8 @@ Search returns the handles of listed people whose handle starts with a given tex
 ## Forge reviewer assignments
 
 `internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer, removes an assignment and lists who is assigned ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
-`reviewers.NewHandler` has a route for each (Spec 14, [reading](spec/14-forge-api.md#613-reading-assigned-reviewers) and [assigning and removing](spec/14-forge-api.md#614-assigning-and-removing-reviewers)), but `margit-forge` doesn't mount it yet, and the documented database role has no grants on `reviewer_assignments`.
+`reviewers.NewHandler` has a route for each (Spec 14, [reading](spec/14-forge-api.md#613-reading-assigned-reviewers) and [assigning and removing](spec/14-forge-api.md#614-assigning-and-removing-reviewers)), and the documented database role can insert and delete an assignment, but can't change one or read the assigner in `reviewer_assignments`.
+It can't read the subject in `assignment_subject` either, but it can read the assigner's account ID in `idempotency_keys`, which a retry needs.
 For an assignment and a removal, the handler checks the intent value with `pulls.RequireIntent`, the check that the pull request routes use.
 The code that assigns must do these steps on every request, retries included:
 

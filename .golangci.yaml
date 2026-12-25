@@ -102,6 +102,7 @@ linters:
             - github.com/KimNorgaard/margit/internal/forge/collabdb$
             - github.com/KimNorgaard/margit/internal/forge/profiles$
             - github.com/KimNorgaard/margit/internal/forge/pulls$
+            - github.com/KimNorgaard/margit/internal/forge/reviewers$
             - $gostd
             - golang.org/x/oauth2$
             - github.com/coreos/go-oidc/v3/oidc$
