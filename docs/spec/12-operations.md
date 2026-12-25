@@ -9,7 +9,7 @@ This document specifies what a margit storage pod tells the system that runs it.
 Each pod serves two probes for Kubernetes and a Prometheus metrics endpoint on a listener of their own.
 The probes never ask the object store anything, because every pod shares the store and a shared failure must not empty a Service.
 The metrics carry no repository names and no secrets, so a monitoring system can hold them without learning anything about the data.
-It also specifies the file that gives a pod its review markers.
+It also specifies the files that give a pod its review markers and its forge clients.
 
 ## 1. Introduction
 
@@ -225,6 +225,46 @@ A wrong marker could hide a restore, so a pod never guesses what a damaged file 
 
 A pod does not check that the repositories in the file exist.
 
+## 7. The forge client file
+
+A forge proves that a review request comes from it with a credential of its own, next to the token of the person it acts for ([ADR 0087](../adr/0087-review-storage.md#forge-credential)).
+The client file lists the forges that a pod accepts and the repositories that each may act on.
+[Spec 13, Storage API](13-storage-api.md), section 4.4, specifies the credential.
+
+The client file is optional.
+A pod without it accepts no forge credential.
+No route takes the credential yet, so the file changes nothing except the checks at startup.
+
+The file is one JSON object of at most 1 MiB (1,048,576 bytes).
+Its only member is `clients`, a list of objects with these members.
+
+| Member | Value |
+|---|---|
+| `id` | The client ID, 1 to 64 characters of `a-z`, `0-9` and `-` |
+| `secret_sha384` | One or two SHA-384 digests of the client's secrets, each 96 lowercase hexadecimal characters |
+| `repositories` | The IDs of the repositories that the client may act on, at least one |
+
+A digest is taken over the 32 bytes of the secret, before they are encoded.
+The secret is random, so nobody can find it by guessing from its digest, and the file needs no protection from readers.
+Whoever can change the file can add a client.
+
+A client has two digests only while its secret rotates.
+The operator adds the digest of the new secret, switches the forge, and then removes the old digest.
+The client ID stays the same, because records of the client's operations name it.
+A pod reads the file once, at startup, so each change takes effect when the pod restarts.
+
+- If the operator configures a client file, a pod MUST refuse to start when the path is empty, or when the file is missing, unreadable or larger than 1 MiB.
+- A pod MUST refuse to start if the client file is not exactly one JSON object of the form above, has an unknown or repeated member, or names no client.
+- A pod MUST refuse to start if a client ID, a digest or a repository ID in the client file is malformed, or if a client has no digest, more than two digests or no repository.
+- A pod MUST refuse to start if a client ID or a digest appears twice in the client file, or a repository ID twice in one client.
+  Two clients with one secret could act as each other.
+- A pod MUST refuse to start if a digest in the client file is that of a session secret, a reviewer secret or the OIDC client secret that the pod holds.
+  Each secret then opens only the routes it was made for.
+- A pod MUST NOT put a member name or a value from the client file in an error or a log line.
+  For an invalid or repeated ID or digest, the pod gives the position of the client, and of the value in its list, instead.
+  For a file that is not of the form above, such as one with a syntax error, an unknown or repeated member or a value of the wrong type, it reports only that, without a position.
+- A pod MUST check the client file before it sends any request to the object store.
+
 ## References
 
 - S. Bradner, "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, RFC 2119, March 1997.
@@ -236,3 +276,4 @@ A pod does not check that the repositories in the file exist.
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 10, Webhooks](10-webhooks.md).
+- [Spec 13, Storage API](13-storage-api.md).

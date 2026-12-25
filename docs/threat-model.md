@@ -131,6 +131,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Browser session records and logout markers | Bucket (`sessions/`) | Integrity, presence of the marker |
 | Forge secrets (login key, form token key, OIDC client secret, client secret for the session routes) | Secrets, forge pod memory. Storage pods hold the last one too | Confidentiality |
 | Reviewer secret | Secrets, forge and storage pod memory | Confidentiality |
+| Forge clients, with secret digests and repository IDs | File named by `-forge-clients-file`, storage pod memory | Integrity |
 | Pull requests and comments, with the account ID and subject of the opener or author | Forge PostgreSQL | Confidentiality, integrity |
 | Host audit events | Bucket (`audit/`) | Integrity, completeness |
 | Object store credentials | Workload identity or Secret, pod environment | Confidentiality |

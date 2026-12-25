@@ -302,6 +302,26 @@ The operator turns the routes on together with accounts ([Spec 9, Authentication
 With accounts off, both routes answer an administrator's valid request with 501.
 A server whose account settings don't match its OIDC settings answers 500 and changes nothing, because accounts are on but it can't tell which directory is right.
 
+### 4.4. Forge client credential
+
+Some review operations are only for the forge, such as registering a pull request that it created ([ADR 0087](../adr/0087-review-storage.md#operations)).
+The forge proves itself with a credential in the `Margit-Forge-Client` header, because `Authorization` holds the token of the person it acts for.
+No route takes the credential yet.
+
+The header's value is the client ID, a colon and the client's secret, 32 random bytes as 43 characters of unpadded base64url.
+The server holds only digests of the secret, two while it rotates, and a list of repository IDs for each client.
+[Spec 12, Operations](12-operations.md), section 7, specifies the file they come from.
+
+- A server MUST accept the credential only if the request has exactly one `Margit-Forge-Client` header, the client is configured, and the SHA-384 digest of the secret's 32 bytes is one of that client's digests.
+- A server MUST refuse a valid credential for a repository whose ID isn't in the client's list.
+  The server compares the repository ID and never the name, because a name can lead to another repository later.
+- A server without a client file MUST refuse every forge credential.
+- A server MUST NOT take the forge credential for an access token, on this API or for Git.
+  It says nothing about a person, so it gives no access through Git and can't replace a person's token where an operation needs one.
+  Without a person's token, it will only let a forge settle its own merges and request tickets for merges in the browser.
+  To settle a merge whose reply was lost, the forge gets, lists or cancels its own merges ([ADR 0087](../adr/0087-review-storage.md#operations)).
+  A ticket merges nothing until a person signs in to storage and confirms the merge there ([ADR 0092](../adr/0092-browser-merge.md#ticket)).
+
 ## 5. Organizations
 
 | Method and path | Action | Success |
@@ -977,3 +997,4 @@ The write access route tells such a holder where a person may write, and lets no
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 11, Audit log](11-audit-log.md).
+- [Spec 12, Operations](12-operations.md).

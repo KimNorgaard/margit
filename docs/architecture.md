@@ -524,6 +524,13 @@ Its log names the kind of failure without the text of the store's error.
   Without a secret the pod starts as usual and the route refuses every request.
 - A pod refuses to start if a reviewer secret equals a session secret or the OIDC client secret, so none of those opens this route.
 
+`internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
+
+- `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
+  No route accepts the credential yet.
+- A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
+- The credential has its own header and is never an access token.
+
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
 - The request names the exact subject of the person's access tokens, and a reactivation also the event ID of the suspension it lifts.

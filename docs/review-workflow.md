@@ -11,6 +11,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
+- Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
   No route checks the consent value that ADR [0097] requires for opting in and withdrawing.
@@ -40,15 +41,14 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | S7 | S8 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S10 | S12 to S14 | Policy, in `wal.proto` |
-| Forge credential | S11 | S12, B1 | None |
+| Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
 | Ref policy | P1 | P2 | Review storage, in the manifest codec and the guard |
 | Required checks | C1, an ADR | C2, C3 | None until the ADR is accepted |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 
-Release N (R1) joins the first, second and fourth lanes.
+Release N (R1) joins the first three lanes.
 S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
 
 ## Foundations
@@ -132,10 +132,11 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
   ADRs [0087] and [0089].
     - Needs S1.
     - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
-- [ ] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
+- [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
-    - Needs nothing else.
-    - Done when a client is refused outside its repositories, for a Git request and with a reused secret.
+    - Evidence: the pull request from branch `feat/forge-client-credentials`.
+      `TestAuthenticate`, `TestRotation`, `TestNotAnAccessToken` and `TestParseRefused` in `internal/authn/forgeclient`, and `TestForgeClientsFlag` and `TestForgeClientSecretReused` in `cmd/margit-store`.
+      No route accepts the credential until S12.
 - [ ] **S12. Registration.** Register a pull request, register a version and get a registration.
   ADRs [0076] and [0087].
     - Needs S8, S10 and S11.

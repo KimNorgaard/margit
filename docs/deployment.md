@@ -35,6 +35,7 @@ A pod needs:
 | Reviewer secret | A Secret, only with `-reviewer-secret-file` ([Active accounts route](#active-accounts-route)) |
 | Webhook file and secrets | A Secret, only with `-webhooks` |
 | Review marker file | A ConfigMap, only with `-review-markers-file` ([Review markers](#review-markers)) |
+| Forge client file | A ConfigMap, only with `-forge-clients-file` ([Forge clients](#forge-clients)) |
 
 ## Image
 
@@ -2351,6 +2352,66 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 - Working pushes therefore don't show that the marker is right or that review works.
   Review stays refused while the pods hold the `restored-` marker, and after the gap it stays refused with any marker.
   Never put the old marker back, because before that first commit it could still match the restored manifest.
+
+## Forge clients
+
+`-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
+The flag is optional.
+No route accepts the credential and `margit-forge` can't send it yet, so no deployment needs the file today.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-forge-clients-file` | none | JSON file with the forge clients, at most 1 MiB |
+
+```json
+{
+  "clients": [
+    {
+      "id": "forge",
+      "secret_sha384": ["<96 lowercase hex digits>"],
+      "repositories": ["01JF0000000000000000000001"]
+    }
+  ]
+}
+```
+
+- `id` is 1 to 64 characters of `a-z`, `0-9` and `-`.
+  Never change it, because records in storage will name it.
+- `secret_sha384` holds the digest of the client's secret, and a second one while it rotates.
+- `repositories` holds [repository IDs](recovery.md#find-the-repository-id), not names.
+  Patterns aren't accepted, and the pod doesn't check that the repositories exist.
+- The file holds no secret, but whoever can change it can add a client.
+
+The secret is 32 random bytes in unpadded URL-safe base64.
+The digest is over the bytes, not over the base64 text.
+This writes the secret to a file and prints its digest.
+It prints no digest if the file doesn't hold exactly 32 bytes, for example because `openssl rand` failed:
+
+```sh
+umask 077
+secret_bytes() { { tr -d '\n' < forge-client-secret | tr -- '-_' '+/'; echo '='; } | openssl base64 -d -A; }
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > forge-client-secret &&
+  test "$(secret_bytes | wc -c)" -eq 32 &&
+  secret_bytes | openssl dgst -sha384 -r | cut -d ' ' -f 1
+```
+
+- Generate it separately from every other secret.
+  The pod refuses to start if two clients share a secret, or if one equals a session secret, a reviewer secret or the secret in `-oidc-client-secret-file`.
+- The pod also refuses to start if the flag is empty, or if the file can't be read, is over 1 MiB or is malformed.
+  The error never quotes the file.
+  For an invalid ID, digest or repository ID it gives the position of the client, counted from 1.
+  For a JSON syntax error, an unknown or repeated member or a value of the wrong type, it says only that the file isn't a JSON object of the expected form.
+- The pod reads the file only at startup, so a changed file needs a rollout.
+- Upgrade every storage pod before you add the flag, because an older pod exits on it.
+
+To rotate a secret without an interruption:
+
+1. Add the digest of the new secret next to the old one, and roll out storage.
+1. Switch the forge to the new secret.
+1. Remove the old digest, and roll out storage.
+
+After a leak, replace the digest at once instead.
+The forge's credential is then refused until it has the new secret.
 
 ## Maintenance
 

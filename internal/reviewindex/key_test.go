@@ -104,6 +104,17 @@ func TestInvalidParts(t *testing.T) {
 	}
 }
 
+func TestValidClientID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"forge-1": true, "-": true, strings.Repeat("z", 64): true,
+		"": false, strings.Repeat("z", 65): false, "Forge": false, "a:b": false, "a\x00b": false, "forgé": false,
+	} {
+		if got := reviewindex.ValidClientID(id); got != want {
+			t.Errorf("ValidClientID(%q) = %t, want %t", id, got, want)
+		}
+	}
+}
+
 func TestCheckKeyInvalid(t *testing.T) {
 	for name, key := range map[string]string{
 		"empty":                    "",
