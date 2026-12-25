@@ -463,17 +463,69 @@ A retry of the form that closed the pull request gets its 303, so a 409 means th
 The pull request can still be open and unchanged, because the key also conflicts with an API request of the same account in the repository.
 The page therefore names each of these causes and doesn't say which one applies.
 
+### 6.11. Listing oneself as a reviewer
+
+A writer can agree to be found as a reviewer by the other writers of a repository ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md)).
+The listing belongs to the repository and to no pull request, and it ends 30 days after the person agreed or renewed it.
+margit doesn't serve these routes yet, and answers them like any unknown path.
+
+| Method and path | Success |
+| --- | --- |
+| `GET /-/forge/v1/repos/{org}/{repo}/reviewers/self` | 200 and `{"consent":"<value>"}` |
+| `POST /-/forge/v1/repos/{org}/{repo}/reviewers/self` | 200 and `{"expires_at":"<time>"}`, and the caller is listed or the listing renewed, except on a retry |
+| `DELETE /-/forge/v1/repos/{org}/{repo}/reviewers/self` | 204, and the caller isn't listed, whether or not they were before, except on a retry |
+
+Withdrawn listings are deleted, so a database restored from a backup can hold a listing that the person has withdrawn, and lack the idempotency key of a request that was already used.
+The operator deletes all listings after a restore, but a request from before it can still arrive, and it would list the person again or remove a newer listing.
+The POST and the DELETE therefore carry a consent value, which stops working when the operator replaces the forge's CSRF key ([ADR 0097](../adr/0097-reviewer-consent-after-restore.md)).
+
+The value is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
+It covers the text `margit-reviewer-consent-v1`, the caller's account ID and the repository ID, separated by NUL.
+The client gets it from the GET and sends it in the header `Margit-Reviewer-Consent`.
+
+All three routes need an account and write access, with the checks of section 4.
+The GET changes nothing.
+The DELETE needs an `Idempotency-Key` like a POST, and the rules of section 5 apply to both, except where this section says otherwise.
+Neither needs a body, and one that is sent follows the rules of section 3 for a POST and has no fields.
+
+- A server MUST check the caller, the repository and write access for every GET, and for every POST and DELETE with a valid body and `Idempotency-Key`, retries included, before it returns or checks a consent value or looks the key up, because a consent value and a key prove nothing about the caller.
+  It can refuse a malformed body or key before these checks, because that answer says nothing about the repository or the listing.
+  A malformed consent value is refused only after them.
+- A server MUST NOT say in the response to the GET whether the caller is listed.
+- A server MUST refuse with 400 a POST or DELETE that doesn't have exactly one well-formed consent value.
+- A server MUST compare the consent value in constant time before it looks the key up, and answer a wrong one with 409 and the message `consent value is stale`, even if the key is recorded, because the record can come from a restored backup.
+- A server MUST refuse with 409 a recorded key that comes with another consent value or for the other operation.
+- A server MUST NOT change a listing when it answers a retry, because the person can have withdrawn or listed themselves again since.
+
+The answer to a retry says what the first request did, and nothing about the listing now.
+A retry of a POST gets the first `expires_at`, even if the person has withdrawn since.
+A retry of a DELETE gets 204, even if the person has listed themselves again since and is still listed.
+A person without a profile has no handle to be found by, and gets 422 for a POST.
+That request leaves its key unused.
+
+A client gets the value first, and only then asks the person to agree or to confirm the withdrawal.
+Before the person agrees to be listed, it tells them that writers can find their handle and assign them, and that assignments stay visible to writers after the listing ends.
+
+- A client MUST NOT replace the consent value of a request that the person has already confirmed, because an old decision would then pass for a new one.
+- A client MUST use a new idempotency key for each action that the person newly confirms, because the server answers a used key as a retry and changes nothing.
+  After a lost reply it sends the same request again, with the same consent value and key.
+
+The answer `consent value is stale` refuses only the send that it answers.
+If the client sent the same key before, whatever the answer, it is unknown whether that send took effect, and the client says so.
+If it didn't, the request changed nothing.
+In both cases the client starts again with a GET if the person still wants the change.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST doesn't have one `Idempotency-Key`, or the query string of a list or of a request for one file is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
-| 403 | Storage denied the caller, or the caller of a POST is not a person with an account |
+| 403 | Storage denied the caller, or the caller of a POST or of a route in section 6.11 is not a person with an account |
 | 404 | Unknown path, repository, pull request, version or parent comment |
-| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version |
+| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7 or 6.8, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8 or 6.11, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -503,7 +555,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
-- Reviewer listings and assignments are not specified yet.
+- Searching the reviewer listings and assigning reviewers are not specified yet.
 
 ## References
 
@@ -514,4 +566,6 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0076](../adr/0076-pull-request-versions.md).
 - [ADR 0078](../adr/0078-forge-persistence.md).
+- [ADR 0084](../adr/0084-reviewer-search-and-assignment.md).
 - [ADR 0090](../adr/0090-browser-review-actions.md).
+- [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).
