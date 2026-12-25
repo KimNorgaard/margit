@@ -9,9 +9,17 @@ on:
       - .github/workflows/fuzz.yml
 permissions:
   contents: read
+env:
+  CORPUS: /home/runner/.cache/go-build/fuzz
 jobs:
   fuzz:
     runs-on: ubuntu-latest
+
+    # One job for all targets would pass GitHub's limit of 6 hours. To add a job, extend the list.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,25 +29,43 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/setup-just
-      - id: go
-        run: echo "cache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
 
       # Cache keys are immutable, so every run saves a new key and restores the newest.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.go.outputs.cache }}/fuzz
+          path: ${{ env.CORPUS }}
           key: fuzz-${{ github.run_id }}
           restore-keys: fuzz-
-      - run: just fuzz 5m
+      - run: just fuzz 5m "$SHARD" "$SHARDS"
+        env:
+          SHARD: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
 
-      # Save even when a target fails, or the corpus the other targets found is lost.
+      # Keep the corpus even when a target fails, or what the other targets found is lost.
       - if: ${{ !cancelled() }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ steps.go.outputs.cache }}/fuzz
-          key: fuzz-${{ github.run_id }}
+          name: fuzz-corpus-${{ strategy.job-index }}
+          path: ${{ env.CORPUS }}
+          retention-days: 1
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-crashers
+          name: fuzz-crashers-${{ strategy.job-index }}
           path: "**/testdata/fuzz/**"
+
+  # Each corpus is the restored one plus what its job found, so the merge loses nothing when a job uploads none.
+  corpus:
+    needs: fuzz
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fuzz-corpus-*
+          merge-multiple: true
+          path: ${{ env.CORPUS }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CORPUS }}
+          key: fuzz-${{ github.run_id }}

@@ -101,16 +101,17 @@ cover:
         exit 1
     fi
 
-# Run every fuzz target for the given time, and fail at the end if any failed.
-fuzz time="1m":
+# Run every fuzz target for the given time, and fail at the end if any failed. fuzz.yml splits the targets into shards, numbered from 0.
+fuzz time="1m" shard="0" shards="1":
     #!/usr/bin/env bash
     set -euo pipefail
 
     # go test -list prints a package's target names before its "ok" line.
     targets="$(go test -list '^Fuzz' ./... | awk '/^Fuzz/ { names[++n] = $1 } /^ok / { for (i = 1; i <= n; i++) print $2, names[i]; n = 0 }')"
-    failed=()
+    failed=() n=0
     while read -r pkg name; do
         [[ -n "$pkg" ]] || continue
+        (( n++ % {{ shards }} == {{ shard }} )) || continue
         echo "fuzzing $pkg $name"
 
         # -fuzz takes one target in one package per run.
