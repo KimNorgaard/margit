@@ -58,6 +58,12 @@ func IntroducerKey(oid, accountID string) ([]byte, error) {
 	return append([]byte{kindIntroducer}, oid+accountID...), nil
 }
 
+// IsIntroducerKey reports whether key is of the introducer kind. It doesn't
+// check the rest of key, which CheckKey does.
+func IsIntroducerKey(key []byte) bool {
+	return len(key) > 0 && key[0] == kindIntroducer
+}
+
 // RefKey returns the key for a full ref name.
 func RefKey(ref []byte) ([]byte, error) {
 	if !refname.Valid(ref) {

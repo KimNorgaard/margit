@@ -54,6 +54,21 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+func TestIsIntroducerKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"\x01" + oid + idA:            true,
+		"\x01" + oid + "unattributed": true,
+		"":                            false,
+		"\x00" + oid + idA:            false,
+		"\x02" + oid + idA:            false,
+		"1" + oid + idA:               false,
+	} {
+		if got := reviewindex.IsIntroducerKey([]byte(key)); got != want {
+			t.Errorf("IsIntroducerKey(%q) = %t, want %t", key, got, want)
+		}
+	}
+}
+
 func TestInvalidParts(t *testing.T) {
 	for name, got := range map[string]result{
 		"empty OID":           made(reviewindex.IntroducerKey("", idA)),

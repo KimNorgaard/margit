@@ -425,7 +425,7 @@ Which nodes garbage collection deletes is not specified yet.
 
 #### 3.5.6. Changing records
 
-A commit adds records to the index and replaces those whose key it already holds.
+A commit adds records to the index and replaces those whose key it already holds, except introducers.
 It never removes one.
 A push can introduce 1,000 commits, and their records often share leaves and always share the root.
 The writer therefore applies all records of a commit together.
@@ -443,10 +443,30 @@ A commit without records keeps the root it has.
   Only one of them could stay, and nothing says which.
 - A writer MUST give each record it adds or replaces the `seq` of its own commit, except a pull request, which has none.
   That number is the new `through_seq`, so readers would refuse a later one, and an earlier one would name a commit that did not write the record.
+- A writer MUST keep the `seq` of an introducer record that the index already holds.
+  An account can introduce the same commit twice, if every branch that reaches it is deleted in between.
+  The record names the first push that recorded the account as an introducer, so a later push doesn't change it ([ADR 0087](../adr/0087-review-storage.md#index)).
 - A writer MUST refuse a change with records if the current `through_seq` is `18446744073709551615`, the largest `uint64`.
   No later `seq` exists for the commit, and a pull request record has no `seq` of its own that would show it.
 
 The writer reads only the nodes it changes, so a commit can succeed while another part of the index is damaged.
+
+An index is useful only while it is complete, so a commit can extend it only if no earlier commit is missing from it ([ADR 0087](../adr/0087-review-storage.md)).
+
+- A writer MUST NOT change `review` if its `through_seq` differs from the `seq` of the manifest that the commit replaces, or if the writer holds a `restored-` marker for the repository.
+  The first case means that an earlier commit left its records out, and a higher `through_seq` would hide that.
+  In the second case, a restore can have dropped records.
+- A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
+  If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
+- A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
+  A version is stale once either of its refs has moved, and a movement without a record would hide that.
+- A writer that raises `through_seq` for a `SetDefaultBranch` or `SetVisibility` entry MUST keep `root` as it is.
+  These entries move no ref and introduce no commit, so they have no records.
+  They still raise `through_seq`, because the next commit would otherwise find a gap.
+- A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
+
+What a writer does when it holds no marker for the repository is not specified yet.
+How a writer finds the introducers of a push is not specified yet either.
 
 The writer then uploads the new nodes, at most 32 at a time, and each request has a timeout of 10 seconds.
 The nodes need no order among themselves, because no reader can find one before a manifest names the new root.

@@ -129,6 +129,79 @@ func TestUpdateSharedPaths(t *testing.T) {
 	}
 }
 
+// Alice introduces a commit at seq 3, someone deletes its branch, and Alice
+// introduces it again at seq 5. Her record keeps seq 3. Every other record of the
+// second push gets seq 5, including Bob's for the same commit.
+func TestUpdateKeepsFirstIntroducer(t *testing.T) {
+	alice := made(reviewindex.IntroducerKey(oid, idA)).key
+	bob := made(reviewindex.IntroducerKey(oid, idB)).key
+	unattributed := made(reviewindex.IntroducerKey(oid, reviewindex.Unattributed)).key
+	otherCommit := made(reviewindex.IntroducerKey(strings.Repeat("a", 40), idA)).key
+	withdrawal := made(reviewindex.WithdrawalKey(idA, idB, idC)).key
+
+	s := fake.New(nil)
+	old := putNode(t, s, leaf(
+		record(alice, 3, ""),
+		record(unattributed, 2, ""),
+		record(refKey1, 4, ""),
+		record(withdrawal, 4, "old"),
+	))
+	records := []reviewindex.Record{
+		{Key: withdrawal, Seq: 5, UncheckedValue: []byte("new")},
+		{Key: refKey1, Seq: 5},
+		{Key: otherCommit, Seq: 5},
+		{Key: bob, Seq: 5},
+		{Key: alice, Seq: 5},
+	}
+	l := &keyLog{Getter: s}
+	root, nodes, err := reviewindex.Update(t.Context(), l, idA, old, 4, records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.keys) != 1 {
+		t.Errorf("%d requests, want 1", len(l.keys))
+	}
+	for _, r := range records {
+		if r.Seq != 5 {
+			t.Errorf("the caller's record %q changed to seq %d", r.Key, r.Seq)
+		}
+	}
+
+	upload(t, s, nodes)
+	for name, tt := range map[string]struct {
+		key   []byte
+		seq   uint64
+		value string
+	}{
+		"same account":     {alice, 3, ""},
+		"not in the batch": {unattributed, 2, ""},
+		"other account":    {bob, 5, ""},
+		"other commit":     {otherCommit, 5, ""},
+		"ref":              {refKey1, 5, ""},
+		"withdrawal":       {withdrawal, 5, "new"},
+	} {
+		r, found, err := reviewindex.Lookup(t.Context(), s, idA, root, 5, tt.key)
+		if err != nil || !found || r.Seq != tt.seq || string(r.UncheckedValue) != tt.value {
+			t.Errorf("%s: got seq %d, value %q, %t, %v, want seq %d, value %q", name, r.Seq, r.UncheckedValue, found, err, tt.seq, tt.value)
+		}
+	}
+
+	// A known introducer is checked like a new one.
+	for name, tt := range map[string]struct {
+		records []reviewindex.Record
+		want    error
+	}{
+		"given twice":  {[]reviewindex.Record{{Key: alice, Seq: 5}, {Key: alice, Seq: 5}}, reviewindex.ErrKey},
+		"first seq":    {[]reviewindex.Record{{Key: alice, Seq: 3}}, reviewindex.ErrNode},
+		"without seq":  {[]reviewindex.Record{{Key: alice}}, reviewindex.ErrNode},
+		"with a value": {[]reviewindex.Record{{Key: alice, Seq: 5, UncheckedValue: []byte("x")}}, reviewindex.ErrNode},
+	} {
+		if _, _, err := reviewindex.Update(t.Context(), s, idA, old, 4, tt.records); !errors.Is(err, tt.want) {
+			t.Errorf("%s: got %v, want %v", name, err, tt.want)
+		}
+	}
+}
+
 func TestUpdateNothing(t *testing.T) {
 	l := &keyLog{Getter: fake.New(nil)}
 	root := &margitv1.ObjectRef{Key: nodePrefix + idB}
