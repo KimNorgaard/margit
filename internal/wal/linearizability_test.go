@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/anishathalye/porcupine"
 
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -21,6 +24,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 
@@ -150,7 +154,7 @@ type writerStore interface {
 // With wrap set, writer c pushes through wrap(c, s). A writer whose store
 // crashed stops. With compacting set, the pushes carry no pack, a compactor
 // folds entries while the writers run, counted as "compact <result>", and GC
-// runs alongside, counted as "gc deleted".
+// runs alongside, counted as "gc deleted", "gc observed" and "gc lost".
 func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting bool, wrap func(c int, s writerStore) writerStore) map[string]int { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	h := &history{start: time.Now()}
@@ -169,9 +173,11 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 			mu.Unlock()
 		})
 		cwg.Go(func() {
-			n := gcLoop(t, s, done)
+			res := gcLoop(t, s, h, writers+2, done)
 			mu.Lock()
-			counts["gc deleted"] = n
+			for k, n := range res {
+				counts["gc "+k] = n
+			}
 			mu.Unlock()
 		})
 	}
@@ -376,15 +382,59 @@ func (d *deleting) Delete(ctx context.Context, key string) error {
 type gcStore interface {
 	objectstore.Getter
 	objectstore.Lister
+	objectstore.Putter
 	objectstore.Deleter
 }
 
-// gcLoop runs GC until done is closed and returns the number of deletes. Its
-// clock runs ahead, so it deletes unreferenced objects 4*pushTimeout old.
+const obsMarker = "initial-01JF000000000000000000000M"
+
+// observations makes GC record main. No writer commits review state yet, so
+// Read adds one to the manifest that the guard accepted, and its root's hash
+// holds the OID of main.
+func observations(t *testing.T, s objectstore.Getter) (o gc.Observations, open func(id string, record []byte) (oid string, err error)) {
+	t.Helper()
+	k, err := token.NewKey(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gd := guard(t, s)
+	o = gc.Observations{
+		Markers: map[string]string{repo: obsMarker},
+		Read: func(ctx context.Context, id string) (manifest.Snapshot, error) {
+			snap, err := gd.Read(ctx, id)
+			if err != nil {
+				return snap, err
+			}
+			sum := make([]byte, 48)
+			copy(sum, refOf(snap.Manifest))
+			snap.Manifest.Review = &margitv1.ReviewState{
+				Marker: obsMarker, ThroughSeq: snap.Manifest.GetSeq(),
+				Root: &margitv1.ObjectRef{Key: "repos/" + id + "/review/" + repo, Size: 1, Sha384: sum},
+			}
+			return snap, nil
+		},
+		Seal: func(repoID, id, marker string, r *margitv1.ReviewState) ([]byte, error) {
+			return token.SealObservation(k, repoID, id, marker, r)
+		},
+		Open: func(repoID, id, marker string, record []byte) error {
+			_, err := token.OpenObservation(token.Keys{k.ID: k}, repoID, id, marker, record)
+			return err
+		},
+	}
+	return o, func(id string, record []byte) (string, error) {
+		r, err := token.OpenObservation(token.Keys{k.ID: k}, repo, id, obsMarker, record)
+		return string(bytes.TrimRight(r.GetRoot().GetSha384(), "\x00")), err
+	}
+}
+
+// gcLoop runs GC until done is closed and returns the number of deletes,
+// observations and runs that lost the reply to an observation. Each observation
+// goes in h as a read of main between the time in its ID and the end of the run
+// that wrote it. GC's clock runs ahead, so it deletes unreferenced objects 4*pushTimeout old.
 // Pushes and compactions send their last CAS within pushTimeout, as
 // wal.MaxCommitDelay bounds them in production, and the margin covers
 // LastModified's one-second precision on S3.
-func gcLoop(t *testing.T, s writerStore, done <-chan struct{}) int {
+func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan struct{}) map[string]int {
 	t.Helper()
 	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: repo})
 	if err != nil {
@@ -392,25 +442,62 @@ func gcLoop(t *testing.T, s writerStore, done <-chan struct{}) int {
 	}
 	if _, err := s.Put(context.Background(), names.Key("acme", "app"), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
 		t.Errorf("claim: %v", err)
-		return 0
+		return nil
 	}
 	gs, ok := s.(gcStore)
 	if !ok {
 		t.Error("the store can't list or delete")
-		return 0
+		return nil
 	}
 	d := &deleting{gcStore: gs}
 	ahead := gc.Retention - 4*pushTimeout
-	g := gc.New(d, func() time.Time { return time.Now().Add(ahead) }, slog.New(slog.DiscardHandler))
+	o, open := observations(t, s)
+	g := gc.New(d, func() time.Time { return time.Now().Add(ahead) }, slog.New(slog.DiscardHandler)).WithObservations(o)
+	counts := map[string]int{}
+	seen := map[string]bool{}
+	prefix := "repos/" + repo + "/review-observations/"
 	for {
 		select {
 		case <-done:
-			return int(d.n.Load())
+			counts["deleted"] = int(d.n.Load())
+			return counts
 		case <-time.After(50 * time.Millisecond):
 		}
-		if err := g.Run(context.Background()); err != nil {
+		err := g.Run(context.Background())
+		ret := h.now()
+		if errors.Is(err, objectstore.ErrUnknownOutcome) {
+			counts["lost"]++
+		} else if err != nil {
 			t.Errorf("gc: %v", err)
-			return int(d.n.Load())
+			return counts
+		}
+		for e, err := range gs.List(context.Background(), prefix, "") {
+			if err != nil {
+				t.Errorf("list observations: %v", err)
+				return counts
+			}
+			if seen[e.Key] {
+				continue
+			}
+			seen[e.Key] = true
+			id := strings.TrimPrefix(e.Key, prefix)
+			var record []byte
+			o, err := gs.Get(context.Background(), e.Key, "")
+			if err == nil {
+				record, err = io.ReadAll(o.Body)
+				_ = o.Body.Close()
+			}
+			if err != nil {
+				t.Errorf("read observation: %v", err)
+				return counts
+			}
+			oid, err := open(id, record)
+			if err != nil {
+				t.Errorf("observation %s: %v", id, err)
+				return counts
+			}
+			h.add(client, linIn{read: true}, linOut{oid: oid}, ulid.Time(id).Add(-ahead).Sub(h.start).Nanoseconds(), ret)
+			counts["observed"]++
 		}
 	}
 }
@@ -426,9 +513,13 @@ func TestLinearizableCompact(t *testing.T) {
 		fake.DelayReply(time.Hour),
 		fake.Delay(time.Hour),
 	)
+	chain(s, fake.Rule{Op: fake.OpPut, Key: "repos/*/review-observations/*", Cond: fake.CondCreateOnly, Skip: 2}, 2,
+		fake.DropResponse(),
+		fake.Fail(objectstore.ErrUnknownOutcome),
+	)
 	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 {
-		t.Fatalf("results %v, want commits, compactions and deletes", counts)
+	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 {
+		t.Fatalf("results %v, want commits, compactions, deletes, observations and lost replies", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)

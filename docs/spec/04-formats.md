@@ -624,7 +624,8 @@ Without the MAC, a bucket writer could store an older `review` under a newer key
 
 A valid observation says what `review` was.
 It doesn't show that the root is still the current one or that the nodes under it are intact, and these rules compare the time in `id` with no clock.
-Garbage collection doesn't write or read observations yet.
+[Spec 3, Bucket layout](03-bucket-layout.md), section 7.1, says when garbage collection writes one.
+Nothing deletes review nodes yet, so observations have no other use today.
 
 ## 4. Entries
 

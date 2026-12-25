@@ -56,6 +56,7 @@ type hidden struct {
 	cut    string
 	onList func(prefix string)
 	onGet  func(key string)
+	onPut  func(key string)
 
 	// onDelete runs before each Delete.
 	onDelete func()
@@ -73,6 +74,13 @@ func (h *hidden) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ve
 		h.onGet(key)
 	}
 	return h.Store.Get(ctx, key, ifNoneMatch)
+}
+
+func (h *hidden) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	if h.onPut != nil {
+		h.onPut(key)
+	}
+	return h.Store.Put(ctx, key, body, size, cond)
 }
 
 func (h *hidden) List(ctx context.Context, prefix, delimiter string) iter.Seq2[objectstore.Entry, error] {

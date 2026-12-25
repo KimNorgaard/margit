@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -121,6 +122,11 @@ func fixedLifetime(id string, record []byte) bool {
 // read returns the object at key. found is false only when the store says that
 // the object doesn't exist.
 func (g *GC) read(ctx context.Context, key string) (b []byte, found bool, err error) {
+	return g.readMax(ctx, key, math.MaxInt64)
+}
+
+// readMax is read for at most the first limit bytes of the object.
+func (g *GC) readMax(ctx context.Context, key string, limit int64) (b []byte, found bool, err error) {
 	o, err := g.s.Get(ctx, key, "")
 	if errors.Is(err, objectstore.ErrNotFound) {
 		return nil, false, nil
@@ -129,7 +135,7 @@ func (g *GC) read(ctx context.Context, key string) (b []byte, found bool, err er
 		return nil, false, fmt.Errorf("gc: read %s: %w", key, err)
 	}
 	defer func() { _ = o.Body.Close() }()
-	b, err = io.ReadAll(o.Body)
+	b, err = io.ReadAll(io.LimitReader(o.Body, limit))
 	if err != nil {
 		return nil, false, fmt.Errorf("gc: read %s: %w", key, err)
 	}

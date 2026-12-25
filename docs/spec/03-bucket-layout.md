@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -47,6 +47,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/checkpoints/<ulid>` | `Checkpoint` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
+| `repos/<id>/review-observations/<ulid>` | `SignedToken` with a `ReviewObservation` | Create-only | Immutable (never deleted) | [Section 7.1](#71-observations-of-review-state) |
 | `auth/accounts` | `SignedAccountDirectory` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Section 4.4](#44-account-directory) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
@@ -120,7 +121,7 @@ Separating write-once payloads from small conditional pointers is what lets marg
 
 ### 4.1. Immutable objects
 
-Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), audit events (`audit/<ulid>`), endorsements (`auth/endorsements/<key-id>/<scope>`), session records (`sessions/<id>/record`), and logout markers (`sessions/<id>/ended`) are immutable.
+Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), observations (`repos/<id>/review-observations/<ulid>`), audit events (`audit/<ulid>`), endorsements (`auth/endorsements/<key-id>/<scope>`), session records (`sessions/<id>/record`), and logout markers (`sessions/<id>/ended`) are immutable.
 Except for endorsements and logout markers, a writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
 
 Reusing a key breaks integrity in two ways.
@@ -730,7 +731,7 @@ No reader discovers packs, WAL entries or checkpoints by listing the bucket.
 - Enumerating repositories by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   The webhook sweep ([Spec 10, Webhooks](10-webhooks.md)) and compaction ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) enumerate repositories this way.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
-- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window (Section 7).
+- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window, and `repos/<id>/review-observations/` to find a recent observation (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
 - Revoking a signing key, which lists `names/` to enumerate repositories, lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, lists `audit/` to find audit events and read their `LastModified`, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
@@ -842,6 +843,29 @@ A future rename or transfer MUST keep every repository named by a claim or a red
 Unreachable objects inside a live pack are not garbage.
 They stay until a purge, which is not specified yet.
 
+### 7.1. Observations of review state
+
+Nothing in the bucket says when a node of a review index stopped being referenced, and a backup can need the node for days after that.
+Once a day, garbage collection therefore records the `review` of each named repository in an observation ([Spec 4, Data formats](04-formats.md), section 3.5.7).
+A later run can then tell which nodes were already unreferenced at that time ([ADR 0094](../adr/0094-review-node-retention.md)).
+
+- Garbage collection MUST take the time in the ULID of an observation before it reads the manifest that the observation records.
+  A later time would claim that a tree was still current after a commit had replaced it.
+- It MUST NOT write an observation unless the checksum of the manifest is valid, the signed entry at the manifest's `seq` matches its `review`, `marker` equals the marker it holds for the repository, and `through_seq` equals `seq`.
+  A forged or rolled-back `review` would otherwise become evidence that the live nodes are garbage.
+- It MUST NOT write an observation while a valid one is younger than 1 day.
+  The age comes from the store's `LastModified`, like every age in this section.
+- It MUST ignore an observation that Spec 4 refuses.
+  An object that anyone with write access to the bucket can store would otherwise stop new observations.
+- If it can't list the observations or read a recent one, it writes none in that run.
+  A recent one that the listing names and a GET doesn't find counts as unread.
+  The next run tries again.
+
+Two runs at once can each write an observation, which is harmless.
+A write with an unknown outcome isn't sent again, because the next run finds the observation or writes a new one.
+No manifest that this specification recognizes has `review`, so nothing writes an observation yet.
+Deleting review nodes and observations is not specified yet, so garbage collection keeps all of them, also in an unnamed repository.
+
 ## References
 
 This document uses the terminology and invariants of [Spec 1, Overview and terminology](01-overview.md) and references the companion specifications and architecture decision records below.
@@ -863,3 +887,4 @@ This document uses the terminology and invariants of [Spec 1, Overview and termi
 - [ADR 0013](../adr/0013-orgs-and-repositories.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
+- [ADR 0094](../adr/0094-review-node-retention.md).
