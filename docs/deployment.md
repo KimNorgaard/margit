@@ -34,6 +34,7 @@ A pod needs:
 | Account pin and archive credentials | Two files from a Secret, only with `-account-pin-file` ([Enable accounts](#enable-accounts)) |
 | Reviewer secret | A Secret, only with `-reviewer-secret-file` ([Active accounts route](#active-accounts-route)) |
 | Webhook file and secrets | A Secret, only with `-webhooks` |
+| Review marker file | A ConfigMap, only with `-review-markers-file` ([Review markers](#review-markers)) |
 
 ## Image
 
@@ -2266,6 +2267,79 @@ A sweep that takes longer than 10 seconds delays delivery, which `margit_eventbr
 More workers shorten the sweep and raise the peak rate of store requests.
 Each webhook adds up to that many senders, and each holds one WAL entry in memory, which takes several MiB for a push of tens of thousands of refs (unmeasured).
 Webhooks that match the same repository write its cursor one after another, so each one adds a little to the time until a push is recorded for all of them.
+
+## Review markers
+
+`-review-markers-file` names a JSON file that gives repositories a marker ([ADR 0087](adr/0087-review-storage.md#marker)).
+Pull request reviews will use the marker to detect that a repository was restored from an older copy.
+The flag is optional, and it doesn't enable review.
+No release can enable review yet, so the markers change nothing today and no deployment needs the file.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-review-markers-file` | none | JSON file that maps repository IDs to markers, at most 1 MiB |
+
+```json
+{
+  "01JF0000000000000000000001": "initial-01JF000000000000000000000A",
+  "01JF0000000000000000000002": "restored-01JF000000000000000000000B"
+}
+```
+
+- The key is the [repository's ID](recovery.md#find-the-repository-id), not its name.
+- The marker is `initial-` or `restored-` and a new ULID, in uppercase.
+  Use `initial-` only for a repository that was never restored.
+  Every restore needs a new `restored-` marker, also when the repository already has one from an earlier restore.
+  This prints a new ULID to put after the prefix:
+
+  ```sh
+  echo "0$(LC_ALL=C tr -dc '0-9A-HJKMNP-TV-Z' < /dev/urandom | head -c 25)"
+  ```
+
+- Never use a marker again or go back to an earlier one.
+- Keep the file with the deployment configuration, outside the bucket and the forge database.
+  A restore of either would otherwise bring an old marker back.
+- The pod refuses to start, before it sends any request to the bucket, if the flag is empty, the file can't be read or is over 1 MiB, or it isn't a JSON object with at least one marker.
+  It also refuses a repository ID that appears twice and a malformed ID or marker.
+  The error gives the position of the entry, counted from 1, and never quotes the file, because the flag could name a file with secrets by mistake.
+- The pod doesn't check that the repositories exist.
+
+### Size of the marker file
+
+The limit of 1 MiB (1,048,576 bytes) is fixed, and it also limits how many repositories you can restore at once.
+A restore of the bucket needs a `restored-` marker for every repository in it, including those where review was never enabled.
+
+- In compact JSON, without any whitespace, a `restored-` entry takes 67 bytes with its comma.
+  The file then holds at most 15,650 of them.
+- Spaces, line breaks and escaped characters count too, so an indented file like the example holds fewer.
+- Plan for all repositories in the bucket, not only those with an entry today.
+  With more than 15,650, the file can't hold the markers that a bucket restore needs.
+
+### Roll out a marker file
+
+- Upgrade every storage pod before you add the flag, because an older pod exits on it.
+  Remove the flag before you go back to such a release.
+- The pod reads the file only at startup, so a changed file needs a rollout.
+- Give every pod the same file.
+  During a rollout, old and new pods hold different markers.
+- Once review can be enabled, don't remove the `initial-` marker of an enabled repository, and change it only for a restore.
+  While the repository's review index is complete, a pod that holds no marker for it, or another `initial-` marker, refuses pushes and changes of its visibility or default branch.
+
+### Markers in a restore
+
+Never do a restore with a rolling restart.
+A pod with the old marker would still accept what the new marker is meant to stop.
+Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), which stop every pod and wait for the store's provider to confirm that no earlier write can still land.
+
+- Before you restore, give every affected repository a new `restored-` marker, even if review was never enabled there.
+  Never use an `initial-` marker for this, not even a new one.
+- Start the pods only after the restore, all with the new file.
+- Direct pushes work again once the pods run.
+  A pod that holds a `restored-` marker accepts them and leaves the review index as it is.
+  If the repository has an index, the first commit then leaves a gap in it that never closes, and after that pushes work whatever marker the pod holds.
+- Working pushes therefore don't show that the marker is right or that review works.
+  Review stays refused while the pods hold the `restored-` marker, and after the gap it stays refused with any marker.
+  Never put the old marker back, because before that first commit it could still match the restored manifest.
 
 ## Maintenance
 
