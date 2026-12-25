@@ -1,6 +1,6 @@
 # 0009. Coverage report and continuous fuzzing
 
-- Status: accepted
+- Status: accepted, keeping Go's fuzz cache between runs with `actions/cache` in "Fuzzing" superseded by [0096](0096-fuzz-corpus-artifact.md)
 - Date: 2026-12-10
 - Feature: Coverage report and continuous fuzzing (phase 1), [#71](https://github.com/KimNorgaard/margit/issues/71)
 
