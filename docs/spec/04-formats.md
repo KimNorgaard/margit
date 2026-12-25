@@ -460,8 +460,15 @@ A commit without records keeps the root it has.
 A push that loses its compare-and-swap prepares the index again from the newer manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 Most of the tree is usually the same, so the writer MAY use the bytes of a node that an earlier attempt of the same push read.
 Node keys are never reused, so these bytes can't be out of date, but the newer tree can name the same key with another digest or range.
-The writer limits how many bytes it keeps, because a large push can read many nodes.
+The writer keeps at most 16 MiB of nodes for later attempts, because a large push can read many.
 Once the limit is reached, each attempt reads the nodes that were not kept from the store again.
+
+A push first looks up which of its commits have an introducer record, and then changes the index on many of the same paths.
+An attempt reads such a shared node once, even if the 16 MiB are full.
+It holds the nodes of the lookup that found no room until the change is prepared, and no later attempt gets them.
+The 16 MiB don't include these nodes.
+The limit of 1,000 commits bounds them, because the lookup reads one path for each commit.
+With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and less in an index with fewer levels.
 
 - A writer MUST refuse a change if a node on the path to one of its records is missing, cannot be read or breaks a rule of Section 3.5.2 or 3.5.3.
   Building on a damaged node would give its contents a new and valid digest.
@@ -550,6 +557,16 @@ Git reads the quarantine and the local copy of the repository, as in the checks 
 - A writer that raises `through_seq` for a push MUST refuse the push before it sends the compare-and-swap if the push introduces more than 1,000 commits.
   The count includes commits that already have an introducer record.
   A push that leaves `review` as it is, such as one under a `restored-` marker, records no introducers and has no such limit.
+
+The writer then turns these commits into introducer records (Section 3.5.1).
+
+- A writer that raises `through_seq` for a push MUST write an introducer record for every commit the push introduces, under the `actor_account_id` of the entry, or under `unattributed` if that field is empty.
+  The entry signs that account, and it is the one that authentication returned (Section 4.2).
+- If the repository already had such a commit and the index of the manifest that the commit replaces has no introducer record for it, the writer MUST also write a record under `unattributed`.
+  Each attempt looks again, because another push can have recorded an introducer in the meantime.
+  Records that the index already holds stay, so a commit with an unknown introducer keeps it whoever pushes it later.
+- A writer MUST refuse to raise `through_seq` for a push if the `actor_account_id` of the entry is neither empty nor a ULID.
+  The literal `unattributed` in that field is refused too, because no account check returns it.
 
 What a writer does when it holds no marker for the repository is not specified yet.
 

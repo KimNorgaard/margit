@@ -15,12 +15,9 @@ import (
 	"strconv"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
-
-// maxIntroduced is how many commits a push that advances the review index may
-// introduce. See docs/adr/0087-review-storage.md.
-const maxIntroduced = 1000
 
 // maxStderr is how much git may write to stderr before it is stopped.
 const maxStderr = 64 << 10
@@ -28,26 +25,17 @@ const maxStderr = 64 << 10
 // missingObject is what cat-file answers in place of a type.
 const missingObject = "missing"
 
-// introducedCommit is a commit that a push introduces.
-type introducedCommit struct {
-	OID string
-	// Held is true if the repository already had the commit before the push,
-	// though no ref reached it. The quarantine can hold it too. If the review
-	// index has no introducer for such a commit, an earlier one is unknown.
-	Held bool
-}
-
 // introducedCommits returns each commit that updates make reachable and that no
 // ref in m reached, m being the manifest one commit attempt replaces. A retry
 // needs a new call, because a concurrent deletion can add commits. It refuses
-// more than maxIntroduced, so a push that leaves the review index as it is,
+// more than wal.MaxIntroduced, so a push that leaves the review index as it is,
 // such as one under a restored marker, must not call it.
 //
 // The refs come from m alone, because those in req.Snapshot and req.GitDir can
 // be out of date. req.GitDir must hold every pack of m. The caller has checked
 // that the new targets are connected, and holds the repository's exclusive
 // cache lock, so that no pack file changes between checkPacks and the walks.
-func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]introducedCommit, error) {
+func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
 	if err := checkPacks(ctx, req.GitDir, m); err != nil {
 		return nil, err
 	}
@@ -70,7 +58,7 @@ func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, u
 	// out one that the push introduces. If wrong commits fill the list, they
 	// become exclusions too, so that Git skips their history, and the walk
 	// starts over. One commit past the limit shows that the push exceeds it.
-	const maxListed = maxIntroduced + 1
+	const maxListed = wal.MaxIntroduced + 1
 	excluded := make(map[string]bool)
 	for {
 		var listed []string
@@ -96,11 +84,11 @@ func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, u
 		if err != nil {
 			return nil, err
 		}
-		if len(listed)-len(reached) > maxIntroduced {
-			return nil, refused("it introduces more than %d commits", maxIntroduced)
+		if len(listed)-len(reached) > wal.MaxIntroduced {
+			return nil, refused("it introduces more than %d commits", wal.MaxIntroduced)
 		}
 		if len(listed) < maxListed {
-			return slices.DeleteFunc(found, func(c introducedCommit) bool { return reached[c.OID] }), nil
+			return slices.DeleteFunc(found, func(c wal.IntroducedCommit) bool { return reached[c.OID] }), nil
 		}
 		for c := range reached {
 			excluded[c] = true
@@ -114,8 +102,8 @@ func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, u
 // whatever the commit dates are. It skips the walk if the repository held none
 // of commits, because it holds every commit that old reaches. A held commit can
 // be unreachable, so only the walk decides about those.
-func reachedBy(ctx context.Context, req Request, old []byte, commits []introducedCommit) (map[string]bool, error) {
-	if !slices.ContainsFunc(commits, func(c introducedCommit) bool { return c.Held }) {
+func reachedBy(ctx context.Context, req Request, old []byte, commits []wal.IntroducedCommit) (map[string]bool, error) {
+	if !slices.ContainsFunc(commits, func(c wal.IntroducedCommit) bool { return c.Held }) {
 		return nil, nil
 	}
 	listed := make(map[string]bool, len(commits))
@@ -199,7 +187,7 @@ func (o *oidLines) end() error {
 // lookUp finds which of commits req.GitDir holds, without the quarantine. The
 // caller has run checkPacks on the manifest of this attempt. Without it, a pack
 // that the cache lacks would make a commit of the repository look new.
-func lookUp(ctx context.Context, req Request, commits []string) ([]introducedCommit, error) {
+func lookUp(ctx context.Context, req Request, commits []string) ([]wal.IntroducedCommit, error) {
 	if len(commits) == 0 {
 		return nil, nil
 	}
@@ -221,8 +209,8 @@ func lookUp(ctx context.Context, req Request, commits []string) ([]introducedCom
 // parseLookUp reads cat-file's answer, which must be one whole line for each of
 // commits, in the same order. Any type but a commit is an error, because
 // rev-list listed the object as one.
-func parseLookUp(answer []byte, commits []string) ([]introducedCommit, error) {
-	found := make([]introducedCommit, 0, len(commits))
+func parseLookUp(answer []byte, commits []string) ([]wal.IntroducedCommit, error) {
+	found := make([]wal.IntroducedCommit, 0, len(commits))
 	for _, c := range commits {
 		line, rest, ok := bytes.Cut(answer, []byte("\n"))
 		state, named := bytes.CutPrefix(line, []byte(c+" "))
@@ -230,7 +218,7 @@ func parseLookUp(answer []byte, commits []string) ([]introducedCommit, error) {
 		if !ok || !named || !held && string(state) != missingObject {
 			return nil, fmt.Errorf("push: cat-file answered %.100q for commit %s", line, c)
 		}
-		found = append(found, introducedCommit{OID: c, Held: held})
+		found = append(found, wal.IntroducedCommit{OID: c, Held: held})
 		answer = rest
 	}
 	if len(answer) > 0 {
