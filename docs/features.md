@@ -10,6 +10,7 @@ Start with repository browsing using the built-in authorizer.
 The [UI design](ui.md) requires accepted decisions on [web UI architecture](adr/0074-web-ui-architecture.md) and browser sessions before implementation.
 The first review workflow needs protected refs, approvals and CI checks.
 It can use scoped tokens before OpenFGA adds team membership and team-based ownership rules.
+The [review workflow checklist](review-workflow.md) tracks the steps that are left.
 The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria.
 
 | Feature | Workstream | Milestone | Notes | Issue |

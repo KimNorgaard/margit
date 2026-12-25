@@ -1,0 +1,347 @@
+# Review workflow checklist
+
+This checklist tracks the work that is left until margit can protect a branch, assign reviewers, review a pull request in the browser and merge it.
+It adds no decisions.
+Each item restates what an accepted ADR, a spec or [features.md](features.md) already requires, and those documents win where they differ.
+Checked items were verified against `main` at `b05409e` (2026-12-25).
+
+## State
+
+- Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
+  The browser shows them and can post comments and replies.
+- Nothing protects a branch, and there is no registration, approval, check or merge.
+- The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
+- Nobody can search for or assign a reviewer.
+  An accepted ADR covers the API, but not the browser.
+- Required checks have no accepted ADR.
+
+## How to update
+
+- The status of a feature stays in the [margit project](../CONTRIBUTING.md#scope).
+  This file tracks only the steps inside the features.
+- A pull request names the item it works on, such as `S7`, next to its `Part of #N`.
+- The pull request that meets the last criterion of an item checks the box and replaces "Done when" with "Evidence", in the same change.
+  Evidence names the pull requests and the tests that fail when the item breaks.
+  A merged part of an item leaves the box open.
+- It also updates [State](#state) and [Next steps](#next-steps) if they changed.
+- An item can start when every item it needs is checked and it has no "Blocked" line.
+- A "Blocked" line names the open decision, pull request or release that stops the work, and links the rule that requires it.
+  Work that nobody has started isn't blocked.
+  Remove the line in the change that resolves it.
+- IDs are never renumbered or reused, and an item keeps its ID when it moves to another section.
+  New work gets the next number in its group and links the ADR, spec or issue that requires it.
+- If a checked item turns out to be wrong, uncheck it and link the issue.
+
+## Next steps
+
+These items can proceed at the same time.
+
+| Lane | Next | Then | Overlaps with |
+|---|---|---|---|
+| Review storage | S7 | S8 | Policy, in `internal/manifest` and `internal/wal` |
+| Review messages | S10 | S12 to S14 | Policy, in `wal.proto` |
+| Forge credential | S11 | S12, B1 | None |
+| Ref policy | P1 | P2 | Review storage, in the manifest codec and the guard |
+| Required checks | C1, an ADR | C2, C3 | None until the ADR is accepted |
+| Browser | B2 | B3, B4 | None |
+| Reviewers | D1, and B8, an ADR | B9 | B1, in the forge database migrations |
+
+Release N (R1) joins the first, second and fourth lanes.
+S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
+
+## Foundations
+
+- [x] **F1. Checked accounts.** Authentication returns the active human account of a caller, and WAL entries sign it.
+  [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
+    - Evidence: PRs 768, 803, 804, 827 and 828.
+      `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 6 hold profiles, pull requests, versions, comments and idempotency keys.
+  [#719], [#720], ADRs [0078] and [0082].
+    - Evidence: PRs 767, 806, 819, 830 and 864.
+      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints` and `TestReplyConstraints` in `internal/forge/collabdb`.
+- [x] **F3. Forge API without registration.** Open, list, read, diff, refresh, close, comment and reply, with idempotent retries.
+  [#50], [#51], ADR [0076].
+    - Evidence: PRs 809, 818, 821, 831, 832, 859 and 870.
+      `TestHandlerOpenAndGet`, `TestHandlerDiff`, `TestConcurrentRefreshAndClose`, `TestOpenLostReply` and `TestHandlerReply` in `internal/forge/pulls`.
+- [x] **F4. Browser pages.** A signed-in user can list pull requests, read the conversation and open the changes of one version.
+  [#51], [#53], ADRs [0074] and [0076].
+    - Evidence: PRs 855 and 860.
+      `TestPullPages`, `TestPullRefreshed`, `TestChangesReads` and `TestServePullPages`.
+- [x] **F5. Browser comments.** Comment and reply forms check write access with the session, which still has only read tokens.
+  [#51], [#53], ADR [0090].
+    - Evidence: PRs 862, 863, 866, 867, 869 and 873.
+      `TestSessionWriteAccess`, `TestCommentRetry`, `TestCommentOrigin`, `TestReplyRetry` and `TestServeComment`.
+
+## First working workflow
+
+Production code can enable review only after S9 and set a policy only after P3.
+Items that don't need S9 or P3 test with fixtures that write the review state or the policy directly.
+
+### Review storage
+
+All items belong to [#39] and [#51].
+S1 to S5 are merged behind the refusal of version 3 manifests, so their tests use fixtures and not a repository with review enabled.
+
+- [x] **S1. Index library.** Encode, validate, look up, walk and update the review B-tree.
+  ADR [0089].
+    - Evidence: PRs 835, 836, 837, 874, 879, 880 and 890.
+      `TestLookup`, `TestWalk`, `TestUpdateSharedPaths`, `TestPackLevelLimit`, `TestRecordedCommitsBoundaries` and `FuzzDecodeNode` in `internal/reviewindex`.
+- [x] **S2. Signed root.** One comparison of the review state with the signed head entry serves the guard and `verify`.
+  ADR [0089].
+    - Evidence: PRs 833, 846 and 885.
+      `TestReviewHash`, `TestCheckReviewHashSubstitutedRoot`, `TestAttemptSignsReview` and `TestGuardRead`.
+- [x] **S3. Push attribution.** Each commit attempt finds the introduced commits again, attributes them and uploads the new nodes before the entry.
+  ADRs [0086], [0087] and [0089].
+    - Evidence: PRs 881, 882, 886, 887, 888, 891, 892, 894 and 896.
+      `TestAttemptAttributesRetry`, `TestIntroducedAfterConcurrentDeletion`, `TestIntroducedLimit`, `TestPublishNodesOrder` and `TestSettingsAdvanceReview`.
+- [x] **S4. Marker file.** `serve -review-markers-file` gives every writer on the pod the operator's markers.
+  ADR [0087].
+    - Evidence: PRs 896 and 897.
+      `TestParseReviewMarkersRefused`, `TestReviewMarkersCapacity` and `TestWithReviewMarkers`.
+- [x] **S5. Index check in verify.** `verify` walks the index after it has matched the signed head entry.
+  ADRs [0087] and [0089].
+    - Evidence: PR 899.
+      `TestVerifyReviewIndex`, `TestVerifyReviewUnsigned` and `TestVerifyReviewNode`.
+- [x] **S6. Observation format.** Encode and authenticate `ReviewObservation`.
+  ADR [0094].
+    - Evidence: PR 902.
+      `TestObservationFormat`, `TestOpenObservationRefused`, `TestObservationExpected`, `TestObservationConfiguredMarker` and `FuzzOpenObservation` in `internal/authn/token`.
+- [ ] **S7. GC of review nodes.** Write daily observations and delete only the nodes that ADR 0094 allows.
+  ADRs [0089] and [0094].
+    - Needs S6.
+    - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
+      `verify` must no longer report a node that a commit replaced during its walk, as `(*check).review` in `internal/transport/storageapi/verify.go` notes.
+- [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
+  ADRs [0087] and [0089].
+    - Needs S7, because the codec stays private until [every writer and GC maintain the index](../internal/manifest/review.go).
+    - Done when commits, compaction, crashes and lost replies are tested on stored version 3 manifests, and no write turns one into version 2.
+      Lose the CAS reply of a settings change after a restore, and show that the gap survives a restart and a compaction (left open by PR 896).
+- [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
+  ADRs [0087] and [0089].
+    - Needs S8, S10 and R1.
+    - Blocked until release N is tagged, because [release N must not be able to enable review](adr/0087-review-storage.md#rollout).
+    - Done when it refuses a `restored-` marker, a repository that already has `review`, accounts that are off and a missing `-confirm-never-restored`.
+      The ADR 0094 tests of an abandoned enable, and of one that commits during a GC run, also pass with the command.
+- [ ] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
+  ADRs [0087] and [0089].
+    - Needs S1.
+    - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
+- [ ] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
+  ADR [0087].
+    - Needs nothing else.
+    - Done when a client is refused outside its repositories, for a Git request and with a reused secret.
+- [ ] **S12. Registration.** Register a pull request, register a version and get a registration.
+  ADRs [0076] and [0087].
+    - Needs S8, S10 and S11.
+    - Done when storage takes the opener or author from the caller, checks both tips and the merge base on every CAS attempt, and refuses a version of an unregistered pull request.
+- [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
+  ADRs [0086] and [0087].
+    - Needs S12.
+    - Done when every row and test of ADR 0086 passes, except reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
+- [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
+  ADRs [0076], [0086], [0087] and [0093].
+    - Needs S13 and P2.
+    - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
+      Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
+- [ ] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
+  [#53], ADR [0090].
+    - Needs S12.
+    - Done when every CAS attempt repeats the session, account and `Write` checks, and no route returns a write token.
+
+### Protected branches
+
+All items belong to [#36] and ADR [0093].
+
+- [ ] **P1. Policy format.** Schema version 4, `Manifest.ref_policy`, `SetRefPolicy` and `ref_policy_sha384`.
+    - Needs nothing else, but changes the same codec as S8.
+    - Done when every entry type that exists by then signs both hashes where they apply, the guard refuses a policy or an absence that the head entry doesn't sign, and version 4 works with and without `review`.
+      Tests with `review` use fixtures until S8 is merged.
+- [ ] **P2. Enforcement on pushes.** `RefChecker` runs after `Admit` and git's object checks.
+    - Needs P1.
+    - Done when every push row of ADR 0093 passes, one refused update refuses the push, an error or a missing checker refuses the update, and a push that loses its CAS to a policy change returns `ErrConflict`.
+- [ ] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
+    - Needs P2 and R1.
+    - Blocked until release N is tagged, because [release N+1 is the first that can set a policy](adr/0093-ref-policy.md#consequences).
+    - Done when every row of the revision table passes, including a lost reply and a delayed PUT after a restore.
+
+### Required CI checks
+
+All items belong to [#40].
+
+- [ ] **C1. ADR for required checks.** Decide who may report a check, how it is stored and how a rule requires it.
+    - Needs nothing else.
+      No accepted ADR covers it, so C2 and C3 can't start.
+      [ADR 0093](adr/0093-ref-policy.md#consequences) leaves it open, [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge) requires trusted reporters without defining them, and the index of [ADR 0089](adr/0089-review-index.md#nodes-and-records) has no record kind for a check.
+    - Done when the ADR is accepted and covers the cases in [Who reports a check](prior-art.md#who-reports-a-check).
+      The same change updates what C2, C3, B7 and R7 need, and adds items for any release that must come before a rule can require a check.
+- [ ] **C2. Report a check.** A Storage API route commits the result as a WAL entry.
+    - Needs C1.
+    - Done when the tests that C1 lists for reporting pass.
+- [ ] **C3. Enforce required checks.** Admission requires success for the exact head commit.
+    - Needs C2, P2 and S14.
+    - Done when missing, pending, skipped and failed results, and results from an untrusted reporter, block the merge.
+      This includes the required check tests of [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge), such as skipped checks.
+
+### Forge and browser
+
+- [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
+  [#50], [#51], ADRs [0076] and [0090].
+    - Needs S12.
+    - Done when a lost reply resumes only on an exact match, `independent_review_eligible` is true only for registered pull requests, and the API works as before where storage can't register.
+- [ ] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
+  [#51], [#53], ADR [0090].
+    - Needs F5.
+      It can ship before the other forms, because closing needs no registration.
+    - Done when a retry after a lost reply returns the first result, and a stale version gets 409.
+- [ ] **B3. Open and refresh forms.** They register through the session routes.
+  [#51], [#53], ADR [0090].
+    - Needs B1, B2, S13 and S15.
+      S13 is needed to approve a browser-opened pull request as another account and to refuse its opener.
+    - Done when the tests of ADR 0090 pass, including retries on another pod, after a new sign-in and after a rotation of the CSRF key.
+- [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
+  [#39], [#53], ADR [0091].
+    - Needs S13 and B1.
+    - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
+      The changed forge database test of ADR 0086 passes too.
+- [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
+  [#50], [#51], ADRs [0076], [0078] and [0092].
+    - Needs B1 and S14.
+    - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
+      An operation without a receipt stays pending after a restore.
+- [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
+  [#51], [#53], ADR [0092].
+    - Needs B4 and B5.
+    - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
+- [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
+  [#721], ADR [0084].
+    - Needs nothing else.
+      Storage's active accounts route is merged (PRs 790 and 807).
+    - Done when the tests of ADR 0084 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) says to delete all listings after a database restore.
+- [ ] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
+  [#53], [#721].
+    - Needs nothing else.
+      [ADR 0084](adr/0084-reviewer-search-and-assignment.md#consequences) serves API clients first and leaves the browser picker to a later decision, and [ADR 0090](adr/0090-browser-review-actions.md#decision) leaves assignment out.
+    - Done when the ADR is accepted.
+- [ ] **B9. Reviewer assignment in the browser.** Build what B8 decides.
+  [#53], [#721].
+    - Needs B8 and D1.
+    - Done when the tests that B8 lists pass.
+- [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
+  [#51], [#721], ADRs [0076] and [0084].
+    - Needs B2, B3, B6, B9, C3, P3 and S9.
+    - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
+      The same test must see a direct push, a self-approval and a merge without the check refused.
+      It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.
+
+## Production rollout
+
+ADRs [0087] and [0093] each use N for the first release that reads their format.
+R1 assumes one release for both, and they can also ship in two.
+Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-release-candidates-for-v0.1.0.md#release-candidates).
+
+- [ ] **R1. Release N.** The first release that reads, writes and enforces versions 3 and 4, and can't turn on either.
+  [#36], [#39], ADRs [0087], [0093] and [0094].
+    - Needs S6, S7, S8, S10, P1 and P2.
+    - Done when the release is published, a release before N refuses a version 3 and a version 4 manifest, and [`previousRelease`](releasing.md#previous-release) names release N.
+      The tests of S8 also pass on version 4 manifests with `review`.
+- [ ] **R2. Performance gates.** Run them before release N+1.
+  [#39], [#51], ADRs [0087], [0089] and [0094].
+    - Needs S7 and S14.
+    - Done when [performance.md](performance.md) holds these `just perf` results.
+        - Pushes from 20 writers, and a push, an approval and a merge of 1,000 commits, with 100,000 introducers, 1,000 pull requests and 20 ms of store latency.
+          Pushes must meet the push criterion, and the merge must finish within 60 seconds.
+        - Pushes of 5,000 refs without commits, and of 1,000 commits into full leaves.
+        - A GC pass with 1.1 million live nodes, a day's dead nodes, 20 ms of store latency, 1 push per second and a pod restart during the pass.
+          Record the pass time, the garbage left, the memory and the push p95.
+        - The heap under concurrent pushes, and the cost of index hashing and repeated history walks (left open by PRs 892 and 888).
+- [ ] **R3. Failure tests and formal model.** Cover the paths that cross several items.
+  [#36], [#39], [#51], ADRs [0086], [0087], [0093] and [0094].
+    - Needs S9, S14 and P3.
+    - Done when the kill, lost reply, restore, held CAS and mixed release tests of these ADRs pass, and the [formal model](../model/README.md) covers review state and node GC.
+      Every entry type signs both hashes where they apply, and a policy PUT races a merge.
+      Other items own the restore of a single review node (R4), the forge's pending operations after a restore (B5) and reconciliation (D7).
+- [ ] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
+  [#36], [#39], ADRs [0086], [0087], [0093] and [0094].
+    - Needs S9, S14 and P3.
+    - Done when a rehearsal stops without the provider's confirmation, gives every affected repository a `restored-` marker, sets each policy again and shows that review stays refused.
+      ADR 0087 marks as unverified whether S3 and GCS give that confirmation, so the runbook must say what was found.
+      [Restore a write-once object](recovery.md#restore-a-write-once-object) must also give review nodes the [procedure of ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups).
+      It stops every pod and other writer, gets the confirmation that no earlier request can still land, restores the node and starts the pods.
+      A test restores a node this way and expects it to stay.
+      Another holds a GC `DELETE` in the fault proxy across a restore without the drain, and expects the node to be lost.
+- [ ] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
+  [#36], [#39], ADRs [0087] and [0093].
+    - Needs R1, R2, R3, R4, S9, S14 and P3.
+    - Done when the release is published, and its notes tell the operator to run every pod on N or later before enabling review or setting a policy.
+      They also say that a repository with review or a policy can't go back to a release before N.
+      This includes a repository that has only a policy, even an empty one, and so every repository after the [restore steps of ADR 0093](adr/0093-ref-policy.md#restore).
+- [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
+  [#51], [#53], [#721].
+    - Needs R5, B3, B4, B6 and B9.
+    - Done when [deployment.md](deployment.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
+      Storage pods come before the forge, also for the reviewer routes, and approval before merge.
+      The forge client keeps its credential and repositories while an operation is pending.
+- [ ] **R7. Rollout of required checks.** Follow the rollout that C1 decides.
+  [#40].
+    - Needs C3.
+    - Done when the release that first requires checks follows the [two-release rule](spec/04-formats.md#62-release-compatibility-policy).
+
+## Deferred
+
+[features.md](features.md) names protected refs, approvals and CI checks as what the first review workflow needs.
+This checklist also includes reviewer search and assignment (D1, B8 and B9).
+The work below isn't needed for either, and stays in its milestone.
+
+| ID | Work | Milestone | State |
+|---|---|---|---|
+| D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
+| D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 |
+| D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
+| D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route needs S13 |
+| D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. S13 provides it through the API |
+| D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
+| D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
+| D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API |
+| D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
+
+[#31]: https://github.com/KimNorgaard/margit/issues/31
+[#32]: https://github.com/KimNorgaard/margit/issues/32
+[#35]: https://github.com/KimNorgaard/margit/issues/35
+[#36]: https://github.com/KimNorgaard/margit/issues/36
+[#37]: https://github.com/KimNorgaard/margit/issues/37
+[#39]: https://github.com/KimNorgaard/margit/issues/39
+[#40]: https://github.com/KimNorgaard/margit/issues/40
+[#41]: https://github.com/KimNorgaard/margit/issues/41
+[#42]: https://github.com/KimNorgaard/margit/issues/42
+[#43]: https://github.com/KimNorgaard/margit/issues/43
+[#44]: https://github.com/KimNorgaard/margit/issues/44
+[#47]: https://github.com/KimNorgaard/margit/issues/47
+[#49]: https://github.com/KimNorgaard/margit/issues/49
+[#50]: https://github.com/KimNorgaard/margit/issues/50
+[#51]: https://github.com/KimNorgaard/margit/issues/51
+[#52]: https://github.com/KimNorgaard/margit/issues/52
+[#53]: https://github.com/KimNorgaard/margit/issues/53
+[#715]: https://github.com/KimNorgaard/margit/issues/715
+[#717]: https://github.com/KimNorgaard/margit/issues/717
+[#718]: https://github.com/KimNorgaard/margit/issues/718
+[#719]: https://github.com/KimNorgaard/margit/issues/719
+[#720]: https://github.com/KimNorgaard/margit/issues/720
+[#721]: https://github.com/KimNorgaard/margit/issues/721
+[0074]: adr/0074-web-ui-architecture.md
+[0076]: adr/0076-pull-request-versions.md
+[0077]: adr/0077-storage-accounts.md
+[0078]: adr/0078-forge-persistence.md
+[0081]: adr/0081-caller-identity.md
+[0082]: adr/0082-forge-profiles.md
+[0083]: adr/0083-account-suspension.md
+[0084]: adr/0084-reviewer-search-and-assignment.md
+[0086]: adr/0086-approval-attestations.md
+[0087]: adr/0087-review-storage.md
+[0088]: adr/0088-checked-account.md
+[0089]: adr/0089-review-index.md
+[0090]: adr/0090-browser-review-actions.md
+[0091]: adr/0091-browser-approval.md
+[0092]: adr/0092-browser-merge.md
+[0093]: adr/0093-ref-policy.md
+[0094]: adr/0094-review-node-retention.md
