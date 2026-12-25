@@ -1,4 +1,4 @@
-# 0096. Reviewer consent after a restore
+# 0097. Reviewer consent after a restore
 
 - Status: proposed
 - Date: 2026-12-25
