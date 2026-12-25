@@ -15,7 +15,7 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | A pod dies during a push | Push again. The push either landed completely or not at all, and git reports `Everything up-to-date` if it landed. |
 | The cache directory is deleted under a running pod | Restart the pod. |
 | A file in the cache is damaged | Nothing. Each pod checks its cache once an hour and downloads damaged files again. |
-| `verify` reports a pack, index, WAL entry or checkpoint, except as in the next row | [Restore the object](#restore-a-write-once-object) |
+| `verify` reports a pack, index, WAL entry, checkpoint or review index node, except as in the next row | [Restore the object](#restore-a-write-once-object) |
 | `verify` reports `the entry signs review state, and the manifest has none` for a WAL entry | Don't restore the WAL entry, because it is intact. The manifest lacks the review state that the entry signs, and pods refuse it. Keep a copy of the manifest and find out who changed it. This release can't read a manifest with review state, so restoring one doesn't make the repository available ([ADR 0087](adr/0087-review-storage.md)). |
 | A manifest is damaged, or a repository must go back | [Restore the manifest](#restore-a-manifest) |
 | Clones of a repository fail with missing or corrupt objects after a push | [Restore the manifest](#restore-a-manifest) from before that push, before GC deletes the packs that compaction replaced ([ADR 0068](adr/0068-compromised-git-during-a-push.md)). `verify` doesn't detect this yet ([#652](https://github.com/KimNorgaard/margit/issues/652)). |
@@ -150,8 +150,10 @@ Two IDs mean that one creation failed partway, and the one to use is the one tha
 
 ## Restore a write-once object
 
-Packs, indexes, WAL entries and checkpoints are written once, so any intact copy is the right one.
+Packs, indexes, WAL entries, checkpoints and review index nodes are written once, so any intact copy is the right one.
 `verify` prints the key.
+It names only the first bad node of a review index, so run it again after each restored node.
+Nothing deletes review index nodes yet, so never dismiss a missing one as a node that a push replaced.
 If the copy in the backup is damaged too, take an older version of it.
 
 ```sh
@@ -164,8 +166,37 @@ Pods need no restart.
 GC keeps a restored pack for at least 7 days after the restore, even one that compaction had replaced.
 If the object was deleted and the bucket has versioning, copy the last version back, as [Restore a manifest](#restore-a-manifest) shows.
 
-Without a copy, the repository can't be repaired.
+Without a copy of a review index node, [give up the review index](#give-up-a-review-index).
+Without a copy of any other object, the repository can't be repaired.
 Create a new repository and push to it from a clone.
+
+### Give up a review index
+
+No release can enable review yet, so this applies only once one can.
+
+Clones and fetches don't read the review index, but a push fails if it needs the lost node.
+If neither the bucket nor any backup has an intact version of the node, a new `restored-` marker keeps the repository usable for Git ([ADR 0087](adr/0087-review-storage.md)).
+
+**This ends review in the repository for good.**
+
+- Pushes work again, but no commit reads or changes the index.
+  The first one leaves a gap that never closes, so putting the old marker or the node back later doesn't bring review back.
+- Storage refuses every registration, approval, withdrawal, merge and cancel, and earlier approvals no longer count.
+  The forge can still read the receipts of earlier merges, unless the lost node is on the path to them.
+- A branch whose rule requires approvals can't move until an admin lowers the number ([ADR 0093](adr/0093-ref-policy.md#restore)).
+- `verify` keeps reporting the node, because the marker repairs nothing.
+
+1. Stop collaboration writes in the forge for this repository, and let the running ones finish.
+1. Give the repository a new `restored-` marker in the [marker file](deployment.md#review-markers).
+   Leave the entries of other repositories as they are.
+1. Stop every storage pod and every `margit-store` command that writes to the bucket, and wait until all have exited.
+   Don't use a rolling restart, because a pod with the old marker still accepts reviews and merges.
+1. Start every pod with the new file, and check that a push works.
+1. Look up the receipt of every merge that was pending in the forge.
+   A merge sent before the stop can still commit after it, so a missing receipt doesn't prove that the merge failed.
+
+These steps restore nothing.
+If you also restore the manifest, the bucket or the forge database, follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore) instead, which also need the store provider's confirmation that no earlier write can still land.
 
 ## Restore a manifest
 

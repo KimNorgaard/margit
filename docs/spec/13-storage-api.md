@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-24
+- Updated: 2026-12-25
 
 ## Abstract
 
@@ -718,6 +718,21 @@ The server sets no time bound on it, and the client sets its own timeout.
    A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `review`, or its absence, doesn't match that entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
    The replay below goes on after this problem.
    Verify doesn't compare `review_sha384` in older entries, and it can't tell when the entry at the manifest's `seq` was replaced by a signed one with the same state and no `review_sha384`.
+1. As soon as the walk has checked the entry at the manifest's `seq`, verify checks the review index.
+   A push reads only the nodes on the paths to its own records, so damage elsewhere in the index can go unnoticed until a lookup needs it.
+   A server MUST read every node of the review index when the manifest's `review` matches the entry at its `seq`, and MUST report a node that is missing or breaks a rule as a problem keyed by that node ([Spec 4, Data formats](04-formats.md), section 3.5.5).
+   A server MUST NOT read a node when they don't match or that entry fails a check, because nothing else shows that the `root` is the one a pod committed.
+   If several entries have that `seq`, only the last one counts, as it does for a pod that reads the manifest.
+   A pod finds that entry by its key, so a key counts only if it has `seq` with exactly 20 digits.
+   The check ends at the first bad node, because the nodes below it can't be found, so one report names at most one node.
+   The walk of the WAL then goes on.
+   An index whose `through_seq` is below the manifest's `seq` is no problem, and its nodes get the same check.
+   Nothing deletes index nodes yet, so a missing one is always damage.
+   Verify walks the tree of the manifest it read at the start, and a commit during the walk can replace nodes of that tree.
+   Once garbage collection deletes replaced nodes, one of them can be missing without damage.
+   How verify tells such a node from a lost one is not specified yet, and garbage collection can't delete nodes before it is.
+   Without `review`, verify sends no request for this step.
+   No server recognizes a manifest with `review` yet (Spec 4, section 3.5), so verify of such a repository fails with 500 before it gets here.
 1. During the walk, it replays the entries backward from the manifest's refs, default branch and visibility, undoing each entry ([ADR 0052](../adr/0052-signed-state-hash.md)).
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
@@ -738,7 +753,8 @@ Any other failure, such as a store error, fails the request with 500.
 A server MUST NOT report a store failure as a problem, because an operator would then look for damage that isn't there.
 Verify writes nothing to the bucket.
 
-`VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and indexes, and `problems`, which is empty for a repository without damage.
+`VerifyReport` has `seq`, the counts of `entries`, `checkpoints` and `packs` read, `bytes` read from packs and their indexes, and `problems`, which is empty for a repository without damage.
+It doesn't count the nodes of the review index.
 It has `replay_stopped_at` only when the replay stopped at an entry of an unknown type.
 It has `git_checked` or `git_error` only with `git=true`.
 
