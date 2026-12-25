@@ -323,6 +323,14 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	if e.StateSha384, err = StateHash(next); err != nil {
 		return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
+
+	// A retry reuses e, so the hash of an earlier attempt must not stay.
+	e.ReviewSha384 = nil
+	if next.GetReview() != nil {
+		if e.ReviewSha384, err = ReviewHash(repoID, next); err != nil {
+			return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+		}
+	}
 	eb, err := Encode(e, w.signer)
 	if err != nil {
 		return manifest.Snapshot{}, manifest.Snapshot{}, err

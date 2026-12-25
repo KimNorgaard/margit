@@ -15,6 +15,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -284,6 +285,161 @@ func TestPublishNodesUploadFails(t *testing.T) {
 					}
 				})
 			})
+		}
+	}
+}
+
+// reviewSnapshot stores a version 2 manifest at seq 1 and returns it with a
+// writer that signs entries.
+func reviewSnapshot(t *testing.T) (*fake.Store, *Writer, manifest.Snapshot) {
+	t.Helper()
+	s := fake.New(time.Now)
+	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: writerToken(), Seq: 1, DefaultBranch: []byte("refs/heads/main")}
+	b, err := manifest.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Put(t.Context(), manifest.Key(reviewRepo), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, NewWriter(s, NewGuard(s, nil), signingtest.Signer(), time.Now), manifest.Snapshot{Manifest: m, Version: v}
+}
+
+// withReview returns a version 3 manifest to commit on m, with valid review
+// state whose root has the digest byte root.
+func withReview(t *testing.T, m *margitv1.Manifest, root byte) *margitv1.Manifest {
+	t.Helper()
+	next, err := nextManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.SchemaVersion = 3
+	next.Review = &margitv1.ReviewState{
+		Marker:     "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+		ThroughSeq: 1,
+		Root: &margitv1.ObjectRef{
+			Key:    "repos/" + reviewRepo + "/review/01ARYZ6S41TSV4RRFFQ69G5FAW",
+			Size:   100,
+			Sha384: bytes.Repeat([]byte{root}, 48),
+		},
+	}
+	return next
+}
+
+// countObjects also counts the manifest that reviewSnapshot stores.
+func countObjects(t *testing.T, s *fake.Store) int {
+	t.Helper()
+	n := 0
+	for _, err := range s.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	return n
+}
+
+// One Entry goes through several attempts, as in a push that retries. Each
+// stored entry must sign the review state of its own manifest.
+func TestAttemptSignsReview(t *testing.T) {
+	s, w, snap := reviewSnapshot(t)
+	v := signingtest.Verifier(t, fake.New(time.Now))
+	plain, err := nextManifest(snap.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The caller's entry starts with a hash that no manifest here has.
+	e := &margitv1.Entry{ReviewSha384: bytes.Repeat([]byte{8}, 48), Body: &margitv1.Entry_Push{Push: &margitv1.Push{}}}
+	hashes := map[string]bool{}
+	for _, tc := range []struct {
+		name string
+		next *margitv1.Manifest
+		want error
+	}{
+		// The manifest encoder refuses version 3, so only the entry is stored.
+		{"first root", withReview(t, snap.Manifest, 1), manifest.ErrSchemaVersion},
+		{"second root", withReview(t, snap.Manifest, 2), manifest.ErrSchemaVersion},
+		{"no review state", plain, nil},
+	} {
+		if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, tc.next, time.Now(), e, nil, true); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: attempt = %v, want %v", tc.name, err, tc.want)
+		}
+		if len(tc.next.GetEntries()) != 1 {
+			t.Fatalf("%s: entries = %v, want one", tc.name, tc.next.GetEntries())
+		}
+		_, got, err := Read(t.Context(), s, v, reviewRepo, tc.next.GetEntries()[0])
+		if err != nil {
+			t.Fatalf("%s: Read: %v", tc.name, err)
+		}
+		if err := CheckReviewHash(reviewRepo, tc.next, got); err != nil {
+			t.Errorf("%s: the entry %v", tc.name, err)
+		}
+		hashes[string(got.GetReviewSha384())] = true
+
+		stored, err := manifest.Read(t.Context(), s, reviewRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if committed := stored.Version != snap.Version; committed != (tc.want == nil) {
+			t.Errorf("%s: manifest replaced: %t", tc.name, committed)
+		}
+	}
+	if len(hashes) != 3 || !hashes[""] {
+		t.Errorf("%d different review hashes, want two and an empty one", len(hashes))
+	}
+}
+
+// Invalid review state stops an attempt before the first upload, also when the
+// reused entry holds a hash from a valid one.
+func TestAttemptInvalidReview(t *testing.T) {
+	for name, edit := range map[string]func(r *margitv1.ReviewState){
+		"empty":              func(r *margitv1.ReviewState) { r.Reset() },
+		"restored marker":    func(r *margitv1.ReviewState) { r.Marker = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV" },
+		"future through_seq": func(r *margitv1.ReviewState) { r.ThroughSeq = 3 },
+		"no root":            func(r *margitv1.ReviewState) { r.Root = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, w, snap := reviewSnapshot(t)
+			next := withReview(t, snap.Manifest, 1)
+			signed, err := ReviewHash(reviewRepo, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit(next.GetReview())
+
+			e := &margitv1.Entry{ReviewSha384: signed}
+			if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nil, true); !errors.Is(err, ErrReviewState) {
+				t.Errorf("attempt = %v, want ErrReviewState", err)
+			}
+			if e.GetReviewSha384() != nil {
+				t.Errorf("entry keeps the review hash %x", e.GetReviewSha384())
+			}
+			if n := countObjects(t, s); n != 1 {
+				t.Errorf("%d objects stored, want only the manifest", n)
+			}
+		})
+	}
+}
+
+// The writer's exported methods refuse a manifest with review state before any
+// upload, in every schema version.
+func TestWriterRefusesReview(t *testing.T) {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion} {
+		s, w, snap := reviewSnapshot(t)
+		snap.Manifest = withReview(t, snap.Manifest, 1)
+		snap.Manifest.SchemaVersion = version
+
+		updates := []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: "1111111111111111111111111111111111111111"}}
+		if _, err := w.Push(t.Context(), Actor{}, reviewRepo, snap, updates, nil, nil); !errors.Is(err, want) {
+			t.Errorf("version %d: Push = %v, want %v", version, err, want)
+		}
+		if _, err := w.SetVisibility(t.Context(), Actor{}, reviewRepo, snap, margitv1.Visibility_VISIBILITY_PUBLIC); !errors.Is(err, want) {
+			t.Errorf("version %d: SetVisibility = %v, want %v", version, err, want)
+		}
+		if n := countObjects(t, s); n != 1 {
+			t.Errorf("version %d: %d objects stored, want only the manifest", version, n)
 		}
 	}
 }
