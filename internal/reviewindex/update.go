@@ -26,10 +26,11 @@ type NewNode struct {
 }
 
 // Update prepares the commit after throughSeq, which adds records to the index
-// of repoID or replaces those with the same keys. It returns the new root and
-// every new node, children before their parents. It uploads nothing, and the
-// nodes under root stay as they are. Without records, it returns root itself and
-// reads nothing.
+// of repoID or replaces those with the same keys. An introducer that the index
+// already holds keeps its sequence, which is that of the first push. Update
+// returns the new root and every new node, children before their parents. It
+// uploads nothing, and the nodes under root stay as they are. Without records, it
+// returns root itself and reads nothing.
 //
 // Update reads each node on the paths to the records once, up to maxRequests at
 // a time, so g must allow concurrent calls. The caller has authenticated root
@@ -103,6 +104,17 @@ type updater struct {
 // can't deadlock.
 func (u *updater) apply(ctx context.Context, n *Node, records []Record) ([]*margitv1.ReviewChild, []NewNode, error) {
 	if n.Level == 0 {
+		// Only the sequence comes from the old record, so that Pack still checks
+		// the new one. records belongs to Update, not to its caller.
+		for i, r := range records {
+			if !IsIntroducerKey(r.Key) || r.Seq == 0 {
+				continue
+			}
+			if j, found := slices.BinarySearchFunc(n.Records, r, compareRecords); found {
+				records[i].Seq = n.Records[j].Seq
+			}
+		}
+
 		// CompactFunc keeps the first of two equal keys, which is the new record.
 		n.Records = slices.Concat(records, n.Records)
 		slices.SortStableFunc(n.Records, compareRecords)

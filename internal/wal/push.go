@@ -173,7 +173,7 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 	var first time.Time
 	e := &margitv1.Entry{Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: updates, Pack: p}}}
 	for retries := 0; ; retries++ {
-		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, &first, true)
+		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, nil, &first, true)
 		if recheck == nil || !errors.Is(err, ErrConflict) || retries == conflictRetries ||
 			ctx.Err() != nil || Elapsed(first, w.now()) >= retryWindow {
 			return got, err
@@ -309,19 +309,29 @@ func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap m
 	}
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
-	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil, false)
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nil, nil, false)
 	return got, err
 }
 
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. firstCAS is passed to commit.
 // capped applies MaxManifestSize, which only pushes do.
-func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped.
+//
+// review advances the review index. Without it, next keeps the review state it
+// has, and no later commit can advance an index that this one left behind.
+func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, review *reviewBatch, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped, ADR 0089 the review batch.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId, e.ActorAccountId = a.Subject, a.TokenID, a.RequestID, a.AccountID
 	if e.StateSha384, err = StateHash(next); err != nil {
 		return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+	}
+
+	var nodes []reviewindex.NewNode
+	if review != nil {
+		if nodes, err = w.prepareReview(ctx, snap.Manifest, next, e, review); err != nil {
+			return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+		}
 	}
 
 	// A retry reuses e, so the hash of an earlier attempt must not stay.
@@ -337,7 +347,7 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	}
 
 	key := entryPrefix(repoID, seq) + ulid.New(e.GetTime().AsTime())
-	got, err = w.publish(ctx, repoID, snap, next, key, eb, nil, start, firstCAS, capped)
+	got, err = w.publish(ctx, repoID, snap, next, key, eb, nodes, start, firstCAS, capped)
 	if errors.Is(err, ErrConflict) {
 		return manifest.Snapshot{}, got, err
 	}
