@@ -1,6 +1,6 @@
 # 0084. Reviewer search and assignment
 
-- Status: accepted
+- Status: accepted, the caller's bearer token for the active accounts check for browser reviewer assignment superseded by [0095](0095-browser-reviewer-assignment.md)
 - Date: 2026-12-23
 - Feature: [Find users and select reviewers #721](https://github.com/KimNorgaard/margit/issues/721)
 

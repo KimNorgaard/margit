@@ -1,6 +1,6 @@
 # 0095. Reviewer assignment in the browser
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-25
 - Feature: [Find users and select reviewers #721](https://github.com/KimNorgaard/margit/issues/721) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the pages and forms below: the read-only limit in [0074](0074-web-ui-architecture.md), [0076](0076-pull-request-versions.md) and [0077](0077-storage-accounts.md), the three routes in [0075](0075-browser-sessions.md), the rule in [0090](0090-browser-review-actions.md#forms) that repository pages use only public APIs, its rule that a form with a stale token gets its [retry handle](0090-browser-review-actions.md#registration-and-retries) back, for `list` only, the rule in [0078](0078-forge-persistence.md#migration-and-restore) that storage rejects requests from before a restore, and the caller's bearer token for the active accounts check in [0084](0084-reviewer-search-and-assignment.md#storage-route)
