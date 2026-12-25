@@ -1,6 +1,6 @@
 # 0099. Forge API writes after a restore
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-25
 - Feature: [Find users and select reviewers #721](https://github.com/KimNorgaard/margit/issues/721), [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 - Supersedes, only for the routes below: the rule in [0078](0078-forge-persistence.md#migration-and-restore) that storage rejects pre-restore requests, except for merges, and the rule in [0084](0084-reviewer-search-and-assignment.md#forge-api) that a replay returns the recorded outcome, when the intent value is stale

@@ -1,6 +1,6 @@
 # 0084. Reviewer search and assignment
 
-- Status: accepted, the caller's bearer token for the active accounts check for browser reviewer assignment superseded by [0095](0095-browser-reviewer-assignment.md), the rule in "Forge API" that a replay returns the recorded outcome, only for `POST` and `DELETE {repo}/reviewers/self` with a stale consent value, superseded by [0097](0097-reviewer-consent-after-restore.md)
+- Status: accepted, the caller's bearer token for the active accounts check for browser reviewer assignment superseded by [0095](0095-browser-reviewer-assignment.md), the rule in "Forge API" that a replay returns the recorded outcome, only for `POST` and `DELETE {repo}/reviewers/self` with a stale consent value, superseded by [0097](0097-reviewer-consent-after-restore.md), and only for `POST {repo}/pulls/{id}/reviewers` and `DELETE {repo}/pulls/{id}/reviewers/{handle}` with a stale intent value, superseded by [0099](0099-forge-writes-after-restore.md)
 - Date: 2026-12-23
 - Feature: [Find users and select reviewers #721](https://github.com/KimNorgaard/margit/issues/721)
 

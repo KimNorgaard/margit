@@ -1,6 +1,6 @@
 # 0093. Ref policy
 
-- Status: accepted
+- Status: accepted, the row in "Rules" that allows a push at 0 approvals, only for a rule with checks, and the policy limits, which gain a size limit, superseded by [0098](0098-required-status-checks.md)
 - Date: 2026-12-24
 - Feature: [In-repo ref policy #36](https://github.com/KimNorgaard/margit/issues/36), needed by [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 - Supersedes, only for a repository with a policy: schema version 3 for a manifest with `review` in [0087](0087-review-storage.md#formats) and [0089](0089-review-index.md#signed-root), and schema version 2 for one without `review` in [0087](0087-review-storage.md#formats)

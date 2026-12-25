@@ -1,6 +1,6 @@
 # 0098. Required status checks
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-25
 - Feature: [Required status checks #40](https://github.com/KimNorgaard/margit/issues/40)
 - Supersedes:

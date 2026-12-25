@@ -14,8 +14,9 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
-  No route checks the consent value that ADR [0097] requires for opting in and withdrawing.
-- Required checks have no accepted ADR.
+  The code for opting in and withdrawing checks the consent value of ADR [0097], but production code doesn't serve its routes.
+- No route of the Forge API checks the intent value that ADR [0099] requires, so a write from before a restore can still take effect afterwards.
+- Required checks have an accepted ADR, [0098], but nothing of it is built.
 
 ## How to update
 
@@ -42,11 +43,13 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | S7 | S8 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
-| Ref policy | P1 | P2 | Review storage, in the manifest codec and the guard |
-| Required checks | C1, an ADR | C2, C3 | None until the ADR is accepted |
+| Ref policy | P1 | P2, C4 | Review storage, in the manifest codec and the guard |
+| Forge API writes | B10 | B5, and the assignment routes of D1 | B1, in the open and refresh routes |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
+C3 waits for C4, P2 and S14.
+Release M (R8) waits for C3, and C2 and C5 wait for release M.
 
 Release N (R1) joins the first three lanes.
 S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
@@ -57,10 +60,10 @@ S9 and P3 wait for it, because the release after N is the first that may turn on
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 8 hold profiles, pull requests, versions, comments, reviewer listings and assignments, and idempotency keys.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 9 hold profiles, pull requests, versions, comments, reviewer listings and assignments, and idempotency keys.
   [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
-    - Evidence: PRs 767, 806, 819, 830, 864 and 906, and the pull request from branch `feat/reviewer-listings`.
-      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints` and `TestListingKeyConstraints` in `internal/forge/collabdb`.
+    - Evidence: PRs 767, 806, 819, 830, 864, 906, 908 and 921.
+      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints` and `TestAssignmentKeyConstraints` in `internal/forge/collabdb`.
 - [x] **F3. Forge API without registration.** Open, list, read, diff, refresh, close, comment and reply, with idempotent retries.
   [#50], [#51], ADR [0076].
     - Evidence: PRs 809, 818, 821, 831, 832, 859 and 870.
@@ -112,9 +115,9 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
   ADRs [0089] and [0094].
     - Needs S6.
     - Merged so far: the observations that GC can write (PR 905), which `serve` doesn't turn on yet.
-      The pull request from branch `feat/review-index-parallel-walk` adds `WalkParallel` in `internal/reviewindex`, which reads a tree with up to 32 reads at a time.
-      GC doesn't call it yet.
-      It has to read the current and the observed tree with it, and delete nothing in a batch if either walk fails.
+      GC also finds the unreferenced nodes in batches, but only logs them (PR 918).
+      `WalkParallel` in `internal/reviewindex` reads a tree with up to 32 reads at a time (PR 916), but GC still uses the serial `Walk`.
+      GC has to read the current and the observed tree with it, and delete nothing in a batch if either walk fails.
     - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
       `verify` still reports the first node it finds missing from the index it started with, even if GC deleted that node during the walk ([Spec 13, section 12](spec/13-storage-api.md#12-verify)).
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
@@ -131,10 +134,12 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
 - [ ] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
   ADRs [0087] and [0089].
     - Needs S1.
+    - Merged so far: the values of pull request and version records, with a fuzz target for their decoders (PR 924).
+      Nothing writes these records yet.
     - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
-    - Evidence: the pull request from branch `feat/forge-client-credentials`.
+    - Evidence: PR 922.
       `TestAuthenticate`, `TestRotation`, `TestNotAnAccessToken` and `TestParseRefused` in `internal/authn/forgeclient`, and `TestForgeClientsFlag` and `TestForgeClientSecretReused` in `cmd/margit-store`.
       No route accepts the credential until S12.
 - [ ] **S12. Registration.** Register a pull request, register a version and get a registration.
@@ -170,24 +175,34 @@ All items belong to [#36] and ADR [0093].
     - Needs P2 and R1.
     - Blocked until release N is tagged, because [release N+1 is the first that can set a policy](adr/0093-ref-policy.md#consequences).
     - Done when every row of the revision table passes, including a lost reply and a delayed PUT after a restore.
+      PUT also returns 422 for rules over the [size limit of ADR 0098](adr/0098-required-status-checks.md#rule), which applies from the first release that can set a policy, and refuses required checks until C5.
 
 ### Required CI checks
 
-All items belong to [#40].
+All items belong to [#40] and ADR [0098].
+Release M is the first that reads and enforces required checks, and M+1 is the first that accepts reports and a policy with checks.
 
-- [ ] **C1. ADR for required checks.** Decide who may report a check, how it is stored and how a rule requires it.
-    - Needs nothing else.
-      No accepted ADR covers it, so C2 and C3 can't start.
-      [ADR 0093](adr/0093-ref-policy.md#consequences) leaves it open, [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge) requires trusted reporters without defining them, and the index of [ADR 0089](adr/0089-review-index.md#nodes-and-records) has no record kind for a check.
-    - Done when the ADR is accepted and covers the cases in [Who reports a check](prior-art.md#who-reports-a-check).
-      The same change updates what C2, C3, B7 and R7 need, and adds items for any release that must come before a rule can require a check.
-- [ ] **C2. Report a check.** A Storage API route commits the result as a WAL entry.
-    - Needs C1.
-    - Done when the tests that C1 lists for reporting pass.
-- [ ] **C3. Enforce required checks.** Admission requires success for the exact head commit.
-    - Needs C2, P2 and S14.
-    - Done when missing, pending, skipped and failed results, and results from an untrusted reporter, block the merge.
-      This includes the required check tests of [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge), such as skipped checks.
+- [x] **C1. ADR for required checks.** Decide who may report a check, how it is stored and how a rule requires it.
+    - Evidence: PR 920 at `8ebc63e`, which was merged to accept the ADR.
+      A decision has no tests of its own, and C2 to C5, R7 and R8 own those that the ADR lists.
+- [ ] **C4. Check formats.** The entry body `ReportCheck`, record kind 9 in the review index and `required_checks` in a rule.
+    - Needs C1 and P1.
+    - Done when `ref_policy_sha384` covers the checks and a rule without any keeps its byte form, the limits on pairs hold, the record decoder has a fuzz target, and WAL read and `verify` handle the body.
+- [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
+    - Needs C4, P2 and S14.
+      Tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
+    - Done when a missing, pending, skipped, failed or errored result, an unreadable index, and a result from another account, commit or repository block the merge.
+      A push to the branch, or one that creates it, is refused even at 0 approvals and after success.
+      A `failure` and a policy change each race a merge that retries.
+      The required check tests of [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge) pass too.
+- [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
+    - Needs C4 and R8.
+    - Blocked until release M is tagged, because [release M+1 is the first to accept reports](adr/0098-required-status-checks.md#consequences).
+    - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, including an old run's late `success` and a lost reply retried on another pod.
+- [ ] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
+    - Needs P3, C4 and R8.
+    - Blocked until release M is tagged, because [release M+1 is the first to accept a PUT with checks](adr/0098-required-status-checks.md#consequences).
+    - Done when PUT accepts checks also while review is unavailable, and accepts the GET result of the largest policy.
 
 ### Forge and browser
 
@@ -209,24 +224,36 @@ All items belong to [#40].
     - Needs S13 and B1.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
+- [ ] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
+  [#50], [#51], ADR [0099].
+    - Needs nothing else.
+    - Done when the tests of ADR 0099 pass for these four routes, browser forms and listing routes keep their own values, and `CHANGELOG.md` has an entry for the breaking change.
+      [recovery.md](recovery.md) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest, even if D1 isn't finished.
+      They include a new CSRF key on every forge pod before the API is turned on again, because a write from before the restore still has a valid value under the old key.
+      [recovery.md](recovery.md) and [deployment.md](deployment.md) say to turn the API on after a restore only when every pod checks the value.
+      D1 owns the tests for assignments, and B5 those for merges.
 - [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
-  [#50], [#51], ADRs [0076], [0078] and [0092].
-    - Needs B1 and S14.
+  [#50], [#51], ADRs [0076], [0078], [0092] and [0099].
+    - Needs B1, B10 and S14.
+    - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
       An operation without a receipt stays pending after a restore.
+      The merge tests of ADR 0099 pass, so a stale value or a refused registration check creates no reservation and records no key.
+      A stale value also leaves an existing reservation and its key unchanged.
+      A retry with a fresh value and that key skips the registration check and creates no second reservation, and recovery needs no value.
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
   [#51], [#53], ADR [0092].
     - Needs B4 and B5.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
-  [#721], ADRs [0084] and [0097].
-    - Needs nothing else.
-      Storage's active accounts route is merged (PRs 790 and 807).
-      The tables and the code that stores listings are merged too (PRs 906 and 908), but the request digest doesn't cover the consent value yet.
+  [#721], ADRs [0084], [0097] and [0099].
+    - Needs B10, only for the two assignment routes.
+    - Merged so far: storage's active accounts route (PRs 790 and 807), the tables (PRs 906 and 921), listings with the consent value (PRs 908, 917 and 923), search (PR 919) and the code that stores an assignment (PR 925).
+      Production code serves none of the reviewer routes of the Forge API.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
-      The value doesn't cover assignment, which ADR [0078] still blocks after a restore.
-    - Done when the tests of ADRs 0084 and 0097 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
+      It also serves neither assignment route without the [intent value of ADR 0099](adr/0099-forge-writes-after-restore.md#api), because a delayed request can assign a reviewer who was removed.
+    - Done when the tests of ADRs 0084 and 0097 and the assignment tests of ADR 0099 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
 - [x] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
   [#53], [#721], ADR [0095].
     - Evidence: PR 907 at `1132d00`, which was merged to accept the ADR.
@@ -237,7 +264,7 @@ All items belong to [#40].
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
-    - Needs B2, B3, B6, B9, C3, P3 and S9.
+    - Needs B2, B3, B6, B9, C2, C3, C5, P3 and S9.
     - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
       The same test must see a direct push, a self-approval and a merge without the check refused.
       It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.
@@ -291,10 +318,18 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Done when [deployment.md](deployment.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
       Storage pods come before the forge, also for the reviewer routes, and approval before merge.
       The forge client keeps its credential and repositories while an operation is pending.
-- [ ] **R7. Rollout of required checks.** Follow the rollout that C1 decides.
-  [#40].
-    - Needs C3.
-    - Done when the release that first requires checks follows the [two-release rule](spec/04-formats.md#62-release-compatibility-policy).
+- [ ] **R8. Release M.** The first release that reads and enforces required checks, and accepts neither a report nor a PUT with checks.
+  [#40], ADR [0098].
+    - Needs C3 and C4, and what R1 needs.
+      M is release N or a later one, so R1 and R8 can be the same release.
+    - Done when the release is published, a release before M refuses a push to and a merge into a branch with required checks, and [`previousRelease`](releasing.md#previous-release) names release M.
+- [ ] **R7. Release M+1.** The first release that accepts reports and a PUT with checks.
+  [#40], ADR [0098].
+    - Needs C2, C5, R2, R3, R4, R8 and S9.
+      If M is N, this is the same release as R5.
+    - Done when the release is published, and its notes tell the operator to run every pod on M or later before using checks, and never to go back to before M.
+      Before that, [performance.md](performance.md) holds a `just perf` result with 20 reports per push, the [formal model](../model/README.md) covers checks, and [threat-model.md](threat-model.md) covers a leaked reporter token.
+      [recovery.md](recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.
 
 ## Deferred
 
@@ -305,7 +340,7 @@ The work below isn't needed for either, and stays in its milestone.
 | ID | Work | Milestone | State |
 |---|---|---|---|
 | D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
-| D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 |
+| D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
 | D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route needs S13 |
 | D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. S13 provides it through the API |
@@ -357,3 +392,5 @@ The work below isn't needed for either, and stays in its milestone.
 [0094]: adr/0094-review-node-retention.md
 [0095]: adr/0095-browser-reviewer-assignment.md
 [0097]: adr/0097-reviewer-consent-after-restore.md
+[0098]: adr/0098-required-status-checks.md
+[0099]: adr/0099-forge-writes-after-restore.md
