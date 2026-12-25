@@ -60,11 +60,15 @@ type Assignment struct {
 // nothing.
 //
 // It returns ErrConflict if the key was used for another request, and otherwise
-// the ErrNotFound, ErrClosed and ErrNotAssignable of Assign. A retry works after
-// the pull request was closed, or the reviewer was suspended or withdrew. The
-// caller has authenticated the assigner and checked write access for this
-// request. If the schema doesn't match this build, it returns the errors of
-// collabdb.Check.
+// the ErrNotFound, ErrClosed and ErrNotAssignable of Assign. Like Assign, it
+// refuses a malformed request before it looks up the key. A retry works after the
+// pull request was closed, or the reviewer was suspended or withdrew. If the
+// schema doesn't match this build, it returns the errors of collabdb.Check.
+//
+// On every request, retries included, the caller first authenticates the
+// assigner, checks write access and then checks the intent value of ADR 0099, or
+// the form token of ADR 0095 for a browser form. Without that last check, a
+// request from before a restore could assign a reviewer who was removed.
 func StartAssignment(ctx context.Context, db *sql.DB, r AssignRequest) (a Assignment, done bool, err error) {
 	if err := r.check(); err != nil {
 		return Assignment{}, false, err
@@ -97,15 +101,22 @@ func StartAssignment(ctx context.Context, db *sql.DB, r AssignRequest) (a Assign
 // person with an unexpired listing in the repository, or if that account opened
 // the pull request.
 //
-// On every request, retries included, the caller authenticates the assigner,
-// checks write access and calls StartAssignment first. The idempotency key
+// On every request, retries included, the caller makes the checks that
+// StartAssignment requires and calls StartAssignment first. The idempotency key
 // belongs to the assigner's account and the repository, and the other operations
 // of this package and those of package pulls use the same keys. A concurrent
 // request can use it after StartAssignment. If that was for the same pull
 // request and handle, Assign returns its result, even if the login differs now.
-// Any other use of the key returns ErrConflict, before the errors above.
+// Any other use of the key in a well-formed request returns ErrConflict, before
+// the errors above.
 //
-// Those errors change nothing and leave the key free. After any other error the
+// A malformed request is refused before the key is looked up, even if the key was
+// used. That is ErrInvalid for the key, ErrNotFound for a pull request ID that
+// isn't a ULID, and ErrNotAssignable for a handle that isn't 1 to 64 characters
+// from a-z, 0-9, _ and -.
+//
+// Those errors change nothing and don't record the key. If an earlier request
+// used it, as with ErrConflict, it stays used. After any other error the
 // assignment may exist, because the reply to the commit can be lost. Retrying
 // with the same key is safe. If the schema doesn't match this build, it returns
 // the errors of collabdb.Check.
@@ -173,7 +184,8 @@ func Assign(ctx context.Context, db *sql.DB, r AssignRequest) (Assignment, error
 	return a, nil
 }
 
-// check refuses what no row can match, before it reaches the database.
+// check refuses what no row can match, before it reaches the database. No recorded
+// request has these values, so a used key can't make this a retry.
 func (r AssignRequest) check() error {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return err
@@ -237,9 +249,9 @@ func (r AssignRequest) recorded(ctx context.Context, tx *sql.Tx) (a Assignment, 
 
 const operationAssign = "assign"
 
-// lockPull makes closes, refreshes and other assignments of the pull request
-// wait. A stronger lock would also block the foreign key check of a comment,
-// which can hold the idempotency key that Assign waits for.
+// lockPull makes closes, refreshes and other assignments and removals of the pull
+// request wait. A stronger lock would also block the foreign key check of a
+// comment, which can hold the idempotency key that Assign or Remove waits for.
 const lockPull = `
 SELECT FROM margit_collaboration.pull_requests
 WHERE repository_id = $1 AND id = $2
