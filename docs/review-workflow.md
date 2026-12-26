@@ -180,7 +180,7 @@ All items belong to [#36] and ADR [0093].
 - [x] **P1. Policy format.** Schema version 4, `Manifest.ref_policy`, `SetRefPolicy` and `ref_policy_sha384`.
     - Evidence: PRs 932, 940, 942 and 945.
       `TestRefPolicyStoredBytes` in `internal/manifest` covers version 4 with and without `review`.
-      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all eight entry types.
+      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all ten entry types.
       `TestGuardChecksRefPolicy` and `TestGuardRead` in `internal/wal` cover a policy, or an absence, that the head entry doesn't sign.
       `TestVerifyRefPolicyHash` and `TestVerifyRefPolicyRemoved` in `internal/transport/storageapi` cover the same check and the replay in `verify`.
       These tests use fixtures, because production code refuses version 4 (`TestWriterRefusesRefPolicy`) and nothing writes a `SetRefPolicy` entry.

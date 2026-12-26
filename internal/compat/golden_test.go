@@ -233,12 +233,10 @@ func (g *golden) checkSeen() {
 	// The rc.1 writer predates browser sessions and the account directory.
 	// Remove these exceptions when the golden fixture includes a sign-in, a
 	// sign-out and an account directory write.
-	// SetRefPolicy needs one until the previous release can set a ref policy.
 	unwritten := map[protoreflect.FullName]bool{
 		"margit.v1.SessionGrant":           previousRelease == "v0.1.0-rc.1",
 		"margit.v1.SessionEndRequested":    previousRelease == "v0.1.0-rc.1",
 		"margit.v1.AccountDirectoryIntent": previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SetRefPolicy":           previousRelease == "v0.1.0-rc.1",
 
 		// No release writes it before `margit-store review enable` exists.
 		"margit.v1.EnableReview": true,
@@ -250,6 +248,10 @@ func (g *golden) checkSeen() {
 		// No release writes them before the approval routes exist.
 		"margit.v1.Approve":  true,
 		"margit.v1.Withdraw": true,
+
+		// No release writes it before the ref policy routes exist. The first
+		// release that accepts a policy can't set one (ADR 0093).
+		"margit.v1.SetRefPolicy": true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()
