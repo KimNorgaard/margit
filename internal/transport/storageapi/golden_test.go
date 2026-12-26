@@ -125,6 +125,11 @@ func TestGolden(t *testing.T) {
 	check("active_accounts", http.StatusOK, active.post(activePath, "writer", idList(activeID, suspendedID), secret(1)))
 	check("error_reviewer_client", http.StatusForbidden, active.post(activePath, "writer", idList(activeID)))
 
+	registered := newRegistrationEnv(t)
+	check("get_registration", http.StatusOK, getWithForge(registered.env, registered.path(), "reader", forgeCredential))
+	check("error_forge_client", http.StatusForbidden, getWithForge(registered.env, registered.path(), "reader"))
+	check("error_not_registered", http.StatusNotFound, getWithForge(registered.env, registrationPath("app", unknownID, firstVersionID, registered.query()), "reader", forgeCredential))
+
 	admin := &administrator{status: suspendedAlice}
 	accountEnv := newAdminEnv(t, admin)
 	check("suspend_account", http.StatusOK, accountEnv.do("POST", suspendPath, "human", suspendBody(alice)))

@@ -134,17 +134,15 @@ func (r Registrar) Version(ctx context.Context, by Caller, repoID string, id ID,
 }
 
 // Get returns the registration with exactly the IDs in id, or ErrNotRegistered if
-// the current manifest has none. After wal.ErrUnknownOutcome, ErrNotRegistered
-// doesn't show that the request failed, because its CAS can still land.
-func (r Registrar) Get(ctx context.Context, repoID string, id ID) (Registration, error) {
+// m has none. m is the manifest from Guard that the caller's access was checked
+// against, because a newer one can be private. After wal.ErrUnknownOutcome,
+// ErrNotRegistered doesn't show that the request failed, because its CAS can still
+// land.
+func (r Registrar) Get(ctx context.Context, repoID string, m *margitv1.Manifest, id ID) (Registration, error) {
 	if err := checkRepository(repoID, id); err != nil {
 		return Registration{}, err
 	}
-	snap, err := r.Guard.Read(ctx, repoID)
-	if err != nil {
-		return Registration{}, err
-	}
-	got, err := r.lookUp(ctx, r.WAL.ReviewReads(), repoID, snap.Manifest, id)
+	got, err := r.lookUp(ctx, r.WAL.ReviewReads(), repoID, m, id)
 	if err != nil {
 		return Registration{}, err
 	}

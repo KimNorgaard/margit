@@ -548,7 +548,8 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  No route accepts the credential yet.
+  Only the route that reads a registration takes the credential.
+  Without the file it refuses every request that passed the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
 
@@ -561,7 +562,17 @@ Only `internal/usecases/register` calls it, and no release can enable review.
 - `(*Writer).ReviewReads` returns a reader for one request, which keeps up to 16 MiB of index nodes, and up to 1 MiB more from the caller's lookups, so that the commit doesn't read them again.
 
 `internal/usecases/register` registers a pull request with its first version and each later version, and reads a registration back by its IDs ([ADR 0087](adr/0087-review-storage.md#operations)).
-No route calls it yet.
+Only its read has a route.
+
+- `GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` needs the Bearer token of a person or service who may read the repository, and the forge credential for that repository.
+  It takes the repository ID and the marker in the query.
+- It answers from the manifest that authorized the caller and doesn't read a newer one, which can be private.
+- A complete index without the registration is 404 with the code `not_registered`.
+  Another repository ID, another marker or an incomplete index is 409, and an index that can't be read is 500, so neither looks like a missing registration.
+- It runs no git and takes no read slot.
+  The request ends it, and each node read has a limit of 10 seconds.
+
+The code that registers works as follows.
 
 - The opener and the author are the account and subject that authentication returned.
 - Each CAS attempt reads the manifest again and checks the marker, both branch tips, the merge base and the limits against it.
@@ -572,7 +583,7 @@ No route calls it yet.
 - The same request by the same login returns the existing registration and writes nothing, also when the manifest is at its cap.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
-- The routes have to supply that authorization, check the forge credential and take a read slot for git.
+- The routes that register, which don't exist yet, have to supply that authorization, check the forge credential and take a read slot for git.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
@@ -789,7 +800,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registration read, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.

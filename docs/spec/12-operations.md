@@ -234,7 +234,7 @@ The client file lists the forges that a pod accepts and the repositories that ea
 
 The client file is optional.
 A pod without it accepts no forge credential.
-No route takes the credential yet, so the file changes nothing except the checks at startup.
+Only the route that reads a registration takes the credential so far ([Spec 13, Storage API](13-storage-api.md), section 4.5).
 
 The file is one JSON object of at most 1 MiB (1,048,576 bytes).
 Its only member is `clients`, a list of objects with these members.

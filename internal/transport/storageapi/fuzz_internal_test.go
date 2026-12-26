@@ -3,12 +3,15 @@ package storageapi
 import (
 	"bytes"
 	"math"
+	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/KimNorgaard/margit/internal/usecases/register"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
@@ -139,6 +142,63 @@ func FuzzFileQuery(f *testing.F) {
 		}
 		if q.base != base[0] || q.head != head[0] || q.path != p[0] || q.oldPath != strings.Join(old, "") {
 			t.Fatalf("%q gives %+v", s, q)
+		}
+	})
+}
+
+// FuzzRegistrationID checks that the IDs of a registration are accepted exactly
+// when each value is given once and has its form, and that each one ends up in its
+// own field.
+func FuzzRegistrationID(f *testing.F) {
+	const (
+		repo    = "01ARYZ6S41TSV4RRFFQ69G5FAV"
+		pull    = "01ARYZ6S41TSV4RRFFQ69G5FP1"
+		version = "01ARYZ6S41TSV4RRFFQ69G5FV1"
+		query   = "repository_id=" + repo + "&marker=initial-" + repo
+	)
+	for _, s := range [][3]string{
+		{query, pull, version},
+		{query + "&other=1", pull, version},
+		{"repository_id=" + repo + "&marker=%ff%00%0A", pull, version},
+
+		{"", pull, version},
+		{"repository_id=" + repo, pull, version},
+		{"marker=initial-" + repo, pull, version},
+		{"repository_id=" + repo + "&marker=", pull, version},
+		{"repository_id=&marker=m", pull, version},
+		{query + "&repository_id=" + repo, pull, version},
+		{query + "&marker=", pull, version},
+
+		{"repository_id=" + repo[1:] + "&marker=m", pull, version},
+		{"repository_id=8" + repo[1:] + "&marker=m", pull, version},
+		{"repository_id=" + strings.ToLower(repo) + "&marker=m", pull, version},
+		{query, "", version},
+		{query, pull + "/..", version},
+		{query, pull, version + "0"},
+		{query, pull, strings.Repeat("U", 26)},
+	} {
+		f.Add(s[0], s[1], s[2])
+	}
+	valid := regexp.MustCompile(`\A[0-7][0-9A-HJKMNP-TV-Z]{25}\z`).MatchString
+	f.Fuzz(func(t *testing.T, query, pull, version string) {
+		r := &http.Request{URL: &url.URL{RawQuery: query}}
+		r.SetPathValue("pull_request_id", pull)
+		r.SetPathValue("version_id", version)
+		v, _ := url.ParseQuery(query)
+		repo, marker := v["repository_id"], v["marker"]
+		want := len(repo) == 1 && len(marker) == 1 && marker[0] != "" && valid(repo[0]) && valid(pull) && valid(version)
+		id, msg := registrationID(r)
+		if (msg == "") != want {
+			t.Fatalf("%q, %q, %q: message %q, want accepted %v", query, pull, version, msg, want)
+		}
+		if !want {
+			if id != (register.ID{}) {
+				t.Fatalf("%q, %q, %q: refused with %+v", query, pull, version, id)
+			}
+			return
+		}
+		if id != (register.ID{RepositoryID: repo[0], Marker: marker[0], PullRequestID: pull, VersionID: version}) {
+			t.Fatalf("%q, %q, %q gives %+v", query, pull, version, id)
 		}
 	})
 }

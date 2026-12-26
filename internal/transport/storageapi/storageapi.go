@@ -31,6 +31,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -157,6 +158,9 @@ type Config struct {
 	// accepts from the forge, 32 bytes each. There are two while the secret
 	// rotates, and without any the route refuses every request.
 	ReviewerSecrets [][]byte
+	// ForgeClients verifies the credential that the review routes require from
+	// the forge. nil refuses every request to them.
+	ForgeClients forgeClients
 	// Tokens issues and revokes access tokens.
 	Tokens tokens
 	WAL    *wal.Writer
@@ -252,6 +256,8 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/compare", authz.Read, repository, (*handler).compare, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/compare/file", authz.Read, repository, (*handler).compareFile, anyone},
+	// Registrations name accounts and subjects.
+	{"GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}", authz.Read, repository, (*handler).getRegistration, signedIn},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},
@@ -261,6 +267,8 @@ type handler struct {
 	Config
 	mux      *http.ServeMux
 	refusals *authn.RefusalLog
+
+	registrar register.Registrar
 
 	// waiting is the sum that maxWaiting bounds.
 	waiting atomic.Int64
@@ -286,6 +294,7 @@ func New(c Config) http.Handler {
 	h := &handler{
 		Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now),
 		lookups: make(chan struct{}, maxLookups), changes: make(chan struct{}, maxAccountChanges),
+		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}
 	for _, rt := range routes {
 		h.mux.Handle(rt.pattern, h.wrap(rt))
