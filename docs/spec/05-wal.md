@@ -130,7 +130,7 @@ An unknown stored value differs from both, so setting private over it writes an 
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
 Those failures are reported as failed before commit rather than stale, and none of them writes any object to the bucket.
-The same holds for a push that has to advance the review index and can't prepare its new nodes, and for any commit that has to advance it while the writer holds another marker than the manifest, or none ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+The same holds for a push that has to advance the review index and can't prepare its new nodes, for a registration that can't (Section 3.4), and for any commit that has to advance it while the writer holds another marker than the manifest, or none ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 
 ### 3.2. Manifest construction and upload order
 
@@ -171,7 +171,7 @@ This does not cover the nodes that the new root keeps from the old index, becaus
 The writer picks the entry's key before it uploads the nodes, because a record in them can name that key.
 Uploading the signed entry before the manifest compare-and-swap means every object the writer uploaded for the commit is already durable at the instant the manifest becomes visible.
 
-A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, or a visibility change, skips steps 1 and 2.
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, or a registration, skips steps 1 and 2.
 A commit that adds no node to the review index skips step 3.
 If step 1, 2, 3, or 4 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
 Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
@@ -197,6 +197,8 @@ sequenceDiagram
 
 Every pod reads the whole manifest on each request, so a manifest that grows without bound slows every request to the repository, on every pod.
 A push can add refs without limit, and long ref names grow the manifest as fast as many refs do, so the cap counts bytes, not refs.
+A registration (Section 3.4) moves no ref and puts its records in the review index, but its entry stays in the manifest until compaction folds it (Section 8).
+Someone who keeps refreshing a pull request could therefore grow the manifest without a push while compaction is behind ([ADR 0102](../adr/0102-registration-manifest-cap.md)).
 
 Before each manifest compare-and-swap of a push, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
 The writer measures the next manifest with its new pack, its new entry's `ObjectRef` and the 50 bytes of its checksum.
@@ -204,9 +206,36 @@ The entry counts, because otherwise a push that moves a ref would leave the refs
 A push that shrinks a manifest already above the cap still commits, so a repository over the cap can always get back under it.
 It has to remove more bytes of refs than its entry's `ObjectRef` adds, about 140, so above the cap a push that deletes one short ref is refused, and one that deletes several commits.
 
-A refused push reports manifest too large and sends no further compare-and-swap.
-A pack or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
+A registration has the same limit.
+
+In every commit attempt of a `RegisterPullRequest` or `RegisterVersion` entry, the writer MUST refuse the registration before the first compare-and-swap when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
+The writer measures the next manifest after it uploaded the entry, with the entry's `ObjectRef`, the new `review` and the checksum.
+A resend of the same compare-and-swap (Section 5) writes the same bytes over the same version, so it needs no new check.
+A registration always makes the manifest larger, so a manifest at or above the cap takes none until compaction or a push makes it smaller.
+The writer refuses an ID that the index already holds while it prepares the nodes, before it measures anything, so a registration that landed at the cap is never reported as too large.
+
+`SetDefaultBranch` and `SetVisibility` commits have no such limit.
+
+A refused push or registration reports manifest too large and sends no further compare-and-swap.
+For a registration, this says only that this commit attempt wrote nothing.
+Another attempt to commit the same registration can still land.
+A pack, review node or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
 10,000 refs of typical length encode to about 609 KiB, so the cap leaves room for about 33,000.
+
+### 3.4. Registrations
+
+An approval counts only for a pull request version that storage registered itself ([ADR 0087](../adr/0087-review-storage.md#operations)).
+A `RegisterPullRequest` or `RegisterVersion` entry holds such a registration, and the review index gets the same values in the same compare-and-swap ([Spec 4, Data formats](04-formats.md), sections 3.5.6 and 4.8).
+A registration carries no pack and changes no ref, default branch or visibility.
+
+Before it uploads anything, the writer refuses a registration if the index can't take its records, if the index already holds one of its IDs, or if the opener or the author isn't the entry's actor.
+All of these are failures before commit (Section 6).
+The commit makes one attempt.
+The retry of Section 6.1 is only for pushes, because a registration depends on the tips of two branches and another write can have moved either.
+A registration that loses its compare-and-swap therefore reports conflict.
+
+The checks of the branch tips, the merge base, the limits of a version and the pull request of a later version are not specified yet.
+Neither are the requests for a registration, who may send them, and what follows a conflict or an unknown outcome.
 
 ## 4. Time bounds
 
@@ -218,6 +247,7 @@ A push that advances the review index has 60 seconds to prepare its first attemp
 If the preparation takes longer, the writer uploads nothing, even if it finished.
 Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
+A registration has no pack to upload first, so it prepares its index under that deadline too.
 Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
 These requests are each review node GET and PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
@@ -235,7 +265,7 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
-| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Preparation of the review index for each retry and for a registration, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
@@ -339,7 +369,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Manifest too large | A push's next manifest was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB |
+| Manifest too large | The next manifest of a push or a registration was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a registration, not specified yet |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
@@ -593,4 +623,6 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [ADR 0008](../adr/0008-protobuf-formats.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
+- [ADR 0087](../adr/0087-review-storage.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
+- [ADR 0102](../adr/0102-registration-manifest-cap.md).

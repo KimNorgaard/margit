@@ -66,9 +66,10 @@ const (
 	retryWindow     = 10 * time.Second
 )
 
-// MaxManifestSize is the largest encoded manifest a push may grow, because
-// every pod reads the whole manifest on each request. See
-// docs/adr/0050-read-and-request-limits.md.
+// MaxManifestSize is the largest encoded manifest that a push or a registration
+// may write if it makes the manifest larger, because every pod reads the whole
+// manifest on each request. See docs/adr/0050-read-and-request-limits.md and
+// docs/adr/0102-registration-manifest-cap.md.
 const MaxManifestSize = 2 << 20
 
 var (
@@ -88,9 +89,10 @@ var (
 	// Alone, it means no CAS was sent.
 	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
 
-	// ErrManifestTooLarge means the push would grow the manifest past
-	// MaxManifestSize. Push returns it unwrapped and before a CAS, so the push
-	// didn't commit, and fetching won't help.
+	// ErrManifestTooLarge means the push or registration would grow the manifest
+	// past MaxManifestSize. It is returned unwrapped and before the attempt's
+	// first CAS, so this call didn't commit, and fetching won't help. It says
+	// nothing about another call for the same registration.
 	ErrManifestTooLarge = errors.New("wal: manifest would grow past MaxManifestSize")
 )
 
@@ -290,7 +292,7 @@ func (w *Writer) Create(ctx context.Context, a Actor, repoID, org, name string, 
 	}
 	return w.commitEntry(ctx, a, repoID, manifest.Snapshot{}, next, w.now(), &margitv1.Entry{
 		Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{Org: org, Name: name, DefaultBranch: branch}},
-	})
+	}, nil)
 }
 
 // SetDefaultBranch commits a new default branch on top of snap. branch must be
@@ -317,7 +319,7 @@ func (w *Writer) SetDefaultBranch(ctx context.Context, a Actor, repoID string, s
 	next.DefaultBranch = branch
 	return w.commitEntry(ctx, a, repoID, snap, next, w.now(), &margitv1.Entry{
 		Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{Old: old, New: branch}},
-	})
+	}, nil)
 }
 
 // SetVisibility commits a new visibility on top of snap. v must be private or
@@ -344,7 +346,7 @@ func (w *Writer) SetVisibility(ctx context.Context, a Actor, repoID string, snap
 	next.Visibility = v
 	return w.commitEntry(ctx, a, repoID, snap, next, w.now(), &margitv1.Entry{
 		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: old, New: v}},
-	})
+	}, nil)
 }
 
 // checkVersion refuses a snapshot without a store version, because commit
@@ -358,25 +360,27 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 
 // commitEntry validates next, fills in e's seq, repository, actor and time,
 // signs e, uploads it, names it in next and commits next on top of snap. start is the time of
-// the writer's first upload. It sets e's time and its key's ULID. e is no push, so
-// it has no review records, and a complete review index advances without a request.
-func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
+// the writer's first upload. It sets e's time and its key's ULID. e is no push. Only
+// a registration has review records, passes reads and is held to MaxManifestSize. Any
+// other entry advances a complete review index without a request.
+func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, reads *reviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start, ADR 0089 the reads.
 	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
-	nodes, err := w.prepareAttempt(ctx, a, repoID, snap.Manifest, next, e, Review{}, nil)
+	nodes, err := w.prepareAttempt(ctx, a, repoID, snap.Manifest, next, e, Review{}, reads)
 	if err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
-	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nodes, nil, false)
+	capped := e.GetRegisterPullRequest() != nil || e.GetRegisterVersion() != nil
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nodes, nil, capped)
 	return got, err
 }
 
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. firstCAS is passed to commit.
-// capped applies MaxManifestSize, which only pushes do.
+// capped applies MaxManifestSize, which only pushes and registrations do.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
 // built.

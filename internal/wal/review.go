@@ -2,6 +2,7 @@ package wal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"encoding/binary"
@@ -34,16 +35,30 @@ const (
 	// maxReviewReads bounds the node bytes that one push keeps for its retries.
 	// A large push can read more than this. Each attempt then reads the nodes
 	// that weren't kept from the store again. It doesn't count the overflow of
-	// reviewReads, which lasts for one attempt.
+	// reviewReads, which has its own limits and lasts for one attempt.
 	maxReviewReads = 16 << 20
 
 	// maxReviewNode is the largest object worth keeping, the size limit of a node.
 	maxReviewNode = 16 << 10
+
+	// maxPushOverflow bounds the overflow of a push. Its lookup reads one path for
+	// each of at most MaxIntroduced commits. An index has at most 9 levels and the
+	// paths share the root, so a push never reaches the limit.
+	maxPushOverflow = (8*MaxIntroduced + 1) * maxReviewNode
+
+	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
+	// look up any number of keys. It has room for seven paths of 9 full nodes, and
+	// a registration changes at most two.
+	maxRegisterOverflow = 1 << 20
 )
 
 // ErrReviewState means a manifest's review state is missing or invalid, so it
 // has no hash.
 var ErrReviewState = errors.New("wal: invalid review state")
+
+// ErrReviewUnavailable means that a repository takes no review operation, or none
+// with the marker that a request names.
+var ErrReviewUnavailable = errors.New("wal: review unavailable")
 
 // errReviewBatch means a commit attempt may not advance the review index with
 // the entry and the batch it got.
@@ -52,6 +67,68 @@ var errReviewBatch = errors.New("wal: review index can't advance")
 // restoredPrefix starts the marker of a repository after a restore. See
 // docs/adr/0087-review-storage.md.
 const restoredPrefix = "restored-"
+
+// CheckReview returns an error unless a review operation on m, the manifest of
+// repoID, may go on. The marker that the request names, the pod's and the one in m
+// must be the same, and the index must be complete. The caller got m from the
+// guard, and checks again for each manifest that it replaces. See
+// docs/adr/0087-review-storage.md.
+func (w *Writer) CheckReview(repoID string, m *margitv1.Manifest, marker string) error {
+	r := m.GetReview()
+	if r == nil {
+		return fmt.Errorf("%w: not enabled", ErrReviewUnavailable)
+	}
+	if err := manifest.CheckReview(repoID, m); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewState, err)
+	}
+	switch {
+	case w.reviewMarkers[repoID] != r.GetMarker():
+		return fmt.Errorf("%w: the pod's marker isn't the manifest's", ErrReviewUnavailable)
+	case marker != r.GetMarker():
+		return fmt.Errorf("%w: the request's marker isn't the manifest's", ErrReviewUnavailable)
+	case r.GetThroughSeq() != m.GetSeq():
+		return fmt.Errorf("%w: the index is incomplete", ErrReviewUnavailable)
+	}
+	return nil
+}
+
+// RegisterPullRequest commits r on top of snap and adds its two records to the
+// review index. The caller has checked the tips, the merge base and the limits
+// against snap. a must be the opener and the author. An ID that is already
+// registered gives reviewindex.ErrRegistered, also in a manifest at the size cap,
+// and a registration that would grow the manifest past it gives
+// ErrManifestTooLarge. It never retries, so after ErrConflict the caller checks
+// everything again on a newer snapshot. reads are those of the caller's checks, or
+// nil.
+func (w *Writer) RegisterPullRequest(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, r *margitv1.RegisterPullRequest, reads *ReviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as SetVisibility, ADR 0089 adds the reads.
+	return w.register(ctx, a, repoID, snap, &margitv1.Entry{Body: &margitv1.Entry_RegisterPullRequest{RegisterPullRequest: r}}, reads)
+}
+
+// RegisterVersion is RegisterPullRequest for a later version. The caller has also
+// checked that the index of snap holds the pull request.
+func (w *Writer) RegisterVersion(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, r *margitv1.RegisterVersion, reads *ReviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as RegisterPullRequest.
+	return w.register(ctx, a, repoID, snap, &margitv1.Entry{Body: &margitv1.Entry_RegisterVersion{RegisterVersion: r}}, reads)
+}
+
+func (w *Writer) register(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, e *margitv1.Entry, reads *ReviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as RegisterPullRequest.
+	if err := checkVersion(repoID, snap); err != nil {
+		return manifest.Snapshot{}, err
+	}
+
+	// Where this fails, batch can leave the index as it is, and the entry would
+	// commit without its records.
+	if err := w.CheckReview(repoID, snap.Manifest, snap.Manifest.GetReview().GetMarker()); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: register in %s: %w", repoID, err)
+	}
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+	if reads == nil {
+		reads = w.ReviewReads()
+	}
+	return w.commitEntry(ctx, a, repoID, snap, next, w.now(), e, &reads.reviewReads)
+}
 
 // Review is what a push needs to advance a review index.
 type Review struct {
@@ -121,8 +198,8 @@ type reviewBatch struct {
 }
 
 // reviewReads is a Getter for review nodes that keeps those it reads from g, up
-// to maxReviewReads. It serves all attempts of one push, or one attempt, and
-// nothing else shares it. Node keys are never reused, so kept bytes can't be
+// to maxReviewReads. It serves all attempts of one push or registration, or one
+// attempt, and nothing else shares it. Node keys are never reused, so kept bytes can't be
 // stale.
 //
 // It checks only that a body has the size the store reports. reviewindex checks
@@ -135,11 +212,13 @@ type reviewReads struct {
 	nodes map[string][]byte
 	size  int
 
-	// overflow holds the nodes that the lookup of one attempt read and nodes had
-	// no room for, so that the update doesn't read them again. A lookup reads one
-	// path for each of at most MaxIntroduced commits, and an index has at most 9
-	// levels, so this is at most 8,001 nodes, or 125 MiB.
-	overflow map[string][]byte
+	// overflow holds the nodes that the lookups of one attempt read and nodes had
+	// no room for, so that the update doesn't read them again. Past maxOverflow
+	// bytes, or maxPushOverflow if that is 0, a node isn't kept, and the update
+	// reads it from the store.
+	overflow     map[string][]byte
+	overflowSize int
+	maxOverflow  int
 
 	// lookingUp is true while a lookup may add to overflow. The update may not,
 	// because it reads each node once and nothing bounds its ref records.
@@ -192,12 +271,7 @@ func (r *reviewReads) keep(key string, b []byte) {
 		return
 	}
 	if r.size+len(b) > maxReviewReads {
-		if r.lookingUp {
-			if r.overflow == nil {
-				r.overflow = map[string][]byte{}
-			}
-			r.overflow[key] = b
-		}
+		r.keepOverflow(key, b)
 		return
 	}
 	if r.nodes == nil {
@@ -205,6 +279,21 @@ func (r *reviewReads) keep(key string, b []byte) {
 	}
 	r.nodes[key] = b
 	r.size += len(b)
+}
+
+// keepOverflow is keep for a node that nodes has no room for. The caller holds mu.
+func (r *reviewReads) keepOverflow(key string, b []byte) {
+	if _, ok := r.overflow[key]; ok || !r.lookingUp {
+		return
+	}
+	if r.overflowSize+len(b) > cmp.Or(r.maxOverflow, maxPushOverflow) {
+		return
+	}
+	if r.overflow == nil {
+		r.overflow = map[string][]byte{}
+	}
+	r.overflow[key] = b
+	r.overflowSize += len(b)
 }
 
 // setLookingUp marks the start or the end of a lookup.
@@ -218,7 +307,7 @@ func (r *reviewReads) setLookingUp(on bool) {
 func (r *reviewReads) release() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.overflow = nil
+	r.overflow, r.overflowSize = nil, 0
 }
 
 // drop forgets every node that later attempts could use.
@@ -226,6 +315,32 @@ func (r *reviewReads) drop() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nodes, r.size = nil, 0
+}
+
+// ReviewReads reads review nodes for one registration, from its checks to its
+// commit, and again if the caller retries. Every Get has its own timeout, and nodes
+// are kept as for a push. It must not outlive the request.
+type ReviewReads struct{ reviewReads }
+
+// ReviewReads returns a ReviewReads that has read nothing yet.
+func (w *Writer) ReviewReads() *ReviewReads {
+	return &ReviewReads{reviewReads{g: w.guard.g, maxOverflow: maxRegisterOverflow}}
+}
+
+// Lookup is reviewindex.Lookup in the index of m. The commit changes the nodes on
+// the same path, so up to maxRegisterOverflow of them are kept for it even past
+// maxReviewReads. The first lookups get that room, so those of the registration's own
+// keys belong before any others. An error drops every node, because it can come from
+// damaged bytes that a later read would reuse.
+func (r *ReviewReads) Lookup(ctx context.Context, repoID string, m *margitv1.Manifest, key []byte) (reviewindex.Record, bool, error) {
+	r.setLookingUp(true)
+	defer r.setLookingUp(false)
+	rec, found, err := reviewindex.Lookup(ctx, r, repoID, m.GetReview().GetRoot(), m.GetReview().GetThroughSeq(), key)
+	if err != nil {
+		r.drop()
+		r.release()
+	}
+	return rec, found, err
 }
 
 // ReviewHash returns the SHA-384 of the review state in m, the manifest of
@@ -345,8 +460,9 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 // reviewRecords returns the review records that need no look at the index, with e's
 // seq. A push has one for each ref it updates or deletes, and one for each
 // introduced commit, under the account in e or Unattributed if e has none. A
-// settings change has none. A merge and any other body are refused, because their
-// records would be lost, and so are more than MaxIntroduced commits.
+// registration has those of its pull request and version, and a settings change has
+// none. A merge and any other body are refused, because their records would be
+// lost, and so are more than MaxIntroduced commits.
 func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_Push:
@@ -358,6 +474,11 @@ func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewin
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}
 		return nil, nil
+	case *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion:
+		if len(introduced) > 0 {
+			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
+		}
+		return registrationRecords(e)
 	default:
 		return nil, fmt.Errorf("%w: unsupported entry body %T", errReviewBatch, e.GetBody())
 	}
@@ -394,6 +515,27 @@ func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewin
 		records = append(records, reviewindex.Record{Key: key, Seq: e.GetSeq()})
 	}
 	return records, nil
+}
+
+// registrationRecords returns the records of the registration in e.
+func registrationRecords(e *margitv1.Entry) ([]reviewindex.Record, error) {
+	if r := e.GetRegisterVersion(); r != nil {
+		v, err := reviewindex.VersionRecord(r.GetPullRequestId(), r.GetVersionId(), e.GetSeq(), r.GetVersion())
+		if err != nil {
+			return nil, err
+		}
+		return []reviewindex.Record{v}, nil
+	}
+	r := e.GetRegisterPullRequest()
+	p, err := reviewindex.PullRequestRecord(r.GetPullRequestId(), r.GetPullRequest())
+	if err != nil {
+		return nil, err
+	}
+	v, err := reviewindex.VersionRecord(r.GetPullRequestId(), r.GetPullRequest().GetFirstVersionId(), e.GetSeq(), r.GetFirstVersion())
+	if err != nil {
+		return nil, err
+	}
+	return []reviewindex.Record{p, v}, nil
 }
 
 // unknownIntroducers returns an Unattributed record, with e's seq, for each

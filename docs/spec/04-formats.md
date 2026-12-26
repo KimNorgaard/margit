@@ -505,6 +505,12 @@ The 16 MiB don't include these nodes.
 The limit of 1,000 commits bounds them, because the lookup reads one path for each commit.
 With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and less in an index with fewer levels.
 
+A registration MAY keep the nodes of its own lookups for its commit in the same way and under the same limit.
+Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
+The commit changes at most two of these paths, and 1 MiB has room for at least seven.
+Nodes past both limits aren't kept, and the commit reads those it needs from the store again.
+A lookup that fails drops every node that was kept, because the error can come from damaged bytes.
+
 - A writer MUST refuse a change if a node on the path to one of its records is missing, cannot be read or breaks a rule of Section 3.5.2 or 3.5.3.
   Building on a damaged node would give its contents a new and valid digest.
 - A writer that uses the bytes of a node again MUST check them against the reference and the parent that name the node in the current attempt, as if it had read them from the store.
@@ -532,7 +538,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch` and `SetVisibility` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest` and `RegisterVersion` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -541,6 +547,11 @@ An index is useful only while it is complete, so a commit can extend it only if 
   These entries move no ref and introduce no commit, so they have no records.
   They still raise `through_seq`, because the next commit would otherwise find a gap.
   The writer needs no node for this, so a missing or damaged node doesn't stop such a commit.
+- A writer that raises `through_seq` for a `RegisterPullRequest` entry MUST write the pull request record and the record of the first version in the same commit, and for a `RegisterVersion` entry MUST write the version record.
+  These entries move no ref and introduce no commit, so they have no other records.
+- A writer MUST refuse to commit either entry if it may not raise `through_seq` under the rules above.
+  A push commits without its records in such a repository, because Git access goes on after a restore.
+  A registration without its records would be in the log and in no index, and nobody could approve it.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
 A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
@@ -623,7 +634,7 @@ A root that names a missing node would make every later change on that path fail
 
 The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
 Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
-Only pushes add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
+Only pushes and registrations can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
 
 #### 3.5.7. Observations
 
@@ -714,7 +725,7 @@ Besides the limits on the decoded fields above, a reader limits only the size of
 
 A valid record shows only that its fields are well formed.
 Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check, which is not specified yet.
-No commit writes these records yet.
+A registration commits these records with its entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4), but no server takes a request for one yet.
 
 #### 3.5.9. Approval and withdrawal records
 
@@ -1386,8 +1397,8 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 
 These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
-No server writes these entries yet.
-The commit that does is not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4, describes the commit.
+No server takes a request for one yet.
 
 ### 4.9. Approve and Withdraw
 

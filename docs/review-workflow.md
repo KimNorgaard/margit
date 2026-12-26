@@ -182,7 +182,9 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
   ADRs [0076] and [0087].
     - Needs S8, S10 and S11.
     - Built so far: the review index refuses to replace a registered pull request or version (`TestUpdateRegistered`), and can count the introducer records of a set of commits (`TestCountIntroducersBoundaries`, `TestCountIntroducersTree` and `TestCountIntroducersConcurrency`), all in `internal/reviewindex`.
-      Nothing registers a pull request or calls the count yet.
+      `internal/wal` can commit both registrations with their index records and holds them to the manifest cap of [ADR 0102](adr/0102-registration-manifest-cap.md) (`TestRegister`, `TestRegisterRefusedBeforeUpload`, `TestRegisterReusesLookup`, `TestRegisterLookupsBounded`, `TestCheckReview`, `TestReviewReadsLookupError`, `TestRegisterManifestSize`, `TestRegisterAfterRefusal`, `TestRegisterManifestSizeAfterConflict`, `TestRegisteredAtManifestSize` and `TestRegisterManifestSizeAfterUnknown`).
+      `TestRegisterLinearizable` and `TestRegisterCrash` race first and later registrations against the fake store, lose replies, kill a writer at each kind of upload and start a new one, and check the history and that the signed entries and the index agree.
+      Nothing calls the writer or the count yet, and the checks of the tips, the merge base and the limits, the retries, the routes and crash tests of a pod against a real store are missing.
     - Done when storage takes the opener or author from the caller, checks both tips and the merge base on every CAS attempt, and refuses a version of an unregistered pull request.
 - [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].

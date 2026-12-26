@@ -360,7 +360,7 @@ func TestCommitSetRefPolicy(t *testing.T) {
 					}
 
 					e := &margitv1.Entry{Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: tc.old, New: policy(newRevision, 1)}}}
-					got, err := w.commitEntry(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e)
+					got, err := w.commitEntry(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nil)
 					if !errors.Is(err, tc.want) {
 						t.Fatalf("commitEntry = %v, want %v", err, tc.want)
 					}
