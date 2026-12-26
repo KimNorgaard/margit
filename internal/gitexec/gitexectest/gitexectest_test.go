@@ -28,6 +28,15 @@ func TestPassThrough(t *testing.T) {
 	}
 }
 
+func TestShellQuote(t *testing.T) {
+	for _, want := range []string{"", "a b", "/opt/$HOME/`id`/$(id)", `it's "a\b"`} {
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", "printf %s "+gitexectest.ShellQuote(want)).Output()
+		if err != nil || string(out) != want {
+			t.Errorf("sh printed %q, %v, want %q", out, err, want)
+		}
+	}
+}
+
 func TestFailLaunch(t *testing.T) {
 	r := gitexectest.FailLaunch(t, "merge-base")
 	if err := gitexec.Run(r.Command(t.Context(), "", gitexec.NoAccess, nil, "--version")); err != nil {

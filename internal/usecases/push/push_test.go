@@ -725,7 +725,7 @@ func TestCatFileAnswer(t *testing.T) {
 			if err := os.WriteFile(answer, []byte(tc.answer(c1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			script := fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = cat-file ]; then cat >/dev/null; cat %q; exit 0; fi; done\nexec %q \"$@\"\n", answer, realGit)
+			script := fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = cat-file ]; then cat >/dev/null; cat %s; exit 0; fi; done\nexec %s \"$@\"\n", gitexectest.ShellQuote(answer), gitexectest.ShellQuote(realGit))
 			if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}

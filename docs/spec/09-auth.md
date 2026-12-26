@@ -1194,7 +1194,8 @@ A sandbox that fails to start Git exits with a status other than 0 and 1, becaus
   Otherwise a damaged policy, or a rule from a newer release, would leave its branch open.
 
 A refusal by a rule is a denial, and its text reaches the client.
-An invalid policy or an undecided ancestry is no decision, so the client sees only `margit: the push failed`.
+If this check finds an invalid policy or can't decide the ancestry, that is no decision, so the client sees only `margit: the push failed`.
+A policy that makes the manifest unreadable fails the request before this check runs, so a caller with write access gets HTTP 500 instead (Section 10).
 
 A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 

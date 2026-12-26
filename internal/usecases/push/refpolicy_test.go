@@ -235,7 +235,7 @@ func TestRefPolicyAncestryStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fakeGit(t, fmt.Sprintf("for a; do if [ \"$a\" = merge-base ]; then %s; fi; done\nexec %q \"$@\"\n", script, realGit))
+			fakeGit(t, fmt.Sprintf("for a; do if [ \"$a\" = merge-base ]; then %s; fi; done\nexec %s \"$@\"\n", script, gitexectest.ShellQuote(realGit)))
 			e.git = gitexectest.PassThrough(t)
 
 			err = e.push(line(c1, c2, "refs/heads/main"), []string{c2, "^" + c1})
