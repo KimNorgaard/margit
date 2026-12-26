@@ -89,7 +89,7 @@ func TestReviewersPage(t *testing.T) {
 	w, body := e.b.get(t, e.pod, reviewersPath)
 	e.check(t, w, body, http.StatusOK)
 	contains(t, body, "<h1>Assigned reviewers</h1>", "<span>"+annHandle+"</span>", "<span>zz_private</span>", `aria-label="Remove `+annHandle+`">Remove</button>`, `<form class="find" action="`+reviewersPath+`" method="get">`)
-	if href(t, body, "Pull request") != secretPull || strings.Contains(body, "<nav") || w.Header().Get("Cache-Control") != "no-store" {
+	if !strings.Contains(body, `<a href="`+secretPull+`">Pull request</a>`) || strings.Contains(body, `aria-label="Pages of`) || w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("headers %v:\n%s", w.Header(), body)
 	}
 

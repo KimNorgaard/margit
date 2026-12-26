@@ -383,17 +383,17 @@ func TestPages(t *testing.T) {
 		target string
 		want   []string
 	}{
-		{"/", []string{`<form action="/" method="get">`, `<label for="org">`}},
+		{"/", []string{`<form class="home" action="/" method="get">`, `<label for="org">`}},
 		{"/acme", []string{`<a href="/acme/app">app</a>`, `<a href="/acme/empty">empty</a>`}},
 		{"/nobody", []string{"No public repositories."}},
 		{"/acme/app", []string{
 			"<title>acme/app · margit</title>",
 			`<bdi>main</bdi>`,
 			`href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"`,
-			`<a href="/acme/app/blob/README.md?ref=refs%2Fheads%2Fmain"><bdi>README.md</bdi></a></td><td>File</td><td>1.5 KiB</td>`,
-			`<bdi>run</bdi></a></td><td>Executable</td><td>12 B</td>`,
-			`<bdi>link</bdi></a></td><td>Symbolic link</td><td>6 B</td>`,
-			`</svg><bdi>vendored</bdi></td><td>Submodule</td><td></td>`,
+			`<a href="/acme/app/blob/README.md?ref=refs%2Fheads%2Fmain"><bdi>README.md</bdi></a></td><td>1.5 KiB</td>`,
+			`<bdi>run</bdi></a> <span class="tag">Executable</span></td><td>12 B</td>`,
+			`<bdi>link</bdi></a> <span class="tag">Symbolic link</span></td><td>6 B</td>`,
+			`</svg><bdi>vendored</bdi> <span class="tag">Submodule</span></td><td></td>`,
 		}},
 		{"/acme/app/tree/?ref=refs/tags/v1", []string{
 			`</svg> Tag <bdi>v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`,
@@ -402,20 +402,20 @@ func TestPages(t *testing.T) {
 		{"/acme/app/branches/", []string{
 			"<title>Branches · acme/app · margit</title>", `</svg> Branch <bdi>main</bdi>`,
 			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Ffeature%2Fx"><bdi>feature/x</bdi></a></li>`,
-			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-current="true"><bdi>main</bdi></a> <span class="muted">Default</span> <span class="muted">Selected</span></li>`,
+			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-current="true"><bdi>main</bdi></a> <span class="tag">Default</span> <span class="tag">Selected</span></li>`,
 			`<a href="/acme/app/tags/?ref=refs%2Fheads%2Fmain">Tags</a>`,
-			`<a href="/acme/app">Files on the default branch</a>`,
+			`<a href="/acme/app">Files</a>`,
 		}},
 		{"/acme/app/branches/src?ref=refs/tags/v1", []string{
 			`</svg> Tag <bdi>v1</bdi></span> · <a href="/acme/app/tree/src?ref=refs%2Ftags%2Fv1">Back to it</a>`,
-			`<a href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"><bdi>main</bdi></a> <span class="muted">Default</span> <span><a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-label="Root of main">Root</a></span></li>`,
+			`<a href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"><bdi>main</bdi></a> <span class="tag">Default</span> <span><a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-label="Root of main">Root</a></span></li>`,
 			"Each name opens <bdi>src</bdi>",
 		}},
 		{"/acme/app/tags/?ref=" + oid(1), []string{
 			"<title>Tags · acme/app · margit</title>", `</svg> Commit <bdi>` + oid(1) + `</bdi>`,
 			`<a href="/acme/app/tree/?ref=refs%2Ftags%2Fv1"><bdi>v1</bdi></a></li>`,
 		}},
-		{"/acme/empty/branches/", []string{"No branches found.", `<a href="/acme/empty">Files on the default branch</a>`}},
+		{"/acme/empty/branches/", []string{"No branches found.", `<a href="/acme/empty">Files</a>`}},
 		{"/acme/empty/tags/", []string{"No tags found."}},
 		{"/acme/app/tree/src?ref=refs/heads/main", []string{
 			"<title>src · acme/app · margit</title>",
@@ -432,7 +432,7 @@ func TestPages(t *testing.T) {
 		{"/acme/app/commits/", []string{
 			"<title>History · acme/app · margit</title>",
 			`<bdi>main</bdi>`,
-			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain">Files</a>`,
+			`<a href="/acme/app">Files</a>`,
 			`<a href="/acme/app/commit/` + oid(1) + `"><bdi>first commit</bdi></a>`,
 			`<bdi>Ann Author</bdi> · 2023-11-15 00:13 &#43;0200 · <code>0000000</code>`,
 		}},
@@ -449,14 +449,14 @@ func TestPages(t *testing.T) {
 			`<bdi>Carl Committer</bdi> · 2023-11-14 18:44 -0330`,
 			"<dd>None</dd>",
 			"<code>first commit\n\nWith a body.</code>",
-			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Browse files</a>`,
-			`<a href="/acme/app/commits/?ref=` + oid(1) + `">History</a>`,
+			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Files</a>`,
+			`<a href="/acme/app/commits/?ref=` + oid(1) + `" aria-current="page">History</a>`,
 			`<a href="/acme/app/commit/` + oid(1) + `/diff">Diff</a>`,
 		}},
 		{"/acme/app/commit/" + oid(5) + "/diff", []string{
 			"<title>Diff · 0000000 · acme/app · margit</title>",
 			`<a href="/acme/app/commit/` + oid(5) + `">Commit details</a>`,
-			`<a href="/acme/app/tree/?ref=` + oid(5) + `">Browse files</a>`,
+			`<a href="/acme/app/tree/?ref=` + oid(5) + `">Files</a>`,
 			`Compared with its parent <a href="/acme/app/commit/` + oid(1) + `">`,
 			`<code><span class="meta">diff --git a/run b/run` + "\nold mode 100644\nnew mode 100755\n</span></code></pre>",
 		}},
@@ -695,6 +695,7 @@ func TestFileLinks(t *testing.T) {
 	h := start(t, s)
 
 	follow := func(body, route string) []string {
+		_, body, _ = strings.Cut(body, "<main>") // Skip the tabs.
 		hrefs := make([]string, 0, len(names))
 		for _, m := range regexp.MustCompile(`<a href="(/acme/app/`+route+`/[^"]*)"`).FindAllStringSubmatch(body, -1) {
 			hrefs = append(hrefs, html.UnescapeString(m[1]))
@@ -1331,7 +1332,7 @@ func TestBrowseAtCommit(t *testing.T) {
 	s.trees["acme/app "+oid(1)+" "] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{file("then.txt", "100644", 1)}}
 	h := start(t, s)
 	_, body := get(t, h, "/acme/app/commit/"+oid(1))
-	m := regexp.MustCompile(`<a href="([^"]*)">Browse files</a>`).FindStringSubmatch(body)
+	m := regexp.MustCompile(`<a href="([^"]*)">Files</a>`).FindStringSubmatch(body)
 	if m == nil {
 		t.Fatalf("no link to the files in:\n%s", body)
 	}
@@ -1381,7 +1382,7 @@ func TestTruncated(t *testing.T) {
 		notice string
 	}{"full": {1000, ""}, "big": {1000, "Only the first 1000 entries"}, "cut": {2, "Only the first 2 entries"}} {
 		_, body := get(t, h, "/acme/"+name)
-		if got := strings.Count(body, "<td>File</td>"); got != want.rows {
+		if got := strings.Count(body, "<tr><td>"); got != want.rows {
 			t.Errorf("%s: %d rows, want %d", name, got, want.rows)
 		}
 		if strings.Contains(body, "too large") != (want.notice != "") || !strings.Contains(body, want.notice) {

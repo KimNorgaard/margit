@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · margit</title>
+<link rel="icon" href="/-/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/-/assets/style.css">
 </head>
 <body>
@@ -21,8 +22,19 @@
   <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
-<main>
+{{template "tabs" .}}<main>
 {{end}}
+
+{{define "tabs"}}{{if and .Repo (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
+  <a href="{{if .Files}}{{.Files}}{{else}}/{{.Org}}/{{.Repo}}{{end}}"{{if eq .Template "repo" "file"}} aria-current="page"{{end}}>Files</a>
+  <a href="{{if .History}}{{.History}}{{else}}/{{.Org}}/{{.Repo}}/commits/{{end}}"{{if eq .Template "history" "commit" "diff"}} aria-current="page"{{end}}>History</a>
+  <a href="{{if .Branches}}{{.Branches}}{{else}}/{{.Org}}/{{.Repo}}/branches/{{end}}"{{if eq .Heading "Branches"}} aria-current="page"{{end}}>Branches</a>
+  <a href="{{if .Tags}}{{.Tags}}{{else}}/{{.Org}}/{{.Repo}}/tags/{{end}}"{{if eq .Heading "Tags"}} aria-current="page"{{end}}>Tags</a>
+{{- if .PullsLink}}
+  <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
+{{- end}}
+</nav>
+{{end}}{{end}}
 
 {{define "foot"}}</main>
 </body>
@@ -31,7 +43,7 @@
 
 {{define "home"}}{{template "head" .}}
 <div class="bar"><h1>Browse repositories</h1></div>
-<form action="/" method="get">
+<form class="home" action="/" method="get">
   <label for="org">Organization</label>
   <input id="org" name="org" value="{{.Query}}" maxlength="39" required autocapitalize="none" autocomplete="off" spellcheck="false"{{if .Message}} aria-invalid="true" aria-describedby="org-error"{{end}}>
   <button type="submit">Show repositories</button>
@@ -42,7 +54,7 @@
 {{define "org"}}{{template "head" .}}
 <div class="bar"><h1>{{.Org}}</h1><span class="muted">{{if .CSRF}}Repositories you can read{{else}}Public repositories{{end}}</span></div>
 {{if .Repos}}<ul class="repos">
-{{range .Repos}}  <li><a href="/{{.Org}}/{{.Name}}">{{.Name}}{{if ne .Visibility "public"}} <span class="muted">Private</span>{{end}}</a></li>
+{{range .Repos}}  <li><a href="/{{.Org}}/{{.Name}}">{{.Name}}{{if ne .Visibility "public"}} <span class="tag">Private</span>{{end}}</a></li>
 {{end}}</ul>
 {{if .Truncated}}<p class="notice">Only the first {{len .Repos}} {{if not .CSRF}}public {{end}}repositories are listed. Open other repositories directly at /{{.Org}}/repository-name.</p>{{end}}
 {{else}}<p>{{if .CSRF}}No repositories that you can read.{{else}}No public repositories.{{end}} Check the name, because an organization that doesn't exist looks the same.</p>
@@ -51,34 +63,19 @@
 {{define "path"}}<div class="bar">
   <h1>{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
   {{if .Ref}}{{template "ref" .}}{{end}}
-  <a href="{{.Branches}}">Branches</a>
-  <a href="{{.Tags}}">Tags</a>
-{{- if .Files}}
-  <a href="{{.Files}}">Files</a>
-{{- end}}
-{{- if .History}}
-  <a href="{{.History}}">History</a>
-{{- end}}
-{{- if .PullsLink}}
-  <a href="/{{.Org}}/{{.Repo}}/pulls">Pull requests</a>
-{{- end}}
 </div>
 {{template "bidi" .}}{{end}}
 
 {{define "ref"}}<span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> {{.RefKind}} <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
 
 {{define "refs"}}{{template "head" .}}
-<div class="bar">
-  <h1>{{.Heading}}</h1>
-  {{if eq .Heading "Branches"}}<a href="{{.Tags}}">Tags</a>{{else}}<a href="{{.Branches}}">Branches</a>{{end}}
-  <a href="/{{.Org}}/{{.Repo}}">Files on the default branch</a>
-</div>
+<div class="bar"><h1>{{.Heading}}</h1></div>
 {{template "bidi" .}}<p class="notice">Selected: {{template "ref" .}}{{if .Current}} · <a href="{{.Current}}">Back to it</a>{{end}}</p>
 {{if .Path}}<p class="notice">Each name opens <bdi>{{.Path}}</bdi>, which may not exist there. Root opens the top directory.</p>
 {{end}}{{if .Refs}}<ul class="commits" aria-label="{{.Heading}}">
 {{range .Refs}}  <li><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}><bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}</a>
-{{- if .Default}} <span class="muted">Default</span>{{end}}
-{{- if .Selected}} <span class="muted">Selected</span>{{end}}
+{{- if .Default}} <span class="tag">Default</span>{{end}}
+{{- if .Selected}} <span class="tag">Selected</span>{{end}}
 {{- if .Root}} <span><a href="{{.Root}}" aria-label="Root of {{.Name}}">Root</a></span>{{end}}</li>
 {{end}}</ul>
 {{else}}<p>{{if eq .Heading "Tags"}}No tags found.{{else}}No branches found.{{end}}</p>
@@ -93,12 +90,17 @@
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if or .Entries .Truncated}}{{if .Truncated}}<p class="notice">This directory is too large to show in full. Only the first {{len .Entries}} entries are listed.</p>
 {{end}}<table class="files" aria-label="Files on {{.Ref}}">
-<thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Size</th></tr></thead>
+<thead><tr><th scope="col">Name</th><th scope="col">Size</th></tr></thead>
 <tbody>
-{{range .Entries}}<tr><td><svg aria-hidden="true" viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}</td><td>{{.Kind}}</td><td>{{.Size}}</td></tr>
+{{range .Entries}}<tr><td><svg {{if eq .Kind "Directory"}}role="img" aria-label="Directory"{{else}}aria-hidden="true"{{end}} viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}{{if not (eq .Kind "Directory" "File")}} <span class="tag">{{.Kind}}</span>{{end}}</td><td>{{.Size}}</td></tr>
 {{end}}</tbody>
 </table>
 {{else}}<p>This directory is empty.</p>
+{{end}}{{if .Readme}}<section class="readme" aria-labelledby="readme"><h2 id="readme"><a href="{{.Readme.URL}}">{{.Readme.Name}}</a></h2>
+{{if .Message}}<p>{{.Message}}</p>
+{{else if .Text}}<pre><code>{{.Text}}</code></pre>
+{{else}}<p>This file is empty.</p>
+{{end}}</section>
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "file"}}{{template "head" .}}
@@ -123,8 +125,6 @@
 <div class="bar">
   <h1>Commit <code>{{.Commit.OID}}</code></h1>
   <a href="{{.Commit.URL}}/diff">Diff</a>
-  <a href="{{.Files}}">Browse files</a>
-  <a href="{{.History}}">History</a>
 </div>
 {{template "bidi" .}}<dl>
   <dt>Author</dt><dd><bdi>{{.Commit.Author.Name}}</bdi> · {{.Commit.Author.Date}}</dd>
@@ -140,8 +140,6 @@
 <div class="bar">
   <h1>Diff of commit <code>{{.Commit.OID}}</code></h1>
   <a href="{{.Commit.URL}}">Commit details</a>
-  <a href="{{.Files}}">Browse files</a>
-  <a href="{{.History}}">History</a>
 </div>
 {{range .Commit.Parents}}<p class="notice">{{if $.Commit.MoreParents}}<strong>Merge commit.</strong> Compared with its first parent <a href="{{.URL}}"><code>{{.Name}}</code></a> only. Other parents not compared: {{$.Commit.MoreParents}}.{{else}}Compared with its parent <a href="{{.URL}}"><code>{{.Name}}</code></a>.{{end}}</p>
 {{else}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
@@ -160,13 +158,12 @@
 {{define "pulls"}}{{template "head" .}}
 <div class="bar">
   <h1>Pull requests</h1>
-  <a href="/{{.Org}}/{{.Repo}}">Files on the default branch</a>
 {{- if .Listing}}
   <a href="{{.Listing}}">Reviewer listing</a>
 {{- end}}
 </div>
 {{template "bidi" .}}{{if .Pulls}}<ol class="commits" aria-label="Pull requests, newest first">
-{{range .Pulls}}  <li><a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{.State}} · {{template "branch" .Source}} into {{template "branch" .Target}} · {{.Date}}</span></li>
+{{range .Pulls}}  <li><span class="tag">{{.State}}</span> <a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{template "branch" .Source}} into {{template "branch" .Target}} · {{.Date}}</span></li>
 {{end}}</ol>
 {{else}}<p>No pull requests found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of pull requests">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
@@ -175,16 +172,15 @@
 {{define "pull"}}{{template "head" .}}
 <div class="bar">
   <h1><bdi>{{.Pull.Title}}</bdi></h1>
-  <span class="muted">{{.Pull.State}}</span>
+  <span class="tag">{{.Pull.State}}</span>{{if .Pull.Outdated}} <span class="tag">Outdated</span>{{end}}
   {{- if .Pull.Changes}}
   <a href="{{.Pull.Changes}}">Changes</a>
   {{- end}}
   {{- if .Pull.Reviewers}}
   <a href="{{.Pull.Reviewers}}">Reviewers</a>
   {{- end}}
-  <a href="/{{.Org}}/{{.Repo}}/pulls">All pull requests</a>
 </div>
-{{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice"><strong>Outdated.</strong> A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
+{{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice">A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
 {{end}}<dl>
   <dt>Opened</dt><dd>{{.Pull.Date}}</dd>
   <dt>Source</dt><dd>{{template "branch" .Pull.Source}} at <a href="{{.Pull.SourceCommit.URL}}"><code>{{.Pull.SourceCommit.Name}}</code></a></dd>
@@ -258,8 +254,6 @@
 {{define "listing"}}{{template "head" .}}
 <div class="bar">
   <h1>Reviewer listing</h1>
-  <a href="/{{.Org}}/{{.Repo}}/pulls">Pull requests</a>
-  <a href="/{{.Org}}/{{.Repo}}">Files on the default branch</a>
 </div>
 <h2>List yourself</h2>
 {{template "list-form" .}}<h2>Withdraw</h2>

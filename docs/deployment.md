@@ -1807,6 +1807,7 @@ Releases don't include it, so build it with `just build`.
   Only the pull request API forwards a caller's own access token.
 - Set request rate and connection limits per address at its ingress.
   A repository, directory, file, history, branch or tag page makes two Storage API calls.
+  The root directory of a repository makes one more if it has a README.
   A commit page makes one.
   A diff page makes two, or one for an initial commit.
   An organization page makes one for every 30 repositories.
@@ -2428,7 +2429,7 @@ If the server, database or role defaults `synchronous_commit` to `off`, a crash 
 
 #### Pull request pages
 
-With the API on, each repository's file and history pages link to `/{org}/{repo}/pulls`, which lists its pull requests.
+With the API on, every page of a repository except an error page links to `/{org}/{repo}/pulls`, which lists its pull requests.
 The page of a pull request shows its branches, its recorded commits and the comments on its current version.
 It links to the changes in that version, which list the changed files, and each text file links to its diff.
 A link to the changes keeps showing the same version after a refresh.
