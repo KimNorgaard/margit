@@ -44,8 +44,8 @@ func TestReadme(t *testing.T) {
 				t.Errorf("status %d:\n%s", w.Code, body)
 			}
 			contains(t, body, tt.want...)
-			if tt.want == nil && len(s.requests) != 3 {
-				t.Errorf("%d storage requests, want 3", len(s.requests))
+			if tt.want == nil && len(s.requests) != 5 {
+				t.Errorf("%d storage requests, want 5", len(s.requests))
 			}
 		})
 	}
