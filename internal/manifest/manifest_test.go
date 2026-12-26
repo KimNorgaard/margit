@@ -72,11 +72,11 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestSchemaVersion(t *testing.T) {
-	// Spec 4 section 3 fixes both versions.
-	if manifest.SchemaVersion != 2 || manifest.ReviewSchemaVersion != 3 {
-		t.Fatalf("versions %d and %d, want 2 and 3", manifest.SchemaVersion, manifest.ReviewSchemaVersion)
+	// Spec 4 section 3 fixes the versions.
+	if manifest.SchemaVersion != 2 || manifest.ReviewSchemaVersion != 3 || manifest.RefPolicySchemaVersion != 4 {
+		t.Fatalf("versions %d, %d and %d, want 2, 3 and 4", manifest.SchemaVersion, manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion)
 	}
-	for _, v := range []uint32{0, 4, 5} {
+	for _, v := range []uint32{0, 5} {
 		m := valid()
 		m.SchemaVersion = v
 		if _, err := manifest.Encode("r", m); !errors.Is(err, manifest.ErrSchemaVersion) {
@@ -126,13 +126,13 @@ func TestReview(t *testing.T) {
 	}
 }
 
-// A ref policy needs schema version 4, which this code refuses. Encode never
-// drops the policy or stores it in an older version, which a pod without policy
-// checks would accept. Version 3 also needs the review state that this manifest
+// A ref policy needs schema version 4. Encode never drops the policy, stores it in
+// an older version, which a pod without policy checks would accept, or raises the
+// version to fit it. Version 3 also needs the review state that this manifest
 // lacks, and TestReviewRefused has one with it.
 func TestRefPolicy(t *testing.T) {
 	for name, p := range map[string]*margitv1.RefPolicy{"full": policy(rule("refs/heads/main", 1)), "no rules": policy(), "empty": {}} {
-		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrSchemaVersion} {
+		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 5: manifest.ErrSchemaVersion} {
 			m := valid()
 			m.SchemaVersion, m.RefPolicy = v, p
 			before := proto.CloneOf(m)

@@ -14,16 +14,17 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// No release accepts version 4 yet, so the writer's exported methods refuse a
-// manifest with a ref policy before any upload, in every schema version.
+// The writer's exported methods refuse a manifest before any upload if its schema
+// version can't hold its ref policy, or isn't known, or if the policy is invalid.
 func TestWriterRefusesRefPolicy(t *testing.T) {
-	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrSchemaVersion} {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrRefPolicy, 5: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
 		if version == manifest.ReviewSchemaVersion {
 			// Without valid review state, version 3 would be refused for that.
@@ -31,6 +32,9 @@ func TestWriterRefusesRefPolicy(t *testing.T) {
 		}
 		snap.Manifest.SchemaVersion = version
 		snap.Manifest.RefPolicy = &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}
+		if version == manifest.RefPolicySchemaVersion {
+			snap.Manifest.RefPolicy.Revision = ""
+		}
 		snap.Manifest.Refs = []*margitv1.Ref{{Name: refName(1), Oid: oldOID}}
 
 		updates := []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: "1111111111111111111111111111111111111111"}}
@@ -66,6 +70,14 @@ func withPolicy(t *testing.T, m *margitv1.Manifest, review bool, approvals uint6
 		Rules:    []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: approvals}},
 	}
 	return next
+}
+
+// removePolicy leaves m as a valid manifest without a ref policy.
+func removePolicy(m *margitv1.Manifest) {
+	m.SchemaVersion, m.RefPolicy = manifest.SchemaVersion, nil
+	if m.GetReview() != nil {
+		m.SchemaVersion = manifest.ReviewSchemaVersion
+	}
 }
 
 // One Entry of each type but SetRefPolicy, and a merge, go through several
@@ -155,48 +167,35 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 			t.Run(body+"/"+name, func(t *testing.T) {
 				s, w, snap := reviewSnapshot(t)
 				g := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
-				unprotected := withPolicy(t, snap.Manifest, review, 0)
-				unprotected.SchemaVersion, unprotected.RefPolicy = 2, nil
-				if review {
-					unprotected.SchemaVersion = manifest.ReviewSchemaVersion
-				}
 
 				// The caller's entry starts with a hash that no manifest here has.
 				e := proto.CloneOf(e)
 				e.RefPolicySha384 = bytes.Repeat([]byte{10}, 48)
 				hashes := map[string]bool{}
-				for _, tc := range []struct {
-					name string
-					next *margitv1.Manifest
-					want error
-				}{
-					// The manifest encoder refuses version 4, so only the entry is
-					// stored.
-					{"first policy", withPolicy(t, snap.Manifest, review, 1), manifest.ErrSchemaVersion},
-					{"second policy", withPolicy(t, snap.Manifest, review, 2), manifest.ErrSchemaVersion},
-					{"no policy", unprotected, nil},
-				} {
-					if _, _, err := w.attempt(t.Context(), actor, reviewRepo, snap, tc.next, time.Now(), e, nil, nil, true); !errors.Is(err, tc.want) {
-						t.Fatalf("%s: attempt = %v, want %v", tc.name, err, tc.want)
+				for _, name := range []string{"no policy", "first policy", "second policy"} {
+					next := withPolicy(t, snap.Manifest, review, uint64(len(hashes)))
+					if name == "no policy" {
+						removePolicy(next)
 					}
-					if len(tc.next.GetEntries()) != 1 {
-						t.Fatalf("%s: entries = %v, want one", tc.name, tc.next.GetEntries())
+					var err error
+					if snap, _, err = w.attempt(t.Context(), actor, reviewRepo, snap, next, time.Now(), e, nil, nil, true); err != nil {
+						t.Fatalf("%s: attempt: %v", name, err)
 					}
-					_, got, err := Read(t.Context(), s, g.v, reviewRepo, tc.next.GetEntries()[0])
+					_, got, err := Read(t.Context(), s, g.v, reviewRepo, next.GetEntries()[len(hashes)])
 					if err != nil {
-						t.Fatalf("%s: Read: %v", tc.name, err)
+						t.Fatalf("%s: Read: %v", name, err)
 					}
 					if a := (Actor{Subject: got.GetActor(), TokenID: got.GetActorTokenId(), RequestID: got.GetRequestId(), AccountID: got.GetActorAccountId()}); a != actor {
-						t.Errorf("%s: the entry's actor = %+v, want %+v", tc.name, a, actor)
+						t.Errorf("%s: the entry's actor = %+v, want %+v", name, a, actor)
 					}
-					if err := CheckRefPolicyHash(tc.next, got); err != nil {
-						t.Errorf("%s: the entry %v", tc.name, err)
+					if err := CheckRefPolicyHash(next, got); err != nil {
+						t.Errorf("%s: the entry %v", name, err)
 					}
 					if signed := len(got.GetReviewSha384()) > 0; signed != review {
-						t.Errorf("%s: the entry signs review state: %t, want %t", tc.name, signed, review)
+						t.Errorf("%s: the entry signs review state: %t, want %t", name, signed, review)
 					}
-					if err := g.check(t.Context(), reviewRepo, tc.next); err != nil {
-						t.Errorf("%s: the guard refuses the manifest: %v", tc.name, err)
+					if stored, err := g.Read(t.Context(), reviewRepo); err != nil || !proto.Equal(stored.Manifest, next) {
+						t.Errorf("%s: stored manifest = %v, %v, want %v", name, stored.Manifest, err, next)
 					}
 					hashes[string(got.GetRefPolicySha384())] = true
 				}
@@ -210,16 +209,16 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 
 // The guard refuses a policy, or its absence, that the head entry doesn't sign,
 // also without a state hash. Every substitute is valid, so only the signed hash
-// refuses it. Read can't decode version 4 yet, so this calls check.
+// refuses it.
 func TestGuardChecksRefPolicy(t *testing.T) {
 	for name, tc := range map[string]struct {
 		unprotected bool // The entry signs no policy.
 		edit        func(m *margitv1.Manifest)
 		want        string
 	}{
-		"removed": {edit: func(m *margitv1.Manifest) { m.RefPolicy = nil }, want: "signs a ref policy, and the manifest has none"},
+		"removed": {edit: removePolicy, want: "signs a ref policy, and the manifest has none"},
 		"added": {unprotected: true, edit: func(m *margitv1.Manifest) {
-			m.RefPolicy = &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}
+			m.SchemaVersion, m.RefPolicy = 4, &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}
 		}, want: "signs no ref policy, and the manifest has one"},
 		"emptied":           {edit: func(m *margitv1.Manifest) { m.RefPolicy.Rules = nil }, want: "signs another ref policy"},
 		"other approvals":   {edit: func(m *margitv1.Manifest) { m.RefPolicy.Rules[0].RequiredApprovals = 0 }, want: "signs another ref policy"},
@@ -234,7 +233,7 @@ func TestGuardChecksRefPolicy(t *testing.T) {
 					g := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
 					m := withPolicy(t, snap.Manifest, review, 1)
 					if tc.unprotected {
-						m.RefPolicy = nil
+						removePolicy(m)
 					}
 					policy, err := hashOf(m)
 					if err != nil {
@@ -262,15 +261,21 @@ func TestGuardChecksRefPolicy(t *testing.T) {
 					m.Entries = []*margitv1.ObjectRef{ref}
 
 					tc.edit(m)
-					err = g.check(t.Context(), reviewRepo, m)
+					if b, err = manifest.Encode(reviewRepo, m); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := s.Put(t.Context(), manifest.Key(reviewRepo), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+						t.Fatal(err)
+					}
+					got, err := g.Read(t.Context(), reviewRepo)
 					if tc.want == "" {
-						if err != nil {
-							t.Fatalf("check = %v, want nil", err)
+						if err != nil || !proto.Equal(got.Manifest, m) {
+							t.Fatalf("Read = %v, %v, want %v", got.Manifest, err, m)
 						}
 						return
 					}
-					if !errors.Is(err, errForged) || !strings.HasSuffix(err.Error(), tc.want) {
-						t.Errorf("check = %v, want errForged that ends in %q", err, tc.want)
+					if !errors.Is(err, ErrStateRefused) || !strings.HasSuffix(err.Error(), tc.want) {
+						t.Errorf("Read = %v, want ErrStateRefused that ends in %q", err, tc.want)
 					}
 				})
 			}
@@ -330,10 +335,8 @@ func TestCommitSetRefPolicy(t *testing.T) {
 		old, stored *margitv1.RefPolicy
 		want        error
 	}{
-		// The manifest encoder refuses version 4, so an attempt that isn't refused
-		// earlier ends there.
-		"first policy":    {nil, policy(newRevision, 1), manifest.ErrSchemaVersion},
-		"replaced policy": {policy(oldRevision, 2), policy(newRevision, 1), manifest.ErrSchemaVersion},
+		"first policy":    {nil, policy(newRevision, 1), nil},
+		"replaced policy": {policy(oldRevision, 2), policy(newRevision, 1), nil},
 		"other rules":     {nil, policy(newRevision, 0), manifest.ErrRefPolicy},
 		"old policy kept": {policy(oldRevision, 2), policy(oldRevision, 2), manifest.ErrRefPolicy},
 		"no policy":       {nil, nil, manifest.ErrRefPolicy},
@@ -343,32 +346,36 @@ func TestCommitSetRefPolicy(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					s, w, snap := indexedSnapshot(t)
 					if !review {
-						snap.Manifest.Review = nil
+						snap.Manifest.SchemaVersion, snap.Manifest.Review = manifest.SchemaVersion, nil
 					}
-					snap.Manifest.RefPolicy = tc.old
+					if tc.old != nil {
+						snap.Manifest.SchemaVersion, snap.Manifest.RefPolicy = 4, tc.old
+					}
 					next, err := nextManifest(snap.Manifest)
 					if err != nil {
 						t.Fatal(err)
 					}
-					next.SchemaVersion, next.RefPolicy = 4, tc.stored
+					if tc.stored != nil {
+						next.SchemaVersion, next.RefPolicy = 4, tc.stored
+					}
 
 					e := &margitv1.Entry{Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: tc.old, New: policy(newRevision, 1)}}}
-					nodes, err := w.prepareAttempt(t.Context(), Actor{}, reviewRepo, snap.Manifest, next, e, Review{}, nil)
-					if err != nil {
-						t.Fatal(err)
+					got, err := w.commitEntry(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e)
+					if !errors.Is(err, tc.want) {
+						t.Fatalf("commitEntry = %v, want %v", err, tc.want)
 					}
-					if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nodes, nil, false); !errors.Is(err, tc.want) {
-						t.Fatalf("attempt = %v, want %v", err, tc.want)
-					}
-					if errors.Is(tc.want, manifest.ErrRefPolicy) {
+					if tc.want != nil {
 						if len(s.puts) != 0 {
 							t.Errorf("sent %v, want nothing", s.puts)
 						}
 						return
 					}
+					if len(s.puts) != 2 || !proto.Equal(next.GetReview().GetRoot(), snap.Manifest.GetReview().GetRoot()) {
+						t.Errorf("sent %v with root %v, want the entry and the manifest with %v", s.puts, next.GetReview().GetRoot(), snap.Manifest.GetReview().GetRoot())
+					}
 					g := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
-					if err := g.check(t.Context(), reviewRepo, next); err != nil {
-						t.Errorf("the guard refuses the manifest: %v", err)
+					if stored, err := g.Read(t.Context(), reviewRepo); err != nil || stored.Version != got.Version || !proto.Equal(stored.Manifest, next) {
+						t.Errorf("stored manifest = %v, %v, want %v", stored.Manifest, err, next)
 					}
 					if review && next.GetReview().GetThroughSeq() != next.GetSeq() {
 						t.Errorf("the index ends at %d, want %d", next.GetReview().GetThroughSeq(), next.GetSeq())

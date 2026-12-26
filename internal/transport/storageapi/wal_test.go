@@ -440,18 +440,15 @@ func TestWALReportCheck(t *testing.T) {
 	}
 }
 
-// A reader sees who changed the ref policy, but not the policy. The entry above
-// it has no policy, because production code refuses a manifest with one.
+// A reader sees who changed the ref policy, but not the policy.
 func TestWALSetRefPolicy(t *testing.T) {
 	v := newVerifyEnv(t)
 	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
-	policy := &margitv1.Entry{Actor: "serviceaccount:admin"}
-	setsPolicy(t, policy, nil, mainPolicy("01JF000000000000000000000P", 1))
-	for _, e := range []*margitv1.Entry{policy, checkReport()} {
-		m.Seq++
-		e.Seq, e.StateSha384 = m.GetSeq(), stateHash(t, m)
-		m.Entries = append(m.GetEntries(), v.putEntry(t, e))
-	}
+	m.Seq++
+	m.SchemaVersion, m.RefPolicy = manifest.RefPolicySchemaVersion, mainPolicy("01JF000000000000000000000P", 1)
+	policy := &margitv1.Entry{Actor: "serviceaccount:admin", Seq: m.GetSeq(), StateSha384: stateHash(t, m)}
+	setsPolicy(t, policy, nil, m.GetRefPolicy())
+	m.Entries = append(m.GetEntries(), v.putEntry(t, policy))
 	v.putManifest(t, m)
 
 	var got map[string]any

@@ -244,7 +244,7 @@ func TestRun(t *testing.T) {
 	// A named repository's manifest is contended, however old.
 	e.manifest(quiet, &margitv1.Manifest{Seq: 1})
 
-	b, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion + 1})
+	b, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.RefPolicySchemaVersion + 1})
 	if err != nil {
 		t.Fatal(err)
 	}

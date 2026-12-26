@@ -50,7 +50,7 @@ const (
 // protected returns a version 4 manifest without review state.
 func protected() *margitv1.Manifest {
 	m := reviewed()
-	m.SchemaVersion, m.Review = refPolicyVersion, nil
+	m.SchemaVersion, m.Review = RefPolicySchemaVersion, nil
 	m.RefPolicy = &margitv1.RefPolicy{
 		Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV",
 		Rules: []*margitv1.RefPolicyRule{
@@ -75,9 +75,9 @@ func TestRefPolicyStoredBytes(t *testing.T) {
 		"without review": {protected(), policyHead + policyField + policySum},
 		"with review":    {protectedReviewed(), policyHead + policyReview + policyField + policyReviewSum},
 	} {
-		b, err := encodeRefPolicy(reviewRepo, tc.m)
+		b, err := Encode(reviewRepo, tc.m)
 		if got := hex.EncodeToString(b); err != nil || got != tc.stored {
-			t.Errorf("%s: encodeRefPolicy = %s, %v, want %s", name, got, err, tc.stored)
+			t.Errorf("%s: Encode = %s, %v, want %s", name, got, err, tc.stored)
 		}
 		stored, err := hex.DecodeString(tc.stored)
 		if err != nil {
@@ -86,20 +86,12 @@ func TestRefPolicyStoredBytes(t *testing.T) {
 		if n := Size(tc.m); n != len(stored) {
 			t.Errorf("%s: Size = %d, want %d", name, n, len(stored))
 		}
-		got, err := decodeRefPolicy(reviewRepo, stored)
+		got, err := Decode(reviewRepo, stored)
 		if err != nil || !proto.Equal(got, tc.m) || got.GetSchemaVersion() != 4 || got.GetSha384() != nil {
-			t.Errorf("%s: decodeRefPolicy = %v, %v, want %v", name, got, err, tc.m)
+			t.Errorf("%s: Decode = %v, %v, want %v", name, got, err, tc.m)
 		}
-
-		// Production code refuses what is valid here.
-		if m, err := Decode(reviewRepo, stored); m != nil || !errors.Is(err, ErrSchemaVersion) {
-			t.Errorf("%s: Decode = %v, %v, want ErrSchemaVersion", name, m, err)
-		}
-		if b, err := Encode(reviewRepo, tc.m); b != nil || !errors.Is(err, ErrSchemaVersion) {
-			t.Errorf("%s: Encode = %x, %v, want ErrSchemaVersion", name, b, err)
-		}
-		if err := Validate(reviewRepo, tc.m); !errors.Is(err, ErrSchemaVersion) {
-			t.Errorf("%s: Validate = %v, want ErrSchemaVersion", name, err)
+		if !Checked(got) {
+			t.Errorf("%s: a version 4 manifest doesn't count as checked", name)
 		}
 	}
 }
@@ -114,12 +106,12 @@ func TestRefPolicyAccepted(t *testing.T) {
 	} {
 		m := protectedReviewed()
 		edit(m)
-		b, err := encodeRefPolicy(reviewRepo, m)
+		b, err := Encode(reviewRepo, m)
 		if err != nil {
-			t.Fatalf("%s: encodeRefPolicy: %v", name, err)
+			t.Fatalf("%s: Encode: %v", name, err)
 		}
-		if got, err := decodeRefPolicy(reviewRepo, b); err != nil || !proto.Equal(got, m) {
-			t.Errorf("%s: decodeRefPolicy = %v, %v, want %v", name, got, err, m)
+		if got, err := Decode(reviewRepo, b); err != nil || !proto.Equal(got, m) {
+			t.Errorf("%s: Decode = %v, %v, want %v", name, got, err, m)
 		}
 	}
 }
@@ -130,8 +122,8 @@ func TestRefPolicyRefused(t *testing.T) {
 		want error
 	}{
 		"version 0":               {func(m *margitv1.Manifest) { m.SchemaVersion = 0 }, ErrSchemaVersion},
-		"version 2":               {func(m *margitv1.Manifest) { m.SchemaVersion = 2 }, ErrSchemaVersion},
-		"version 3":               {func(m *margitv1.Manifest) { m.SchemaVersion = 3 }, ErrSchemaVersion},
+		"version 2":               {func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil }, ErrCorrupt},
+		"version 3":               {func(m *margitv1.Manifest) { m.SchemaVersion = 3 }, ErrCorrupt},
 		"version 5":               {func(m *margitv1.Manifest) { m.SchemaVersion = 5 }, ErrSchemaVersion},
 		"no policy":               {func(m *margitv1.Manifest) { m.RefPolicy = nil }, ErrCorrupt},
 		"empty policy":            {func(m *margitv1.Manifest) { m.RefPolicy = &margitv1.RefPolicy{} }, ErrRefPolicy},
@@ -151,17 +143,17 @@ func TestRefPolicyRefused(t *testing.T) {
 		if tc.want == ErrRefPolicy { //nolint:errorlint // The table holds the bare error.
 			wants = append(wants, ErrCorrupt)
 		}
-		b, encErr := encodeRefPolicy(reviewRepo, m)
+		b, encErr := Encode(reviewRepo, m)
 		if !proto.Equal(m, before) {
-			t.Errorf("%s: encodeRefPolicy changed the manifest to %v", name, m)
+			t.Errorf("%s: Encode changed the manifest to %v", name, m)
 		}
-		got, decErr := decodeRefPolicy(reviewRepo, stored(t, m))
+		got, decErr := Decode(reviewRepo, stored(t, m))
 		for _, want := range wants {
 			if b != nil || !errors.Is(encErr, want) {
-				t.Errorf("%s: encodeRefPolicy = %x, %v, want %v", name, b, encErr, want)
+				t.Errorf("%s: Encode = %x, %v, want %v", name, b, encErr, want)
 			}
 			if got != nil || !errors.Is(decErr, want) {
-				t.Errorf("%s: decodeRefPolicy = %v, %v, want %v", name, got, decErr, want)
+				t.Errorf("%s: Decode = %v, %v, want %v", name, got, decErr, want)
 			}
 		}
 	}
@@ -170,8 +162,8 @@ func TestRefPolicyRefused(t *testing.T) {
 	m := protected()
 	m.SchemaVersion = 1
 	b := stored(t, m)
-	if _, err := decodeRefPolicy(reviewRepo, b[:len(b)-checksumSize]); !errors.Is(err, ErrSchemaVersion) {
-		t.Errorf("version 1: decodeRefPolicy = %v, want ErrSchemaVersion", err)
+	if _, err := Decode(reviewRepo, b[:len(b)-checksumSize]); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("version 1: Decode = %v, want ErrCorrupt", err)
 	}
 }
 
@@ -179,11 +171,11 @@ func TestRefPolicyRefused(t *testing.T) {
 // policy names no repository.
 func TestRefPolicyOtherRepo(t *testing.T) {
 	const other = "01JF0000000000000000000009"
-	if b, err := encodeRefPolicy(other, protectedReviewed()); b != nil || !errors.Is(err, ErrCorrupt) {
-		t.Errorf("encodeRefPolicy = %x, %v, want ErrCorrupt", b, err)
+	if b, err := Encode(other, protectedReviewed()); b != nil || !errors.Is(err, ErrCorrupt) {
+		t.Errorf("Encode = %x, %v, want ErrCorrupt", b, err)
 	}
-	if m, err := decodeRefPolicy(other, stored(t, protectedReviewed())); m != nil || !errors.Is(err, ErrCorrupt) {
-		t.Errorf("decodeRefPolicy = %v, %v, want ErrCorrupt", m, err)
+	if m, err := Decode(other, stored(t, protectedReviewed())); m != nil || !errors.Is(err, ErrCorrupt) {
+		t.Errorf("Decode = %v, %v, want ErrCorrupt", m, err)
 	}
 }
 
@@ -223,32 +215,28 @@ func TestRefPolicyInOlderVersion(t *testing.T) {
 			}
 
 			// open refuses it before it decodes the policy.
-			if m, err := open(finish(append(plain, field...)), version); m != nil || !errors.Is(err, ErrCorrupt) {
+			if m, err := open(finish(append(plain, field...))); m != nil || !errors.Is(err, ErrCorrupt) {
 				t.Errorf("%s, version %d: open = %v, %v, want ErrCorrupt", name, version, m, err)
 			}
 		}
 	}
 }
 
-// No flipped bit gives a manifest that any decoder accepts.
+// No flipped bit gives a manifest that Decode accepts, such as one of a version without a policy.
 func TestRefPolicyFlippedBits(t *testing.T) {
 	for name, m := range map[string]*margitv1.Manifest{"without review": protected(), "with review": protectedReviewed()} {
-		good, err := encodeRefPolicy(reviewRepo, m)
+		good, err := Encode(reviewRepo, m)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := range len(good) * 8 {
 			b := bytes.Clone(good)
 			b[i/8] ^= 1 << (i % 8)
-			_, errPolicy := decodeRefPolicy(reviewRepo, b)
-			_, errDecode := Decode(reviewRepo, b)
-			for _, err := range []error{errPolicy, errDecode} {
-				if !errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrSchemaVersion) {
-					t.Errorf("%s: byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", name, i/8, i%8, err)
-				}
+			if _, err := Decode(reviewRepo, b); !errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrSchemaVersion) {
+				t.Errorf("%s: byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", name, i/8, i%8, err)
 			}
 		}
-		if _, err := decodeRefPolicy(reviewRepo, good[:len(good)-checksumSize]); !errors.Is(err, ErrCorrupt) {
+		if _, err := Decode(reviewRepo, good[:len(good)-checksumSize]); !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: no checksum: got %v, want ErrCorrupt", name, err)
 		}
 	}
@@ -277,34 +265,9 @@ func FuzzDecodeRefPolicy(f *testing.F) {
 		f.Add(b[:len(b)-checksumSize])
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
-		checkDecodeRefPolicy(t, b)
+		checkDecode(t, b)
 
 		// As in FuzzDecodeReview, the fuzzer can't find a checksum.
-		checkDecodeRefPolicy(t, withChecksum(b))
+		checkDecode(t, withChecksum(b))
 	})
-}
-
-func checkDecodeRefPolicy(t *testing.T, b []byte) {
-	t.Helper()
-	m, err := decodeRefPolicy(reviewRepo, b)
-	if err != nil {
-		known := errors.Is(err, ErrCorrupt) || errors.Is(err, ErrSchemaVersion) || errors.Is(err, ErrRefs) || errors.Is(err, ErrDefaultBranch)
-		if m != nil || !known {
-			t.Fatalf("decodeRefPolicy = %v, %v, want no manifest and a known error", m, err)
-		}
-		return
-	}
-	if err := CheckRefPolicy(m.GetRefPolicy()); err != nil {
-		t.Fatalf("decoded an invalid policy: %v", err)
-	}
-	if _, err := Decode(reviewRepo, b); !errors.Is(err, ErrSchemaVersion) {
-		t.Fatalf("Decode of a version 4 manifest = %v, want ErrSchemaVersion", err)
-	}
-	out, err := encodeRefPolicy(reviewRepo, m)
-	if err != nil {
-		t.Fatalf("encodeRefPolicy of a decoded manifest: %v", err)
-	}
-	if m2, err := decodeRefPolicy(reviewRepo, out); err != nil || !proto.Equal(m, m2) {
-		t.Fatalf("re-encoded manifest = %v, %v, want %v", m2, err, m)
-	}
 }

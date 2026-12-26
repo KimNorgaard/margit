@@ -44,7 +44,7 @@ message Entry {
   // if it found none, and in entries written before margit recorded it. Never
   // infer it from actor. See docs/adr/0086-approval-attestations.md.
   string actor_account_id = 9;
-  // SHA-384 of Manifest.ref_policy. Empty in every entry so far. See
+  // SHA-384 of Manifest.ref_policy. Empty if the manifest has none. See
   // docs/adr/0093-ref-policy.md.
   bytes ref_policy_sha384 = 10;
   oneof body {

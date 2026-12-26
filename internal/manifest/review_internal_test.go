@@ -105,7 +105,7 @@ func TestReviewRefused(t *testing.T) {
 	}{
 		"version 0":             {func(m *margitv1.Manifest) { m.SchemaVersion = 0 }, ErrSchemaVersion},
 		"version 2 with review": {func(m *margitv1.Manifest) { m.SchemaVersion = 2 }, ErrCorrupt},
-		"version 4":             {func(m *margitv1.Manifest) { m.SchemaVersion = 4 }, ErrSchemaVersion},
+		"version 4, no policy":  {func(m *margitv1.Manifest) { m.SchemaVersion = 4 }, ErrRefPolicy},
 		"ref policy":            {func(m *margitv1.Manifest) { m.RefPolicy = protected().GetRefPolicy() }, ErrCorrupt},
 		"unsorted refs":         {func(m *margitv1.Manifest) { m.Refs = append(m.Refs, m.GetRefs()...) }, ErrRefs},
 		"default branch":        {func(m *margitv1.Manifest) { m.DefaultBranch = nil }, ErrDefaultBranch},
@@ -210,15 +210,15 @@ func FuzzDecodeReview(f *testing.F) {
 	}
 	f.Add([]byte{0xff})
 	f.Fuzz(func(t *testing.T, b []byte) {
-		checkDecodeReview(t, b)
+		checkDecode(t, b)
 
 		// The fuzzer can't find a checksum, so this input has one. Without it,
 		// few inputs would get to the validation.
-		checkDecodeReview(t, withChecksum(b))
+		checkDecode(t, withChecksum(b))
 	})
 }
 
-func checkDecodeReview(t *testing.T, b []byte) {
+func checkDecode(t *testing.T, b []byte) {
 	t.Helper()
 	m, err := Decode(reviewRepo, b)
 	if err != nil {
@@ -228,8 +228,14 @@ func checkDecodeReview(t *testing.T, b []byte) {
 		}
 		return
 	}
-	if v := m.GetSchemaVersion(); (m.GetReview() != nil) != (v == ReviewSchemaVersion) {
-		t.Fatalf("version %d with review state %v", v, m.GetReview())
+	v, review, policy := m.GetSchemaVersion(), m.GetReview() != nil, m.GetRefPolicy() != nil
+	if policy != (v == RefPolicySchemaVersion) || review != (v == ReviewSchemaVersion) && !policy {
+		t.Fatalf("version %d with review state %v and ref policy %v", v, m.GetReview(), m.GetRefPolicy())
+	}
+	if policy {
+		if err := CheckRefPolicy(m.GetRefPolicy()); err != nil {
+			t.Fatalf("decoded an invalid policy: %v", err)
+		}
 	}
 	out, err := Encode(reviewRepo, m)
 	if err != nil {

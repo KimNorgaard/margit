@@ -84,7 +84,7 @@ func TestMaintainerAbandonedEnable(t *testing.T) {
 		}},
 		"unknown manifest version": {marker: initial, issue: true, age: gc.Retention + time.Second, change: func(t *testing.T, s *fake.Store, m *margitv1.Manifest) {
 			t.Helper()
-			m.SchemaVersion = manifest.ReviewSchemaVersion + 1
+			m.SchemaVersion = manifest.RefPolicySchemaVersion + 1
 			b, err := proto.Marshal(m)
 			if err != nil {
 				t.Fatal(err)
@@ -150,9 +150,17 @@ func TestMaintainerAbandonedEnable(t *testing.T) {
 }
 
 // TestMaintainerReviewNodes checks that the maintenance of serve records the
-// review state of a stored version 3 manifest, and a window later deletes the
+// review state of a stored version 3 or 4 manifest, and a window later deletes the
 // nodes that a push replaced and no others.
 func TestMaintainerReviewNodes(t *testing.T) {
+	t.Run("version 3", func(t *testing.T) { maintainReviewNodes(t, nil) })
+	t.Run("version 4", func(t *testing.T) {
+		maintainReviewNodes(t, &margitv1.RefPolicy{Revision: markerULID})
+	})
+}
+
+func maintainReviewNodes(t *testing.T, policy *margitv1.RefPolicy) {
+	t.Helper()
 	const marker = "initial-" + markerULID
 	c := reviewGCConfig(t, marker, "-token-issue-key-id="+tokenKeyID(t))
 	signer, keys, _, _, err := loadLocal(c)
@@ -189,6 +197,9 @@ func TestMaintainerReviewNodes(t *testing.T) {
 		}
 
 		snap := waltest.EnableReview(t, s, signer, markerRepo, marker)
+		if policy != nil {
+			snap = waltest.SetRefPolicy(t, s, signer, markerRepo, policy)
+		}
 		snap, err = w.PushReview(t.Context(), wal.Actor{}, markerRepo, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: strings.Repeat("1", 40)}}, nil, nil, wal.Review{
 			Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
 				return nil, nil
