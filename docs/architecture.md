@@ -704,6 +704,9 @@ The format, its validation, its hash, the manifest version that holds it and the
   If authentication found a human account, the entry names that too.
   An entry without an account ID, such as one from before the field existed, has an unknown account.
   It commits with the change, so the record can't diverge from it.
+- The entry that cancels a merge names the forge client, as `forge:<client-id>`, and no token or account ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
+  WAL read shows only `forge`, because any signed-in reader of the repository can read the log.
+  Nothing writes such an entry yet.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.

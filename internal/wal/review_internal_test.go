@@ -986,8 +986,12 @@ func TestAttemptReviewRefused(t *testing.T) {
 		"version registration": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.Body = &margitv1.Entry_RegisterVersion{}
 		}, want: errReviewBatch},
-		"approval":          {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.Body = &margitv1.Entry_Approve{} }, want: errReviewBatch},
-		"withdrawal":        {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.Body = &margitv1.Entry_Withdraw{} }, want: errReviewBatch},
+		"approval":   {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.Body = &margitv1.Entry_Approve{} }, want: errReviewBatch},
+		"withdrawal": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.Body = &margitv1.Entry_Withdraw{} }, want: errReviewBatch},
+		"merge": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.GetPush().Merge = &margitv1.MergeBinding{}
+		}, want: errReviewBatch},
+		"cancellation":      {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.Body = &margitv1.Entry_CancelMerge{} }, want: errReviewBatch},
 		"push without refs": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.GetPush().Updates = nil }, want: errReviewBatch},
 		"repeated ref": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.GetPush().Updates = append(e.GetPush().Updates, moveRef(1))

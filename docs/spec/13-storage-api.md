@@ -603,7 +603,7 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 | --- | --- |
 | `seq` | The sequence number |
 | `time` | The writing pod's clock when it wrote the entry |
-| `actor`, `actor_token_id`, `request_id` | Who caused the change, empty in entries written before margit recorded them |
+| `actor`, `actor_token_id`, `request_id` | Who caused the change, empty in entries written before margit recorded them. In the cancellation of a merge, `actor` is the text `forge` and `actor_token_id` is empty |
 | `key_ids` | The IDs of the keys that signed the entry |
 | `push` | `updates`, the ref updates, each with `ref`, `ref_raw`, `old_oid` and `new_oid` |
 | `create_repository` | `org`, `name` and `default_branch` |
@@ -611,11 +611,12 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 | `set_visibility` | `old` and `new`, each `public` or `private` |
 | `enable_review` | `marker`, the review marker of the repository ([Spec 4, Data formats](04-formats.md), section 4.7) |
 
-Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in four cases where none is.
+Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in five cases where none is.
 The first is an entry body this server doesn't know.
 The second is a registration, `RegisterPullRequest` or `RegisterVersion` ([Spec 4, Data formats](04-formats.md), section 4.8).
 The third is an approval or its withdrawal, `Approve` or `Withdraw` (section 4.9 there).
-The fourth is a `SetRefPolicy` entry, because `WALEntry` has no field for one yet.
+The fourth is the cancellation of a merge, `CancelMerge` (section 4.11 there).
+The fifth is a `SetRefPolicy` entry, because `WALEntry` has no field for one yet.
 `ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
 `WALEntry` leaves out the `actor_account_id` of the stored entry.
@@ -624,13 +625,22 @@ Branch names in `create_repository` and `set_default_branch` have each run of by
 Storage commits a registration before the forge publishes the pull request or version, and the forge may never publish it.
 Storage can't tell the two cases apart, so the log hides the content of every registration ([ADR 0090](../adr/0090-browser-review-actions.md#registration-and-retries)).
 An approval or a withdrawal names a registered version, so the log hides its content too.
+So do a merge and its cancellation, and their bindings also name the forge client.
+The signed `actor` of a cancellation holds the client ID too ([ADR 0101](../adr/0101-forge-cancellation-actor.md#wal-read)).
+A merge still moves a ref, which every reader of the repository can see, so it appears as a `push` with its one update and nothing that marks it as a merge.
 
 - A server MUST NOT return the pull request ID, version ID, refs or commits of a registration in a `WALEntry`.
 - A server MUST NOT return any field of an `Approve` or a `Withdraw` in a `WALEntry`.
   The entry's own `actor` and `actor_token_id` stay visible, although an approval repeats them.
+- A server MUST NOT return any field of `Push.merge` or of a `CancelMerge` in a `WALEntry`.
+  The ref update and the `actor` of a merge stay visible, although the binding repeats them.
+- A server MUST return `forge` as the `actor` of a `CancelMerge`, to every caller including a host admin.
+- A server MUST NOT put the client ID or a value of the binding, except the repository ID, in an error, a log line or a verify report about a `CancelMerge`.
 
 The entry still appears with its other fields, because leaving it out would be a silent hole.
 A reader therefore learns that the `actor` changed something at that `time`, and can guess that it was one of these.
+The entry of a cancellation shows that a forge cancelled a merge, but not which forge or which merge.
+An operator finds both in the signed entry in the bucket.
 
 ## 10. Audit log
 
@@ -779,7 +789,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
-   `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve` and `Withdraw` change neither these three nor the policy, so there is nothing to undo.
+   `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw` and `CancelMerge` change neither these three nor the policy, so there is nothing to undo.
    `SetRefPolicy` requires the policy to be `new`, which its own `ref_policy_sha384` covers, and sets it to `old`.
    Every entry requires the policy to match its `ref_policy_sha384`, where an empty one means no policy.
    The replay takes the policy to start from out of the first entry, because the walk has compared that entry with the manifest.

@@ -589,9 +589,9 @@ type WALEnableReview struct {
 	Marker string `json:"marker"`
 }
 
-// WALEntry One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, for an approval or its withdrawal, or for a body this server doesn't know.
+// WALEntry One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, for an approval or its withdrawal, for the cancellation of a merge, or for a body this server doesn't know.
 type WALEntry struct {
-	// Actor The subject of the principal that caused the entry, empty in entries written before margit recorded it.
+	// Actor The subject of the principal that caused the entry, or the text forge in the cancellation of a merge. Empty in entries written before margit recorded it.
 	Actor        string `json:"actor"`
 	ActorTokenId string `json:"actor_token_id"`
 
@@ -604,7 +604,7 @@ type WALEntry struct {
 	// KeyIds The keys that signed the entry.
 	KeyIds []string `json:"key_ids"`
 
-	// Push A push.
+	// Push A push, or the merge of a pull request, which looks like any other push here.
 	Push      *WALPush `json:"push,omitempty"`
 	RequestId string   `json:"request_id"`
 
@@ -626,7 +626,7 @@ type WALEntryList struct {
 	Entries []WALEntry `json:"entries"`
 }
 
-// WALPush A push.
+// WALPush A push, or the merge of a pull request, which looks like any other push here.
 type WALPush struct {
 	Updates []WALRefUpdate `json:"updates"`
 }

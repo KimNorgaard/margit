@@ -17,8 +17,9 @@ import (
 // binding holds.
 var ErrBinding = errors.New("reviewindex: invalid merge binding")
 
-// The rest of a record of maxRecordSize fits the largest key and receipt.
-const maxBindingSize = 3584
+// MaxBindingSize is the most bytes that an encoded merge binding can have. The
+// rest of a record of maxRecordSize fits the largest key and receipt.
+const MaxBindingSize = 3584
 
 // EncodeMergeBinding returns the encoded b, or ErrBinding if b is invalid. It
 // checks only the form of the values. The largest valid binding encodes to
@@ -38,8 +39,8 @@ func EncodeMergeBinding(b *margitv1.MergeBinding) ([]byte, error) {
 // checks only the form of the values, not that they match a registration, the
 // caller or each other.
 func DecodeMergeBinding(enc []byte) (*margitv1.MergeBinding, error) {
-	if len(enc) > maxBindingSize {
-		return nil, fmt.Errorf("%w: over the limit of %d bytes", ErrBinding, maxBindingSize)
+	if len(enc) > MaxBindingSize {
+		return nil, fmt.Errorf("%w: over the limit of %d bytes", ErrBinding, MaxBindingSize)
 	}
 
 	// The error of Unmarshal could repeat what the binding holds.

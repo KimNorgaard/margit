@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"crypto/sha512"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -297,6 +300,108 @@ func TestWALRegister(t *testing.T) {
 	}
 	if rep := v.report(t); len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
 		t.Errorf("verify = %v, stopped at %v, want no problem and a whole replay", rep.Problems, rep.ReplayStoppedAt)
+	}
+}
+
+// Every caller sees a merge as a push of its ref update by the person who merged,
+// and a cancellation without a body and by "forge", without the client ID. Neither
+// shows the binding. Verify replays both.
+func TestWALMerge(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	merge, cancel := merges()
+	i := slices.IndexFunc(m.GetRefs(), func(r *margitv1.Ref) bool { return string(r.GetName()) == "refs/heads/main" })
+	if i < 0 {
+		t.Fatal("no refs/heads/main")
+	}
+	b, target := merge.GetPush().GetMerge(), m.GetRefs()[i].GetOid()
+	b.TargetOid, b.MergeBase, merge.GetPush().Updates[0].OldOid = target, target, target
+	b.SourceOid = strings.Repeat("d", 40)
+	merge.GetPush().Updates[0].NewOid = b.GetSourceOid()
+	for _, e := range []*margitv1.Entry{cancel, merge} {
+		m.Seq++
+		if e == merge {
+			m.Refs[i].Oid = b.GetSourceOid()
+		}
+		setBindingRepo(e, v.id)
+		e.Seq, e.StateSha384 = m.GetSeq(), stateHash(t, m)
+		m.Entries = append(m.GetEntries(), v.putEntry(t, e))
+	}
+	v.putManifest(t, m)
+
+	path := "/-/api/v1/repos/acme/app/wal"
+	routes := map[string][]map[string]any{}
+	for _, caller := range []string{"appreader", "admin"} {
+		var list struct {
+			Entries []map[string]any `json:"entries"`
+		}
+		v.do("GET", path+"?limit=2", caller, "").decode(t, http.StatusOK, &list)
+		var single [2]map[string]any
+		for i := range single {
+			v.do("GET", fmt.Sprintf("%s/%d", path, m.GetSeq()-uint64(i)), caller, "").decode(t, http.StatusOK, &single[i])
+		}
+		routes[caller+", list"], routes[caller+", single"] = list.Entries, single[:]
+	}
+	meta := []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}
+	push := map[string]any{"updates": []any{map[string]any{
+		"ref": "refs/heads/main", "ref_raw": "cmVmcy9oZWFkcy9tYWlu", "old_oid": target, "new_oid": b.GetSourceOid(),
+	}}}
+	for route, got := range routes {
+		if len(got) != 2 {
+			t.Fatalf("%s: %d entries, want 2", route, len(got))
+		}
+
+		// Exact sets of fields, so a new one can't carry the binding.
+		if keys := slices.Sorted(maps.Keys(got[0])); !slices.Equal(keys, slices.Sorted(slices.Values(append(slices.Clone(meta), "push")))) {
+			t.Errorf("%s: merge has fields %v", route, keys)
+		}
+		if !reflect.DeepEqual(got[0]["push"], push) || got[0]["actor"] != merge.GetActor() {
+			t.Errorf("%s: merge = %v, want push %v by %s", route, got[0], push, merge.GetActor())
+		}
+		if keys := slices.Sorted(maps.Keys(got[1])); !slices.Equal(keys, meta) {
+			t.Errorf("%s: cancellation has fields %v, want no body", route, keys)
+		}
+		if got[1]["actor"] != "forge" || got[1]["actor_token_id"] != "" || got[1]["request_id"] != cancel.GetRequestId() {
+			t.Errorf("%s: cancellation = %v, want its request ID and the actor forge", route, got[1])
+		}
+		if err := checkNoBinding(fmt.Sprint(got[1]), cancel.GetCancelMerge().GetMerge()); err != nil {
+			t.Errorf("%s: cancellation: %v", route, err)
+		}
+	}
+	if rep := v.report(t); len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
+		t.Errorf("verify = %v, stopped at %v, want no problem and a whole replay", rep.Problems, rep.ReplayStoppedAt)
+	}
+}
+
+// A signed cancellation that breaks a rule fails the read. Neither the response
+// nor the log says which client or merge it was.
+func TestWALCancelMergeCorrupt(t *testing.T) {
+	var log lockedBuffer
+	e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) { c.Log = slog.New(slog.NewTextHandler(&log, nil)) })
+	v := &verifyEnv{walEnv: walOn(t, e)}
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	_, cancel := merges()
+	setBindingRepo(cancel, v.id)
+	m.Seq++
+	cancel.Seq, cancel.RepoId, cancel.StateSha384, cancel.Actor = m.GetSeq(), v.id, stateHash(t, m), "forge:client-8"
+	raw, err := proto.Marshal(cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Entries = append(m.GetEntries(), v.putSigned(t, m.GetSeq(), raw))
+	v.putManifest(t, m)
+
+	r := v.do("GET", fmt.Sprintf("/-/api/v1/repos/acme/app/wal/%d", m.GetSeq()), "appreader", "")
+	if r.status != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500", r.status)
+	}
+	if !strings.Contains(log.String(), "cancel merge: ") {
+		t.Errorf("log %q, want the reason", log.String())
+	}
+	for _, text := range []string{string(r.body), log.String()} {
+		if err := checkNoBinding(text, cancel.GetCancelMerge().GetMerge()); err != nil || strings.Contains(text, "client-8") {
+			t.Errorf("%q names the client or the merge: %v", text, err)
+		}
 	}
 }
 

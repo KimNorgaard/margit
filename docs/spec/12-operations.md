@@ -252,6 +252,7 @@ Whoever can change the file can add a client.
 A client has two digests only while its secret rotates.
 The operator adds the digest of the new secret, switches the forge, and then removes the old digest.
 The client ID stays the same, because records of the client's operations name it.
+The signed entry of a cancelled merge names it too, and is kept forever ([Spec 4, Data formats](04-formats.md), section 4.11).
 A pod reads the file once, at startup, so each change takes effect when the pod restarts.
 
 - If the operator configures a client file, a pod MUST refuse to start when the path is empty, or when the file is missing, unreadable or larger than 1 MiB.
@@ -265,6 +266,8 @@ A pod reads the file once, at startup, so each change takes effect when the pod 
   For an invalid or repeated ID or digest, the pod gives the position of the client, and of the value in its list, instead.
   For a file that is not of the form above, such as one with a syntax error, an unknown or repeated member or a value of the wrong type, it reports only that, without a position.
 - A pod MUST check the client file before it sends any request to the object store.
+- An operator MUST NOT give a client ID to another forge, even after the first one is gone.
+  Old entries would then seem to come from the new forge.
 
 ## References
 

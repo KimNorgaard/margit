@@ -68,8 +68,8 @@ func checkBindingSize(b []byte) error {
 		}
 		b = b[n:]
 	}
-	if size > maxBindingSize {
-		return fmt.Errorf("merge binding over the limit of %d bytes", maxBindingSize)
+	if size > MaxBindingSize {
+		return fmt.Errorf("merge binding over the limit of %d bytes", MaxBindingSize)
 	}
 	return nil
 }

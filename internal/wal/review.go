@@ -345,11 +345,14 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 // reviewRecords returns the review records that need no look at the index, with e's
 // seq. A push has one for each ref it updates or deletes, and one for each
 // introduced commit, under the account in e or Unattributed if e has none. A
-// settings change has none. Any other body is refused, because its records would
-// be lost, and so are more than MaxIntroduced commits.
+// settings change has none. A merge and any other body are refused, because their
+// records would be lost, and so are more than MaxIntroduced commits.
 func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_Push:
+		if e.GetPush().GetMerge() != nil {
+			return nil, fmt.Errorf("%w: a merge needs an operation record", errReviewBatch)
+		}
 	case *margitv1.Entry_SetDefaultBranch, *margitv1.Entry_SetVisibility, *margitv1.Entry_SetRefPolicy:
 		if len(introduced) > 0 {
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)

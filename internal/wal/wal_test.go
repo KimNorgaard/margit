@@ -3,6 +3,7 @@ package wal_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -121,7 +122,7 @@ func TestEnableReviewRefused(t *testing.T) {
 func TestReviewSequence(t *testing.T) {
 	for name, e := range map[string]*margitv1.Entry{
 		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(),
-		"approve": approve(), "withdraw": withdraw(), "set ref policy": setPolicy(t),
+		"approve": approve(), "withdraw": withdraw(), "merge": merge(), "cancel merge": cancelMerge(), "set ref policy": setPolicy(t),
 	} {
 		for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
 			e.Seq = seq
@@ -410,6 +411,7 @@ func TestEncodeRegisterUnknown(t *testing.T) {
 const (
 	otherID              = "01ARYZ6S41TSV4RRFFQ69G5FA3"
 	reviewerCredentialID = "01ARYZ6S41TSV4RRFFQ69G5FA4"
+	requestID            = "01ARYZ6S41TSV4RRFFQ69G5FB1"
 )
 
 func approve() *margitv1.Entry {
@@ -589,6 +591,345 @@ func TestEncodeVoteUnknown(t *testing.T) {
 	}
 }
 
+func mergeBinding() *margitv1.MergeBinding {
+	return &margitv1.MergeBinding{
+		OperationId: otherID, RequestDigest: bytes.Repeat([]byte{3}, 48), Marker: marker, ForgeClientId: "forge-1",
+		RepoId: "01JF0000000000000000000000", PullRequestId: pullRequestID, VersionId: versionID,
+		SourceRef: []byte("refs/heads/topic"), TargetRef: []byte("refs/heads/\xff"),
+		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("b", 40),
+		ActorAccountId: accountID, ActorSubject: alice,
+	}
+}
+
+func merge() *margitv1.Entry {
+	return &margitv1.Entry{
+		Seq: 10, RepoId: "01JF0000000000000000000000", Actor: alice, ActorAccountId: accountID, ActorTokenId: reviewerCredentialID,
+		Body: &margitv1.Entry_Push{Push: &margitv1.Push{
+			Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/\xff"), OldOid: strings.Repeat("b", 40), NewOid: strings.Repeat("a", 40)}},
+			Merge:   mergeBinding(),
+		}},
+	}
+}
+
+func cancelMerge() *margitv1.Entry {
+	return &margitv1.Entry{
+		Seq: 11, RepoId: "01JF0000000000000000000000", Actor: "forge:forge-1", RequestId: requestID,
+		Body: &margitv1.Entry_CancelMerge{CancelMerge: &margitv1.CancelMerge{Merge: mergeBinding()}},
+	}
+}
+
+// maxBinding is the limit in docs/adr/0089-review-index.md.
+const maxBinding = 3584
+
+// padding returns n bytes of a binding, which hold only its source ref. n must
+// leave the ref a 2-byte length.
+func padding(t *testing.T, n int) []byte {
+	t.Helper()
+	b := bytesField(8, make([]byte, n-3))
+	if len(b) != n {
+		t.Fatalf("padding has %d bytes, want %d", len(b), n)
+	}
+	return b
+}
+
+func TestMerge(t *testing.T) {
+	binding := marshal(t, mergeBinding())
+	updates := marshal(t, &margitv1.Push{Updates: merge().GetPush().GetUpdates()})
+
+	// A field that a later release adds to the body doesn't make it corrupt.
+	newer, newerCancel := merge(), cancelMerge()
+	newer.GetPush().ProtoReflect().SetUnknown(field(99))
+	newerCancel.GetCancelMerge().ProtoReflect().SetUnknown(field(99))
+
+	// Storage refuses to merge these, and the forge must still be able to cancel.
+	diverged, equal := cancelMerge(), cancelMerge()
+	diverged.GetCancelMerge().Merge.MergeBase = strings.Repeat("c", 40)
+	equal.GetCancelMerge().Merge.SourceOid = strings.Repeat("b", 40)
+
+	for name, tt := range map[string]struct {
+		entry *margitv1.Entry
+		body  []byte
+	}{
+		"merge":                   {merge(), bytesField(16, append(updates, bytesField(3, binding)...))},
+		"merge with a new field":  {newer, bytesField(16, bytes.Join([][]byte{updates, bytesField(3, binding), field(99)}, nil))},
+		"cancel":                  {cancelMerge(), bytesField(25, bytesField(1, binding))},
+		"cancel with a new field": {newerCancel, bytesField(25, append(bytesField(1, binding), field(99)...))},
+		"cancel a diverged merge": {diverged, bytesField(25, bytesField(1, marshal(t, diverged.GetCancelMerge().GetMerge())))},
+		"cancel an empty merge":   {equal, bytesField(25, bytesField(1, marshal(t, equal.GetCancelMerge().GetMerge())))},
+	} {
+		b, err := wal.Encode(tt.entry, signingtest.Signer())
+		if err != nil {
+			t.Fatalf("%s: Encode: %v", name, err)
+		}
+		se, got, err := wal.Decode(b)
+		if err != nil || !proto.Equal(got, tt.entry) {
+			t.Fatalf("%s: Decode = %v, %v, want %v", name, got, err, tt.entry)
+		}
+		if !bytes.HasSuffix(se.GetEntry(), tt.body) {
+			t.Errorf("%s: entry = %x, want it to end in %x", name, se.GetEntry(), tt.body)
+		}
+	}
+}
+
+// The rules for the values themselves are tested in internal/reviewindex.
+func TestMergeRefused(t *testing.T) {
+	bob := authn.HumanSubject("https://issuer.example", "bob")
+	tests := map[string]*margitv1.Entry{}
+	for name, change := range map[string]func(*margitv1.Entry, *margitv1.MergeBinding){
+		"empty binding":               func(_ *margitv1.Entry, b *margitv1.MergeBinding) { proto.Reset(b) },
+		"no digest":                   func(_ *margitv1.Entry, b *margitv1.MergeBinding) { b.RequestDigest = nil },
+		"restored marker":             func(_ *margitv1.Entry, b *margitv1.MergeBinding) { b.Marker = "restored-" + otherID },
+		"unknown binding field":       func(_ *margitv1.Entry, b *margitv1.MergeBinding) { b.ProtoReflect().SetUnknown(field(99)) },
+		"other repository":            func(_ *margitv1.Entry, b *margitv1.MergeBinding) { b.RepoId = otherID },
+		"entry of another repository": func(e *margitv1.Entry, _ *margitv1.MergeBinding) { e.RepoId = otherID },
+	} {
+		m, c := merge(), cancelMerge()
+		change(m, m.GetPush().GetMerge())
+		change(c, c.GetCancelMerge().GetMerge())
+		tests["merge, "+name], tests["cancel, "+name] = m, c
+	}
+	for name, change := range map[string]func(*margitv1.Entry, *margitv1.Push){
+		"no actor":          func(e *margitv1.Entry, _ *margitv1.Push) { e.Actor = "" },
+		"other actor":       func(e *margitv1.Entry, _ *margitv1.Push) { e.Actor = bob },
+		"no account":        func(e *margitv1.Entry, _ *margitv1.Push) { e.ActorAccountId = "" },
+		"other account":     func(e *margitv1.Entry, _ *margitv1.Push) { e.ActorAccountId = otherID },
+		"diverged branches": func(_ *margitv1.Entry, p *margitv1.Push) { p.Merge.MergeBase = strings.Repeat("c", 40) },
+		"equal tips": func(_ *margitv1.Entry, p *margitv1.Push) {
+			p.Merge.SourceOid, p.Updates[0].NewOid = p.GetMerge().GetTargetOid(), p.GetMerge().GetTargetOid()
+		},
+		"pack":      func(_ *margitv1.Entry, p *margitv1.Push) { p.Pack = &margitv1.Pack{} },
+		"no update": func(_ *margitv1.Entry, p *margitv1.Push) { p.Updates = nil },
+		"another update": func(_ *margitv1.Entry, p *margitv1.Push) {
+			p.Updates = append(p.Updates, push().GetPush().GetUpdates()...)
+		},
+		"source ref":     func(_ *margitv1.Entry, p *margitv1.Push) { p.Updates[0].Ref = p.GetMerge().GetSourceRef() },
+		"new target ref": func(_ *margitv1.Entry, p *margitv1.Push) { p.Updates[0].OldOid = "" },
+		"other old OID":  func(_ *margitv1.Entry, p *margitv1.Push) { p.Updates[0].OldOid = strings.Repeat("c", 40) },
+		"deletion":       func(_ *margitv1.Entry, p *margitv1.Push) { p.Updates[0].NewOid = "" },
+		"other new OID":  func(_ *margitv1.Entry, p *margitv1.Push) { p.Updates[0].NewOid = strings.Repeat("c", 40) },
+	} {
+		e := merge()
+		change(e, e.GetPush())
+		tests["merge, "+name] = e
+	}
+	for name, change := range map[string]func(*margitv1.Entry){
+		"no binding":                       func(e *margitv1.Entry) { e.GetCancelMerge().Merge = nil },
+		"no actor":                         func(e *margitv1.Entry) { e.Actor = "" },
+		"person":                           func(e *margitv1.Entry) { e.Actor = alice },
+		"bare actor":                       func(e *margitv1.Entry) { e.Actor = "forge-1" },
+		"operator":                         func(e *margitv1.Entry) { e.Actor = "operator" },
+		"service account of the same name": func(e *margitv1.Entry) { e.Actor = "serviceaccount:forge-1" },
+		"actor of another client":          func(e *margitv1.Entry) { e.Actor = "forge:forge-2" },
+		"binding of another client":        func(e *margitv1.Entry) { e.GetCancelMerge().Merge.ForgeClientId = "forge-2" },
+		"token":                            func(e *margitv1.Entry) { e.ActorTokenId = reviewerCredentialID },
+		"account":                          func(e *margitv1.Entry) { e.ActorAccountId = accountID },
+		"no request ID":                    func(e *margitv1.Entry) { e.RequestId = "" },
+		"request ID that is no ULID":       func(e *margitv1.Entry) { e.RequestId = "request-1" },
+		"lowercase request ID":             func(e *margitv1.Entry) { e.RequestId = strings.ToLower(requestID) },
+	} {
+		e := cancelMerge()
+		change(e)
+		tests["cancel, "+name] = e
+	}
+	for name, e := range tests {
+		b, encErr := wal.Encode(e, signingtest.Signer())
+		if b != nil || encErr == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, encErr)
+		}
+		_, _, decErr := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, e)}))
+		if !errors.Is(decErr, wal.ErrCorrupt) {
+			t.Errorf("%s: Decode = %v, want ErrCorrupt", name, decErr)
+		}
+
+		// Errors end up in logs and verify reports, which may name neither the
+		// client nor what it wanted to merge.
+		text := fmt.Sprint(encErr, decErr)
+		for _, secret := range []string{"forge-1", "forge-2", otherID, marker, pullRequestID, versionID, "topic", strings.Repeat("a", 40), strings.Repeat("b", 40), accountID, alice} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s: error %q holds %q", name, text, secret)
+			}
+		}
+	}
+	for name, body := range map[string]*margitv1.Entry_CancelMerge{"wrapper": nil, "message": {}} {
+		if b, err := wal.Encode(&margitv1.Entry{Seq: 11, Body: body}, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("cancel, nil %s: Encode = %x, %v, want an error", name, b, err)
+		}
+	}
+}
+
+// Only a cancellation may name a forge client as its actor, because WAL read
+// hides the client ID in no other entry.
+func TestForgeActorReserved(t *testing.T) {
+	const actor = "forge:client-7"
+	unknownBody := &margitv1.Entry{Seq: 11}
+	unknownBody.ProtoReflect().SetUnknown(field(97))
+	tests := map[string]*margitv1.Entry{
+		"push": push(), "merge": merge(), "enable review": enableReview(marker),
+		"pull request": registerPullRequest(), "version": registerVersion(), "approve": approve(), "withdraw": withdraw(), "set ref policy": setPolicy(t),
+		"create repository":  {Seq: 1, Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{}}},
+		"set default branch": {Seq: 11, Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{}}},
+		"set visibility":     {Seq: 11, Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}},
+		"no body":            {Seq: 11}, "unknown body": unknownBody,
+	}
+	for _, e := range tests {
+		e.Actor = actor
+	}
+
+	noClient := push()
+	noClient.Actor = "forge:"
+	tests["no client ID"] = noClient
+
+	for name, e := range tests {
+		b, encErr := wal.Encode(e, signingtest.Signer())
+		_, _, decErr := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, e)}))
+		if b != nil || encErr == nil || !errors.Is(decErr, wal.ErrCorrupt) {
+			t.Errorf("%s: Encode = %x, %v, Decode = %v, want an error and ErrCorrupt", name, b, encErr, decErr)
+		}
+		for _, err := range []error{encErr, decErr} {
+			if text := fmt.Sprint(err); !strings.Contains(text, "the actor is a forge client") || strings.Contains(text, "client-7") {
+				t.Errorf("%s: error %q, want the reason without the client ID", name, text)
+			}
+		}
+	}
+
+	// A decoder takes this actor over the one in the entry. Encode refuses it as a
+	// known field among the unknown ones.
+	hidden := push()
+	hidden.ProtoReflect().SetUnknown(bytesField(4, []byte(actor)))
+	b, encErr := wal.Encode(hidden, noSigner{t})
+	_, _, decErr := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, hidden)}))
+	if b != nil || encErr == nil || !errors.Is(decErr, wal.ErrCorrupt) || strings.Contains(fmt.Sprint(encErr, decErr), "client-7") {
+		t.Errorf("actor in unknown fields: Encode = %x, %v, Decode = %v, want errors without the client ID", b, encErr, decErr)
+	}
+
+	// A subject that only resembles the form is an ordinary actor.
+	e := push()
+	e.Actor = "serviceaccount:forge"
+	if _, err := wal.Encode(e, signingtest.Signer()); err != nil {
+		t.Errorf("service account named forge: Encode: %v", err)
+	}
+}
+
+// The limit is on the bytes as received. A decoder keeps the last value of a
+// field and joins bindings, so the padding is gone after decoding.
+func TestMergeBindingSize(t *testing.T) {
+	size := len(marshal(t, mergeBinding()))
+	for name, tt := range map[string]struct {
+		entry *margitv1.Entry
+		body  protowire.Number
+		merge protowire.Number
+	}{
+		"merge":  {merge(), 16, 3},
+		"cancel": {cancelMerge(), 25, 1},
+	} {
+		for total, ok := range map[int]bool{maxBinding: true, maxBinding + 1: false} {
+			padded := append(bytesField(tt.body, bytesField(tt.merge, padding(t, total-size))), marshal(t, tt.entry)...)
+			_, got, err := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: padded}))
+			if ok && (err != nil || !proto.Equal(got, tt.entry)) || !ok && !errors.Is(err, wal.ErrCorrupt) {
+				t.Errorf("%s of %d bytes: Decode = %v, %v, want success %t", name, total, got, err, ok)
+			}
+		}
+	}
+}
+
+// Decode counts a binding that a later body replaces. Encode signs neither size,
+// because both hold a known field among the unknown ones.
+func TestDiscardedBindingSize(t *testing.T) {
+	pushBody := marshal(t, &margitv1.Entry{Body: push().GetBody()})
+	for total, ok := range map[int]bool{maxBinding: true, maxBinding + 1: false} {
+		for name, unknown := range map[string][]byte{
+			"cancel": append(bytesField(25, bytesField(1, padding(t, total))), pushBody...),
+			"merge":  bytes.Join([][]byte{bytesField(16, bytesField(3, padding(t, total))), bytesField(25, nil), pushBody}, nil),
+		} {
+			e := push()
+			e.ProtoReflect().SetUnknown(unknown)
+			raw := marshal(t, e)
+			_, got, err := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: raw}))
+			if ok && (err != nil || !proto.Equal(got, push())) || !ok && !errors.Is(err, wal.ErrCorrupt) {
+				t.Errorf("%s of %d bytes: Decode = %v, %v, want success %t", name, total, got, err, ok)
+			}
+			if b, err := wal.Encode(e, noSigner{t}); b != nil || err == nil {
+				t.Errorf("%s of %d bytes: Encode = %x, %v, want an error", name, total, b, err)
+			}
+		}
+	}
+}
+
+// A decoder takes a field of the wrong wire type for an unknown one, so without
+// a check these entries would be an ordinary push, a valid merge or
+// cancellation, or an entry of an unknown type.
+func TestMergeWireType(t *testing.T) {
+	varint := func(n protowire.Number) []byte {
+		return protowire.AppendVarint(protowire.AppendTag(nil, n, protowire.VarintType), 1)
+	}
+	inPush, inMerge, inCancel, noBody := push(), merge(), cancelMerge(), &margitv1.Entry{Seq: 11}
+	inPush.GetPush().ProtoReflect().SetUnknown(varint(3))
+	inMerge.GetPush().ProtoReflect().SetUnknown(varint(3))
+	inCancel.GetCancelMerge().ProtoReflect().SetUnknown(varint(1))
+	noBody.ProtoReflect().SetUnknown(varint(25))
+	for name, e := range map[string]*margitv1.Entry{"push": inPush, "merge": inMerge, "cancel": inCancel, "cancel body": noBody} {
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, err)
+		}
+		if _, _, err := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, e)})); !errors.Is(err, wal.ErrCorrupt) {
+			t.Errorf("%s: Decode = %v, want ErrCorrupt", name, err)
+		}
+	}
+}
+
+// A decoder takes a known field that Encode finds among the unknown ones over
+// the value that Encode checked, also when that value is valid.
+func TestEncodeMergeUnknown(t *testing.T) {
+	inPush, inMerge, inCancel := push(), merge(), cancelMerge()
+	inPush.GetPush().ProtoReflect().SetUnknown(marshal(t, &margitv1.Push{Merge: mergeBinding()}))
+	inMerge.GetPush().ProtoReflect().SetUnknown(marshal(t, &margitv1.Push{Merge: &margitv1.MergeBinding{VersionId: otherID}}))
+	inCancel.GetCancelMerge().ProtoReflect().SetUnknown(marshal(t, &margitv1.CancelMerge{Merge: &margitv1.MergeBinding{VersionId: otherID}}))
+	valid := merge()
+	valid.GetPush().Merge = nil
+	valid.GetPush().ProtoReflect().SetUnknown(marshal(t, &margitv1.Push{Merge: mergeBinding()}))
+	tests := map[string]*margitv1.Entry{
+		"merge in push": inPush, "valid merge in push": valid, "version in merge": inMerge, "version in cancel": inCancel,
+	}
+	for name, tt := range map[string]struct{ entry, unknown *margitv1.Entry }{
+		"merge over push":   {push(), merge()},
+		"push over merge":   {merge(), push()},
+		"cancel over push":  {push(), cancelMerge()},
+		"cancel over merge": {merge(), cancelMerge()},
+		"merge over cancel": {cancelMerge(), merge()},
+		"push over cancel":  {cancelMerge(), push()},
+	} {
+		tt.entry.ProtoReflect().SetUnknown(marshal(t, &margitv1.Entry{Body: tt.unknown.GetBody()}))
+		tests[name] = tt.entry
+	}
+	for name, e := range tests {
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, err)
+		}
+	}
+}
+
+// The rules for a merge leave every other push as it was, whatever its values.
+func TestPushWithoutMerge(t *testing.T) {
+	first, pack, unknown := push(), push(), push()
+	first.Seq = 1
+	pack.GetPush().Pack = &margitv1.Pack{Data: &margitv1.ObjectRef{Key: "k", Size: 1}}
+	pack.GetPush().Updates = append(pack.GetPush().Updates, &margitv1.RefUpdate{Ref: []byte("refs/tags/v1"), OldOid: "1"})
+	unknown.GetPush().ProtoReflect().SetUnknown(field(99))
+	for name, e := range map[string]*margitv1.Entry{
+		"sequence 1": first, "pack and deletion": pack, "unknown field": unknown,
+		"empty": {Seq: 4, Body: &margitv1.Entry_Push{Push: &margitv1.Push{}}},
+	} {
+		b, err := wal.Encode(e, signingtest.Signer())
+		if err != nil {
+			t.Errorf("%s: Encode: %v", name, err)
+			continue
+		}
+		if _, got, err := wal.Decode(b); err != nil || !proto.Equal(got, e) {
+			t.Errorf("%s: Decode = %v, %v, want %v", name, got, err, e)
+		}
+	}
+}
+
 // A body type added by a newer release decodes with no body, and the
 // entry's other fields stay readable.
 func TestUnknownBody(t *testing.T) {
@@ -660,7 +1001,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), setPolicy(f)} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), merge(), cancelMerge(), setPolicy(f)} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)

@@ -779,7 +779,7 @@ Every field is required, and these rules apply to them.
 - `marker` is `initial-` followed by a ULID.
   A merge commits only under the marker in the manifest, and that is never a `restored-` marker.
 
-A merge can also be cancelled, and the cancellation will name the same binding.
+A merge can also be cancelled, and the cancellation names the same binding.
 If the binding could be too large to store, the forge could neither finish nor cancel the merge, and the pull request would stay blocked.
 The size of a binding therefore has its own limit of 3,584 bytes, which leaves 512 bytes of a 4,096-byte record for the largest key and the outcome.
 A writer that encodes each field once, with the shortest varint for every tag and length, produces at most 2,720 bytes.
@@ -794,8 +794,8 @@ A valid binding shows only that its fields are well formed.
 It doesn't show that the version is registered, that the branches are at these commits, that the digest matches the request or that the person may merge.
 `request_digest` covers every other value of the binding, for every merge and its cancellation.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines the bytes it is computed over.
-An operation record holds a binding (Section 3.5.11), and the entry bodies that will hold one are not specified yet.
-Nothing writes a binding yet.
+An operation record (Section 3.5.11), `Push.merge` and `CancelMerge` (Section 4.11) hold a binding.
+Nothing writes any of them yet.
 
 #### 3.5.11. Operation records
 
@@ -985,6 +985,7 @@ flowchart LR
     regver["RegisterVersion"]
     approve["Approve"]
     withdraw["Withdraw"]
+    cancel["CancelMerge"]
     pol["SetRefPolicy"]
 
     se --> raw
@@ -1000,6 +1001,7 @@ flowchart LR
     entry --> regver
     entry --> approve
     entry --> withdraw
+    entry --> cancel
     entry --> pol
 ```
 
@@ -1039,14 +1041,14 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 1 | `seq` | `uint64` | Sequence number of this entry in the repository's WAL. |
 | 2 | `time` | `google.protobuf.Timestamp` | Timestamp from the writing pod's clock. |
 | 3 | `repo_id` | `string` | ULID of the repository that owns this entry. |
-| 4 | `actor` | `string` | Subject of the principal that caused the entry, empty when none did. |
+| 4 | `actor` | `string` | Subject of the principal that caused the entry, or `forge:<client-id>` in a merge cancellation (Section 4.11), empty when neither did. |
 | 5 | `actor_token_id` | `string` | ID of the access token the actor authenticated with, empty when none was used. |
 | 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
 | 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty when the manifest has none. |
 | 9 | `actor_account_id` | `string` | ULID of the actor's human account, empty when authentication found none. |
 | 10 | `ref_policy_sha384` | `bytes` | SHA-384 digest of `Manifest.ref_policy`, empty when the manifest has none. |
-| 16 | `push` | `Push` | `oneof body` case for a Git push. |
+| 16 | `push` | `Push` | `oneof body` case for a Git push or the merge of a pull request. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
 | 19 | `set_visibility` | `SetVisibility` | `oneof body` case for a visibility change. |
@@ -1055,9 +1057,8 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 22 | `register_version` | `RegisterVersion` | `oneof body` case for registering a later version of a pull request. |
 | 23 | `approve` | `Approve` | `oneof body` case for approving a registered version. |
 | 24 | `withdraw` | `Withdraw` | `oneof body` case for withdrawing an approval. |
+| 25 | `cancel_merge` | `CancelMerge` | `oneof body` case for cancelling a merge that didn't commit. |
 | 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
-
-Field 25 is taken by the `CancelMerge` entry of [ADR 0089](../adr/0089-review-index.md#commits), which is not specified yet.
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1069,6 +1070,7 @@ Pods do not share a synchronized clock, so log order comes from `seq`, never fro
 
 The WAL is the repository's audit log, so every entry says who caused it ([ADR 0026](../adr/0026-audit-log.md)).
 `actor` is a subject in the forms of [Spec 9, Authentication and authorization](09-auth.md), such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>`.
+The one exception is a merge cancellation, which a forge requests without a principal (Section 4.11).
 `actor_token_id` lets an operator who revokes a leaked token find every entry that token caused.
 `request_id` is the value of the `X-Request-Id` response header, which the server generates per request and also logs, so an entry can be matched to its log lines.
 The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
@@ -1083,7 +1085,7 @@ A subject can get an account after the request, so a later lookup could name an 
 - A writer that retries on a newer manifest MUST sign the same `actor_account_id` again, without another lookup.
 - A reader MUST take an empty `actor_account_id` as an unknown account and MUST NOT infer one from `actor`.
 
-The field is empty for service accounts, anonymous callers, operator commands, people without an account and pods with accounts off.
+The field is empty for service accounts, anonymous callers, operator commands, merge cancellations (Section 4.11), people without an account and pods with accounts off.
 It is also empty in entries written before the field existed, and those entries stay valid.
 A pod that doesn't know the field skips it when it reads an entry and leaves it out of the entries it writes, so an entry from such a pod also has an unknown account.
 
@@ -1145,7 +1147,8 @@ A pod refuses a manifest unless both match ([Spec 5, The write-ahead log and com
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
-Additional entry body types, such as merge cancellations, are not specified yet.
+The one exception is an entry with the `actor` of a merge cancellation, which a reader rejects (Section 4.11).
+Additional entry body types, such as one for the result of a required check, are not specified yet.
 
 An entry, or a message in it, can hold unknown fields from a newer release, and a writer that encodes it again keeps them (Section 6.1).
 As in a manifest (Section 3), a field that this specification defines could replace a value that the writer checked if it were among them.
@@ -1162,6 +1165,7 @@ When a push deletes refs or moves refs to commits already in the bucket, `pack` 
 | --- | --- | --- | --- |
 | 1 | `updates` | `repeated RefUpdate` | Ref creations, updates, and deletions in the push. |
 | 2 | `pack` | `Pack` | Pack uploaded by the push, unset when the push adds no objects. |
+| 3 | `merge` | `MergeBinding` | The merge that this entry commits, unset for every other push (Section 4.11). |
 
 Each element of `Push.updates` is a `RefUpdate`.
 Like `Ref.name`, `RefUpdate.ref` is `bytes` because Git allows non-UTF-8 ref names.
@@ -1364,6 +1368,67 @@ An entry that breaks a rule can't say which policy applied, so nothing may use t
 - A reader MUST reject an entry as corrupt if `old` or `new` takes more than 61,440 stored bytes, before it decodes the entry.
   The size is counted as in Section 3.6, for `old` and `new` separately, and all occurrences of each count together here too.
 - A writer MUST NOT sign an entry that a reader rejects under these rules.
+
+### 4.11. Merges and CancelMerge
+
+A merge moves the target branch of a pull request to the commit that was reviewed ([ADR 0076](../adr/0076-pull-request-versions.md)).
+It is a `Push` with `merge` set, so a reader that knows nothing about merges still sees which ref moved ([ADR 0087](../adr/0087-review-storage.md#formats)).
+`merge` is the binding of Section 3.5.10, and it lets the forge find out later that this exact merge committed.
+
+A forge can also give up on a merge, for example because storage refused it.
+A merge request that is still on its way could then commit after the forge reopened the pull request, so the forge cancels the merge first.
+`CancelMerge` records the cancellation.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `merge` | `MergeBinding` | The binding of the cancelled merge. |
+
+A merge or a cancellation is valid when these hold for both.
+
+- `merge` follows the rules of Section 3.5.10, which allow no unknown field.
+  Its limit of 3,584 bytes is on the bytes as stored, and all occurrences in an entry count together, because decoders join them.
+  That includes an occurrence in a body that a later one in the same entry replaces.
+- `Entry.cancel_merge`, `Push.merge` and `CancelMerge.merge` never occur with a wire type other than length-delimited.
+  A decoder takes such a field for an unknown one, so a merge would look like an ordinary push.
+- The `repo_id` of the binding equals that of the entry.
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+
+These hold for a merge too.
+
+- The person who merges is the entry's actor.
+  The binding's `actor_account_id` equals the entry's, and its `actor_subject` equals `actor`.
+- `updates` has one element, with `target_ref` as `ref`, `target_oid` as `old_oid` and `source_oid` as `new_oid`.
+- The merge is a fast-forward, so `merge_base` equals `target_oid`, and `source_oid` differs from it.
+- `pack` is unset, because the source branch already holds every commit.
+
+A forge sends a cancellation with only its own credential, so the entry names the forge and no person ([ADR 0101](../adr/0101-forge-cancellation-actor.md)).
+These hold for a cancellation too.
+
+- `actor` is `forge:` followed by the `forge_client_id` of the binding.
+  No other entry has an `actor` of this form.
+- `actor_token_id` and `actor_account_id` are empty.
+- `request_id` is a ULID as Section 3.5.1 spells it.
+
+The merge in a cancellation need not be a fast-forward.
+Storage refuses to commit such a merge, and the forge must still be able to cancel it.
+The binding names the person who, according to the forge, asked for the merge.
+Storage may never have received that request, so the entry doesn't prove that the person made it.
+
+`state_sha384` of a merge covers the moved ref, as for any push.
+A cancellation changes no ref, default branch or visibility, so its `state_sha384` equals that of the entry below.
+
+- A writer MUST NOT sign an entry with an invalid merge or cancellation.
+- A reader MUST reject an entry with an invalid merge or cancellation as corrupt.
+  A reader that took an invalid merge for an ordinary push would hide that the log no longer says which merge moved the branch.
+- A writer MUST NOT sign an entry whose `actor` starts with `forge:` unless its body is `CancelMerge`.
+- A reader MUST reject such an entry as corrupt, also when it doesn't recognize the body type.
+  WAL read hides the client ID only in a cancellation ([Spec 13, Storage API](13-storage-api.md), section 9), so it would show the ID in any other entry.
+
+These rules look at one entry.
+They don't show that the version is registered or approved, that the marker is the repository's, that the digest is that of the request, that `merge_base` is what git computes, which request a `request_id` belongs to, or that the merge wasn't cancelled before.
+A `Push` without `merge` follows none of them, except that its `actor` can't start with `forge:`.
+No server writes `merge` or `CancelMerge` yet.
+The commits that do are not specified yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -1802,6 +1867,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0008, Protobuf formats](../adr/0008-protobuf-formats.md).
 - [ADR 0012, Signing keys and signed WAL entries](../adr/0012-signing.md).
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
+- [ADR 0076, Pull request versions and fast-forward merges](../adr/0076-pull-request-versions.md).
 - [ADR 0087, Review storage](../adr/0087-review-storage.md).
 - [ADR 0089, Review index format](../adr/0089-review-index.md).
 - [ADR 0092, Browser merge](../adr/0092-browser-merge.md).
@@ -1947,8 +2013,8 @@ message Entry {
   // Pod clock.
   google.protobuf.Timestamp time = 2;
   string repo_id = 3;
-  // The subject of the principal that caused the entry. Empty in entries
-  // written before margit recorded it.
+  // The subject of the principal that caused the entry, or forge:<client-id> in
+  // a CancelMerge. Empty in entries written before margit recorded it.
   string actor = 4;
   // The ID of the token the actor authenticated with, or empty.
   string actor_token_id = 5;
@@ -1977,7 +2043,7 @@ message Entry {
     RegisterVersion register_version = 22;
     Approve approve = 23;
     Withdraw withdraw = 24;
-    // ADR 0089 assigns 25 to CancelMerge.
+    CancelMerge cancel_merge = 25;
     SetRefPolicy set_ref_policy = 26;
   }
 }
@@ -1986,6 +2052,10 @@ message Push {
   repeated RefUpdate updates = 1;
   // Unset when the push adds no objects.
   Pack pack = 2;
+  // Set only for the merge of a pull request, whose one update moves the target
+  // branch from target_oid to source_oid. The entry's actor merges. No release
+  // writes it yet. See docs/adr/0087-review-storage.md.
+  MergeBinding merge = 3;
 }
 
 message RefUpdate {
@@ -2085,6 +2155,16 @@ message Withdraw {
   // The account whose approval is withdrawn, a ULID.
   string reviewer_account_id = 5;
   ReviewWithdrawal withdrawal = 6;
+}
+
+// CancelMerge records that a forge client cancelled its own merge before it
+// committed. The entry's actor is forge:<client-id>, with the client in the
+// binding. It has a request ID, but no token ID or account ID, because no person
+// made the request. No release writes it yet. See
+// docs/adr/0101-forge-cancellation-actor.md.
+message CancelMerge {
+  // The binding of the merge that is cancelled. Required.
+  MergeBinding merge = 1;
 }
 
 // SetRefPolicy replaces the ref policy of the repository. Nothing writes one

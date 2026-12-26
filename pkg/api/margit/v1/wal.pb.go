@@ -143,8 +143,8 @@ type Entry struct {
 	// Pod clock.
 	Time   *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=time,proto3" json:"time,omitempty"`
 	RepoId string                 `protobuf:"bytes,3,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
-	// The subject of the principal that caused the entry. Empty in entries
-	// written before margit recorded it.
+	// The subject of the principal that caused the entry, or forge:<client-id> in
+	// a CancelMerge. Empty in entries written before margit recorded it.
 	Actor string `protobuf:"bytes,4,opt,name=actor,proto3" json:"actor,omitempty"`
 	// The ID of the token the actor authenticated with, or empty.
 	ActorTokenId string `protobuf:"bytes,5,opt,name=actor_token_id,json=actorTokenId,proto3" json:"actor_token_id,omitempty"`
@@ -174,6 +174,7 @@ type Entry struct {
 	//	*Entry_RegisterVersion
 	//	*Entry_Approve
 	//	*Entry_Withdraw
+	//	*Entry_CancelMerge
 	//	*Entry_SetRefPolicy
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
@@ -368,6 +369,15 @@ func (x *Entry) GetWithdraw() *Withdraw {
 	return nil
 }
 
+func (x *Entry) GetCancelMerge() *CancelMerge {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_CancelMerge); ok {
+			return x.CancelMerge
+		}
+	}
+	return nil
+}
+
 func (x *Entry) GetSetRefPolicy() *SetRefPolicy {
 	if x != nil {
 		if x, ok := x.Body.(*Entry_SetRefPolicy); ok {
@@ -417,8 +427,11 @@ type Entry_Withdraw struct {
 	Withdraw *Withdraw `protobuf:"bytes,24,opt,name=withdraw,proto3,oneof"`
 }
 
+type Entry_CancelMerge struct {
+	CancelMerge *CancelMerge `protobuf:"bytes,25,opt,name=cancel_merge,json=cancelMerge,proto3,oneof"`
+}
+
 type Entry_SetRefPolicy struct {
-	// ADR 0089 assigns 25 to CancelMerge.
 	SetRefPolicy *SetRefPolicy `protobuf:"bytes,26,opt,name=set_ref_policy,json=setRefPolicy,proto3,oneof"`
 }
 
@@ -440,13 +453,19 @@ func (*Entry_Approve) isEntry_Body() {}
 
 func (*Entry_Withdraw) isEntry_Body() {}
 
+func (*Entry_CancelMerge) isEntry_Body() {}
+
 func (*Entry_SetRefPolicy) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Updates []*RefUpdate           `protobuf:"bytes,1,rep,name=updates,proto3" json:"updates,omitempty"`
 	// Unset when the push adds no objects.
-	Pack          *Pack `protobuf:"bytes,2,opt,name=pack,proto3" json:"pack,omitempty"`
+	Pack *Pack `protobuf:"bytes,2,opt,name=pack,proto3" json:"pack,omitempty"`
+	// Set only for the merge of a pull request, whose one update moves the target
+	// branch from target_oid to source_oid. The entry's actor merges. No release
+	// writes it yet. See docs/adr/0087-review-storage.md.
+	Merge         *MergeBinding `protobuf:"bytes,3,opt,name=merge,proto3" json:"merge,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -491,6 +510,13 @@ func (x *Push) GetUpdates() []*RefUpdate {
 func (x *Push) GetPack() *Pack {
 	if x != nil {
 		return x.Pack
+	}
+	return nil
+}
+
+func (x *Push) GetMerge() *MergeBinding {
+	if x != nil {
+		return x.Merge
 	}
 	return nil
 }
@@ -1129,6 +1155,56 @@ func (x *Withdraw) GetWithdrawal() *ReviewWithdrawal {
 	return nil
 }
 
+// CancelMerge records that a forge client cancelled its own merge before it
+// committed. The entry's actor is forge:<client-id>, with the client in the
+// binding. It has a request ID, but no token ID or account ID, because no person
+// made the request. No release writes it yet. See
+// docs/adr/0101-forge-cancellation-actor.md.
+type CancelMerge struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The binding of the merge that is cancelled. Required.
+	Merge         *MergeBinding `protobuf:"bytes,1,opt,name=merge,proto3" json:"merge,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelMerge) Reset() {
+	*x = CancelMerge{}
+	mi := &file_margit_v1_wal_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelMerge) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelMerge) ProtoMessage() {}
+
+func (x *CancelMerge) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelMerge.ProtoReflect.Descriptor instead.
+func (*CancelMerge) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *CancelMerge) GetMerge() *MergeBinding {
+	if x != nil {
+		return x.Merge
+	}
+	return nil
+}
+
 // SetRefPolicy replaces the ref policy of the repository. Nothing writes one
 // yet. Readers refuse unknown fields anywhere in it, and an entry whose
 // ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
@@ -1144,7 +1220,7 @@ type SetRefPolicy struct {
 
 func (x *SetRefPolicy) Reset() {
 	*x = SetRefPolicy{}
-	mi := &file_margit_v1_wal_proto_msgTypes[13]
+	mi := &file_margit_v1_wal_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1156,7 +1232,7 @@ func (x *SetRefPolicy) String() string {
 func (*SetRefPolicy) ProtoMessage() {}
 
 func (x *SetRefPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_wal_proto_msgTypes[13]
+	mi := &file_margit_v1_wal_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1169,7 +1245,7 @@ func (x *SetRefPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRefPolicy.ProtoReflect.Descriptor instead.
 func (*SetRefPolicy) Descriptor() ([]byte, []int) {
-	return file_margit_v1_wal_proto_rawDescGZIP(), []int{13}
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SetRefPolicy) GetOld() *RefPolicy {
@@ -1199,7 +1275,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xe9\a\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xa6\b\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -1221,12 +1297,14 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x15register_pull_request\x18\x15 \x01(\v2\x1e.margit.v1.RegisterPullRequestH\x00R\x13registerPullRequest\x12G\n" +
 	"\x10register_version\x18\x16 \x01(\v2\x1a.margit.v1.RegisterVersionH\x00R\x0fregisterVersion\x12.\n" +
 	"\aapprove\x18\x17 \x01(\v2\x12.margit.v1.ApproveH\x00R\aapprove\x121\n" +
-	"\bwithdraw\x18\x18 \x01(\v2\x13.margit.v1.WithdrawH\x00R\bwithdraw\x12?\n" +
+	"\bwithdraw\x18\x18 \x01(\v2\x13.margit.v1.WithdrawH\x00R\bwithdraw\x12;\n" +
+	"\fcancel_merge\x18\x19 \x01(\v2\x16.margit.v1.CancelMergeH\x00R\vcancelMerge\x12?\n" +
 	"\x0eset_ref_policy\x18\x1a \x01(\v2\x17.margit.v1.SetRefPolicyH\x00R\fsetRefPolicyB\x06\n" +
-	"\x04body\"[\n" +
+	"\x04body\"\x8a\x01\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
-	"\x04pack\x18\x02 \x01(\v2\x0f.margit.v1.PackR\x04pack\"O\n" +
+	"\x04pack\x18\x02 \x01(\v2\x0f.margit.v1.PackR\x04pack\x12-\n" +
+	"\x05merge\x18\x03 \x01(\v2\x17.margit.v1.MergeBindingR\x05merge\"O\n" +
 	"\tRefUpdate\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\fR\x03ref\x12\x17\n" +
 	"\aold_oid\x18\x02 \x01(\tR\x06oldOid\x12\x17\n" +
@@ -1280,7 +1358,9 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x13reviewer_account_id\x18\x05 \x01(\tR\x11reviewerAccountId\x12;\n" +
 	"\n" +
 	"withdrawal\x18\x06 \x01(\v2\x1b.margit.v1.ReviewWithdrawalR\n" +
-	"withdrawal\"^\n" +
+	"withdrawal\"<\n" +
+	"\vCancelMerge\x12-\n" +
+	"\x05merge\x18\x01 \x01(\v2\x17.margit.v1.MergeBindingR\x05merge\"^\n" +
 	"\fSetRefPolicy\x12&\n" +
 	"\x03old\x18\x01 \x01(\v2\x14.margit.v1.RefPolicyR\x03old\x12&\n" +
 	"\x03new\x18\x02 \x01(\v2\x14.margit.v1.RefPolicyR\x03newB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
@@ -1297,7 +1377,7 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
 	(*Signature)(nil),             // 1: margit.v1.Signature
@@ -1312,19 +1392,21 @@ var file_margit_v1_wal_proto_goTypes = []any{
 	(*RegisterVersion)(nil),       // 10: margit.v1.RegisterVersion
 	(*Approve)(nil),               // 11: margit.v1.Approve
 	(*Withdraw)(nil),              // 12: margit.v1.Withdraw
-	(*SetRefPolicy)(nil),          // 13: margit.v1.SetRefPolicy
-	(*timestamppb.Timestamp)(nil), // 14: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 15: margit.v1.Pack
-	(Visibility)(0),               // 16: margit.v1.Visibility
-	(*ReviewPullRequest)(nil),     // 17: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),         // 18: margit.v1.ReviewVersion
-	(*ReviewApproval)(nil),        // 19: margit.v1.ReviewApproval
-	(*ReviewWithdrawal)(nil),      // 20: margit.v1.ReviewWithdrawal
-	(*RefPolicy)(nil),             // 21: margit.v1.RefPolicy
+	(*CancelMerge)(nil),           // 13: margit.v1.CancelMerge
+	(*SetRefPolicy)(nil),          // 14: margit.v1.SetRefPolicy
+	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
+	(*Pack)(nil),                  // 16: margit.v1.Pack
+	(*MergeBinding)(nil),          // 17: margit.v1.MergeBinding
+	(Visibility)(0),               // 18: margit.v1.Visibility
+	(*ReviewPullRequest)(nil),     // 19: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),         // 20: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),        // 21: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),      // 22: margit.v1.ReviewWithdrawal
+	(*RefPolicy)(nil),             // 23: margit.v1.RefPolicy
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	14, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	15, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
@@ -1334,23 +1416,26 @@ var file_margit_v1_wal_proto_depIdxs = []int32{
 	10, // 8: margit.v1.Entry.register_version:type_name -> margit.v1.RegisterVersion
 	11, // 9: margit.v1.Entry.approve:type_name -> margit.v1.Approve
 	12, // 10: margit.v1.Entry.withdraw:type_name -> margit.v1.Withdraw
-	13, // 11: margit.v1.Entry.set_ref_policy:type_name -> margit.v1.SetRefPolicy
-	4,  // 12: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	15, // 13: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	16, // 14: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	16, // 15: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	17, // 16: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
-	18, // 17: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
-	18, // 18: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
-	19, // 19: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
-	20, // 20: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
-	21, // 21: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
-	21, // 22: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	13, // 11: margit.v1.Entry.cancel_merge:type_name -> margit.v1.CancelMerge
+	14, // 12: margit.v1.Entry.set_ref_policy:type_name -> margit.v1.SetRefPolicy
+	4,  // 13: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	16, // 14: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	17, // 15: margit.v1.Push.merge:type_name -> margit.v1.MergeBinding
+	18, // 16: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	18, // 17: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	19, // 18: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
+	20, // 19: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
+	20, // 20: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
+	21, // 21: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
+	22, // 22: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
+	17, // 23: margit.v1.CancelMerge.merge:type_name -> margit.v1.MergeBinding
+	23, // 24: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
+	23, // 25: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -1370,6 +1455,7 @@ func file_margit_v1_wal_proto_init() {
 		(*Entry_RegisterVersion)(nil),
 		(*Entry_Approve)(nil),
 		(*Entry_Withdraw)(nil),
+		(*Entry_CancelMerge)(nil),
 		(*Entry_SetRefPolicy)(nil),
 	}
 	type x struct{}
@@ -1378,7 +1464,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

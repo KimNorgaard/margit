@@ -249,6 +249,9 @@ func (g *golden) checkSeen() {
 		"margit.v1.Approve":  true,
 		"margit.v1.Withdraw": true,
 
+		// No release writes it before the merge routes exist.
+		"margit.v1.CancelMerge": true,
+
 		// No release writes it before the ref policy routes exist. The first
 		// release that accepts a policy can't set one (ADR 0093).
 		"margit.v1.SetRefPolicy": true,

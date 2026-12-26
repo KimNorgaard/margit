@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -63,8 +64,8 @@ func withPolicy(t *testing.T, m *margitv1.Manifest, review bool, approvals uint6
 	return next
 }
 
-// One Entry of each type but SetRefPolicy goes through several attempts, as in a push that
-// retries. Each stored entry must sign the ref policy and the review state of its
+// One Entry of each type but SetRefPolicy, and a merge, go through several
+// attempts, as in a push that retries. Each stored entry must sign the ref policy and the review state of its
 // own manifest, and the guard must accept that manifest and no other policy.
 func TestAttemptSignsRefPolicy(t *testing.T) {
 	const (
@@ -76,8 +77,20 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 		AuthorAccountId: actor.AccountID, AuthorSubject: actor.Subject,
 		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
 	}
+	binding := &margitv1.MergeBinding{
+		OperationId: id, RequestDigest: bytes.Repeat([]byte{3}, 48), Marker: "initial-" + id, ForgeClientId: "forge-1",
+		RepoId: reviewRepo, PullRequestId: id, VersionId: id,
+		SourceRef: []byte("refs/heads/topic"), TargetRef: []byte("refs/heads/main"),
+		SourceOid: version.GetSourceOid(), TargetOid: version.GetTargetOid(), MergeBase: version.GetTargetOid(),
+		ActorAccountId: actor.AccountID, ActorSubject: actor.Subject,
+	}
 	bodies := map[string]*margitv1.Entry{
-		"push":              {Body: &margitv1.Entry_Push{Push: &margitv1.Push{}}},
+		"push": {Body: &margitv1.Entry_Push{Push: &margitv1.Push{}}},
+		"merge": {Body: &margitv1.Entry_Push{Push: &margitv1.Push{
+			Updates: []*margitv1.RefUpdate{{Ref: binding.GetTargetRef(), OldOid: binding.GetTargetOid(), NewOid: binding.GetSourceOid()}},
+			Merge:   binding,
+		}}},
+		"cancel merge":      {Body: &margitv1.Entry_CancelMerge{CancelMerge: &margitv1.CancelMerge{Merge: binding}}},
 		"create repository": {Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{}}},
 		"default branch":    {Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{}}},
 		"visibility":        {Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}},
@@ -107,10 +120,20 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 
 	// SetRefPolicy can't be reused, because it fits only the manifest with the
 	// policy it sets. TestCommitSetRefPolicy covers it.
-	if n := (&margitv1.Entry{}).ProtoReflect().Descriptor().Oneofs().ByName("body").Fields().Len() - 1; len(bodies) != n {
-		t.Errorf("%d body types tested, want all %d but SetRefPolicy", len(bodies), n)
+	oneof := (&margitv1.Entry{}).ProtoReflect().Descriptor().Oneofs().ByName("body")
+	types := map[protoreflect.Name]bool{}
+	for _, e := range bodies {
+		types[e.ProtoReflect().WhichOneof(oneof).Name()] = true
+	}
+	if n := oneof.Fields().Len() - 1; len(types) != n || types["set_ref_policy"] {
+		t.Errorf("%d body types tested, want all %d but SetRefPolicy", len(types), n)
 	}
 	for body, e := range bodies {
+		// A cancellation names the forge client and no person or token.
+		actor := actor
+		if e.GetCancelMerge() != nil {
+			actor = Actor{Subject: "forge:forge-1", RequestID: id}
+		}
 		for name, review := range map[string]bool{"without review": false, "with review": true} {
 			t.Run(body+"/"+name, func(t *testing.T) {
 				s, w, snap := reviewSnapshot(t)
@@ -148,6 +171,9 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 					_, got, err := Read(t.Context(), s, g.v, reviewRepo, tc.next.GetEntries()[0])
 					if err != nil {
 						t.Fatalf("%s: Read: %v", tc.name, err)
+					}
+					if a := (Actor{Subject: got.GetActor(), TokenID: got.GetActorTokenId(), RequestID: got.GetRequestId(), AccountID: got.GetActorAccountId()}); a != actor {
+						t.Errorf("%s: the entry's actor = %+v, want %+v", tc.name, a, actor)
 					}
 					if err := CheckRefPolicyHash(tc.next, got); err != nil {
 						t.Errorf("%s: the entry %v", tc.name, err)
