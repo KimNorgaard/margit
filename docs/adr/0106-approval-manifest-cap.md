@@ -1,6 +1,6 @@
 # 0106. Manifest size cap for approvals
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-27
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
