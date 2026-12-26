@@ -19,8 +19,8 @@ import (
 )
 
 // ErrStateRefused means a manifest's seq is below one the pod accepted or
-// committed, its state or review state differs from the one its head entry
-// signs, or it is corrupt.
+// committed, its state, review state or ref policy differs from the one its head
+// entry signs, or it is corrupt.
 var ErrStateRefused = errors.New("wal: manifest state refused")
 
 // errForged marks a check that found the state doesn't match the signed log.
@@ -75,8 +75,8 @@ func (g *Guard) Committed(repoID string, seq uint64) {
 
 // Read reads the manifest of repoID. It returns ErrStateRefused when the
 // manifest is corrupt, when its seq is below the high-water seq, or when the
-// entry at its seq signs another state or review state. A store error is
-// returned as itself.
+// entry at its seq signs another state, review state or ref policy. A store
+// error is returned as itself.
 func (g *Guard) Read(ctx context.Context, repoID string) (manifest.Snapshot, error) {
 	// A manifest committed or accepted before the GET started is visible to
 	// it, so only a rollback reads lower.
@@ -115,8 +115,8 @@ func (g *Guard) Read(ctx context.Context, repoID string) (manifest.Snapshot, err
 	return snap, nil
 }
 
-// check compares m's state and review state with the hashes its head entry
-// signs. An entry without a state hash passes the first comparison only.
+// check compares m's state, review state and ref policy with the hashes its head
+// entry signs. An entry without a state hash passes only the state comparison.
 func (g *Guard) check(ctx context.Context, repoID string, m *margitv1.Manifest) error {
 	ref, err := g.head(ctx, repoID, m)
 	if err != nil {
@@ -131,6 +131,9 @@ func (g *Guard) check(ctx context.Context, repoID string, m *margitv1.Manifest) 
 	}
 
 	if err := CheckReviewHash(repoID, m, e); err != nil {
+		return fmt.Errorf("%w: entry %s %w", errForged, ref.GetKey(), err)
+	}
+	if err := CheckRefPolicyHash(m, e); err != nil {
 		return fmt.Errorf("%w: entry %s %w", errForged, ref.GetKey(), err)
 	}
 	signed := e.GetStateSha384()

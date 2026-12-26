@@ -36,7 +36,7 @@ func field(n protowire.Number) []byte {
 
 func TestRoundTrip(t *testing.T) {
 	e := push()
-	e.ReviewSha384 = bytes.Repeat([]byte{8}, 48)
+	e.ReviewSha384, e.RefPolicySha384 = bytes.Repeat([]byte{8}, 48), bytes.Repeat([]byte{10}, 48)
 	b, err := wal.Encode(e, signingtest.Signer())
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
@@ -366,6 +366,7 @@ func TestEncodeRegisterUnknown(t *testing.T) {
 	other.GetRegisterVersion().VersionId = "01ARYZ6S41TSV4RRFFQ69G5FA3"
 	otherBody := marshal(t, &margitv1.Entry{Body: other.GetBody()})
 	account := marshal(t, &margitv1.Entry{ActorAccountId: "01ARYZ6S41TSV4RRFFQ69G5FA3"})
+	policy := marshal(t, &margitv1.Entry{RefPolicySha384: bytes.Repeat([]byte{10}, 48)})
 	pushBody := marshal(t, &margitv1.Entry{Body: push().GetBody()})
 
 	inBody := registerPullRequest()
@@ -381,6 +382,7 @@ func TestEncodeRegisterUnknown(t *testing.T) {
 		"version over pull request": {registerPullRequest(), otherBody},
 		"push over version":         {registerVersion(), pushBody},
 		"actor over pull request":   {registerPullRequest(), account},
+		"policy hash over version":  {registerVersion(), policy},
 	} {
 		tt.entry.ProtoReflect().SetUnknown(tt.unknown)
 		tests[name] = tt.entry

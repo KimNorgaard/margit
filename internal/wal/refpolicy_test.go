@@ -145,3 +145,46 @@ func FuzzRefPolicy(f *testing.F) {
 		}
 	})
 }
+
+func TestCheckRefPolicyHash(t *testing.T) {
+	none := &margitv1.Manifest{}
+	with := func(edit func(p *margitv1.RefPolicy)) *margitv1.Manifest {
+		p := threeRules()
+		edit(p)
+		return &margitv1.Manifest{RefPolicy: p}
+	}
+	same := func(*margitv1.RefPolicy) {}
+	noRules := func(p *margitv1.RefPolicy) { p.Rules = nil }
+	for name, tc := range map[string]struct {
+		m      *margitv1.Manifest
+		signed string
+		want   string
+	}{
+		"none":             {none, "", ""},
+		"match":            {with(same), threeRulesHash, ""},
+		"no rules match":   {with(noRules), noRulesHash, ""},
+		"policy removed":   {none, threeRulesHash, "signs a ref policy, and the manifest has none"},
+		"no rules removed": {none, noRulesHash, "signs a ref policy, and the manifest has none"},
+		"policy added":     {with(same), "", "signs no ref policy, and the manifest has one"},
+		"no rules added":   {with(noRules), "", "signs no ref policy, and the manifest has one"},
+		"rules removed":    {with(noRules), threeRulesHash, "signs another ref policy"},
+		"other revision":   {with(func(p *margitv1.RefPolicy) { p.Revision = "01ARYZ6S41TSV4RRFFQ69G5FAW" }), threeRulesHash, "signs another ref policy"},
+		"lower approvals":  {with(func(p *margitv1.RefPolicy) { p.Rules[1].RequiredApprovals = 0 }), threeRulesHash, "signs another ref policy"},
+		"truncated hash":   {with(same), threeRulesHash[:94], "signs another ref policy"},
+		"hash with a tail": {with(same), threeRulesHash + "00", "signs another ref policy"},
+	} {
+		var got string
+		if err := wal.CheckRefPolicyHash(tc.m, &margitv1.Entry{RefPolicySha384: unhex(t, tc.signed)}); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s: CheckRefPolicyHash = %q, want %q", name, got, tc.want)
+		}
+	}
+
+	// No signed hash makes an invalid policy pass.
+	invalid := with(func(p *margitv1.RefPolicy) { p.Revision = "" })
+	if err := wal.CheckRefPolicyHash(invalid, &margitv1.Entry{RefPolicySha384: unhex(t, threeRulesHash)}); !errors.Is(err, manifest.ErrRefPolicy) {
+		t.Errorf("invalid policy: CheckRefPolicyHash = %v, want ErrRefPolicy", err)
+	}
+}

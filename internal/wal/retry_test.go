@@ -280,19 +280,8 @@ func TestPushRetryForged(t *testing.T) {
 			t.Helper()
 			forge(t, s, func(m *margitv1.Manifest) { m.Seq = 2; m.Refs[0].Oid = oidC })
 		}},
-		"review state removed": {entries: 3, forged: func(t *testing.T, s *fake.Store) {
-			t.Helper()
-			forge(t, s, func(m *margitv1.Manifest) {
-				m.Seq = 2
-				e := &margitv1.Entry{Seq: 2, RepoId: repo, StateSha384: stateHash(t, m)}
-				signReview(e)
-				b, err := wal.Encode(e, signingtest.Signer())
-				if err != nil {
-					t.Fatal(err)
-				}
-				m.Entries = append(m.GetEntries(), putEntry(t, s, 2, b))
-			})
-		}},
+		"review state removed": {entries: 3, forged: forgeEntry(signReview)},
+		"ref policy removed":   {entries: 3, forged: forgeEntry(signRefPolicy)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
@@ -321,6 +310,24 @@ func TestPushRetryForged(t *testing.T) {
 			if entries != tc.entries {
 				t.Fatalf("%d entries in the bucket, want %d", entries, tc.entries)
 			}
+		})
+	}
+}
+
+// forgeEntry commits a signed entry with sign's hash on a manifest that lacks what
+// the hash covers.
+func forgeEntry(sign func(e *margitv1.Entry)) func(t *testing.T, s *fake.Store) {
+	return func(t *testing.T, s *fake.Store) {
+		t.Helper()
+		forge(t, s, func(m *margitv1.Manifest) {
+			m.Seq = 2
+			e := &margitv1.Entry{Seq: 2, RepoId: repo, StateSha384: stateHash(t, m)}
+			sign(e)
+			b, err := wal.Encode(e, signingtest.Signer())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Entries = append(m.GetEntries(), putEntry(t, s, 2, b))
 		})
 	}
 }

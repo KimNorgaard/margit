@@ -290,9 +290,11 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The cache rewrites its copy whenever it reads a new manifest version, before any git process runs against that version.
 - Each WAL entry signs the hash of the refs, default branch and visibility its manifest holds after the entry commits ([ADR 0052](adr/0052-signed-state-hash.md)).
   If the manifest has review state, the entry signs its hash too ([ADR 0089](adr/0089-review-index.md)).
+  If the manifest has a ref policy, the entry signs its hash as well ([ADR 0093](adr/0093-ref-policy.md)).
   A pod reads every manifest it serves, authorizes on or commits on top of through `wal.Guard`.
   The guard refuses a manifest whose `seq` is below the highest the pod accepted or committed before the read, or whose state differs from the hash in the entry at its `seq`.
   It also refuses a manifest whose review state, or its absence, doesn't match the review hash in that entry ([ADR 0089](adr/0089-review-index.md)).
+  It refuses a manifest whose ref policy, or its absence, doesn't match the ref policy hash in that entry too ([ADR 0093](adr/0093-ref-policy.md)).
   The cache serves its copy only at or above that `seq`.
   `Manifest.seq` never goes down, and compaction never changes the state.
 - The live account directory at `auth/accounts` is usable only after its signed generation and audit intent match the independent archive and its history connects to the pinned epoch start.
@@ -680,8 +682,9 @@ The format, its validation, its hash and the manifest version that holds it exis
 - One invalid rule or unknown field refuses the whole policy, because skipping a rule would unprotect its branch.
 - The hash is a SHA-384 of the revision and the rules in a fixed byte form.
   An invalid policy has no hash.
+- Every WAL entry signs the hash of the policy in the manifest it commits, and pods and `verify` compare them, also when there is no policy.
 - A manifest with a policy has schema version 4, with or without review state.
-  Every pod refuses that version until pushes enforce the policy and WAL entries sign its hash.
+  Every pod refuses that version until pushes enforce the policy.
 
 [Spec 4](spec/04-formats.md#36-ref-policy) defines the format.
 

@@ -749,8 +749,10 @@ The server sets no time bound on it, and the client sets its own timeout.
    A number in the wrong place, or a chain that ends above 1, is a problem keyed by the manifest or checkpoint that holds the break, and the walk goes on from the entry it found.
    A checkpoint that fails ends the walk, because the entries below it can't be found.
    A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `review`, or its absence, doesn't match that entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
-   The replay below goes on after this problem.
+   A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `ref_policy`, or its absence, doesn't match that entry's `ref_policy_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
+   The replay below goes on after either problem.
    Verify doesn't compare `review_sha384` in older entries, and it can't tell when the entry at the manifest's `seq` was replaced by a signed one with the same state and no `review_sha384`.
+   Both limits apply to `ref_policy_sha384` too.
 1. As soon as the walk has checked the entry at the manifest's `seq`, verify checks the review index.
    A push reads only the nodes on the paths to its own records, so damage elsewhere in the index can go unnoticed until a lookup needs it.
    A server MUST read every node of the review index when the manifest's `review` matches the entry at its `seq`, and MUST report a node that is missing or breaks a rule as a problem keyed by that node ([Spec 4, Data formats](04-formats.md), section 3.5.5).

@@ -196,12 +196,8 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 				return err
 			default:
 				if e.GetSeq() == m.GetSeq() {
-					if err := wal.CheckReviewHash(v.repoID, m, e); err != nil {
-						v.problem(descs[i].GetKey(), "the entry %v", err)
-					} else if head {
-						if err := v.review(ctx, m.GetReview()); err != nil {
-							return err
-						}
+					if err := v.signed(ctx, m, e, descs[i].GetKey(), head); err != nil {
+						return err
 					}
 				}
 				if msg := v.replay.undo(e); msg != "" {
@@ -231,6 +227,23 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 	}
 	v.replay.end()
 	return nil
+}
+
+// signed compares m's review state and ref policy with e, the entry at key and at
+// m's seq. If e is the head entry and signs the review state, it also reads the
+// review index, whether or not the policy matches.
+func (v *check) signed(ctx context.Context, m *margitv1.Manifest, e *margitv1.Entry, key string, head bool) error {
+	if err := wal.CheckRefPolicyHash(m, e); err != nil {
+		v.problem(key, "the entry %v", err)
+	}
+	if err := wal.CheckReviewHash(v.repoID, m, e); err != nil {
+		v.problem(key, "the entry %v", err)
+		return nil
+	}
+	if !head {
+		return nil
+	}
+	return v.review(ctx, m.GetReview())
 }
 
 // review reads every node of the index that r names, or nothing without review
