@@ -1,14 +1,14 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-26
 
 ## Abstract
 
 This document specifies the Storage API, the HTTP interface through which clients manage organizations and repositories on a margit storage pod.
 It defines the paths, the JSON encoding, errors, pagination, and the authorization check that every route passes before it does anything.
 The CLI and the forge use only this interface, so its shape is their contract.
-It also defines the four routes through which the forge starts, uses and ends browser sessions.
+It also defines the five routes through which the forge starts, uses and ends browser sessions.
 
 ## 1. Introduction
 
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (section 4.2) and `write_denied` (section 14.1), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2) and `write_denied` (sections 14.1 and 14.2), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -217,6 +217,7 @@ The route takes no subject, handle or search term, and it doesn't say what the a
 A caller lookup that gets no slot is 429, as in section 4.1.
 A pod that runs an older version answers 404, so an operator upgrades every pod before turning on the forge routes that need this one.
 The operator opens the route with a client secret on a server that has accounts on ([Spec 9, Authentication and authorization](09-auth.md), section 7.8).
+Section 14.2 has the same question for a person who has a browser session and no access token.
 
 ### 4.3. Account suspension
 
@@ -849,8 +850,10 @@ An operator turns the forge's sign-in on only after every storage pod serves the
 | `POST /-/sessions/token` | `id`, `digest` | 200 with `token` |
 | `POST /-/sessions/end` | `id`, `digest` | 204 without a body |
 | `POST /-/sessions/write-access` | `id`, `digest`, `org`, `repo` | 200 with `repository_id` |
+| `POST /-/sessions/active-accounts` | `id`, `digest`, `org`, `repo`, `account_ids` | 200 with `repository_id` and `account_ids` |
 
-Every field except `write` is a required string.
+Every field except `write` and `account_ids` is a required string.
+`account_ids` is a required list, which section 14.2 describes.
 `digest` is the SHA-256 of the 32-byte session secret, as 43 characters of unpadded base64url.
 Storage never sees the secret itself.
 `org` and `repo` name a repository under the rules of [Spec 6, Names and repository creation](06-names.md).
@@ -866,10 +869,12 @@ Storage never sees the secret itself.
 - `POST /-/sessions/end` ends the session, and is safe to send again.
   A session that is absent or already ended is a success.
 - `POST /-/sessions/write-access` says whether the session's person may write to a repository, and returns the ID of the repository it checked.
+- `POST /-/sessions/active-accounts` makes the same decision, and also says which of the given accounts are active.
 
 A server checks a request in this order.
+Section 14.2 adds a check between steps 3 and 4 for its route.
 
-1. The path is exactly one of the four, and anything else is 404.
+1. The path is exactly one of the five, and anything else is 404.
    A server MUST NOT redirect a session request, because the client would send its secret again.
 1. The method is `POST`, and any other is 405 with `Allow: POST`.
 1. Exactly one `Authorization` header holds the `Bearer` scheme and the secret, 32 random bytes as 43 characters of unpadded base64url.
@@ -924,6 +929,43 @@ The code separates a person without access from a wrong forge secret, which is a
 The client compares `repository_id` with the repository it means to act on, because a name could lead to another repository by then.
 The answer holds for the moment of the check, so the forge asks again for each change.
 
+### 14.2. Active accounts
+
+A person who assigns reviewers in the web UI must not be offered someone whose account is suspended ([ADR 0095](../adr/0095-browser-reviewer-assignment.md)).
+The route of section 4.2 answers that for a token that can write, and a browser session never gives one.
+So this route takes the session in place of the token, makes the decision of section 14.1 and then answers as section 4.2 does.
+
+The request carries two secrets of the forge.
+`Authorization` holds the one for the session routes, and `Margit-Reviewer-Client` holds the one of section 4.2, in the same form and with the same two values accepted while it rotates.
+The second one is needed because the answer tells whether an account is active, which the first one alone must not open.
+
+`account_ids` in the request is a list of 0 to 100 account IDs.
+An absent or null list, more than 100 IDs, an ID that isn't a ULID and a repeated ID are 400, like every other malformed body on the session routes.
+In the answer, `repository_id` is the ID of the repository whose write access was checked, and `account_ids` has the active ones in the order of the request.
+An empty list checks the session and its write access, and the server then reads no account state for the answer.
+
+After steps 1 to 3 above, the server checks these in order.
+
+1. The reviewer secret is valid.
+   A server MUST refuse a session request for active accounts that doesn't have exactly one `Margit-Reviewer-Client` header with an accepted secret with 403 and the code `invalid_reviewer_client`, before it reads the query or the body.
+   A wrong session secret is refused first and has no code, so the forge can tell which of its two settings is wrong.
+1. The query, the content type and the body pass step 4 above.
+1. The session, its account, its write access and the repository pass section 14.1.
+   A server MUST make every check of section 14.1 with the same refusals before it reads the state of a given account.
+
+- A server without a reviewer secret MUST refuse every request to this route as if the secret were wrong.
+- A server MUST leave unknown and suspended accounts out of this answer alike and give no reason, because the difference would tell the forge which IDs exist.
+- A server MUST NOT return an account ID on this route that the request doesn't name.
+- A server MUST answer 503, and not a shorter list, when it can't decide whether a given account is active.
+  The forge would otherwise take an outage for a suspension.
+- A server MUST NOT write either secret or the digest to a log or a response.
+
+The answer says nothing about what the accounts may access, and it holds no token.
+The client compares `repository_id` as in section 14.1.
+A pod of an older version answers 404 with the message `not found`, so an operator upgrades every storage pod before turning on a forge that needs the route.
+
+### 14.3. Not specified yet
+
 Registering a pull request or a version with a session is not specified yet.
 
 ## 15. Status codes
@@ -977,6 +1019,8 @@ That holds for the session routes too, because the forge sends its own secret an
 The forge's secret alone starts and uses no session.
 Its holder also needs an ID token issued to the forge, or the ID and secret of a session.
 The write access route tells such a holder where a person may write, and lets nobody write.
+The active accounts route of the sessions also needs the reviewer secret.
+A compromised forge holds both secrets, so with the session of a visitor who may write it can check any account ID it knows or guesses.
 
 ## 17. Not specified yet
 

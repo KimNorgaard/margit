@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -23,9 +24,12 @@ const (
 	sessionULID  = "01JF0000000000000000000000"
 	repoULID     = "01JF0000000000000000000001"
 	sessionNonce = "n1"
+
+	accountULID = "01JF0000000000000000000002"
+	activeRoute = "/-/sessions/active-accounts"
 )
 
-var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end", "/-/sessions/write-access"}
+var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end", "/-/sessions/write-access", activeRoute}
 
 // b64 returns 32 bytes of c as the wire encodes a secret or a digest.
 func b64(c byte) string {
@@ -49,6 +53,10 @@ type sessionsEnv struct {
 	id      string
 	repo    string
 	digest  []byte
+
+	// asked are the account IDs of the last request, and active are those that the
+	// store calls active.
+	asked, active []string
 }
 
 func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
@@ -77,6 +85,12 @@ func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
 			e.calls++
 			e.id, e.digest, e.repo = id, digest, org+"/"+repo
 			return repoULID, e.err
+		},
+		ReviewerSecrets: [][]byte{bytes.Repeat([]byte{7}, 32), bytes.Repeat([]byte{8}, 32)},
+		ActiveAccounts: func(_ context.Context, id string, digest []byte, org, repo string, accountIDs []string) (string, []string, error) {
+			e.calls++
+			e.id, e.digest, e.repo, e.asked = id, digest, org+"/"+repo, accountIDs
+			return repoULID, e.active, e.err
 		},
 		Log: slog.New(slog.NewTextHandler(&e.log, nil)),
 	}
@@ -116,11 +130,32 @@ func (e *sessionsEnv) body(t *testing.T, route string) string {
 	if route == "/-/sessions/write-access" {
 		return writeAccessBody(sessionULID, b64(9), "acme", "app")
 	}
+	if route == activeRoute {
+		return activeBody(accountULID)
+	}
 	return `{"id":"` + sessionULID + `","digest":"` + b64(9) + `"}`
 }
 
 func writeAccessBody(id, digest, org, repo string) string {
 	return fmt.Sprintf(`{"id":%q,"digest":%q,"org":%q,"repo":%q}`, id, digest, org, repo)
+}
+
+// activeBody returns a valid body for the active accounts route, except for ids.
+func activeBody(ids ...string) string {
+	list, err := json.Marshal(append([]string{}, ids...))
+	if err != nil {
+		panic(err)
+	}
+	return `{"account_ids":` + string(list) + `,` + writeAccessBody(sessionULID, b64(9), "acme", "app")[1:]
+}
+
+// accountULIDs returns n account IDs.
+func accountULIDs(n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("01JF%022d", i)
+	}
+	return ids
 }
 
 func createBody(idToken, nonce, digest string) string {
@@ -144,8 +179,10 @@ func (e *sessionsEnv) post(t *testing.T, target, body string) *httptest.Response
 	return e.do(t, http.MethodPost, target, body, forgeHeader("Bearer "+b64(1)))
 }
 
+// forgeHeader returns the headers of a forge with a valid reviewer secret, which
+// only the active accounts route reads.
 func forgeHeader(authorization ...string) http.Header {
-	h := http.Header{"Content-Type": {"application/json"}}
+	h := http.Header{"Content-Type": {"application/json"}, reviewerClientHeader: {b64(7)}}
 	if len(authorization) > 0 {
 		h["Authorization"] = authorization
 	}
@@ -261,6 +298,122 @@ func TestSessionWriteAccess(t *testing.T) {
 	}
 }
 
+// The answer has the active ones among the accounts asked about, in the order of
+// the request, and nothing about the others.
+func TestSessionActiveAccounts(t *testing.T) {
+	ids := accountULIDs(maxAccountIDs)
+	for name, tc := range map[string]struct {
+		asked, active, want []string
+	}{
+		"some active":     {ids[:3], []string{ids[2], ids[0]}, []string{ids[0], ids[2]}},
+		"none active":     {ids[:3], nil, []string{}},
+		"unasked account": {ids[:1], ids[:2], ids[:1]},
+		"no accounts":     {nil, ids[:2], []string{}},
+		"100 accounts":    {ids, ids, ids},
+	} {
+		e := newSessions(t, b64(1))
+		e.active = tc.active
+		w := e.post(t, activeRoute, activeBody(tc.asked...))
+		want, err := json.Marshal(map[string]any{"repository_id": repoULID, "account_ids": tc.want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != string(want) {
+			t.Errorf("%s: %d %s, want %s", name, w.Code, w.Body, want)
+		}
+		if e.id != sessionULID || !bytes.Equal(e.digest, bytes.Repeat([]byte{9}, 32)) || e.repo != "acme/app" || !slices.Equal(e.asked, tc.asked) {
+			t.Errorf("%s: asked for %q, digest %x, repository %q, accounts %v", name, e.id, e.digest, e.repo, e.asked)
+		}
+	}
+
+	// The refusals are those of the write access route, also when the store gives
+	// a list with the error.
+	for err, want := range map[error]struct {
+		status  int
+		message string
+	}{
+		fmt.Errorf("%w: detail", ErrWriteDenied): {http.StatusForbidden, "write denied"},
+		ErrNoRepository:                          {http.StatusNotFound, "repository not found"},
+		errors.New("directory: detail"):          {http.StatusServiceUnavailable, "temporarily unavailable"},
+	} {
+		e := newSessions(t, b64(1))
+		e.active, e.err = ids[:1], err
+		got, access := e.post(t, activeRoute, activeBody(ids[0])), e.post(t, "/-/sessions/write-access", e.body(t, "/-/sessions/write-access"))
+		var a, b map[string]string
+		if err := errors.Join(json.Unmarshal(got.Body.Bytes(), &a), json.Unmarshal(access.Body.Bytes(), &b)); err != nil {
+			t.Fatal(err)
+		}
+		delete(a, "request_id")
+		delete(b, "request_id")
+		if got.Code != want.status || access.Code != want.status || a["message"] != want.message || !maps.Equal(a, b) {
+			t.Errorf("%v: %d %v, want %d %q as from the write access route, %v", err, got.Code, a, want.status, want.message, b)
+		}
+	}
+}
+
+// The active accounts route needs both secrets, and checks them before it looks
+// at the query, the content type or the body.
+func TestSessionReviewerSecret(t *testing.T) {
+	e := newSessions(t, b64(1))
+	send := func(e *sessionsEnv, authorization, target, body string, reviewer ...string) *httptest.ResponseRecorder {
+		h := forgeHeader("Bearer " + authorization)
+		delete(h, reviewerClientHeader)
+		if len(reviewer) > 0 {
+			h[reviewerClientHeader] = reviewer
+		}
+		if body == "" {
+			h.Del("Content-Type")
+		}
+		return e.do(t, http.MethodPost, target, body, h)
+	}
+	check := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var got map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusForbidden || got["code"] != "invalid_reviewer_client" || got["message"] != "invalid client credentials" || got["request_id"] == "" || len(got) != 3 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	for name, reviewer := range map[string][]string{
+		"missing":         nil,
+		"empty":           {""},
+		"wrong":           {b64(3)},
+		"session secret":  {b64(1)},
+		"with a scheme":   {"Bearer " + b64(7)},
+		"padded":          {b64(7) + "="},
+		"not canonical":   {b64(7)[:42] + "d"},
+		"repeated header": {b64(7), b64(7)},
+	} {
+		check(name, send(e, b64(1), activeRoute, activeBody(accountULID), reviewer...))
+		check(name+", bad request", send(e, b64(1), activeRoute+"?x=1", "", reviewer...))
+	}
+
+	// A wrong session secret has no code, whatever the reviewer secret is.
+	refused(t, "swapped", send(e, b64(7), activeRoute, activeBody(accountULID), b64(1)), http.StatusForbidden)
+	refused(t, "reviewer secret twice", send(e, b64(7), activeRoute, activeBody(accountULID), b64(7)), http.StatusForbidden)
+	refused(t, "both wrong", send(e, b64(3), activeRoute, activeBody(accountULID), b64(3)), http.StatusForbidden)
+	if e.calls != 0 {
+		t.Errorf("%d calls from refused requests", e.calls)
+	}
+	for _, s := range []string{b64(1), b64(3), b64(7), b64(9)} {
+		if strings.Contains(e.log.String(), s) {
+			t.Errorf("the log holds a credential: %s", e.log.String())
+		}
+	}
+
+	// Both reviewer secrets work while they rotate, and no other route needs one.
+	for _, c := range []byte{7, 8} {
+		if w := send(e, b64(1), activeRoute, activeBody(accountULID), b64(c)); w.Code != http.StatusOK {
+			t.Errorf("secret %d: %d %s", c, w.Code, w.Body)
+		}
+	}
+	if w := send(e, b64(1), "/-/sessions/write-access", e.body(t, "/-/sessions/write-access")); w.Code != http.StatusOK {
+		t.Errorf("write access without a reviewer secret: %d %s", w.Code, w.Body)
+	}
+}
+
 // Every route refuses a caller without the forge's secret before it looks at
 // the body.
 func TestSessionAuthentication(t *testing.T) {
@@ -313,6 +466,7 @@ func TestSessionMalformed(t *testing.T) {
 	e := newSessions(t, b64(1))
 	good := e.idToken(t, nil)
 	const access = "/-/sessions/write-access"
+	active := writeAccessBody(sessionULID, b64(9), "acme", "app")
 	session := func(id, digest string) string { return fmt.Sprintf(`{"id":%q,"digest":%q}`, id, digest) }
 	for name, tc := range map[string]struct{ target, body string }{
 		"create query string":     {sessionsPath + "?x=1", createBody(good, sessionNonce, b64(9))},
@@ -344,6 +498,20 @@ func TestSessionMalformed(t *testing.T) {
 		"access bad repo":         {access, writeAccessBody(sessionULID, b64(9), "acme", "app.git")},
 		"access bad ID":           {access, writeAccessBody("x", b64(9), "acme", "app")},
 		"access bad digest":       {access, writeAccessBody(sessionULID, "", "acme", "app")},
+		"active null accounts":    {activeRoute, `{"account_ids":null,` + active[1:]},
+		"active without accounts": {activeRoute, active},
+		"active text accounts":    {activeRoute, `{"account_ids":"` + accountULID + `",` + active[1:]},
+		"active null account":     {activeRoute, `{"account_ids":[null],` + active[1:]},
+		"active bad account":      {activeRoute, activeBody("x")},
+		"active lowercase":        {activeRoute, activeBody(strings.ToLower(accountULID))},
+		"active repeated account": {activeRoute, activeBody(accountULID, sessionULID, accountULID)},
+		"active 101 accounts":     {activeRoute, activeBody(accountULIDs(maxAccountIDs + 1)...)},
+		"active repeated list":    {activeRoute, `{"account_ids":[],` + activeBody()[1:]},
+		"active unknown member":   {activeRoute, `{"subject":"x",` + activeBody()[1:]},
+		"active query string":     {activeRoute + "?x=1", activeBody()},
+		"active bad session":      {activeRoute, `{"account_ids":[],` + writeAccessBody("x", b64(9), "acme", "app")[1:]},
+		"active bad digest":       {activeRoute, `{"account_ids":[],` + writeAccessBody(sessionULID, "", "acme", "app")[1:]},
+		"active bad repo":         {activeRoute, `{"account_ids":[],` + writeAccessBody(sessionULID, b64(9), "acme", "app.git")[1:]},
 		"access with write":       {access, `{"write":true,` + writeAccessBody(sessionULID, b64(9), "acme", "app")[1:]},
 	} {
 		refused(t, name, e.post(t, tc.target, tc.body), http.StatusBadRequest)

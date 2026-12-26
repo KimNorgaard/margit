@@ -163,11 +163,11 @@ type authSetup struct {
 	// sessionSecrets are the forge's accepted secrets.
 	sessionSecrets [][]byte
 
-	// reviewerSecrets are the forge's accepted secrets for the active accounts
-	// route.
+	// reviewerSecrets are the forge's accepted secrets for the two active accounts
+	// routes.
 	reviewerSecrets [][]byte
 
-	// repos answers the write access route of the sessions.
+	// repos decides on write access for the session routes.
 	repos repoAccess
 
 	// useAccounts sets these, which all use repo. closeAccounts sets the others and
@@ -277,10 +277,29 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 // sessionsHandler returns the /-/sessions endpoints.
 func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) http.Handler {
 	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Accounts: f.checker, Audit: aw, Now: time.Now}
+
+	// writable returns the ID of org/repo if the session's person may write to it.
+	writable := func(ctx context.Context, id string, digest []byte, org, repo string) (string, error) {
+		p, accountID, err := s.Principal(ctx, id, digest)
+		if err != nil {
+			return "", sessionError(err)
+		}
+
+		// Without accounts nobody has one, but that is a setting of the server and no
+		// answer about the person.
+		if f.checker == nil {
+			return "", errors.New("write access of a session needs accounts")
+		}
+		if !authn.IsHuman(p.Subject) || accountID == "" {
+			return "", fmt.Errorf("%w: session %s has no human account", oidc.ErrWriteDenied, id)
+		}
+		return f.repos.writable(ctx, p, org, repo)
+	}
 	return oidc.NewSessionsHandler(oidc.SessionsConfig{
-		Provider: p,
-		ClientID: f.forgeClientID,
-		Secrets:  f.sessionSecrets,
+		Provider:        p,
+		ClientID:        f.forgeClientID,
+		Secrets:         f.sessionSecrets,
+		ReviewerSecrets: f.reviewerSecrets,
 		Create: func(ctx context.Context, subject string, scopes []string, write bool, digest []byte) (string, time.Time, error) {
 			id, expires, err := s.Create(ctx, subject, scopes, write, digest)
 			return id, expires, sessionError(err)
@@ -296,27 +315,29 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 			// Principal's own limit ends when it returns, before the repository is read.
 			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
 			defer cancel()
-			p, accountID, err := s.Principal(ctx, id, digest)
-			if err != nil {
-				return "", sessionError(err)
-			}
+			return writable(ctx, id, digest, org, repo)
+		},
+		ActiveAccounts: func(ctx context.Context, id string, digest []byte, org, repo string, accountIDs []string) (string, []string, error) {
+			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
+			defer cancel()
+			repoID, err := writable(ctx, id, digest, org, repo)
 
-			// Without accounts nobody has one, but that is a setting of the server and no
-			// answer about the person.
-			if f.checker == nil {
-				return "", errors.New("write access of a session needs accounts")
+			// An empty list only checks the session.
+			if err != nil || len(accountIDs) == 0 {
+				return repoID, nil, err
 			}
-			if !authn.IsHuman(p.Subject) || accountID == "" {
-				return "", fmt.Errorf("%w: session %s has no human account", oidc.ErrWriteDenied, id)
+			active, err := f.checker.Active(ctx, accountIDs)
+			if err != nil {
+				return "", nil, fmt.Errorf("active accounts: %w", err)
 			}
-			return f.repos.writable(ctx, p, org, repo)
+			return repoID, active, nil
 		},
 		Log: log,
 	})
 }
 
 // writeAccessTimeout bounds one write access check, from the session's record to
-// the repository's manifest.
+// the repository's manifest, and the read of account states that can follow it.
 const writeAccessTimeout = 30 * time.Second
 
 // repoAccess decides which repositories a principal may write to.
