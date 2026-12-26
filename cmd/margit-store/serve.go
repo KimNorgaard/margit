@@ -328,7 +328,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
-	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, reg, log, tokenKeys))()
+	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, guard, reg, log, tokenKeys))()
 	repos := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log))
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
@@ -452,13 +452,13 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 
 // newMaintainer returns the Maintainer that compacts repositories with cp and
 // runs GC.
-func newMaintainer(st store, cp *compact.Compactor, c config, reg *metrics.Registry, log *slog.Logger, keys token.Keys) *maintenance.Maintainer { //nolint:revive // argument-limit: wire the session verifier without giving GC the keys.
+func newMaintainer(st store, cp *compact.Compactor, c config, guard *wal.Guard, reg *metrics.Registry, log *slog.Logger, keys token.Keys) *maintenance.Maintainer { //nolint:revive // argument-limit: wire the token checks without giving GC the keys.
 	return maintenance.New(maintenance.Config{
 		Store:     st,
 		Compactor: cp,
 		GC: gc.New(st, time.Now, log).WithSessionExpiry(func(id string, record []byte) (time.Time, error) {
 			return token.SessionExpiry(keys, id, record)
-		}),
+		}).WithObservations(reviewObservations(c, guard, keys)),
 		Log: log,
 		Now: time.Now,
 		CompactSeconds: reg.Histogram("margit_compaction_duration_seconds",
@@ -467,6 +467,25 @@ func newMaintainer(st store, cp *compact.Compactor, c config, reg *metrics.Regis
 		Workers:        c.sweepWorkers,
 		MaxCompactions: c.compactions,
 	})
+}
+
+// reviewObservations returns what GC needs to collect review nodes. Without an
+// issue key, GC records no review state and collects only the nodes of an
+// abandoned enable. See docs/adr/0094-review-node-retention.md.
+func reviewObservations(c config, guard *wal.Guard, keys token.Keys) gc.Observations {
+	o := gc.Observations{
+		Markers: c.reviewMarkers,
+		Read:    guard.Read,
+		Open: func(repoID, id, marker string, record []byte) (*margitv1.ReviewState, error) {
+			return token.OpenObservation(keys, repoID, id, marker, record)
+		},
+	}
+	if k, ok := keys[c.oidc.issueKeyID]; ok {
+		o.Seal = func(repoID, id, marker string, review *margitv1.ReviewState) ([]byte, error) {
+			return token.SealObservation(k, repoID, id, marker, review)
+		}
+	}
+	return o
 }
 
 // startMaintenance runs m while this pod holds the maintenance lease. The

@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -198,6 +198,7 @@ The operator therefore gives each repository a marker that is kept outside the b
 
 The marker file is optional, and having one does not enable review.
 No operation enables review yet.
+Garbage collection also uses the markers, to decide in which repositories it may delete review nodes ([Spec 3, Bucket layout](03-bucket-layout.md), section 7).
 A pod without the file holds no markers.
 
 The file is one JSON object of at most 1 MiB (1,048,576 bytes).
@@ -272,6 +273,7 @@ A pod reads the file once, at startup, so each change takes effect when the pod 
 - Prometheus, "Exposition formats", <https://prometheus.io/docs/instrumenting/exposition_formats/>.
 - Prometheus, "Metric and label naming", <https://prometheus.io/docs/practices/naming/>.
 - Kubernetes, "Liveness, Readiness, and Startup Probes", <https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/>.
+- [Spec 3, Bucket layout](03-bucket-layout.md).
 - [Spec 4, Data formats](04-formats.md).
 - [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
