@@ -41,6 +41,24 @@ header:has(+.tabs){border-bottom:0}
 main{padding:8px 24px 48px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;padding:12px 0}
 .ref{color:var(--muted);overflow-wrap:anywhere}
+.menu{position:relative}
+.menu summary{display:flex;align-items:center;gap:8px;max-width:360px;padding:5px 12px;border:1px solid var(--control);border-radius:5px;list-style:none;cursor:pointer}
+.menu summary::-webkit-details-marker{display:none}
+.menu summary:hover{background:var(--soft)}
+.menu summary .ref{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.menu summary>svg{flex:none;margin-left:auto}
+.menu>div{position:absolute;z-index:1;top:calc(100% + 4px);left:0;width:min(360px,calc(100vw - 32px));max-height:min(480px,70vh);overflow-y:auto;background:var(--bg);border:1px solid var(--control);border-radius:5px;box-shadow:0 8px 24px #0003}
+.menu form{padding:12px;border-bottom:1px solid var(--line)}
+.menu input{width:100%}
+.menu button{height:28px;font-size:12px}
+.menu h2{padding:12px 12px 4px;font-size:12px;line-height:20px;color:var(--muted)}
+.menu ul{padding:0 0 8px;list-style:none}
+.menu li{display:flex;align-items:center;gap:8px;padding-right:12px}
+.menu li[hidden]{display:none}
+.menu li a{flex:1;min-width:0;padding:4px 12px;color:var(--text);overflow-wrap:anywhere}
+.menu li a:hover{background:var(--soft)}
+.menu li a[aria-current]{box-shadow:inset 2px 0 var(--accent)}
+.menu p{padding:8px 12px;font-size:12px}
 .path{white-space:pre-wrap}
 .files+:is(p,pre){margin-top:12px}
 [aria-current]{font-weight:600}
@@ -174,6 +192,9 @@ main>.summary{max-width:none}
   .review>section{position:static;max-height:none}
 }
 @media(max-width:860px){
+  .bar{position:relative}
+  .menu{position:static}
+  .menu>div{top:calc(100% - 8px)}
   .review .diff:has(>.tree>[open]),
   .diff:has(>.tree>[open]){grid-template-columns:minmax(0,1fr)}
   .tree{position:static;max-height:240px;margin-bottom:16px}
@@ -184,5 +205,6 @@ main>.summary{max-width:none}
   .files th:nth-child(2){width:96px}
   .files th:last-child{width:84px}
   .files .last{display:none}
+  .menu,.menu summary,.menu>div{width:100%;max-width:none}
   .files th.age{width:116px}
 }

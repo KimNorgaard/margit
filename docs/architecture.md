@@ -1238,10 +1238,12 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
+- One small script filters the names in the menu of branches and tags, and no other page has a script.
+  It only hides and shows rows that the server rendered, and the menu works without it.
+  A content security policy on every response blocks inline scripts, inline styles and other origins.
 - Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
-  A repository's root directory also shows its README as escaped text, with the limits of a file page, so the largest page is about 11 MiB of HTML.
+  A repository's root directory also shows its README as escaped text, with the limits of a file page, so the largest page is about 13 MiB of HTML.
   If the README can't be read within 5 seconds, the page says so and still lists the files.
 - A directory page shows the last commit that changed each entry.
   Storage finds them with `git last-modified` on each request, and `git log` where that fails, without an index ([Spec 13](spec/13-storage-api.md#831-last-commits)).
@@ -1257,6 +1259,10 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Directory, file and history pages name the ref as a branch, a tag or a commit.
   Every repository page has tabs that link to a page of branches and a page of tags.
   Each ref there opens the same path and kind of page, and its root directory, because the path may not exist on that ref.
+- Directory and file pages and the first page of a history have a menu that opens the same page at another ref.
+  It holds the first 100 branches, the first 100 tags, the default branch and the current ref, within 256 KiB of names and links.
+  Its search opens the page of branches or tags with the names that start with a text, which finds the others.
+  If the refs can't be read within 3 seconds, the page has no menu.
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
 - An annotated tag opens the commit it tags, which storage resolves.

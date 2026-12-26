@@ -62,16 +62,33 @@
 
 {{define "path"}}<div class="bar">
   <h1>{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
-  {{if .Ref}}{{template "ref" .}}{{end}}
+  {{if .Menu}}{{template "menu" .}}{{else if .Ref}}{{template "ref" .}}{{end}}
 </div>
 {{template "bidi" .}}{{end}}
+
+{{define "menu"}}<details class="menu">
+<summary aria-label="Switch branch or tag, now {{.RefKind}} {{.Ref}}">{{template "ref" .}} <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m5 6.5 3 3 3-3"/></svg></summary>
+{{with .Menu}}<div><form action="{{.Branches}}" method="get">
+  {{if .Ref}}<input type="hidden" name="ref" value="{{.Ref}}">{{end}}
+  {{if .Kind}}<input type="hidden" name="view" value="{{.Kind}}">{{end}}
+  <input type="search" name="q" aria-label="Name starts with" placeholder="Name starts with" autocomplete="off" spellcheck="false">
+  <button type="submit">Search branches</button> <button type="submit" formaction="{{.Tags}}">Search tags</button>
+</form>
+{{range .Groups}}<section><h2>{{.Heading}}</h2>
+<ul>
+{{range .Refs}}  <li><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}><bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}</a>{{if .Default}} <span class="tag">Default</span>{{end}}</li>
+{{end}}</ul></section>
+{{end}}<p class="muted" role="status"{{if not .More}} hidden{{end}}>{{if .More}}This list is incomplete. Search to find other names.{{end}}</p></div>
+{{end}}</details>
+<script src="/-/assets/refs.js" defer></script>{{end}}
 
 {{define "ref"}}<span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> {{.RefKind}} <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
 
 {{define "refs"}}{{template "head" .}}
 <div class="bar"><h1>{{.Heading}}</h1></div>
 {{template "bidi" .}}<p class="notice">Selected: {{template "ref" .}}{{if .Current}} · <a href="{{.Current}}">Back to it</a>{{end}}</p>
-{{if .Path}}<p class="notice">Each name opens <bdi>{{.Path}}</bdi>, which may not exist there. Root opens the top directory.</p>
+{{if .Search}}<p class="notice">Names that start with <bdi>{{.Search}}</bdi> · <a href="{{.All}}">Show all</a></p>
+{{end}}{{if .Path}}<p class="notice">Each name opens <bdi>{{.Path}}</bdi>, which may not exist there. Root opens the top directory.</p>
 {{end}}{{if .Refs}}<ul class="commits" aria-label="{{.Heading}}">
 {{range .Refs}}  <li><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}><bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}</a>
 {{- if .Default}} <span class="tag">Default</span>{{end}}

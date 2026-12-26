@@ -600,7 +600,7 @@ Test reload after a POST and back navigation after logout with a private reposit
 Keep private fragments out of persistent client-side history caches.
 
 **Not applicable yet.**
-margit ships no browser script, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
+The only browser script on a page (`internal/transport/webui/assets/refs.js`) leaves history alone, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
 The rule applies once the UI uses htmx or its own history code.
 
 ## Lessons for pull requests and reviews
