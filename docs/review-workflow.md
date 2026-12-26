@@ -426,6 +426,9 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           It restores a version 4 manifest from before enabling too, which has no `review`.
     - Done so far: `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
       It runs `v0.1.0-rc.1` on stored manifests of version 3, of version 4 and of version 4 with `review`, each with a valid checksum and a signed head entry.
+      For a `previousRelease` after `v0.1.0-rc.1`, `just golden` also writes a browser session, its logout and an account directory.
+      `TestGolden` then requires all three, and checks the directory against the pin that `account init` printed.
+      `TestGoldenAccounts` runs that part of `just golden` with the current code.
     - Release N still needs to be published and recorded in `previousRelease`.
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
