@@ -1,0 +1,30 @@
+{
+  "commits": [
+    {
+      "author": {
+        "email": "t@example.com",
+        "name": "t",
+        "time": 1700000000,
+        "tz_offset": "+0200"
+      },
+      "committer": {
+        "email": "t@example.com",
+        "name": "t",
+        "time": 1700000100,
+        "tz_offset": "+0200"
+      },
+      "message": "c\n",
+      "oid": "1448986a82d2617316bc0540ef9606adaad19972",
+      "parents": []
+    }
+  ],
+  "entries": [
+    {
+      "commit_oid": "1448986a82d2617316bc0540ef9606adaad19972",
+      "name": "guide.md",
+      "name_raw": "Z3VpZGUubWQ="
+    }
+  ],
+  "oid": "6566a947656ac242329ffe5d925e5c0ac35094ea",
+  "truncated": false
+}

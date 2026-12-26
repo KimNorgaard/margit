@@ -201,3 +201,29 @@ func FuzzDiff(f *testing.F) {
 		}
 	})
 }
+
+// FuzzLastModified parses last-modified output. Each entry must be directly
+// under the prefix, and each commit is returned once.
+func FuzzLastModified(f *testing.F) {
+	id := strings.Repeat("1", 40)
+	f.Add([]byte(id+"\ta\x00"), "")
+	f.Add([]byte(id+"\td\x00"+id+"\td/a\x00"+id+"\td/b/c\x00"), "d/")
+	f.Add([]byte(id+"\ta"), "")
+	f.Add([]byte("\t\x00\x00"), "")
+	f.Fuzz(func(t *testing.T, b []byte, prefix string) {
+		entries, oids, _, err := parseLastModified(b, prefix)
+		if err != nil {
+			return
+		}
+		want := map[string]bool{}
+		for _, e := range entries {
+			if len(e.NameRaw) == 0 || bytes.IndexByte(e.NameRaw, '/') >= 0 || !bytes.Contains(b, []byte(e.CommitOid+"\t"+prefix+string(e.NameRaw))) {
+				t.Fatalf("entry %q of %q", e.NameRaw, b)
+			}
+			want[e.CommitOid] = true
+		}
+		if len(oids) != len(want) {
+			t.Fatalf("%d commits, want %d", len(oids), len(want))
+		}
+	})
+}

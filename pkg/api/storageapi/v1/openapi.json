@@ -1280,6 +1280,115 @@
         }
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/last-commits": {
+      "get": {
+        "operationId": "getRootLastCommits",
+        "summary": "Get the last commit that changed each entry of the root tree.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last commits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LastCommits"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/last-commits/{path}": {
+      "get": {
+        "operationId": "getLastCommits",
+        "summary": "Get the last commit that changed each entry of a tree.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/path"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The last commits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LastCommits"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/refs": {
       "get": {
         "operationId": "listRefs",
@@ -2136,6 +2245,64 @@
         },
         "required": [
           "repositories"
+        ]
+      },
+      "LastCommitEntry": {
+        "type": "object",
+        "description": "The last commit that changed one entry of a tree.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "name_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "commit_oid": {
+            "type": "string",
+            "description": "The commit, which is in commits. Object ID in lowercase hex."
+          }
+        },
+        "required": [
+          "name",
+          "name_raw",
+          "commit_oid"
+        ]
+      },
+      "LastCommits": {
+        "type": "object",
+        "description": "The last commit that changed each entry of a tree.",
+        "properties": {
+          "oid": {
+            "type": "string",
+            "description": "The tree's object ID in lowercase hex."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LastCommitEntry"
+            },
+            "description": "In no particular order."
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Commit"
+            },
+            "description": "Each commit that an entry names, once."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Set when entries of the tree are missing."
+          }
+        },
+        "required": [
+          "oid",
+          "entries",
+          "commits",
+          "truncated"
         ]
       },
       "Ref": {

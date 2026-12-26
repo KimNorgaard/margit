@@ -245,6 +245,8 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/last-commits", authz.Read, repository, (*handler).getLastCommits, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/last-commits/{path...}", authz.Read, repository, (*handler).getLastCommits, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", authz.Read, repository, (*handler).getBlob, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/commits", authz.Read, repository, (*handler).listCommits, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", authz.Read, repository, (*handler).getCommit, anyone},

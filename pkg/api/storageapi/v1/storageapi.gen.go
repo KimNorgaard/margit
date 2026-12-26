@@ -381,6 +381,33 @@ type IssuedToken struct {
 	Token   string     `json:"token"`
 }
 
+// LastCommitEntry The last commit that changed one entry of a tree.
+type LastCommitEntry struct {
+	// CommitOid The commit, which is in commits. Object ID in lowercase hex.
+	CommitOid string `json:"commit_oid"`
+
+	// Name The name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD.
+	Name string `json:"name"`
+
+	// NameRaw The exact name. Standard base64.
+	NameRaw []byte `json:"name_raw"`
+}
+
+// LastCommits The last commit that changed each entry of a tree.
+type LastCommits struct {
+	// Commits Each commit that an entry names, once.
+	Commits []Commit `json:"commits"`
+
+	// Entries In no particular order.
+	Entries []LastCommitEntry `json:"entries"`
+
+	// Oid The tree's object ID in lowercase hex.
+	Oid string `json:"oid"`
+
+	// Truncated Set when entries of the tree are missing.
+	Truncated bool `json:"truncated"`
+}
+
 // Organization An organization.
 type Organization struct {
 	// Id The ULID set at create.
@@ -782,6 +809,18 @@ type CompareFileParams struct {
 
 	// OldPath The literal relative path before a rename. It is given only for a renamed file, differs from path and is at most 4096 bytes long after percent-decoding.
 	OldPath *string `form:"old_path,omitempty" json:"old_path,omitempty"`
+}
+
+// GetRootLastCommitsParams defines parameters for GetRootLastCommits.
+type GetRootLastCommitsParams struct {
+	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
+	Ref *Revision `form:"ref,omitempty" json:"ref,omitempty"`
+}
+
+// GetLastCommitsParams defines parameters for GetLastCommits.
+type GetLastCommitsParams struct {
+	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
+	Ref *Revision `form:"ref,omitempty" json:"ref,omitempty"`
 }
 
 // ListRefsParams defines parameters for ListRefs.

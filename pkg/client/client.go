@@ -441,6 +441,20 @@ func (c *Client) GetTree(ctx context.Context, org, repo, ref, path string) (*sto
 	return call[storageapiv1.Tree](ctx, c, http.MethodGet, p, nil)
 }
 
+// GetLastCommits reads the last commit that changed each entry of the
+// directory at path. ref and path are as in GetTree.
+func (c *Client) GetLastCommits(ctx context.Context, org, repo, ref, path string) (*storageapiv1.LastCommits, error) {
+	p, err := browsePath(org, repo, "/last-commits", ref, path)
+	if err != nil {
+		return nil, err
+	}
+	var last storageapiv1.LastCommits
+	if _, err := c.getLimited(ctx, p, commitsLimit, &last); err != nil {
+		return nil, err
+	}
+	return &last, nil
+}
+
 // browsePath returns the request path of a browse route, such as "/tree", for
 // the raw bytes of path at ref.
 func browsePath(org, repo, route, ref, path string) (string, error) {

@@ -122,6 +122,17 @@ func TestMethods(t *testing.T) {
 			}},
 		},
 		{
+			name: "GetLastCommits", method: "GET",
+			path: "/-/api/v1/repos/acme/app/last-commits/a%20b/%FF?ref=refs%2Fheads%2Fx%26y",
+			resp: `{"oid":"a1","entries":[{"name":"f","name_raw":"Zg==","commit_oid":"c3"}],"commits":[],"truncated":true}`,
+			call: func(c *Client) (any, error) {
+				return c.GetLastCommits(ctx, "acme", "app", "refs/heads/x&y", "a b/\xff")
+			},
+			want: &storageapiv1.LastCommits{Oid: "a1", Truncated: true, Commits: []storageapiv1.Commit{}, Entries: []storageapiv1.LastCommitEntry{
+				{Name: "f", NameRaw: []byte("f"), CommitOid: "c3"},
+			}},
+		},
+		{
 			name: "GetBlobPreview", method: "GET",
 			path: "/-/api/v1/repos/acme/app/blob/a%20b/%3Fc%23%2B%25%3A/%FF?ref=refs%2Fheads%2Fx%26y",
 			resp: "hi\n",

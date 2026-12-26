@@ -41,6 +41,10 @@ const (
 	// directory above it.
 	readmeTimeout = 5 * time.Second
 
+	// lastCommitsTimeout bounds the call for the last commits of a directory.
+	// git may have to walk the whole history for it.
+	lastCommitsTimeout = 3 * time.Second
+
 	// maxRows bounds the size of a directory page. A row can take many
 	// kilobytes, because its link repeats the escaped path.
 	maxRows = 1000
@@ -203,6 +207,9 @@ type view struct {
 	Crumbs  []crumb
 	Entries []entry
 
+	// HasLast is set when an entry has a last commit.
+	HasLast bool
+
 	// Readme is the README file of a repository's root directory, or nil. Text or
 	// Message has its content.
 	Readme *crumb
@@ -289,7 +296,15 @@ type person struct{ Name, Date string }
 type crumb struct{ Name, URL string }
 
 // entry is one row of a directory. A submodule has no URL.
-type entry struct{ Name, Kind, URL, Size string }
+type entry struct {
+	Name, Kind, URL, Size string
+
+	// raw is the exact name. Last is the last commit that changed the entry,
+	// if it is known, and Age is how long ago that was.
+	raw  string
+	Last *commitRow
+	Age  string
+}
 
 // New returns the browser's handler. c must be anonymous, because every
 // visitor without a session sees what it can read. A nil auth turns sign-in
@@ -635,7 +650,48 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	if path == "" {
 		h.readme(ctx, v, repo, ref, tree)
 	}
+	// A push between the two calls can change the directory.
+	if last := h.lastCommits(ctx, repo, ref, path); last != nil && last.Oid == tree.Oid {
+		v.addLast(repo, last)
+	}
 	return v, nil
+}
+
+// lastCommits reads the last commit of each entry of a directory. The
+// directory is useful without them, so a failure only leaves them out.
+func (h *handler) lastCommits(ctx context.Context, repo *storageapiv1.Repository, ref, path string) *storageapiv1.LastCommits {
+	readCtx, cancel := context.WithTimeout(ctx, lastCommitsTimeout)
+	defer cancel()
+	last, err := h.client.GetLastCommits(readCtx, repo.Org, repo.Name, ref, path)
+	if err != nil {
+		// The browser may be gone, as in fail.
+		if ctx.Err() == nil {
+			h.log.WarnContext(ctx, "read last commits", "error", err)
+		}
+		return nil
+	}
+	return last
+}
+
+// addLast adds the last commit of each entry to v.
+func (v *view) addLast(repo *storageapiv1.Repository, last *storageapiv1.LastCommits) {
+	now := time.Now()
+	commits := make(map[string]storageapiv1.Commit, len(last.Commits))
+	for _, c := range last.Commits {
+		commits[c.Oid] = c
+	}
+	names := make(map[string]string, len(last.Entries))
+	for _, e := range last.Entries {
+		names[string(e.NameRaw)] = e.CommitOid
+	}
+	for i := range v.Entries {
+		e := &v.Entries[i]
+		if c, ok := commits[names[e.raw]]; ok {
+			e.Last = &commitRow{Subject: v.subject(c.Message), URL: commitURL(repo, c.Oid), Author: person{Date: date(c.Author.Time, c.Author.TzOffset)}}
+			e.Age = age(now, c.Author.Time)
+			v.HasLast = true
+		}
+	}
 }
 
 // readmeNames are the names of a README in lowercase, the preferred one first.
@@ -1021,6 +1077,28 @@ func date(secs int64, offset string) string {
 	return t.Format("2006-01-02 15:04 -0700")
 }
 
+// age says how long before now secs is, in its largest whole unit. It is empty
+// for a time in the future, which a commit can claim.
+func age(now time.Time, secs int64) string {
+	const minute, hour, day = 60, 60 * 60, 24 * 60 * 60
+	past := now.Unix() - secs
+	if secs > now.Unix() || past < 0 {
+		return ""
+	}
+	for _, unit := range []struct {
+		name string
+		secs int64
+	}{{"year", 365 * day}, {"month", 30 * day}, {"day", day}, {"hour", hour}, {"minute", minute}} {
+		switch n := past / unit.secs; {
+		case n == 1:
+			return "1 " + unit.name + " ago"
+		case n > 1:
+			return fmt.Sprintf("%d %ss ago", n, unit.name)
+		}
+	}
+	return "just now"
+}
+
 // file shows a file's text, or only its size when it isn't UTF-8 text of at
 // most client.PreviewLimit bytes.
 func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
@@ -1107,7 +1185,7 @@ func rows(repo *storageapiv1.Repository, ref, path string, tree *storageapiv1.Tr
 			if path != "" {
 				sub = path + "/" + sub
 			}
-			row := entry{Name: e.Name}
+			row := entry{Name: e.Name, raw: string(e.NameRaw)}
 			switch e.Type {
 			case storageapiv1.TreeEntryTypeTree:
 				row.Kind = "Directory"

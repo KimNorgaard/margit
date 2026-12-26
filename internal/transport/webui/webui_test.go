@@ -33,6 +33,9 @@ type storage struct {
 	// trees maps "<org>/<repo> <ref> <path>" to a directory.
 	trees map[string]storageapiv1.Tree
 
+	// last maps the same keys to the last commits of a directory.
+	last map[string]storageapiv1.LastCommits
+
 	// blobs maps the same keys to a file's bytes.
 	blobs map[string]string
 
@@ -100,6 +103,20 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tree", tree)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", tree)
+	last := func(w http.ResponseWriter, r *http.Request) {
+		repo := s.public(w, r)
+		if repo == nil {
+			return
+		}
+		l, ok := s.last[repo.Org+"/"+repo.Name+" "+r.URL.Query().Get("ref")+" "+r.PathValue("path")]
+		if !ok {
+			s.error(w, http.StatusServiceUnavailable)
+			return
+		}
+		s.write(w, l)
+	}
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/last-commits", last)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/last-commits/{path...}", last)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/blob/{path...}", s.blob)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/commits", s.history)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/commits/{oid}", func(w http.ResponseWriter, r *http.Request) {
@@ -1367,8 +1384,8 @@ func TestNoCredentialsForwarded(t *testing.T) {
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 14 {
-		t.Fatalf("%d storage requests, want 14", len(s.requests))
+	if len(s.requests) != 15 {
+		t.Fatalf("%d storage requests, want 15", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {

@@ -90,9 +90,9 @@
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if or .Entries .Truncated}}{{if .Truncated}}<p class="notice">This directory is too large to show in full. Only the first {{len .Entries}} entries are listed.</p>
 {{end}}<table class="files" aria-label="Files on {{.Ref}}">
-<thead><tr><th scope="col">Name</th><th scope="col">Size</th></tr></thead>
+<thead><tr><th scope="col">Name</th>{{if .HasLast}}<th scope="col" class="last">Last commit</th><th scope="col" class="age">Changed</th>{{end}}<th scope="col">Size</th></tr></thead>
 <tbody>
-{{range .Entries}}<tr><td><svg {{if eq .Kind "Directory"}}role="img" aria-label="Directory"{{else}}aria-hidden="true"{{end}} viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}{{if not (eq .Kind "Directory" "File")}} <span class="tag">{{.Kind}}</span>{{end}}</td><td>{{.Size}}</td></tr>
+{{range $entry := .Entries}}<tr><td><svg {{if eq .Kind "Directory"}}role="img" aria-label="Directory"{{else}}aria-hidden="true"{{end}} viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}{{if not (eq .Kind "Directory" "File")}} <span class="tag">{{.Kind}}</span>{{end}}</td>{{if $.HasLast}}<td class="last">{{with .Last}}<a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{end}}</td><td class="age">{{with .Last}}<span title="{{.Author.Date}}">{{or $entry.Age .Author.Date}}</span>{{end}}</td>{{end}}<td>{{.Size}}</td></tr>
 {{end}}</tbody>
 </table>
 {{else}}<p>This directory is empty.</p>

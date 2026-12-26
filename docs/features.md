@@ -42,6 +42,7 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Coverage report and continuous fuzzing | All | Core storage | Merged unit and e2e coverage in CI, gate on exported functions with no coverage, scheduled fuzzing | [#71](https://github.com/KimNorgaard/margit/issues/71) |
 | Signing key revocation | Storage | Core storage | Revoked key IDs in configuration, entries signed before the cut-off endorsed by a current key | [#101](https://github.com/KimNorgaard/margit/issues/101) |
 | Web UI | Forge | Repository access and browsing | Repository pages use only the public APIs. Pull request pages and the reviewer listing page call the Forge API's code in-process, with forms to open, comment, refresh and close ([ADR 0090](adr/0090-browser-review-actions.md)) and to list and assign reviewers ([ADR 0095](adr/0095-browser-reviewer-assignment.md)). See [ui.md](ui.md) | [#53](https://github.com/KimNorgaard/margit/issues/53) |
+| Last commits in the file browser | Forge | Repository access and browsing | Message and age of the last commit that changed each file and directory, found by git on each request without an index | [#732](https://github.com/KimNorgaard/margit/issues/732) |
 | Repository rename and transfer | Storage | Repository access and browsing | Serialized through the manifest, redirects on the old name | [#33](https://github.com/KimNorgaard/margit/issues/33) |
 | Point-in-time restore | Storage | Repository access and browsing | Restore a repository to any WAL sequence inside the retention window | [#34](https://github.com/KimNorgaard/margit/issues/34) |
 | Purge objects | Storage | Repository access and browsing | Admin removes named objects that no ref reaches, such as a leaked secret, from packs and the bucket, overriding retention for them | [#147](https://github.com/KimNorgaard/margit/issues/147) |
@@ -117,7 +118,6 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 | [SCIM provisioning and deprovisioning](https://github.com/KimNorgaard/margit/issues/729) | Provision and deactivate directory users and synchronize group membership |
 | [Personal preferences and notification settings](https://github.com/KimNorgaard/margit/issues/730) | Keep preferences and subscriptions with the account across providers |
 | [Evaluate native SAML authentication](https://github.com/KimNorgaard/margit/issues/731) | Assess direct support against federation through an OIDC broker |
-| [Index Git metadata for last-change information in the file browser](https://github.com/KimNorgaard/margit/issues/732) | Show last-change messages and ages for files and directories at the selected revision |
 | [Associate verified email addresses with commit authors](https://github.com/KimNorgaard/margit/issues/733) | Respect privacy and distinguish profile matches from proof of authorship |
 | Merge queue | For busy repositories, built on the CAS ref update |
 | Notifications | Email and Slack, built from the event stream |

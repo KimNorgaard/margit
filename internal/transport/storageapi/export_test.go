@@ -23,6 +23,13 @@ func SetGitTimeout(d time.Duration) (restore func()) {
 	return func() { gitTimeout = old }
 }
 
+// SetMissingTime sets the bound on the slow search for last commits.
+func SetMissingTime(d time.Duration) (restore func()) {
+	old := missingTime
+	missingTime = d
+	return func() { missingTime = old }
+}
+
 // SetReadIdle changes the request body's idle deadline until the returned
 // function runs.
 func SetReadIdle(d time.Duration) (restore func()) {
