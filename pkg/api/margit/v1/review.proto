@@ -87,6 +87,35 @@ message ReviewWithdrawal {
   string withdrawer_subject = 2;
 }
 
+// MergeBinding says which merge a forge client asked for, at most 3,584 bytes
+// encoded. Every field is required, and readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md and docs/adr/0089-review-index.md.
+message MergeBinding {
+  // Made by the forge before it sends the merge, a ULID.
+  string operation_id = 1;
+  // Digest of the merge request, 48 bytes.
+  bytes request_digest = 2;
+  // The marker in Manifest.review, initial-<ulid>.
+  string marker = 3;
+  // 1 to 64 bytes of a-z, 0-9 and -.
+  string forge_client_id = 4;
+  // ULIDs.
+  string repo_id = 5;
+  string pull_request_id = 6;
+  string version_id = 7;
+  // Full names of two different branches. Git allows names that aren't UTF-8.
+  bytes source_ref = 8;
+  bytes target_ref = 9;
+  // Hex commit IDs of the tips that the merge expects and their merge base.
+  string source_oid = 10;
+  string target_oid = 11;
+  string merge_base = 12;
+  // The human account that merges, a ULID.
+  string actor_account_id = 13;
+  // The subject that account acts as.
+  string actor_subject = 14;
+}
+
 // ReviewChild names a node one level below the branch that holds it.
 message ReviewChild {
   // The first key in the child.

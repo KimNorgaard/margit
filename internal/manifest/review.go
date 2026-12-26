@@ -3,10 +3,8 @@ package manifest
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/KimNorgaard/margit/internal/reviewindex"
-	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -43,7 +41,7 @@ func CheckReview(repoID string, m *margitv1.Manifest) error {
 // initial-<ulid>. A restored- marker never does. See
 // docs/adr/0087-review-storage.md.
 func CheckMarker(marker string) error {
-	if id, ok := strings.CutPrefix(marker, "initial-"); !ok || !ulid.Valid(id) {
+	if !reviewindex.ValidMarker(marker) {
 		return errors.New("marker isn't initial-<ulid>")
 	}
 	return nil

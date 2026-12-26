@@ -667,9 +667,9 @@ Every field is required, and these rules apply to them.
 - The two refs differ.
 - An OID follows Section 1.
 
-A writer that encodes each field once produces at most 2,358 bytes for a pull request value and 450 for a version value, so both fit in a record of 4,096 bytes.
+A writer that encodes each field once, with the shortest varint for every tag and length, produces at most 2,358 bytes for a pull request value and 450 for a version value, so both fit in a record of 4,096 bytes.
 These two sizes are not limits for a reader.
-Protobuf also accepts longer encodings of the same message, such as one that repeats a field, so a valid stored value can be larger.
+Protobuf also accepts longer encodings of the same message, such as one that repeats a field or pads a varint, so a valid stored value can be larger.
 Besides the limits on the decoded fields above, a reader limits only the size of the encoded record.
 
 - A writer MUST refuse to build a pull request or version record that breaks these rules or has an unknown field.
@@ -727,6 +727,60 @@ An approval and a withdrawal have keys of the same form, so without that rule on
 A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
 The checks for approving, withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
+
+#### 3.5.10. Merge bindings
+
+A forge that loses the reply to a merge has to find out later whether that exact merge committed.
+A pull request ID can't answer that, because the pull request can have another version or another merge by then.
+A merge therefore carries a binding, which names everything the forge asked for, and storage will commit the binding with the merge ([ADR 0087](../adr/0087-review-storage.md#formats)).
+The forge then compares every value with the operation it recorded.
+
+`MergeBinding` holds these values.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `operation_id` | `string` | ULID that the forge assigned to this merge. |
+| 2 | `request_digest` | `bytes` | Digest of the merge request, 48 bytes. |
+| 3 | `marker` | `string` | The `marker` of the repository's `review` (Section 3.5). |
+| 4 | `forge_client_id` | `string` | ID of the forge client that asked for the merge. |
+| 5 | `repo_id` | `string` | ULID of the repository. |
+| 6 | `pull_request_id` | `string` | ID of the pull request. |
+| 7 | `version_id` | `string` | ID of the version to merge. |
+| 8 | `source_ref` | `bytes` | Full name of the branch with the change. |
+| 9 | `target_ref` | `bytes` | Full name of the branch to merge into. |
+| 10 | `source_oid` | `string` | Commit OID that the merge expects at the source branch. |
+| 11 | `target_oid` | `string` | Commit OID that the merge expects at the target branch. |
+| 12 | `merge_base` | `string` | Commit OID of the merge base of the two. |
+| 13 | `actor_account_id` | `string` | Account ID of the person who merges. |
+| 14 | `actor_subject` | `string` | The subject that person acts as. |
+
+Every field is required, and these rules apply to them.
+
+- The account ID, version ID, subject, refs and OIDs follow the rules of Section 3.5.8.
+- Every other ID except the forge client ID is a ULID as Section 3.5.1 spells it.
+  That section also gives the form of a forge client ID.
+- `request_digest` is 48 bytes.
+- `marker` is `initial-` followed by a ULID.
+  A merge commits only under the marker in the manifest, and that is never a `restored-` marker.
+
+A merge can also be cancelled, and the cancellation will name the same binding.
+If the binding could be too large to store, the forge could neither finish nor cancel the merge, and the pull request would stay blocked.
+The size of a binding therefore has its own limit of 3,584 bytes, which leaves 512 bytes of a 4,096-byte record for the largest key and the outcome.
+A writer that encodes each field once, with the shortest varint for every tag and length, produces at most 2,720 bytes.
+As with the records of Section 3.5.8, a longer encoding of the same message is valid up to the limit.
+
+- A writer MUST refuse to encode a binding that breaks these rules or has an unknown field.
+- A reader MUST refuse a binding of more than 3,584 encoded bytes before it decodes it.
+- A reader MUST refuse a binding that does not decode, has an unknown field or breaks these rules.
+  A field that a reader ignored could make two different merges look like the same one.
+
+A valid binding shows only that its fields are well formed.
+It doesn't show that the version is registered, that the branches are at these commits, that the digest matches the request or that the person may merge.
+For a merge that a person confirms in the browser, `request_digest` covers every other value of the binding ([ADR 0092](../adr/0092-browser-merge.md#ticket)).
+What it covers for other merges, how the values are encoded for it and how it is computed are not specified yet.
+[Spec 13, Storage API](13-storage-api.md) will define them.
+The messages that hold a binding are not specified yet either.
+Nothing writes a binding yet.
 
 ### 3.6. Ref policy
 
@@ -1510,6 +1564,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
 - [ADR 0087, Review storage](../adr/0087-review-storage.md).
 - [ADR 0089, Review index format](../adr/0089-review-index.md).
+- [ADR 0092, Browser merge](../adr/0092-browser-merge.md).
 - [ADR 0093, Ref policy](../adr/0093-ref-policy.md).
 - [ADR 0094, Retention of review nodes](../adr/0094-review-node-retention.md).
 - [ADR 0098, Required status checks](../adr/0098-required-status-checks.md).
@@ -2319,6 +2374,35 @@ message ReviewWithdrawal {
   string withdrawer_account_id = 1;
   // The subject that account acted as.
   string withdrawer_subject = 2;
+}
+
+// MergeBinding says which merge a forge client asked for, at most 3,584 bytes
+// encoded. Every field is required, and readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md and docs/adr/0089-review-index.md.
+message MergeBinding {
+  // Made by the forge before it sends the merge, a ULID.
+  string operation_id = 1;
+  // Digest of the merge request, 48 bytes.
+  bytes request_digest = 2;
+  // The marker in Manifest.review, initial-<ulid>.
+  string marker = 3;
+  // 1 to 64 bytes of a-z, 0-9 and -.
+  string forge_client_id = 4;
+  // ULIDs.
+  string repo_id = 5;
+  string pull_request_id = 6;
+  string version_id = 7;
+  // Full names of two different branches. Git allows names that aren't UTF-8.
+  bytes source_ref = 8;
+  bytes target_ref = 9;
+  // Hex commit IDs of the tips that the merge expects and their merge base.
+  string source_oid = 10;
+  string target_oid = 11;
+  string merge_base = 12;
+  // The human account that merges, a ULID.
+  string actor_account_id = 13;
+  // The subject that account acts as.
+  string actor_subject = 14;
 }
 
 // ReviewChild names a node one level below the branch that holds it.
