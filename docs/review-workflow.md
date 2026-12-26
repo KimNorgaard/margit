@@ -301,6 +301,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
   [#50], [#51], ADRs [0076], [0090] and [0102](adr/0102-registration-manifest-cap.md).
     - Needs S12.
+    - Built so far: `pkg/client` calls the three registration routes, and the forge doesn't use it yet.
+      `TestRegistrationRequests`, `TestRegistrationNotSent`, `TestRegistrationLongestToken`, `TestTokenSourceErrorRedacted`, `TestTokenNotSent`, `TestRegistrationRefsCopied`, `TestRegistrationLongValues`, `TestRegistrationUnlistedCode`, `TestRegisterOutcomes`, `TestRegistrationExactMatch`, `TestGetRegistrationErrors`, `TestRegistrationLostReply`, `TestRegistrationTimeout`, `TestRegistrationMalformedLocation`, `TestRegisterNoHTTP2Replay`, `FuzzRegistrationError` and `FuzzMatchRegistration` in `pkg/client`.
+      `TestClientRegistrationReplacedAnswer` and `TestClientRegistrationRefused` in `internal/transport/storageapi` run it against the real routes, and `TestClientRegistrationForms` there compares its checks with those of storage.
     - Done when `independent_review_eligible` is true only for registered pull requests, the API works as before where storage can't register, and the forge handles the outcome of each send as [ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome) requires.
         - Exact match: after an unknown outcome, a retry gets the registration by its exact IDs first, and the forge publishes only if every registered value matches.
           If the lookup finds nothing, the registration stays pending, and the retry can send the same IDs and values again.
