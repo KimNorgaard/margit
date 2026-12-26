@@ -306,7 +306,7 @@ breaking base=`git merge-base HEAD origin/main`:
     fi
     {{ buf }} breaking --against ".git#ref=$base"
 
-# Check that each MUST line in docs/spec and each storage invariant has exactly one row in docs/traceability.
+# Check that each MUST line in docs/spec and each storage invariant has exactly one row in docs/traceability, and that no two rows share an ID.
 trace:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -315,7 +315,8 @@ trace:
 
     # Lines compare without indentation, list markers, \| escapes and link targets.
     norm='{ sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); sub(/^(- |[0-9]+\. )/, ""); gsub(/\\\|/, "|"); gsub(/\]\([^)]*\)/, "]"); print }'
-    cells='/^\| [A-Z]+-[0-9]+ / { gsub(/\\\|/, "\001"); split($0, c, "|"); s = c[4]; gsub(/\001/, "|", s); print s }'
+    row='/^[ \t]*\|[ \t]*[A-Z]+-[0-9]+[ \t]*\|/'
+    cells="$row"' { gsub(/\\\|/, "\001"); split($0, c, "|"); s = c[4]; gsub(/\001/, "|", s); print s }'
     must='/^[ \t]*```/ { code = !code; next } !code && /(^|[^A-Za-z])MUST([^A-Za-z]|$)/ && !/are to be interpreted/'
 
     fail=0
@@ -344,6 +345,13 @@ trace:
         awk '/^## Not mapped/ { on = 1; next } on && /^#/ { exit } on && /^- /' docs/traceability/invariants.md
     } | awk "$norm" > "$tmp/have"
     check docs/traceability/invariants.md "$tmp/want" "$tmp/have"
+
+    awk "$row"' {
+        split($0, c, "|"); id = c[2]; gsub(/[ \t]/, "", id)
+        if (id in seen) { print FILENAME ":" FNR ": duplicate ID " id ", first used at " seen[id]; bad = 1 }
+        else seen[id] = FILENAME ":" FNR
+    }
+    END { exit bad }' docs/traceability/[0-9][0-9]-*.md docs/traceability/invariants.md >&2 || fail=1
 
     exit "$fail"
 
