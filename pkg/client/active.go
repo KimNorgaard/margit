@@ -39,8 +39,8 @@ var (
 // URL must be https://host[:port] with no user, path, query or fragment, apart
 // from one trailing slash.
 //
-// The errors hold no text from the response or the transport, which could echo
-// the credentials. An error still matches context.Canceled or
+// The errors hold no text from the response, the transport or the token source,
+// which could echo the credentials. An error still matches context.Canceled or
 // context.DeadlineExceeded when that ended the call. A server that doesn't know
 // the route answers 404, like one without the repository.
 //
@@ -53,12 +53,7 @@ func (c *Client) ActiveAccounts(ctx context.Context, org, repo, credential strin
 		return nil, err
 	}
 
-	// A path, query or fragment in the base would send both credentials to
-	// another path. url.Parse drops an empty fragment, so the raw string is
-	// checked. New has already removed one trailing slash.
-	u, err := url.Parse(c.baseURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
-		strings.ContainsAny(c.baseURL, "?#") || !validReviewerSecret(credential) {
+	if !c.httpsOrigin() || !validReviewerSecret(credential) {
 		return nil, errActiveRequest
 	}
 	if ids == nil {
@@ -66,10 +61,10 @@ func (c *Client) ActiveAccounts(ctx context.Context, org, repo, credential strin
 	}
 
 	// The token is read here, so that an error of its source stays apart from
-	// the errors of send, which are redacted.
-	tok, err := c.token(ctx)
+	// the errors of send.
+	tok, err := c.readToken(ctx, errActiveRequest)
 	if err != nil {
-		return nil, fmt.Errorf("client: token: %w", err)
+		return nil, err
 	}
 	if tok == "" {
 		return nil, errActiveRequest
@@ -98,6 +93,16 @@ func (c *Client) ActiveAccounts(ctx context.Context, org, repo, credential strin
 		return nil, errActiveResponse
 	}
 	return &out, nil
+}
+
+// httpsOrigin reports whether the base URL is https://host[:port]. A path, query or
+// fragment in it would send the credentials to another path.
+func (c *Client) httpsOrigin() bool {
+	// url.Parse drops an empty fragment, so the raw string is checked. New has
+	// already removed one trailing slash.
+	u, err := url.Parse(c.baseURL)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Path == "" &&
+		!strings.ContainsAny(c.baseURL, "?#")
 }
 
 // validReviewerSecret reports whether storage could accept s as the forge's
