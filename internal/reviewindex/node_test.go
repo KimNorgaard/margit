@@ -112,6 +112,7 @@ func TestRecordFields(t *testing.T) {
 		"withdrawal":        {made(reviewindex.WithdrawalKey(idA, idB, idC)), true, true},
 		"account operation": {made(reviewindex.AccountOperationKey(idA, idB)), true, true},
 		"forge operation":   {made(reviewindex.ForgeOperationKey("forge", idA)), true, true},
+		"check result":      {made(reviewindex.CheckResultKey(oid, "ci", "serviceaccount:ci")), true, true},
 	} {
 		for _, seq := range []uint64{0, 1} {
 			for _, value := range []string{"", "x"} {

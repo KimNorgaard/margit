@@ -262,7 +262,7 @@ func TestOperationValues(t *testing.T) {
 }
 
 func TestOperationRefused(t *testing.T) {
-	for name, key := range map[string]string{"no key": "", "malformed key": accountKey[:30], "unknown kind": "\x09" + idA} {
+	for name, key := range map[string]string{"no key": "", "malformed key": accountKey[:30], "unknown kind": "\x0a" + idA} {
 		if r, err := reviewindex.OperationRecord(idC, []byte(key), 7, approveOperation()); r.Key != nil || !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: %+v, %v, want ErrKey", name, r, err)
 		}
