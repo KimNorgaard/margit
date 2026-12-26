@@ -12,14 +12,17 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-const (
-	maxRefPolicyRules    = 100
-	maxRequiredApprovals = 100
+// MaxRefPolicyRules is the most rules that a ref policy can have. Decoders check
+// it in the stored bytes, because decoding allocates every rule.
+const MaxRefPolicyRules = 100
 
-	// maxRefPolicyJSON leaves 4 KiB of the Storage API's 64 KiB request body for
-	// the rest of a request that sets the rules.
-	maxRefPolicyJSON = 60 << 10
-)
+// MaxRefPolicyJSON is the most bytes that the rules of a ref policy take as JSON.
+// It leaves 4 KiB of the Storage API's 64 KiB request body for the rest of a
+// request that sets the rules. Decoders apply it to the stored policy too, which
+// is smaller than the JSON if it has rules, because decoding copies every name.
+const MaxRefPolicyJSON = 60 << 10
+
+const maxRequiredApprovals = 100
 
 // ErrRefPolicy means a ref policy is missing or invalid. Its errors give the
 // position of a rule and never its ref name, which can have any length.
@@ -36,8 +39,8 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 		return fmt.Errorf("%w: unknown field", ErrRefPolicy)
 	case !ulid.Valid(p.GetRevision()):
 		return fmt.Errorf("%w: revision isn't a ULID", ErrRefPolicy)
-	case len(p.GetRules()) > maxRefPolicyRules:
-		return fmt.Errorf("%w: more than %d rules", ErrRefPolicy, maxRefPolicyRules)
+	case len(p.GetRules()) > MaxRefPolicyRules:
+		return fmt.Errorf("%w: more than %d rules", ErrRefPolicy, MaxRefPolicyRules)
 	}
 
 	// Strictly increasing names make each branch unique.
@@ -62,8 +65,8 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 		// The JSON is always longer than the names, so this refuses nothing that
 		// fits, and it bounds what rulesJSONSize allocates. Adding first could
 		// overflow a 32-bit int.
-		if len(r.GetRef()) > maxRefPolicyJSON-refBytes {
-			return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, maxRefPolicyJSON)
+		if len(r.GetRef()) > MaxRefPolicyJSON-refBytes {
+			return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, MaxRefPolicyJSON)
 		}
 		refBytes += len(r.GetRef())
 		prev = r.GetRef()
@@ -73,8 +76,8 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 	if err != nil {
 		return fmt.Errorf("%w: rules as JSON: %w", ErrRefPolicy, err)
 	}
-	if n > maxRefPolicyJSON {
-		return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, maxRefPolicyJSON)
+	if n > MaxRefPolicyJSON {
+		return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, MaxRefPolicyJSON)
 	}
 	return nil
 }
@@ -103,8 +106,8 @@ func rulesJSONSize(rules []*margitv1.RefPolicyRule) (int, error) {
 }
 
 // encodeRefPolicy is Encode for a version 4 manifest of repoID. It never
-// upgrades another version. Only tests call it until pushes enforce the policy
-// and WAL entries sign its hash, because a pod could otherwise skip a rule.
+// upgrades another version. Only tests call it until the release that accepts
+// version 4, and production code refuses that version until then.
 func encodeRefPolicy(repoID string, m *margitv1.Manifest) ([]byte, error) {
 	if err := validateRefPolicy(repoID, m); err != nil {
 		return nil, err

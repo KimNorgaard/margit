@@ -460,6 +460,42 @@ func TestPushAdmission(t *testing.T) {
 	}
 }
 
+// The real git client sees why the ref policy refuses a push, and one refused
+// ref keeps every ref of the push where it was.
+func TestPushRefPolicy(t *testing.T) {
+	a := allow
+	a.policy = &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
+		{Ref: []byte("refs/heads/main")},
+		{Ref: []byte("refs/heads/reviewed"), RequiredApprovals: 1},
+	}}
+	e := newEnv(t, a)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+	commitFile(t, w, "b", []byte("b"))
+	git(t, w, "push", "-q", "origin", "main", "main:dev")
+
+	before := e.refs()
+	for name, tc := range map[string]struct {
+		args []string
+		show string
+	}{
+		"force push":         {[]string{"--force", "origin", "main~1:main"}, "accepts only a fast-forward"},
+		"delete":             {[]string{"origin", ":main"}, "can't be deleted"},
+		"create":             {[]string{"origin", "main:reviewed"}, "moves only through a merge"},
+		"one refused of two": {[]string{"--force", "origin", "main~1:dev", "main~1:main"}, "accepts only a fast-forward"},
+	} {
+		out, err := gitErr(t, w, append([]string{"push"}, tc.args...)...)
+		if err == nil || !strings.Contains(out, "the ref policy refuses the push") || !strings.Contains(out, tc.show) {
+			t.Errorf("%s: push = %v, %s, want %q shown", name, err, out, tc.show)
+		}
+		if refs := e.refs(); !equal(refs, before) {
+			t.Errorf("%s: refs = %v, want %v", name, refs, before)
+		}
+	}
+}
+
 func TestPushBody(t *testing.T) {
 	e := newEnv(t, allow)
 	defer smarthttp.SetMaxPush(16)()

@@ -350,7 +350,7 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_Push:
-	case *margitv1.Entry_SetDefaultBranch, *margitv1.Entry_SetVisibility:
+	case *margitv1.Entry_SetDefaultBranch, *margitv1.Entry_SetVisibility, *margitv1.Entry_SetRefPolicy:
 		if len(introduced) > 0 {
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}

@@ -579,12 +579,14 @@ func TestVerifyRegisterCorrupt(t *testing.T) {
 	}
 }
 
-// A log that starts with a signed review entry has no creation. The entry is
-// valid apart from its sequence, and its state hash matches the manifest.
+// A log that starts with a signed review or ref policy entry has no creation. The
+// entry is valid apart from its sequence, and its state hash matches the manifest.
 func TestVerifyReviewWithoutCreation(t *testing.T) {
 	pr, ver := registrations()
 	enable := &margitv1.Entry{Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}}}
-	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver} {
+	policy := &margitv1.Entry{}
+	setsPolicy(t, policy, nil, mainPolicy("01JF000000000000000000000P", 1))
+	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver, "set ref policy": policy} {
 		t.Run(name, func(t *testing.T) {
 			v := newVerifyEnv(t)
 			m := proto.CloneOf(read(t, v.env, v.id).Manifest)

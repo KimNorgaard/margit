@@ -5,12 +5,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -144,4 +148,441 @@ func FuzzRefPolicy(f *testing.F) {
 			t.Fatalf("RefPolicyHash of a re-encoded policy = %x, %v, want %x", again, err, hash)
 		}
 	})
+}
+
+func TestCheckRefPolicyHash(t *testing.T) {
+	none := &margitv1.Manifest{}
+	with := func(edit func(p *margitv1.RefPolicy)) *margitv1.Manifest {
+		p := threeRules()
+		edit(p)
+		return &margitv1.Manifest{RefPolicy: p}
+	}
+	same := func(*margitv1.RefPolicy) {}
+	noRules := func(p *margitv1.RefPolicy) { p.Rules = nil }
+	for name, tc := range map[string]struct {
+		m      *margitv1.Manifest
+		signed string
+		want   string
+	}{
+		"none":             {none, "", ""},
+		"match":            {with(same), threeRulesHash, ""},
+		"no rules match":   {with(noRules), noRulesHash, ""},
+		"policy removed":   {none, threeRulesHash, "signs a ref policy, and the manifest has none"},
+		"no rules removed": {none, noRulesHash, "signs a ref policy, and the manifest has none"},
+		"policy added":     {with(same), "", "signs no ref policy, and the manifest has one"},
+		"no rules added":   {with(noRules), "", "signs no ref policy, and the manifest has one"},
+		"rules removed":    {with(noRules), threeRulesHash, "signs another ref policy"},
+		"other revision":   {with(func(p *margitv1.RefPolicy) { p.Revision = "01ARYZ6S41TSV4RRFFQ69G5FAW" }), threeRulesHash, "signs another ref policy"},
+		"lower approvals":  {with(func(p *margitv1.RefPolicy) { p.Rules[1].RequiredApprovals = 0 }), threeRulesHash, "signs another ref policy"},
+		"truncated hash":   {with(same), threeRulesHash[:94], "signs another ref policy"},
+		"hash with a tail": {with(same), threeRulesHash + "00", "signs another ref policy"},
+	} {
+		var got string
+		if err := wal.CheckRefPolicyHash(tc.m, &margitv1.Entry{RefPolicySha384: unhex(t, tc.signed)}); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s: CheckRefPolicyHash = %q, want %q", name, got, tc.want)
+		}
+	}
+
+	// No signed hash makes an invalid policy pass.
+	invalid := with(func(p *margitv1.RefPolicy) { p.Revision = "" })
+	if err := wal.CheckRefPolicyHash(invalid, &margitv1.Entry{RefPolicySha384: unhex(t, threeRulesHash)}); !errors.Is(err, manifest.ErrRefPolicy) {
+		t.Errorf("invalid policy: CheckRefPolicyHash = %v, want ErrRefPolicy", err)
+	}
+}
+
+const nextRevision = "01ARYZ6S41TSV4RRFFQ69G5FAW"
+
+// setPolicy returns an entry that replaces threeRules with the same rules under
+// a new revision.
+func setPolicy(tb testing.TB) *margitv1.Entry {
+	tb.Helper()
+	next := threeRules()
+	next.Revision = nextRevision
+	hash, err := wal.RefPolicyHash(next)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return &margitv1.Entry{
+		Seq: 4, RepoId: "01JF0000000000000000000000", RefPolicySha384: hash,
+		Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: threeRules(), New: next}},
+	}
+}
+
+// signedBytes returns a stored entry with the given encoded Entry. Decode checks
+// no signature.
+func signedBytes(t *testing.T, entry []byte) []byte {
+	t.Helper()
+	b, err := proto.Marshal(&margitv1.SignedEntry{Entry: entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func bytesField(n protowire.Number, value []byte) []byte {
+	return protowire.AppendBytes(protowire.AppendTag(nil, n, protowire.BytesType), value)
+}
+
+func varintField(n protowire.Number) []byte {
+	return protowire.AppendVarint(protowire.AppendTag(nil, n, protowire.VarintType), 1)
+}
+
+// The field numbers are part of the format, so the bytes are built from them.
+func TestSetRefPolicyFormat(t *testing.T) {
+	first := setPolicy(t)
+	first.GetSetRefPolicy().Old = nil
+	first.GetSetRefPolicy().New = threeRules()
+	first.RefPolicySha384 = unhex(t, threeRulesHash)
+	hash := bytesField(10, unhex(t, threeRulesHash))
+	stored := bytesField(2, unhex(t, threeRulesStored))
+
+	replaced := proto.CloneOf(first)
+	replaced.GetSetRefPolicy().Old = &margitv1.RefPolicy{Revision: nextRevision}
+	old := bytesField(1, bytesField(1, []byte(nextRevision)))
+	for name, tc := range map[string]struct {
+		body []byte
+		want *margitv1.Entry
+	}{
+		"first policy":    {stored, first},
+		"replaced policy": {slices.Concat(old, stored), replaced},
+	} {
+		tc.want.Seq, tc.want.RepoId = 2, ""
+		seq := []byte{1 << 3, 2} // Field 1 as a varint.
+		_, got, err := wal.Decode(signedBytes(t, slices.Concat(seq, hash, bytesField(26, tc.body))))
+		if err != nil || !proto.Equal(got, tc.want) {
+			t.Errorf("%s: Decode = %v, %v, want %v", name, got, err, tc.want)
+		}
+	}
+}
+
+func TestSetRefPolicy(t *testing.T) {
+	verifier := signingtest.Verifier(t, fake.New(time.Now))
+	for name, edit := range map[string]func(set *margitv1.SetRefPolicy){
+		"equal rules":   func(*margitv1.SetRefPolicy) {},
+		"first policy":  func(set *margitv1.SetRefPolicy) { set.Old = nil },
+		"emptied":       func(set *margitv1.SetRefPolicy) { set.New.Rules = nil },
+		"after emptied": func(set *margitv1.SetRefPolicy) { set.Old.Rules = nil },
+	} {
+		e := setPolicy(t)
+		edit(e.GetSetRefPolicy())
+		var err error
+		if e.RefPolicySha384, err = wal.RefPolicyHash(e.GetSetRefPolicy().GetNew()); err != nil {
+			t.Fatal(err)
+		}
+		b, err := wal.Encode(e, signingtest.Signer())
+		if err != nil {
+			t.Fatalf("%s: Encode: %v", name, err)
+		}
+		se, got, err := wal.Decode(b)
+		if err != nil || !proto.Equal(got, e) {
+			t.Fatalf("%s: Decode = %v, %v, want %v", name, got, err, e)
+		}
+		if err := verifier.Verify(t.Context(), "scope", wal.Message(se.GetEntry()), se.GetSignatures()); err != nil {
+			t.Errorf("%s: signatures: %v", name, err)
+		}
+	}
+}
+
+// noSigner fails the test if anything reaches the signer.
+type noSigner struct{ t *testing.T }
+
+func (s noSigner) Sign([]byte) ([]*margitv1.Signature, error) {
+	s.t.Error("signed an invalid entry")
+	return nil, errors.New("not signed")
+}
+
+// A writer signs none of these, and a reader refuses each as corrupt.
+func TestSetRefPolicyInvalid(t *testing.T) {
+	for name, edit := range map[string]func(e *margitv1.Entry, set *margitv1.SetRefPolicy){
+		"no policies":        func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.Reset() },
+		"no new policy":      func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.New = nil },
+		"invalid new policy": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.New.Rules[0].Ref = []byte("refs/heads/*") },
+		"empty old policy":   func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.GetOld().Reset() },
+		"invalid old policy": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { slices.Reverse(set.GetOld().GetRules()) },
+		"unknown field":      func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.ProtoReflect().SetUnknown(varintField(99)) },
+		"unknown field in old": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+			set.GetOld().ProtoReflect().SetUnknown(varintField(99))
+		},
+		"unknown field in rule": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+			set.GetNew().GetRules()[1].ProtoReflect().SetUnknown(varintField(99))
+		},
+		"kept revision": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.Old.Revision = nextRevision },
+		"no hash":       func(e *margitv1.Entry, _ *margitv1.SetRefPolicy) { e.RefPolicySha384 = nil },
+		"hash of the old policy": func(e *margitv1.Entry, _ *margitv1.SetRefPolicy) {
+			e.RefPolicySha384 = unhex(t, threeRulesHash)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setPolicy(t)
+			edit(e, e.GetSetRefPolicy())
+			if b, err := wal.Encode(e, noSigner{t}); b != nil || !errors.Is(err, manifest.ErrRefPolicy) {
+				t.Errorf("Encode = %x, %v, want ErrRefPolicy", b, err)
+			}
+			eb, err := proto.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, got, err := wal.Decode(signedBytes(t, eb)); got != nil || !errors.Is(err, wal.ErrCorrupt) || !errors.Is(err, manifest.ErrRefPolicy) {
+				t.Errorf("Decode = %v, %v, want ErrCorrupt and ErrRefPolicy", got, err)
+			}
+		})
+	}
+}
+
+// Encoding writes the entry's unknown fields too, so they can hold fields that
+// Decode refuses or that replace the checked ones.
+func TestEncodeUnknownEntryFields(t *testing.T) {
+	invalid := bytesField(26, bytesField(2, bytesField(1, []byte("not a ULID"))))
+	for name, tc := range map[string]struct {
+		e       *margitv1.Entry
+		unknown []byte
+	}{
+		"body with another wire type":        {setPolicy(t), varintField(26)},
+		"body with another wire type, push":  {push(), varintField(26)},
+		"invalid second body":                {setPolicy(t), invalid},
+		"invalid body after a push":          {push(), invalid},
+		"second hash":                        {setPolicy(t), bytesField(10, unhex(t, threeRulesHash))},
+		"101 rules, which a push replaces":   {push(), slices.Concat(bytesField(26, bytesField(2, bytes.Repeat(bytesField(2, nil), 101))), bytesField(16, nil))},
+		"not a field, so nothing can decode": {push(), []byte{0xff}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.e.ProtoReflect().SetUnknown(tc.unknown)
+			if b, err := wal.Encode(tc.e, noSigner{t}); b != nil || err == nil {
+				t.Errorf("Encode = %x, %v, want an error", b, err)
+			}
+			eb, err := proto.Marshal(tc.e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, got, err := wal.Decode(signedBytes(t, eb)); got != nil || !errors.Is(err, wal.ErrCorrupt) {
+				t.Errorf("Decode = %v, %v, want ErrCorrupt", got, err)
+			}
+		})
+	}
+}
+
+// Decode accepts each of these entries, so only the check of the unknown fields
+// keeps the writer from signing a value that nobody checked.
+func TestEncodeKnownFieldAmongUnknown(t *testing.T) {
+	valid := func(e *margitv1.Entry) []byte {
+		b, err := proto.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	other := setPolicy(t)
+	other.GetSetRefPolicy().Old = nil
+	other.GetSetRefPolicy().New = threeRules()
+	other.RefPolicySha384 = unhex(t, threeRulesHash)
+
+	for name, tc := range map[string]struct {
+		e       *margitv1.Entry
+		in      func(e *margitv1.Entry) proto.Message
+		unknown []byte
+	}{
+		// Decoders join two changes, unless another body stands between them.
+		"other valid policy change":  {setPolicy(t), nil, slices.Concat(bytesField(16, nil), valid(other))},
+		"push after a policy change": {setPolicy(t), nil, bytesField(16, nil)},
+		"policy change after a push": {push(), nil, valid(other)},
+		"second push":                {push(), nil, valid(&margitv1.Entry{Body: push().GetBody()})},
+		"second seq":                 {push(), nil, varintField(1)},
+		"seq with another wire type": {push(), nil, bytesField(1, nil)},
+		"after an unknown field":     {push(), nil, slices.Concat(field(99), varintField(1))},
+		"in a ref update": {push(), func(e *margitv1.Entry) proto.Message {
+			return e.GetPush().GetUpdates()[0]
+		}, bytesField(3, []byte("2222222222222222222222222222222222222222"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var m proto.Message = tc.e
+			if tc.in != nil {
+				m = tc.in(tc.e)
+			}
+			m.ProtoReflect().SetUnknown(tc.unknown)
+			if _, _, err := wal.Decode(signedBytes(t, valid(tc.e))); err != nil {
+				t.Fatalf("Decode = %v, want nil", err)
+			}
+			if b, err := wal.Encode(tc.e, noSigner{t}); b != nil || err == nil {
+				t.Errorf("Encode = %x, %v, want an error", b, err)
+			}
+		})
+	}
+}
+
+// A writer signs no malformed unknown field, at any depth.
+func TestEncodeMalformedUnknown(t *testing.T) {
+	for name, unknown := range map[string][]byte{
+		"truncated":              {0x9a, 0x06, 0x05},
+		"end of no group":        protowire.AppendTag(nil, 99, protowire.EndGroupType),
+		"field number too large": varintField(protowire.MaxValidNumber + 1),
+	} {
+		for in, message := range map[string]func(e *margitv1.Entry) proto.Message{
+			"entry":      func(e *margitv1.Entry) proto.Message { return e },
+			"push":       func(e *margitv1.Entry) proto.Message { return e.GetPush() },
+			"ref update": func(e *margitv1.Entry) proto.Message { return e.GetPush().GetUpdates()[0] },
+		} {
+			t.Run(name+"/"+in, func(t *testing.T) {
+				e := push()
+				message(e).ProtoReflect().SetUnknown(unknown)
+				if b, err := wal.Encode(e, noSigner{t}); b != nil || err == nil {
+					t.Errorf("Encode = %x, %v, want an error", b, err)
+				}
+			})
+		}
+	}
+}
+
+// Protobuf encodes a nil body as no body, so signing one would lose the change.
+func TestEncodeNilSetRefPolicy(t *testing.T) {
+	for name, body := range map[string]*margitv1.Entry_SetRefPolicy{
+		"nil body":   nil,
+		"nil change": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setPolicy(t)
+			e.Body = body
+			if b, err := wal.Encode(e, noSigner{t}); b != nil || !errors.Is(err, manifest.ErrRefPolicy) {
+				t.Errorf("Encode = %x, %v, want ErrRefPolicy", b, err)
+			}
+		})
+	}
+}
+
+// A field on the way to the rules with another wire type would be an unknown
+// one, and the entry would read as one without a body or an old policy.
+func TestSetRefPolicyWireType(t *testing.T) {
+	eb, err := proto.Marshal(setPolicy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, extra := range map[string][]byte{
+		"body":       varintField(26),
+		"old policy": bytesField(26, varintField(1)),
+		"new policy": bytesField(26, varintField(2)),
+		"rules":      bytesField(26, bytesField(2, varintField(2))),
+	} {
+		if _, got, err := wal.Decode(signedBytes(t, slices.Concat(eb, extra))); got != nil || !errors.Is(err, wal.ErrCorrupt) {
+			t.Errorf("%s: Decode = %v, %v, want ErrCorrupt", name, got, err)
+		}
+	}
+}
+
+// The rule limit applies to the stored bytes, before anything decodes them. A
+// push follows in most cases and replaces the body, so the check of the decoded
+// policy can't be what refuses them.
+func TestSetRefPolicyRuleLimit(t *testing.T) {
+	rules := func(n int) []byte { return bytes.Repeat(bytesField(2, nil), n) }
+	set := func(policy protowire.Number, n int) []byte { return bytesField(26, bytesField(policy, rules(n))) }
+	pushed, err := proto.Marshal(push())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		entry   []byte
+		refused bool
+	}{
+		"100 in each":          {slices.Concat(set(1, 100), set(2, 100), pushed), false},
+		"101 in old":           {slices.Concat(set(1, 101), pushed), true},
+		"101 in new":           {slices.Concat(set(2, 101), pushed), true},
+		"101 in joined old":    {slices.Concat(bytesField(26, slices.Concat(bytesField(1, rules(60)), bytesField(1, rules(41)))), pushed), true},
+		"101 in joined bodies": {slices.Concat(set(2, 60), set(2, 41), pushed), true},
+	} {
+		_, _, err := wal.Decode(signedBytes(t, tc.entry))
+		if refused := errors.Is(err, wal.ErrCorrupt) && errors.Is(err, manifest.ErrRefPolicy); refused != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s: Decode = %v, want refused %t", name, err, tc.refused)
+		}
+	}
+
+	// Decoding this many rules takes at least one allocation each.
+	many := signedBytes(t, set(2, 100_000))
+	if n := testing.AllocsPerRun(1, func() { _, _, err = wal.Decode(many) }); n > 1000 || !errors.Is(err, manifest.ErrRefPolicy) {
+		t.Errorf("Decode of 100,000 rules = %v after %v allocations, want ErrRefPolicy after few", err, n)
+	}
+}
+
+// The size limit applies to the stored bytes too. Unknown field 98 makes up the
+// size, and a push replaces the body, so only the stored bytes can refuse it.
+func TestSetRefPolicyStoredSize(t *testing.T) {
+	const limit = 61440
+	set := func(policy protowire.Number, size int) []byte {
+		b := bytesField(98, make([]byte, size-5)) // A tag of 2 bytes and a length of 3.
+		if len(b) != size {
+			t.Fatalf("policy of %d bytes, want %d", len(b), size)
+		}
+		return bytesField(26, bytesField(policy, b))
+	}
+	pushed, err := proto.Marshal(push())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		entry   []byte
+		refused bool
+	}{
+		"limit in each":         {slices.Concat(set(1, limit), set(2, limit), pushed), false},
+		"over in old":           {slices.Concat(set(1, limit+1), pushed), true},
+		"over in new":           {slices.Concat(set(2, limit+1), pushed), true},
+		"limit in joined new":   {slices.Concat(set(2, limit/2), set(2, limit/2), pushed), false},
+		"over in joined new":    {slices.Concat(set(2, limit/2), set(2, limit/2+1), pushed), true},
+		"over in joined old":    {slices.Concat(set(1, limit/2), set(1, limit/2+1), pushed), true},
+		"over in one long name": {slices.Concat(bytesField(26, bytesField(2, bytesField(2, bytesField(1, make([]byte, limit))))), pushed), true},
+	} {
+		_, _, err := wal.Decode(signedBytes(t, tc.entry))
+		if refused := errors.Is(err, wal.ErrCorrupt) && errors.Is(err, manifest.ErrRefPolicy); refused != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s: Decode = %v, want refused %t", name, err, tc.refused)
+		}
+	}
+}
+
+// The limit on the rules as JSON applies to both policies, to the byte.
+func TestSetRefPolicyJSONSize(t *testing.T) {
+	const limit = 61440
+
+	// A quote takes two bytes in ref, and base64 takes 4 bytes for every 3.
+	sized := func(quotes, letters, size int) []*margitv1.RefPolicyRule {
+		ref := "refs/heads/" + strings.Repeat(`"`, quotes) + strings.Repeat("a", letters)
+		if n := len(`[{"ref":"","ref_raw":"","required_approvals":100}]`) + len(ref) + quotes + (len(ref)+2)/3*4; n != size {
+			t.Fatalf("rules take %d bytes as JSON, want %d", n, size)
+		}
+		return []*margitv1.RefPolicyRule{{Ref: []byte(ref), RequiredApprovals: 100}}
+	}
+	largest, over := sized(0, 26299, limit), sized(1, 26298, limit+1)
+
+	e := setPolicy(t)
+	e.GetSetRefPolicy().Old.Rules, e.GetSetRefPolicy().New.Rules = largest, largest
+	var err error
+	if e.RefPolicySha384, err = wal.RefPolicyHash(e.GetSetRefPolicy().GetNew()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := wal.Encode(e, signingtest.Signer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := wal.Decode(b); err != nil || !proto.Equal(got, e) {
+		t.Errorf("largest policies: Decode = %v", err)
+	}
+
+	// The hash no longer matches a changed new policy, which is ErrRefPolicy too,
+	// so the message has to show that the size is what refuses it.
+	const tooLarge = "rules are over 61440 bytes as JSON"
+	for name, edit := range map[string]func(set *margitv1.SetRefPolicy){
+		"old": func(set *margitv1.SetRefPolicy) { set.Old.Rules = over },
+		"new": func(set *margitv1.SetRefPolicy) { set.New.Rules = over },
+	} {
+		bad := proto.CloneOf(e)
+		edit(bad.GetSetRefPolicy())
+		if b, err := wal.Encode(bad, noSigner{t}); b != nil || err == nil || !strings.Contains(err.Error(), tooLarge) {
+			t.Errorf("one byte over in %s: Encode = %d bytes, %v, want %q", name, len(b), err, tooLarge)
+		}
+		eb, err := proto.Marshal(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := wal.Decode(signedBytes(t, eb)); got != nil || !errors.Is(err, wal.ErrCorrupt) || !strings.Contains(err.Error(), tooLarge) {
+			t.Errorf("one byte over in %s: Decode = %v, want ErrCorrupt and %q", name, err, tooLarge)
+		}
+	}
 }

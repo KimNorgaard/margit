@@ -110,6 +110,7 @@ type access struct {
 	authn     authn.Authenticator
 	authz     authz.Authorizer
 	admit     admission.Admitter
+	policy    *margitv1.RefPolicy // The ref policy of every push, if set.
 	committed func(repoID, org, repo string)
 	maxPushes int
 	pushes    *metrics.Counter
@@ -151,6 +152,17 @@ type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
 
 func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
 	return f(ctx, req)
+}
+
+// fixedPolicy checks every push against p if it is set. Production code refuses
+// every manifest with a ref policy, so no test can store one.
+type fixedPolicy struct{ p *margitv1.RefPolicy }
+
+func (f fixedPolicy) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor admission.Ancestry) error {
+	if f.p != nil {
+		p = f.p
+	}
+	return policy.RefChecker{}.CheckRefs(ctx, p, updates, isAncestor)
 }
 
 func newEnv(t *testing.T, a access) *env {
@@ -218,7 +230,7 @@ func (e *env) serve(a access) string {
 	}
 	h := smarthttp.New(smarthttp.Config{
 		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
-		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Log: log,
+		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Refs: fixedPolicy{a.policy}, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
 		ReadSlots: cmp.Or(a.reads, make(chan struct{}, 16)),
 	})

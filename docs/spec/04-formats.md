@@ -515,12 +515,12 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch` and `SetVisibility` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility` and `SetRefPolicy` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
   A version is stale once either of its refs has moved, and a movement without a record would hide that.
-- A writer that raises `through_seq` for a `SetDefaultBranch` or `SetVisibility` entry MUST keep `root` as it is.
+- A writer that raises `through_seq` for a `SetDefaultBranch`, `SetVisibility` or `SetRefPolicy` entry MUST keep `root` as it is.
   These entries move no ref and introduce no commit, so they have no records.
   They still raise `through_seq`, because the next commit would otherwise find a gap.
   The writer needs no node for this, so a missing or damaged node doesn't stop such a commit.
@@ -884,7 +884,10 @@ The hash of a policy is SHA-384 over these bytes, in order:
 
 The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.
 
-The entry that sets a policy, the entry field that signs its hash and the checks on a push or merge are not specified yet.
+Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
+A `SetRefPolicy` entry records each change of the policy (Section 4.9).
+[Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push.
+The check on a merge is not specified yet.
 
 ## 4. Entries
 
@@ -904,6 +907,7 @@ flowchart LR
     review["EnableReview"]
     regpr["RegisterPullRequest"]
     regver["RegisterVersion"]
+    pol["SetRefPolicy"]
 
     se --> raw
     se --> sigs
@@ -916,6 +920,7 @@ flowchart LR
     entry --> review
     entry --> regpr
     entry --> regver
+    entry --> pol
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -947,7 +952,7 @@ Key trust, verification rules, and rotation for WAL signatures are specified in 
 ### 4.2. Entry
 
 `Entry` is the signed message encoded inside `SignedEntry.entry`.
-It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, `review_sha384`, and `actor_account_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, `review_sha384`, `actor_account_id`, and `ref_policy_sha384`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -960,6 +965,7 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
 | 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty when the manifest has none. |
 | 9 | `actor_account_id` | `string` | ULID of the actor's human account, empty when authentication found none. |
+| 10 | `ref_policy_sha384` | `bytes` | SHA-384 digest of `Manifest.ref_policy`, empty when the manifest has none. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
@@ -967,6 +973,9 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 20 | `enable_review` | `EnableReview` | `oneof body` case for turning on review storage. |
 | 21 | `register_pull_request` | `RegisterPullRequest` | `oneof body` case for registering a pull request with its first version. |
 | 22 | `register_version` | `RegisterVersion` | `oneof body` case for registering a later version of a pull request. |
+| 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
+
+Fields 23 to 25 are taken by the other review entries of [ADR 0089](../adr/0089-review-index.md#commits), which are not specified yet.
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1037,14 +1046,31 @@ The root's digest covers the digests of its children, so one hash covers the who
 A hash left over from an earlier attempt would make every pod refuse the manifest that the retry commits.
 A writer that finds invalid `review` stops before it uploads the entry or any review node.
 
-A manifest matches the entry at its `seq` in two cases.
+`ref_policy_sha384` does the same for `Manifest.ref_policy` ([ADR 0093](../adr/0093-ref-policy.md)).
+Without it, a bucket writer could lift the protection of a branch by editing the unsigned manifest.
+It is the hash of Section 3.6, and every entry signs it whatever its body, also when the entry signs `review_sha384`.
+
+- A writer MUST set `ref_policy_sha384` to the hash of `ref_policy` in the manifest that the entry's compare-and-swap writes, including when it retries on a newer manifest, and MUST leave it empty when that manifest has no `ref_policy`.
+
+A policy without rules still has a hash, so an empty `ref_policy_sha384` always means no policy.
+A writer that finds an invalid `ref_policy` stops before it uploads the entry.
+
+A manifest's `review` matches the entry at its `seq` in two cases.
 It has no `review` and the entry has an empty `review_sha384`, or it has valid `review` (Section 3.5) whose hash equals `review_sha384`.
 The entry of a version `3` manifest therefore has a `review_sha384`, and that of a version `1` or `2` manifest has none.
-A pod refuses a manifest that doesn't match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports it ([Spec 13, Storage API](13-storage-api.md), section 12).
+The same two cases apply to `ref_policy` and `ref_policy_sha384`, with the rules of Section 3.6.
+A manifest that this specification recognizes has no `ref_policy`, so every entry that commits has an empty `ref_policy_sha384` today, and any other value is a mismatch.
+A pod refuses a manifest unless both match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports each mismatch ([Spec 13, Storage API](13-storage-api.md), section 12).
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
 Additional entry body types, such as approvals, are not specified yet.
+
+An entry, or a message in it, can hold unknown fields from a newer release, and a writer that encodes it again keeps them (Section 6.1).
+As in a manifest (Section 3), a field that this specification defines could replace a value that the writer checked if it were among them.
+The signatures would then cover a value that nobody checked, also when that value is valid.
+
+- A writer MUST NOT sign an entry if the unknown fields of the entry, or of a message in it, hold a field that this specification defines for that message.
 
 ### 4.3. Push and RefUpdate
 
@@ -1162,6 +1188,37 @@ These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
 No server writes these entries yet.
 The commit that does is not specified yet.
+
+### 4.9. SetRefPolicy
+
+`SetRefPolicy` records a change to `Manifest.ref_policy` ([ADR 0093](../adr/0093-ref-policy.md)).
+It holds both policies in full, so the log shows which rules applied before and after each change.
+No writer commits one yet, because the manifest that results needs version `4` (Section 3.6).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `old` | `RefPolicy` | Policy that the entry replaces, unset if the repository had none. |
+| 2 | `new` | `RefPolicy` | Policy that the entry sets, never unset. |
+
+A `SetRefPolicy` is valid if it follows these rules.
+
+- It has no unknown field.
+  An `old` with the wrong wire type is one, and would otherwise read as no policy.
+- `new`, and `old` if it is set, are valid under the rules of Section 3.6.
+  Both can have no rules.
+- The `revision` of `new` differs from that of `old`, also when their rules are equal.
+- `ref_policy_sha384` of the entry is the hash of `new`.
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+
+An entry that breaks a rule can't say which policy applied, so nothing may use the rest of it.
+
+- A reader MUST reject an entry with an invalid `SetRefPolicy` as corrupt.
+- A reader MUST reject an entry as corrupt if its stored bytes hold more than 100 `rules` in `old` or more than 100 in `new`, before it decodes the entry.
+  The reason is that of Section 3.6, and the limit applies to all occurrences of `set_ref_policy`, `old` and `new` together.
+  The reader also rejects the entry if any of these fields has another wire type than in the tables.
+- A reader MUST reject an entry as corrupt if `old` or `new` takes more than 61,440 stored bytes, before it decodes the entry.
+  The size is counted as in Section 3.6, for `old` and `new` separately, and all occurrences of each count together here too.
+- A writer MUST NOT sign an entry that a reader rejects under these rules.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -1762,6 +1819,9 @@ message Entry {
   // if it found none, and in entries written before margit recorded it. Never
   // infer it from actor. See docs/adr/0086-approval-attestations.md.
   string actor_account_id = 9;
+  // SHA-384 of Manifest.ref_policy. Empty in every entry so far. See
+  // docs/adr/0093-ref-policy.md.
+  bytes ref_policy_sha384 = 10;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;
@@ -1770,6 +1830,8 @@ message Entry {
     EnableReview enable_review = 20;
     RegisterPullRequest register_pull_request = 21;
     RegisterVersion register_version = 22;
+    // ADR 0089 assigns 23 to 25 to more review entries.
+    SetRefPolicy set_ref_policy = 26;
   }
 }
 
@@ -1833,6 +1895,16 @@ message RegisterVersion {
   string pull_request_id = 1;
   string version_id = 2;
   ReviewVersion version = 3;
+}
+
+// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
+// yet. Readers refuse unknown fields anywhere in it, and an entry whose
+// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+message SetRefPolicy {
+  // Unset if the repository had no policy.
+  RefPolicy old = 1;
+  // Never unset, and its revision differs from the one of old.
+  RefPolicy new = 2;
 }
 ```
 

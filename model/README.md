@@ -6,9 +6,9 @@ It models the rules in [Spec 5](../docs/spec/05-wal.md) and [Spec 3, section 7](
 [Conformance](#conformance) checks the Go code against it.
 
 The model has one value, `st`, for all the state that an entry signs.
-The guard's check `e[5] = m.st` therefore stands for the comparison of the state hash and for the comparison of the review hash, or of its absence ([Spec 5, section 2.1](../docs/spec/05-wal.md)).
-No operation enables review yet, so the model has no separate value for it, and no configuration or broken variant exercises the review check on its own.
-`TestGuardRead` in `internal/wal` tests that check in the Go code.
+The guard's check `e[5] = m.st` therefore stands for the comparisons of the state hash, the review hash and the ref policy hash, and of the absence of the last two ([Spec 5, section 2.1](../docs/spec/05-wal.md)).
+No operation enables review or sets a ref policy yet, so the model has no separate value for either, and no configuration or broken variant exercises those checks on their own.
+`TestGuardRead` and `TestGuardChecksRefPolicy` in `internal/wal` test them in the Go code.
 
 ## Running it
 
