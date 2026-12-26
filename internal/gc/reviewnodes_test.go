@@ -43,6 +43,9 @@ type indexed struct {
 	// firsts are the first node IDs of the batches that the last run finished.
 	firsts []string
 
+	// retired are the observations that the last run deleted, sorted.
+	retired []string
+
 	// before is the manifest at seq 6, with an intact empty index.
 	before *margitv1.Manifest
 }
@@ -123,16 +126,22 @@ func (x *indexed) gc(out io.Writer) *gc.GC {
 	return g
 }
 
-// collect runs GC, which must delete nothing but review nodes. It returns those,
-// and how many GC counted in each batch that it finished.
+// collect runs GC, which must delete nothing but review nodes and, if it
+// succeeds, observations. It returns the nodes, and how many GC counted in each
+// batch that it finished.
 func (x *indexed) collect() (nodes []string, batches []int, err error) {
 	x.t.Helper()
 	before := x.keys()
 	var out bytes.Buffer
 	err = x.gc(&out).Run(x.t.Context())
 	after := x.keys()
+	x.retired = nil
 	for k := range before {
 		if after[k] {
+			continue
+		}
+		if err == nil && strings.HasPrefix(k, x.prefix()) {
+			x.retired = append(x.retired, k)
 			continue
 		}
 		nodes = append(nodes, k)
@@ -155,6 +164,7 @@ func (x *indexed) collect() (nodes []string, batches []int, err error) {
 		}
 	}
 	slices.Sort(nodes)
+	slices.Sort(x.retired)
 	return nodes, batches, err
 }
 
@@ -263,8 +273,8 @@ func TestReviewNodesOff(t *testing.T) {
 			x.wantDeleted()
 			x.clock.add(gc.Retention + time.Second)
 			change(x)
-			if nodes, batches, err := x.collect(); err != nil || len(nodes)+len(batches) != 0 {
-				t.Errorf("deleted %q in batches %v, %v, want nothing", nodes, batches, err)
+			if nodes, batches, err := x.collect(); err != nil || len(nodes)+len(batches)+len(x.retired) != 0 {
+				t.Errorf("deleted %q and %q in batches %v, %v, want nothing", nodes, x.retired, batches, err)
 			}
 		})
 	}
@@ -663,8 +673,8 @@ func TestReviewNodesUnreadableRepository(t *testing.T) {
 			x.s.Add(r)
 
 			nodes, batches, err := x.collect()
-			if len(nodes)+len(batches) != 0 {
-				t.Errorf("deleted %q in batches %v, want nothing", nodes, batches)
+			if len(nodes)+len(batches)+len(x.retired) != 0 {
+				t.Errorf("deleted %q and %q in batches %v, want nothing", nodes, x.retired, batches)
 			}
 			if (err != nil) != tc.reported {
 				t.Errorf("Run = %v, want an error: %t", err, tc.reported)
@@ -736,8 +746,11 @@ func TestReviewNodesIndependent(t *testing.T) {
 // also when the trees name every candidate, and that a failure there ends the
 // pass.
 func TestReviewNodesNothingDead(t *testing.T) {
-	x, empty, first, _ := newBatched(t)
+	x, empty, first, observed := newBatched(t)
 	x.wantDeleted(append(first, empty)...)
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted(except(observed, x.tree())...)
+	x.clock.add(gc.Retention + time.Second)
 	boom := errors.New("boom")
 	read := x.o.Read
 	x.onBatch(0, func() error {
@@ -756,7 +769,7 @@ func TestReviewNodesNothingDead(t *testing.T) {
 // TestReviewNodesRestored checks that GC keeps a node that was overwritten after
 // it was listed, and deletes the others of its batch.
 func TestReviewNodesRestored(t *testing.T) {
-	x, _, first, _ := newBatched(t)
+	x, _, first, observed := newBatched(t)
 	x.batch = 1000
 	x.onBatch(0, func() error {
 		x.onSecondList(func(string) {
@@ -774,22 +787,26 @@ func TestReviewNodesRestored(t *testing.T) {
 	if !x.keys()[first[0]] || !slices.Contains(nodes, first[1]) {
 		t.Errorf("deleted %q, want %s without the restored %s", nodes, first[1], first[0])
 	}
+
+	// The next observation shows the restored node as unreferenced too, but not
+	// yet for the whole window.
 	x.s.onList = nil
-	x.wantDeleted()
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted(except(observed, x.tree())...)
 }
 
 // TestReviewNodesRestoredWhileStopped checks that GC keeps a node that was
 // restored while no pod ran, until an observation shows it as unreferenced for
 // the whole window again.
 func TestReviewNodesRestoredWhileStopped(t *testing.T) {
-	x, empty, first, _ := newBatched(t)
+	x, empty, first, observed := newBatched(t)
 	if err := x.s.Store.Delete(t.Context(), first[0]); err != nil {
 		t.Fatal(err)
 	}
 	x.put(first[0], []byte("x"))
 	x.wantDeleted(first[1], empty)
-	x.clock.add(gc.Retention)
-	x.wantDeleted()
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted(except(observed, x.tree())...)
 	if !x.keys()[first[0]] {
 		t.Errorf("GC deleted the restored %s within the window", first[0])
 	}

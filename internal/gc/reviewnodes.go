@@ -38,6 +38,8 @@ func (r nodeRange) has(node string) bool {
 // reviewNodes deletes the review nodes of the named repository id that neither
 // the current tree nor the newest observation older than the window names. After
 // an error it starts no other batch, and what it deleted before stays deleted.
+// A pass without an error ends with retireObservations, also if no node was old
+// enough to judge.
 func (g *GC) reviewNodes(ctx context.Context, id string) error {
 	marker, ok := g.reviewMarker(id)
 	if !ok {
@@ -51,13 +53,13 @@ func (g *GC) reviewNodes(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if len(ranges) == 0 {
-		return nil
-	}
 
 	// A restart loses the pass, so a fixed start could keep GC from ever
 	// reaching the later ranges.
-	start := g.firstRange(len(ranges))
+	start := 0
+	if len(ranges) > 0 {
+		start = g.firstRange(len(ranges))
+	}
 	for i := range ranges {
 		r := ranges[(start+i)%len(ranges)]
 		deleted := 0
@@ -70,7 +72,47 @@ func (g *GC) reviewNodes(ctx context.Context, id string) error {
 		}
 		g.log.InfoContext(ctx, "gc: finished batch of review nodes", "repo", id, "observation", seen.id, "first", r.first, "deleted", deleted)
 	}
-	return nil
+	return g.retireObservations(ctx, id, seen)
+}
+
+// retireObservations deletes seen and the observations of repository id with a
+// lower ULID, valid or not, that are older than the window. It deletes nothing
+// after a failed listing and stops at the first failed delete.
+//
+// seen goes last. An older observation that outlived it could name nodes that
+// this pass deleted, and the next pass would fail to read its tree. One that the
+// store applied late can still do that, until a newer one leaves the window.
+func (g *GC) retireObservations(ctx context.Context, id string, seen *observation) error {
+	prefix := observationPrefix(id)
+	for after := ""; ; {
+		// Anyone who can write to the bucket can store observations, so memory
+		// holds a batch of names at a time.
+		var batch [][26]byte
+		for e, err := range g.listDated(ctx, prefix) {
+			if err != nil {
+				return err
+			}
+			name := strings.TrimPrefix(e.Key, prefix)
+			if len(batch) < g.reviewBatch && ulid.Valid(name) && name > after && name <= seen.id && g.old(e.LastModified) {
+				batch = append(batch, [26]byte([]byte(name)))
+			}
+		}
+		for _, name := range batch {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("gc: delete observations of %s: %w", id, err)
+			}
+			if err := g.delete(ctx, prefix+string(name[:])); err != nil {
+				return err
+			}
+		}
+		if len(batch) < g.reviewBatch {
+			return nil
+		}
+		after = string(batch[len(batch)-1][:])
+		if after == seen.id {
+			return nil
+		}
+	}
 }
 
 // oldObservation returns the newest valid observation of repository id that is
@@ -82,7 +124,6 @@ func (g *GC) oldObservation(ctx context.Context, id, marker string) (*observatio
 	// Anyone who can write to the bucket can store invalid records, so the names
 	// aren't collected first. List is in key order, so the last valid one is the
 	// newest.
-	// ponytail: one GET per old observation in each run, until GC deletes them.
 	for e, err := range g.listDated(ctx, prefix) {
 		if err != nil {
 			return nil, err

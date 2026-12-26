@@ -600,6 +600,7 @@ func TestCrash(t *testing.T) {
 	crashGC(t, seed)
 	crashObserve(t, seed)
 	crashReviewNodes(t, seed)
+	crashRetire(t, seed)
 	crashReviewRestore(t, seed)
 }
 
@@ -1204,6 +1205,70 @@ func crashReviewNodes(t *testing.T, seed *crashSeed) {
 			e.command("crash-observe", seed.repoID, root, reviewAhead.String())
 			if got := gone(); !slices.Equal(got, replaced) {
 				t.Fatalf("after the next run %q are gone, want %q", got, replaced)
+			}
+			if n := e.observations(); n != 0 {
+				t.Fatalf("the next run left %d observations, want none", n)
+			}
+			e.recover(seed.base)
+		})
+	}
+}
+
+// crashRetire kills a GC run that has deleted the replaced review nodes, at the
+// listing of the observations it can delete, and before and after the store
+// applied the delete of the older one and of the one it judged by. The next run
+// deletes the rest.
+func crashRetire(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	type point struct {
+		rule    faultproxy.Rule
+		applied bool
+		left    int
+	}
+	list := faultproxy.Rule{Op: faultproxy.OpList, Key: "repos/" + seed.repoID + "/review-observations/"}
+	del := faultproxy.Rule{Op: faultproxy.OpDelete, Key: "repos/*/review-observations/*"}
+	for name, p := range map[string]point{
+		// The run lists them twice before, to write one and to find the newest.
+		"listing":             {skip(list, 2), true, 2},
+		"before older delete": {del, false, 2},
+		"after older delete":  {del, true, 1},
+		"before last delete":  {skip(del, 1), false, 1},
+		"after last delete":   {skip(del, 1), true, 0},
+	} {
+		t.Run("gc retire "+name, func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			root, replaced := e.reviewIndex()
+			e.command("crash-observe", seed.repoID, root, "0s")
+			prefix := "repos/" + seed.repoID + "/review-observations/"
+			before := e.keys()
+			nodesGone := func() {
+				t.Helper()
+				after := e.keys()
+				for k := range before {
+					if want := !slices.Contains(replaced, k); !strings.HasPrefix(k, prefix) && after[k] != want {
+						t.Fatalf("%s exists: %t, want %t", k, after[k], want)
+					}
+				}
+			}
+
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, root, reviewAhead.String())
+			nodesGone()
+			if n := e.observations(); n != p.left {
+				t.Fatalf("the killed run left %d observations, want %d", n, p.left)
+			}
+			if p.left == 1 {
+				for k := range e.keys() {
+					if before[k] && strings.HasPrefix(k, prefix) {
+						t.Fatalf("the killed run left %s, want the newer observation that it judged by", k)
+					}
+				}
+			}
+
+			e.command("crash-observe", seed.repoID, root, reviewAhead.String())
+			nodesGone()
+			if n := e.observations(); n != 0 {
+				t.Fatalf("the next run left %d observations, want none", n)
 			}
 			e.recover(seed.base)
 		})

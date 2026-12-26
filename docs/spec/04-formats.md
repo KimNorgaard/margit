@@ -639,7 +639,7 @@ Without the MAC, a bucket writer could store an older `review` under a newer key
 
 A valid observation says what `review` was.
 It doesn't show that the root is still the current one or that the nodes under it are intact, and these rules compare the time in `id` with no clock.
-[Spec 3, Bucket layout](03-bucket-layout.md), section 7.1, says when garbage collection writes one, and section 7.2 which nodes it deletes with one.
+[Spec 3, Bucket layout](03-bucket-layout.md), section 7.1, says when garbage collection writes one, section 7.2 which nodes it deletes with one, and section 7.3 when it deletes the observation.
 
 #### 3.5.8. Pull request and version records
 

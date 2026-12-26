@@ -48,7 +48,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/checkpoints/<ulid>` | `Checkpoint` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
 | `repos/<id>/review/<ulid>` | `ReviewNode` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
-| `repos/<id>/review-observations/<ulid>` | `SignedToken` with a `ReviewObservation` | Create-only | Immutable (never deleted) | [Section 7.1](#71-observations-of-review-state) |
+| `repos/<id>/review-observations/<ulid>` | `SignedToken` with a `ReviewObservation` | Create-only | Immutable | [Section 7.1](#71-observations-of-review-state) |
 | `auth/accounts` | `SignedAccountDirectory` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Section 4.4](#44-account-directory) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
@@ -792,6 +792,7 @@ Correctness does not depend on the lease, because two runs at once delete only w
 | `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
 | `probe/<hex>` | The object is older than the window |
 | `repos/<id>/review/<ulid>`, in a named repository | An observation older than the window shows it as unreferenced, and the current tree doesn't name it either (Section 7.2) |
+| `repos/<id>/review-observations/<ulid>`, in a named repository | A pass over the review nodes that judged by this observation or one with a higher ULID ended without an error, and the object is older than the window (Section 7.3) |
 | `sessions/<id>/ended` | The session has expired and the object is older than the window |
 | `sessions/<id>/record` | The session has expired, the object is older than the window, and `sessions/<id>/ended` is gone |
 
@@ -918,9 +919,44 @@ An operator therefore restores a node only while no pod runs and no earlier requ
 Two runs at once can judge by different observations.
 The one with the newer observation can delete nodes that only the older one names, and the other run then fails to read its observed tree and ends its pass.
 
-Deleting observations is not specified yet, so garbage collection keeps all of them.
-The same holds for nodes in a repository whose manifest has no `review`, which a failed attempt to add it can leave behind.
+Garbage collection keeps all nodes in a repository whose manifest has no `review`, which a failed attempt to add it can leave behind.
+Deleting them is not specified yet.
 No manifest that this specification recognizes has `review`, so it deletes no node yet either.
+
+### 7.3. Used observations
+
+Once a pass has judged every node by an observation, that observation has nothing left to say.
+Older ones say even less, because a newer one was already old enough to use.
+Garbage collection then deletes them, so that a repository keeps about as many observations as the window has days.
+
+- Garbage collection MUST NOT delete an observation unless a pass under Section 7.2 has ended without an error in the same run.
+  A pass that found no candidate counts, because there was nothing to judge.
+  After a failed pass, the next run needs the same observation again.
+- After such a pass, it deletes the observation that the pass judged by and every one with a lower ULID, valid or not.
+  An invalid one never becomes useful, and nothing else would remove it.
+- It MUST NOT delete an observation that is not older than the window, or one with a higher ULID than the observation that the pass judged by.
+  A write that the store applied late can have a low ULID and a recent `LastModified`.
+  It stays until a later pass finds it older than the window.
+- It MUST list the observations again after the pass, and MUST NOT delete any before that listing has ended without an error.
+  A listing with an object that has no `LastModified` counts as failed, as in Section 7.2.
+- It deletes them in the order of their ULIDs and MUST NOT delete another one after a delete that failed or whose outcome is unknown.
+  The observation that the pass judged by therefore goes last.
+  If an older valid one outlived it, the next run would judge by that one, and could fail to read its tree because this pass deleted some of the nodes.
+- It holds at most a million names at a time and lists again for the next ones.
+  It stops once it has deleted the observation that the pass judged by, because no later name is up for deletion.
+
+A valid observation that the store applied late can outlive a newer one, because its own `LastModified` still keeps it.
+The pass that judged by the newer one may have deleted nodes that only the tree of the late one names.
+Once the late one is older than the window, it can be the newest that is, and garbage collection then fails to read its tree.
+Each pass that has a candidate to judge ends with that error and deletes no node and no observation.
+Garbage collection does not skip the late observation, because a tree it can't read may also mean that the bucket lost a live node.
+This lasts until a valid observation with a higher ULID is older than the window.
+The next pass judges by that one, and if it ends without an error, deletes the late one too.
+
+A run that stops partway leaves the observation it judged by, so the next run repeats the pass and deletes the rest.
+Two runs at once can delete the same observations, which is harmless, because a `DELETE` of a missing key succeeds and no ULID is used twice.
+A run can also find an observation in a listing that another run deletes before the GET.
+It then counts as unread, and the next run tries again.
 
 ## References
 

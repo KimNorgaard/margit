@@ -198,8 +198,8 @@ func TestLinearizableCompactS3(t *testing.T) {
 	}
 
 	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc deleted replaced nodes"] == 0 {
-		t.Fatalf("results %v, want commits, conflicts, unknown outcomes, compactions, deletes and deleted replaced review nodes", counts)
+	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
+		t.Fatalf("results %v, want commits, conflicts, unknown outcomes, compactions, deletes, and deleted observations and replaced review nodes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)

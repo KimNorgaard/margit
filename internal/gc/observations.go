@@ -45,7 +45,8 @@ type Observations struct {
 
 // WithObservations makes g record the review state of each named repository
 // once a day and delete the review nodes that an observation older than the
-// window shows as unreferenced, and returns g. It deletes no observation.
+// window shows as unreferenced, and returns g. A pass over the nodes that
+// succeeds deletes that observation and the older ones.
 func (g *GC) WithObservations(o Observations) *GC {
 	g.observations = o
 	return g

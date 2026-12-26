@@ -511,25 +511,31 @@ func observations(t *testing.T, s gcStore, trees *reviewTrees) (o gc.Observation
 	}
 }
 
-// deletedNodes returns the review nodes that a GC run logged as deleted.
-func deletedNodes(log io.Reader) ([]string, error) {
-	var nodes []string
+// deletedReview returns the review nodes that a GC run logged as deleted, and
+// the number of observations.
+func deletedReview(log io.Reader) (nodes []string, retired int, err error) {
 	for d := json.NewDecoder(log); ; {
 		var line struct{ Msg, Key string }
 		if err := d.Decode(&line); errors.Is(err, io.EOF) {
-			return nodes, nil
+			return nodes, retired, nil
 		} else if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		if line.Msg == "gc: deleted" && strings.HasPrefix(line.Key, "repos/"+repo+"/review/") {
+		if line.Msg != "gc: deleted" {
+			continue
+		}
+		if strings.HasPrefix(line.Key, "repos/"+repo+"/review/") {
 			nodes = append(nodes, line.Key)
+		}
+		if strings.HasPrefix(line.Key, "repos/"+repo+"/review-observations/") {
+			retired++
 		}
 	}
 }
 
 // gcLoop runs GC until done is closed and returns the number of deleted review
 // nodes that a manifest had named, of those that GC never saw in one, of other
-// deletes, of observations and of runs that lost the reply to an observation. No
+// deletes, of observations, of deleted observations and of runs that lost the reply to an observation. No
 // deleted node may have been named recently. Each observation
 // goes in h as a read of main between the time in its ID and the end of the run
 // that wrote it. GC's clock runs ahead, so it deletes unreferenced objects 4*pushTimeout old.
@@ -574,7 +580,7 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 		select {
 		case <-done:
 			if len(replaced) > 0 || time.Since(h.start) > time.Minute {
-				counts["deleted"] = int(d.n.Load()) - len(replaced) - len(orphans)
+				counts["deleted"] = int(d.n.Load()) - len(replaced) - len(orphans) - counts["retired"]
 				return counts
 			}
 		default:
@@ -589,11 +595,12 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 			t.Errorf("gc: %v", err)
 			return counts
 		}
-		nodes, err := deletedNodes(&out)
+		nodes, retired, err := deletedReview(&out)
 		if err != nil {
 			t.Errorf("gc log: %v", err)
 			return counts
 		}
+		counts["retired"] += retired
 		for _, k := range nodes {
 			// No manifest that GC read named the nodes that newReviewTrees stored and
 			// the first commit replaced.
@@ -657,8 +664,8 @@ func TestLinearizableCompact(t *testing.T) {
 		fake.Fail(objectstore.ErrUnknownOutcome),
 	)
 	counts := runWriters(t, s, 8, 100, true, nil)
-	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 || counts["gc deleted replaced nodes"] == 0 {
-		t.Fatalf("results %v, want commits, compactions, deletes, observations, lost replies and deleted replaced review nodes", counts)
+	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
+		t.Fatalf("results %v, want commits, compactions, deletes, new and deleted observations, lost replies and deleted replaced review nodes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)
