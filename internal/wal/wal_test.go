@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -115,6 +116,25 @@ func TestEnableReviewRefused(t *testing.T) {
 	}
 }
 
+// Sequence 1 is always the CreateRepository entry.
+func TestReviewSequence(t *testing.T) {
+	for name, e := range map[string]*margitv1.Entry{
+		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(),
+	} {
+		for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
+			e.Seq = seq
+			b, err := wal.Encode(e, signingtest.Signer())
+			if (err == nil) != ok || (b != nil) != ok {
+				t.Errorf("%s at %d: Encode = %x, %v, want success %t", name, seq, b, err, ok)
+			}
+			_, _, err = wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, e)}))
+			if ok && err != nil || !ok && !errors.Is(err, wal.ErrCorrupt) {
+				t.Errorf("%s at %d: Decode = %v, want success %t or ErrCorrupt", name, seq, err, ok)
+			}
+		}
+	}
+}
+
 func TestEncodeEnableReviewNil(t *testing.T) {
 	for name, body := range map[string]*margitv1.Entry_EnableReview{"wrapper": nil, "message": {}} {
 		if b, err := wal.Encode(&margitv1.Entry{Seq: 5, Body: body}, signingtest.Signer()); b != nil || err == nil {
@@ -181,6 +201,205 @@ func TestEncodeEnableReviewUnknown(t *testing.T) {
 	e.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 16, protowire.BytesType), nil))
 	if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
 		t.Errorf("push over enable review: Encode = %x, %v, want an error", b, err)
+	}
+}
+
+const (
+	accountID     = "01ARYZ6S41TSV4RRFFQ69G5FA0"
+	pullRequestID = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+	versionID     = "01ARYZ6S41TSV4RRFFQ69G5FA2"
+)
+
+var alice = authn.HumanSubject("https://issuer.example", "alice")
+
+func reviewVersion() *margitv1.ReviewVersion {
+	return &margitv1.ReviewVersion{
+		AuthorAccountId: accountID, AuthorSubject: alice,
+		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
+	}
+}
+
+func registerPullRequest() *margitv1.Entry {
+	return &margitv1.Entry{
+		Seq: 6, RepoId: "01JF0000000000000000000000", Actor: alice, ActorAccountId: accountID,
+		Body: &margitv1.Entry_RegisterPullRequest{RegisterPullRequest: &margitv1.RegisterPullRequest{
+			PullRequestId: pullRequestID,
+			PullRequest: &margitv1.ReviewPullRequest{
+				OpenerAccountId: accountID, OpenerSubject: alice,
+				SourceRef: []byte("refs/heads/\xff"), TargetRef: []byte("refs/heads/main"), FirstVersionId: versionID,
+			},
+			FirstVersion: reviewVersion(),
+		}},
+	}
+}
+
+func registerVersion() *margitv1.Entry {
+	return &margitv1.Entry{
+		Seq: 7, RepoId: "01JF0000000000000000000000", Actor: alice, ActorAccountId: accountID,
+		Body: &margitv1.Entry_RegisterVersion{RegisterVersion: &margitv1.RegisterVersion{
+			PullRequestId: pullRequestID, VersionId: versionID, Version: reviewVersion(),
+		}},
+	}
+}
+
+func marshal(t *testing.T, m proto.Message) []byte {
+	t.Helper()
+	b, err := proto.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestRegister(t *testing.T) {
+	bytesField := func(n protowire.Number, b []byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, n, protowire.BytesType), b)
+	}
+	pr, ver := registerPullRequest(), registerVersion()
+
+	// A field that a later release adds to the body doesn't make it corrupt.
+	pr.GetRegisterPullRequest().ProtoReflect().SetUnknown(field(99))
+	ver.GetRegisterVersion().ProtoReflect().SetUnknown(field(99))
+	prBody := bytes.Join([][]byte{
+		bytesField(1, []byte(pullRequestID)), bytesField(2, marshal(t, pr.GetRegisterPullRequest().GetPullRequest())),
+		bytesField(3, marshal(t, reviewVersion())), field(99),
+	}, nil)
+	verBody := bytes.Join([][]byte{
+		bytesField(1, []byte(pullRequestID)), bytesField(2, []byte(versionID)), bytesField(3, marshal(t, reviewVersion())), field(99),
+	}, nil)
+	for name, tt := range map[string]struct {
+		entry *margitv1.Entry
+		body  []byte
+	}{
+		"pull request": {pr, bytesField(21, prBody)},
+		"version":      {ver, bytesField(22, verBody)},
+	} {
+		b, err := wal.Encode(tt.entry, signingtest.Signer())
+		if err != nil {
+			t.Fatalf("%s: Encode: %v", name, err)
+		}
+		se, got, err := wal.Decode(b)
+		if err != nil || !proto.Equal(got, tt.entry) {
+			t.Fatalf("%s: Decode = %v, %v, want %v", name, got, err, tt.entry)
+		}
+		if !bytes.HasSuffix(se.GetEntry(), tt.body) {
+			t.Errorf("%s: entry = %x, want it to end in %x", name, se.GetEntry(), tt.body)
+		}
+	}
+}
+
+// The rules for the values themselves are tested in internal/reviewindex.
+func TestRegisterRefused(t *testing.T) {
+	const other = "01ARYZ6S41TSV4RRFFQ69G5FA3"
+	bob := authn.HumanSubject("https://issuer.example", "bob")
+	both := map[string]func(*margitv1.Entry, *margitv1.ReviewVersion){
+		"no sequence":           func(e *margitv1.Entry, _ *margitv1.ReviewVersion) { e.Seq = 0 },
+		"no actor":              func(e *margitv1.Entry, _ *margitv1.ReviewVersion) { e.Actor = "" },
+		"no actor account":      func(e *margitv1.Entry, _ *margitv1.ReviewVersion) { e.ActorAccountId = "" },
+		"other author":          func(_ *margitv1.Entry, v *margitv1.ReviewVersion) { v.AuthorSubject = bob },
+		"other author account":  func(_ *margitv1.Entry, v *margitv1.ReviewVersion) { v.AuthorAccountId = other },
+		"no merge base":         func(_ *margitv1.Entry, v *margitv1.ReviewVersion) { v.MergeBase = "" },
+		"unknown version field": func(_ *margitv1.Entry, v *margitv1.ReviewVersion) { v.ProtoReflect().SetUnknown(field(99)) },
+	}
+	tests := map[string]*margitv1.Entry{}
+	for name, change := range both {
+		e := registerPullRequest()
+		change(e, e.GetRegisterPullRequest().GetFirstVersion())
+		tests["pull request, "+name] = e
+		e = registerVersion()
+		change(e, e.GetRegisterVersion().GetVersion())
+		tests["version, "+name] = e
+	}
+	for name, change := range map[string]func(*margitv1.RegisterPullRequest){
+		"empty":                func(r *margitv1.RegisterPullRequest) { proto.Reset(r) },
+		"no ID":                func(r *margitv1.RegisterPullRequest) { r.PullRequestId = "" },
+		"no pull request":      func(r *margitv1.RegisterPullRequest) { r.PullRequest = nil },
+		"no first version":     func(r *margitv1.RegisterPullRequest) { r.FirstVersion = nil },
+		"no first version ID":  func(r *margitv1.RegisterPullRequest) { r.PullRequest.FirstVersionId = "" },
+		"same refs":            func(r *margitv1.RegisterPullRequest) { r.PullRequest.SourceRef = r.GetPullRequest().GetTargetRef() },
+		"other opener":         func(r *margitv1.RegisterPullRequest) { r.PullRequest.OpenerSubject = bob },
+		"other opener account": func(r *margitv1.RegisterPullRequest) { r.PullRequest.OpenerAccountId = other },
+		"unknown field":        func(r *margitv1.RegisterPullRequest) { r.GetPullRequest().ProtoReflect().SetUnknown(field(99)) },
+	} {
+		e := registerPullRequest()
+		change(e.GetRegisterPullRequest())
+		tests["pull request, "+name] = e
+	}
+	for name, change := range map[string]func(*margitv1.RegisterVersion){
+		"empty":              func(r *margitv1.RegisterVersion) { proto.Reset(r) },
+		"no pull request ID": func(r *margitv1.RegisterVersion) { r.PullRequestId = "" },
+		"no ID":              func(r *margitv1.RegisterVersion) { r.VersionId = "" },
+		"no version":         func(r *margitv1.RegisterVersion) { r.Version = nil },
+	} {
+		e := registerVersion()
+		change(e.GetRegisterVersion())
+		tests["version, "+name] = e
+	}
+	for name, e := range tests {
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, err)
+		}
+		if _, _, err := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, e)})); !errors.Is(err, wal.ErrCorrupt) {
+			t.Errorf("%s: Decode = %v, want ErrCorrupt", name, err)
+		}
+	}
+}
+
+func TestEncodeRegisterNil(t *testing.T) {
+	for name, e := range map[string]*margitv1.Entry{
+		"pull request wrapper": {Body: (*margitv1.Entry_RegisterPullRequest)(nil)},
+		"pull request message": {Body: &margitv1.Entry_RegisterPullRequest{}},
+		"version wrapper":      {Body: (*margitv1.Entry_RegisterVersion)(nil)},
+		"version message":      {Body: &margitv1.Entry_RegisterVersion{}},
+	} {
+		e.Seq, e.Actor, e.ActorAccountId = 6, alice, accountID
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("nil %s: Encode = %x, %v, want an error", name, b, err)
+		}
+	}
+}
+
+// A decoder takes a known field that Encode finds among the unknown ones over
+// the value that Encode checked, also when that value is valid.
+func TestEncodeRegisterUnknown(t *testing.T) {
+	other := registerVersion()
+	other.GetRegisterVersion().VersionId = "01ARYZ6S41TSV4RRFFQ69G5FA3"
+	otherBody := marshal(t, &margitv1.Entry{Body: other.GetBody()})
+	account := marshal(t, &margitv1.Entry{ActorAccountId: "01ARYZ6S41TSV4RRFFQ69G5FA3"})
+	pushBody := marshal(t, &margitv1.Entry{Body: push().GetBody()})
+
+	inBody := registerPullRequest()
+	inBody.GetRegisterPullRequest().ProtoReflect().SetUnknown(marshal(t, &margitv1.RegisterPullRequest{PullRequestId: versionID}))
+	tests := map[string]*margitv1.Entry{"ID in the body": inBody}
+	for name, tt := range map[string]struct {
+		entry   *margitv1.Entry
+		unknown []byte
+	}{
+		"version over push":         {push(), otherBody},
+		"version over no body":      {&margitv1.Entry{Seq: 5}, otherBody},
+		"version over version":      {registerVersion(), otherBody},
+		"version over pull request": {registerPullRequest(), otherBody},
+		"push over version":         {registerVersion(), pushBody},
+		"actor over pull request":   {registerPullRequest(), account},
+	} {
+		tt.entry.ProtoReflect().SetUnknown(tt.unknown)
+		tests[name] = tt.entry
+	}
+	for name, e := range tests {
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, err)
+		}
+	}
+
+	// Other unknown fields are still signed and kept.
+	e := registerPullRequest()
+	e.ProtoReflect().SetUnknown(field(99))
+	b, err := wal.Encode(e, signingtest.Signer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := wal.Decode(b); err != nil || !proto.Equal(got, e) {
+		t.Errorf("Decode = %v, %v, want %v", got, err, e)
 	}
 }
 
@@ -255,7 +474,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker)} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion()} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)

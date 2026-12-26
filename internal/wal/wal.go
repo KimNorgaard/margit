@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -37,8 +38,8 @@ func Message(entry []byte) []byte {
 }
 
 // Encode encodes e, signs it with s and wraps both in a SignedEntry. It refuses
-// an EnableReview body that Decode would refuse, and an entry whose unknown fields
-// add, remove or change such a body.
+// a review body that Decode would refuse, and an entry whose unknown fields add
+// or remove such a body or change an entry that has one.
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err := checkBody(e); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
@@ -49,14 +50,13 @@ func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	}
 
 	// Unknown fields are encoded last, so they can replace the checked body.
-	if b := e.GetEnableReview(); b != nil || len(e.ProtoReflect().GetUnknown()) > 0 {
+	if isReview(e) || len(e.ProtoReflect().GetUnknown()) > 0 {
 		got := &margitv1.Entry{}
 		if err := proto.Unmarshal(eb, got); err != nil {
 			return nil, fmt.Errorf("wal: encode entry: %w", err)
 		}
-		signed := got.GetEnableReview()
-		if (signed == nil) != (b == nil) || signed.GetMarker() != b.GetMarker() {
-			return nil, errors.New("wal: encode entry: enable review: unknown fields replace the body")
+		if (isReview(e) || isReview(got)) && !proto.Equal(got, e) {
+			return nil, errors.New("wal: encode entry: unknown fields change a review entry")
 		}
 	}
 
@@ -107,18 +107,68 @@ func decodeEntry(se *margitv1.SignedEntry) (*margitv1.Entry, error) {
 	return e, nil
 }
 
-// checkBody returns an error if e enables review with a marker that no manifest
-// may have. It accepts every other body, unknown ones included.
+// isReview reports whether e has one of the bodies that checkBody checks.
+func isReview(e *margitv1.Entry) bool {
+	switch e.GetBody().(type) {
+	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion:
+		return true
+	}
+	return false
+}
+
+// checkBody returns an error if e has a review body with invalid values or in
+// an entry below sequence 2. It accepts every other body, unknown ones included.
 func checkBody(e *margitv1.Entry) error {
-	b, ok := e.GetBody().(*margitv1.Entry_EnableReview)
-	if !ok {
-		return nil
+	// Sequence 1 is always CreateRepository. Verify undoes a review body as no
+	// change, so it wouldn't notice a log that starts with one.
+	if isReview(e) && e.GetSeq() < 2 {
+		return fmt.Errorf("review body at sequence %d, want 2 or higher", e.GetSeq())
 	}
-	if b == nil {
-		return errors.New("enable review: nil body")
+
+	switch b := e.GetBody().(type) {
+	case *margitv1.Entry_EnableReview:
+		if b == nil {
+			return errors.New("enable review: nil body")
+		}
+		if err := manifest.CheckMarker(b.EnableReview.GetMarker()); err != nil {
+			return fmt.Errorf("enable review: %w", err)
+		}
+	case *margitv1.Entry_RegisterPullRequest:
+		if b == nil {
+			return errors.New("register pull request: nil body")
+		}
+		if err := checkRegisterPullRequest(e, b.RegisterPullRequest); err != nil {
+			return fmt.Errorf("register pull request: %w", err)
+		}
+	case *margitv1.Entry_RegisterVersion:
+		if b == nil {
+			return errors.New("register version: nil body")
+		}
+		r := b.RegisterVersion
+		if err := checkRegisterVersion(e, r.GetPullRequestId(), r.GetVersionId(), r.GetVersion()); err != nil {
+			return fmt.Errorf("register version: %w", err)
+		}
 	}
-	if err := manifest.CheckMarker(b.EnableReview.GetMarker()); err != nil {
-		return fmt.Errorf("enable review: %w", err)
+	return nil
+}
+
+func checkRegisterPullRequest(e *margitv1.Entry, r *margitv1.RegisterPullRequest) error {
+	p := r.GetPullRequest()
+	if _, err := reviewindex.PullRequestRecord(r.GetPullRequestId(), p); err != nil {
+		return err
+	}
+	if p.GetOpenerAccountId() != e.GetActorAccountId() || p.GetOpenerSubject() != e.GetActor() {
+		return errors.New("the opener isn't the entry's actor")
+	}
+	return checkRegisterVersion(e, r.GetPullRequestId(), p.GetFirstVersionId(), r.GetFirstVersion())
+}
+
+func checkRegisterVersion(e *margitv1.Entry, pullRequestID, versionID string, v *margitv1.ReviewVersion) error {
+	if _, err := reviewindex.VersionRecord(pullRequestID, versionID, e.GetSeq(), v); err != nil {
+		return err
+	}
+	if v.GetAuthorAccountId() != e.GetActorAccountId() || v.GetAuthorSubject() != e.GetActor() {
+		return errors.New("the author isn't the entry's actor")
 	}
 	return nil
 }

@@ -135,8 +135,9 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
   ADRs [0087] and [0089].
     - Needs S1.
     - Merged so far: the values of pull request and version records, with a fuzz target for their decoders (PR 924).
-      Entry body 20, `EnableReview`, which WAL read and `verify` handle.
-      Nothing writes these records or this entry yet.
+      Entry bodies 20 to 22, `EnableReview`, `RegisterPullRequest` and `RegisterVersion`, which WAL read and `verify` handle.
+      WAL read shows a registration without its body ([0090]).
+      Nothing writes these records or entries yet.
       [ADR 0100](adr/0100-review-request-digest.md) on the request digest is accepted (PR 947), but Spec 13 doesn't define the digest's byte form yet.
     - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.

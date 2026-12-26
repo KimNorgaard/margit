@@ -744,6 +744,8 @@ flowchart LR
     defbr["SetDefaultBranch"]
     vis["SetVisibility"]
     review["EnableReview"]
+    regpr["RegisterPullRequest"]
+    regver["RegisterVersion"]
 
     se --> raw
     se --> sigs
@@ -754,6 +756,8 @@ flowchart LR
     entry --> defbr
     entry --> vis
     entry --> review
+    entry --> regpr
+    entry --> regver
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -803,6 +807,8 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
 | 19 | `set_visibility` | `SetVisibility` | `oneof body` case for a visibility change. |
 | 20 | `enable_review` | `EnableReview` | `oneof body` case for turning on review storage. |
+| 21 | `register_pull_request` | `RegisterPullRequest` | `oneof body` case for registering a pull request with its first version. |
+| 22 | `register_version` | `RegisterVersion` | `oneof body` case for registering a later version of a pull request. |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -880,7 +886,7 @@ A pod refuses a manifest that doesn't match ([Spec 5, The write-ahead log and co
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
-Additional entry body types, such as attestations, are not specified yet.
+Additional entry body types, such as approvals, are not specified yet.
 
 ### 4.3. Push and RefUpdate
 
@@ -949,8 +955,54 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 - A writer MUST NOT sign an `EnableReview` whose `marker` isn't `initial-` followed by a ULID.
   A `restored-` marker says that a restore can have dropped review records, and no manifest may hold one (Section 3.5).
 - A reader MUST reject an entry with such an `EnableReview` as corrupt, a missing `marker` included.
+- A writer MUST NOT sign an `EnableReview` in an entry whose `seq` is below `2`.
+  `seq` `1` is always `CreateRepository` (Section 4.4), so a log that starts with another entry has lost its creation.
+- A reader MUST reject an entry with an `EnableReview` and a `seq` below `2` as corrupt.
 
 No server writes this entry yet.
+The commit that does is not specified yet.
+
+### 4.8. RegisterPullRequest and RegisterVersion
+
+A registration tells storage which commits a pull request compares and who asked for it, so that a later approval can be checked without trusting the forge's database ([ADR 0087](../adr/0087-review-storage.md)).
+`RegisterPullRequest` registers a pull request together with its first version, because a pull request without a version has nothing to review.
+`RegisterVersion` registers each later version.
+Both hold the values that the commit writes to the review index, in the messages of Section 3.5.8, so the signed log shows a registration even after the index has changed.
+
+`RegisterPullRequest` has these fields.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `pull_request_id` | `string` | ID of the pull request, a ULID. |
+| 2 | `pull_request` | `ReviewPullRequest` | The value of the pull request record. Its `first_version_id` is the ID of the first version. |
+| 3 | `first_version` | `ReviewVersion` | The value of the first version's record. |
+
+`RegisterVersion` has these fields.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `pull_request_id` | `string` | ID of the pull request, a ULID. |
+| 2 | `version_id` | `string` | ID of the version, a ULID. |
+| 3 | `version` | `ReviewVersion` | The value of the version's record. |
+
+A registration is valid when all of these hold.
+
+- Every field is set, and the IDs are ULIDs as Section 3.5.1 spells them.
+- `pull_request`, `first_version` and `version` follow the rules of Section 3.5.8, which allow no unknown field.
+  The commit copies them into the index, whose readers refuse one.
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+- The opener and the author are the entry's actor.
+  `opener_account_id` and `author_account_id` equal `actor_account_id`, and `opener_subject` and `author_subject` equal `actor`.
+  Storage takes the opener and the author from the caller, so an entry that names someone else would exclude the wrong person from approving.
+
+Refs, default branch and visibility stay as they are, so `state_sha384` equals that of the entry below.
+
+- A writer MUST NOT sign an entry with an invalid registration.
+- A reader MUST reject an entry with an invalid registration as corrupt.
+
+These rules look at one entry.
+They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
+No server writes these entries yet.
 The commit that does is not specified yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
@@ -1487,6 +1539,7 @@ package margit.v1;
 
 import "google/protobuf/timestamp.proto";
 import "margit/v1/manifest.proto";
+import "margit/v1/review.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 
@@ -1532,6 +1585,8 @@ message Entry {
     SetDefaultBranch set_default_branch = 18;
     SetVisibility set_visibility = 19;
     EnableReview enable_review = 20;
+    RegisterPullRequest register_pull_request = 21;
+    RegisterVersion register_version = 22;
   }
 }
 
@@ -1574,6 +1629,27 @@ message SetVisibility {
 message EnableReview {
   // The marker the entry puts in Manifest.review, initial-<ulid>.
   string marker = 1;
+}
+
+// RegisterPullRequest registers a pull request with its first version. The
+// entry's actor is the opener and the version's author. No release writes it
+// yet. See docs/adr/0087-review-storage.md.
+message RegisterPullRequest {
+  // The pull request's ID, a ULID. The ID of the first version is in
+  // pull_request.
+  string pull_request_id = 1;
+  ReviewPullRequest pull_request = 2;
+  ReviewVersion first_version = 3;
+}
+
+// RegisterVersion registers a later version of a pull request. The entry's
+// actor is its author. No release writes it yet. See
+// docs/adr/0087-review-storage.md.
+message RegisterVersion {
+  // The IDs of the pull request and the version, both ULIDs.
+  string pull_request_id = 1;
+  string version_id = 2;
+  ReviewVersion version = 3;
 }
 ```
 

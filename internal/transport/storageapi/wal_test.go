@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha512"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -248,6 +249,48 @@ func TestWALEnableReview(t *testing.T) {
 	v.do("GET", fmt.Sprintf("/-/api/v1/repos/acme/app/wal/%d", m.GetSeq()), "appreader", "").decode(t, http.StatusOK, &en)
 	if en.EnableReview == nil || en.EnableReview.Marker != marker || en.Push != nil || en.CreateRepository != nil || en.SetDefaultBranch != nil || en.SetVisibility != nil {
 		t.Errorf("entry = %v, want only enable_review with %s", en, marker)
+	}
+	if rep := v.report(t); len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
+		t.Errorf("verify = %v, stopped at %v, want no problem and a whole replay", rep.Problems, rep.ReplayStoppedAt)
+	}
+}
+
+// A reader sees that a registration was committed and by whom, but not what it
+// registered, because the forge may never have published it.
+func TestWALRegister(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	pr, ver := registrations()
+	const tokenID, requestID = "token-1", "request-1"
+	for _, e := range []*margitv1.Entry{pr, ver} {
+		m.Seq++
+		e.Seq, e.StateSha384, e.ActorTokenId, e.RequestId = m.GetSeq(), stateHash(t, m), tokenID, requestID
+		m.Entries = append(m.GetEntries(), v.putEntry(t, e))
+	}
+	v.putManifest(t, m)
+
+	path := "/-/api/v1/repos/acme/app/wal"
+	var list struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	v.do("GET", path+"?limit=2", "appreader", "").decode(t, http.StatusOK, &list)
+	if len(list.Entries) != 2 {
+		t.Fatalf("%d entries, want 2", len(list.Entries))
+	}
+	for i, listed := range list.Entries {
+		seq := m.GetSeq() - uint64(i)
+		var one map[string]any
+		v.do("GET", fmt.Sprintf("%s/%d", path, seq), "appreader", "").decode(t, http.StatusOK, &one)
+		for route, got := range map[string]map[string]any{"list": listed, "single": one} {
+			if got["seq"] != float64(seq) || got["actor"] != pr.GetActor() || got["actor_token_id"] != tokenID || got["request_id"] != requestID {
+				t.Errorf("%s: entry %d = %v, want its metadata", route, seq, got)
+			}
+
+			// An exact set of fields, so a new one can't carry the registration.
+			if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+				t.Errorf("%s: entry %d has fields %v, want no body", route, seq, keys)
+			}
+		}
 	}
 	if rep := v.report(t); len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
 		t.Errorf("verify = %v, stopped at %v, want no problem and a whole replay", rep.Problems, rep.ReplayStoppedAt)

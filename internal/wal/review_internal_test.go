@@ -980,6 +980,12 @@ func TestAttemptReviewRefused(t *testing.T) {
 		"unsupported body": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.Body = &margitv1.Entry_CreateRepository{}
 		}, want: errReviewBatch},
+		"pull request registration": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.Body = &margitv1.Entry_RegisterPullRequest{}
+		}, want: errReviewBatch},
+		"version registration": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.Body = &margitv1.Entry_RegisterVersion{}
+		}, want: errReviewBatch},
 		"push without refs": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) { e.GetPush().Updates = nil }, want: errReviewBatch},
 		"repeated ref": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.GetPush().Updates = append(e.GetPush().Updates, moveRef(1))
