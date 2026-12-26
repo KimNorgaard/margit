@@ -31,6 +31,8 @@ func TestReplayUndo(t *testing.T) {
 	}
 	register := &margitv1.Entry{Seq: 6, Body: &margitv1.Entry_RegisterPullRequest{}}
 	version := &margitv1.Entry{Seq: 5, Body: &margitv1.Entry_RegisterVersion{}}
+	withdraw := &margitv1.Entry{Seq: 8, Body: &margitv1.Entry_Withdraw{}}
+	approve := &margitv1.Entry{Seq: 7, Body: &margitv1.Entry_Approve{}}
 	const priv, pub = margitv1.Visibility_VISIBILITY_PRIVATE, margitv1.Visibility_VISIBILITY_PUBLIC
 	start := &margitv1.Manifest{
 		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: b}},
@@ -56,8 +58,8 @@ func TestReplayUndo(t *testing.T) {
 		"enable review, no hash": {entries: []*margitv1.Entry{
 			enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
 		}},
-		"registrations, no hash": {entries: []*margitv1.Entry{
-			register, version, enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
+		"reviews, no hash": {entries: []*margitv1.Entry{
+			withdraw, approve, register, version, enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
 		}},
 		"enable review signs another state": {entries: []*margitv1.Entry{hashed(enable(4), &margitv1.Manifest{})}, problem: "the state differs"},
 		"ref elsewhere":                     {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", a)}, problem: `"refs/heads/main" is at ` + b},

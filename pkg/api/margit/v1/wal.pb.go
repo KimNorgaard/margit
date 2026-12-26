@@ -169,6 +169,8 @@ type Entry struct {
 	//	*Entry_EnableReview
 	//	*Entry_RegisterPullRequest
 	//	*Entry_RegisterVersion
+	//	*Entry_Approve
+	//	*Entry_Withdraw
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -337,6 +339,24 @@ func (x *Entry) GetRegisterVersion() *RegisterVersion {
 	return nil
 }
 
+func (x *Entry) GetApprove() *Approve {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_Approve); ok {
+			return x.Approve
+		}
+	}
+	return nil
+}
+
+func (x *Entry) GetWithdraw() *Withdraw {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_Withdraw); ok {
+			return x.Withdraw
+		}
+	}
+	return nil
+}
+
 type isEntry_Body interface {
 	isEntry_Body()
 }
@@ -369,6 +389,14 @@ type Entry_RegisterVersion struct {
 	RegisterVersion *RegisterVersion `protobuf:"bytes,22,opt,name=register_version,json=registerVersion,proto3,oneof"`
 }
 
+type Entry_Approve struct {
+	Approve *Approve `protobuf:"bytes,23,opt,name=approve,proto3,oneof"`
+}
+
+type Entry_Withdraw struct {
+	Withdraw *Withdraw `protobuf:"bytes,24,opt,name=withdraw,proto3,oneof"`
+}
+
 func (*Entry_Push) isEntry_Body() {}
 
 func (*Entry_CreateRepository) isEntry_Body() {}
@@ -382,6 +410,10 @@ func (*Entry_EnableReview) isEntry_Body() {}
 func (*Entry_RegisterPullRequest) isEntry_Body() {}
 
 func (*Entry_RegisterVersion) isEntry_Body() {}
+
+func (*Entry_Approve) isEntry_Body() {}
+
+func (*Entry_Withdraw) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -842,6 +874,234 @@ func (x *RegisterVersion) GetVersion() *ReviewVersion {
 	return nil
 }
 
+// Approve records a reviewer's approval of one registered version. The entry's
+// actor is the reviewer. Every field but latest_withdrawal_seq is required. No
+// release writes it yet. See docs/adr/0086-approval-attestations.md.
+type Approve struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// A ULID. An API client makes it before it sends the approval. For an approval
+	// on storage's confirmation page, storage makes it and keeps it in the
+	// authenticated confirmation cookie. See docs/adr/0091-browser-approval.md.
+	OperationId string `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	// Digest of the approval request, 48 bytes.
+	RequestDigest []byte `protobuf:"bytes,2,opt,name=request_digest,json=requestDigest,proto3" json:"request_digest,omitempty"`
+	// ULIDs.
+	PullRequestId string `protobuf:"bytes,3,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string `protobuf:"bytes,4,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// Full names of two different branches. Git allows names that aren't UTF-8.
+	SourceRef []byte `protobuf:"bytes,5,opt,name=source_ref,json=sourceRef,proto3" json:"source_ref,omitempty"`
+	TargetRef []byte `protobuf:"bytes,6,opt,name=target_ref,json=targetRef,proto3" json:"target_ref,omitempty"`
+	// Hex commit IDs of both branch tips and their merge base.
+	SourceOid string `protobuf:"bytes,7,opt,name=source_oid,json=sourceOid,proto3" json:"source_oid,omitempty"`
+	TargetOid string `protobuf:"bytes,8,opt,name=target_oid,json=targetOid,proto3" json:"target_oid,omitempty"`
+	MergeBase string `protobuf:"bytes,9,opt,name=merge_base,json=mergeBase,proto3" json:"merge_base,omitempty"`
+	// The WAL sequence of the latest withdrawal of the reviewer's approval of this
+	// version, or 0 if there is none.
+	LatestWithdrawalSeq uint64          `protobuf:"varint,10,opt,name=latest_withdrawal_seq,json=latestWithdrawalSeq,proto3" json:"latest_withdrawal_seq,omitempty"`
+	Approval            *ReviewApproval `protobuf:"bytes,11,opt,name=approval,proto3" json:"approval,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *Approve) Reset() {
+	*x = Approve{}
+	mi := &file_margit_v1_wal_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Approve) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Approve) ProtoMessage() {}
+
+func (x *Approve) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Approve.ProtoReflect.Descriptor instead.
+func (*Approve) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *Approve) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *Approve) GetRequestDigest() []byte {
+	if x != nil {
+		return x.RequestDigest
+	}
+	return nil
+}
+
+func (x *Approve) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *Approve) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *Approve) GetSourceRef() []byte {
+	if x != nil {
+		return x.SourceRef
+	}
+	return nil
+}
+
+func (x *Approve) GetTargetRef() []byte {
+	if x != nil {
+		return x.TargetRef
+	}
+	return nil
+}
+
+func (x *Approve) GetSourceOid() string {
+	if x != nil {
+		return x.SourceOid
+	}
+	return ""
+}
+
+func (x *Approve) GetTargetOid() string {
+	if x != nil {
+		return x.TargetOid
+	}
+	return ""
+}
+
+func (x *Approve) GetMergeBase() string {
+	if x != nil {
+		return x.MergeBase
+	}
+	return ""
+}
+
+func (x *Approve) GetLatestWithdrawalSeq() uint64 {
+	if x != nil {
+		return x.LatestWithdrawalSeq
+	}
+	return 0
+}
+
+func (x *Approve) GetApproval() *ReviewApproval {
+	if x != nil {
+		return x.Approval
+	}
+	return nil
+}
+
+// Withdraw records that a reviewer's approval of a version was withdrawn. The
+// entry's actor withdrew it, and is the reviewer or an admin. Every field is
+// required. No release writes it yet. See
+// docs/adr/0086-approval-attestations.md.
+type Withdraw struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Made by the client before it sends the withdrawal, a ULID.
+	OperationId string `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	// Digest of the withdrawal request, 48 bytes.
+	RequestDigest []byte `protobuf:"bytes,2,opt,name=request_digest,json=requestDigest,proto3" json:"request_digest,omitempty"`
+	// ULIDs.
+	PullRequestId string `protobuf:"bytes,3,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string `protobuf:"bytes,4,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// The account whose approval is withdrawn, a ULID.
+	ReviewerAccountId string            `protobuf:"bytes,5,opt,name=reviewer_account_id,json=reviewerAccountId,proto3" json:"reviewer_account_id,omitempty"`
+	Withdrawal        *ReviewWithdrawal `protobuf:"bytes,6,opt,name=withdrawal,proto3" json:"withdrawal,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *Withdraw) Reset() {
+	*x = Withdraw{}
+	mi := &file_margit_v1_wal_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Withdraw) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Withdraw) ProtoMessage() {}
+
+func (x *Withdraw) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Withdraw.ProtoReflect.Descriptor instead.
+func (*Withdraw) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *Withdraw) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *Withdraw) GetRequestDigest() []byte {
+	if x != nil {
+		return x.RequestDigest
+	}
+	return nil
+}
+
+func (x *Withdraw) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *Withdraw) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *Withdraw) GetReviewerAccountId() string {
+	if x != nil {
+		return x.ReviewerAccountId
+	}
+	return ""
+}
+
+func (x *Withdraw) GetWithdrawal() *ReviewWithdrawal {
+	if x != nil {
+		return x.Withdrawal
+	}
+	return nil
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
@@ -855,7 +1115,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\x99\x06\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xfc\x06\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -873,7 +1133,9 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x0eset_visibility\x18\x13 \x01(\v2\x18.margit.v1.SetVisibilityH\x00R\rsetVisibility\x12>\n" +
 	"\renable_review\x18\x14 \x01(\v2\x17.margit.v1.EnableReviewH\x00R\fenableReview\x12T\n" +
 	"\x15register_pull_request\x18\x15 \x01(\v2\x1e.margit.v1.RegisterPullRequestH\x00R\x13registerPullRequest\x12G\n" +
-	"\x10register_version\x18\x16 \x01(\v2\x1a.margit.v1.RegisterVersionH\x00R\x0fregisterVersionB\x06\n" +
+	"\x10register_version\x18\x16 \x01(\v2\x1a.margit.v1.RegisterVersionH\x00R\x0fregisterVersion\x12.\n" +
+	"\aapprove\x18\x17 \x01(\v2\x12.margit.v1.ApproveH\x00R\aapprove\x121\n" +
+	"\bwithdraw\x18\x18 \x01(\v2\x13.margit.v1.WithdrawH\x00R\bwithdrawB\x06\n" +
 	"\x04body\"[\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
@@ -902,7 +1164,36 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x0fpull_request_id\x18\x01 \x01(\tR\rpullRequestId\x12\x1d\n" +
 	"\n" +
 	"version_id\x18\x02 \x01(\tR\tversionId\x122\n" +
-	"\aversion\x18\x03 \x01(\v2\x18.margit.v1.ReviewVersionR\aversionB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\aversion\x18\x03 \x01(\v2\x18.margit.v1.ReviewVersionR\aversion\"\xa0\x03\n" +
+	"\aApprove\x12!\n" +
+	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12%\n" +
+	"\x0erequest_digest\x18\x02 \x01(\fR\rrequestDigest\x12&\n" +
+	"\x0fpull_request_id\x18\x03 \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x04 \x01(\tR\tversionId\x12\x1d\n" +
+	"\n" +
+	"source_ref\x18\x05 \x01(\fR\tsourceRef\x12\x1d\n" +
+	"\n" +
+	"target_ref\x18\x06 \x01(\fR\ttargetRef\x12\x1d\n" +
+	"\n" +
+	"source_oid\x18\a \x01(\tR\tsourceOid\x12\x1d\n" +
+	"\n" +
+	"target_oid\x18\b \x01(\tR\ttargetOid\x12\x1d\n" +
+	"\n" +
+	"merge_base\x18\t \x01(\tR\tmergeBase\x122\n" +
+	"\x15latest_withdrawal_seq\x18\n" +
+	" \x01(\x04R\x13latestWithdrawalSeq\x125\n" +
+	"\bapproval\x18\v \x01(\v2\x19.margit.v1.ReviewApprovalR\bapproval\"\x88\x02\n" +
+	"\bWithdraw\x12!\n" +
+	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12%\n" +
+	"\x0erequest_digest\x18\x02 \x01(\fR\rrequestDigest\x12&\n" +
+	"\x0fpull_request_id\x18\x03 \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x04 \x01(\tR\tversionId\x12.\n" +
+	"\x13reviewer_account_id\x18\x05 \x01(\tR\x11reviewerAccountId\x12;\n" +
+	"\n" +
+	"withdrawal\x18\x06 \x01(\v2\x1b.margit.v1.ReviewWithdrawalR\n" +
+	"withdrawalB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -916,7 +1207,7 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
 	(*Signature)(nil),             // 1: margit.v1.Signature
@@ -929,15 +1220,19 @@ var file_margit_v1_wal_proto_goTypes = []any{
 	(*EnableReview)(nil),          // 8: margit.v1.EnableReview
 	(*RegisterPullRequest)(nil),   // 9: margit.v1.RegisterPullRequest
 	(*RegisterVersion)(nil),       // 10: margit.v1.RegisterVersion
-	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 12: margit.v1.Pack
-	(Visibility)(0),               // 13: margit.v1.Visibility
-	(*ReviewPullRequest)(nil),     // 14: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),         // 15: margit.v1.ReviewVersion
+	(*Approve)(nil),               // 11: margit.v1.Approve
+	(*Withdraw)(nil),              // 12: margit.v1.Withdraw
+	(*timestamppb.Timestamp)(nil), // 13: google.protobuf.Timestamp
+	(*Pack)(nil),                  // 14: margit.v1.Pack
+	(Visibility)(0),               // 15: margit.v1.Visibility
+	(*ReviewPullRequest)(nil),     // 16: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),         // 17: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),        // 18: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),      // 19: margit.v1.ReviewWithdrawal
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	11, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	13, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
@@ -945,18 +1240,22 @@ var file_margit_v1_wal_proto_depIdxs = []int32{
 	8,  // 6: margit.v1.Entry.enable_review:type_name -> margit.v1.EnableReview
 	9,  // 7: margit.v1.Entry.register_pull_request:type_name -> margit.v1.RegisterPullRequest
 	10, // 8: margit.v1.Entry.register_version:type_name -> margit.v1.RegisterVersion
-	4,  // 9: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	12, // 10: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	13, // 11: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	13, // 12: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	14, // 13: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
-	15, // 14: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
-	15, // 15: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	11, // 9: margit.v1.Entry.approve:type_name -> margit.v1.Approve
+	12, // 10: margit.v1.Entry.withdraw:type_name -> margit.v1.Withdraw
+	4,  // 11: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	14, // 12: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	15, // 13: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	15, // 14: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	16, // 15: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
+	17, // 16: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
+	17, // 17: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
+	18, // 18: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
+	19, // 19: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -974,6 +1273,8 @@ func file_margit_v1_wal_proto_init() {
 		(*Entry_EnableReview)(nil),
 		(*Entry_RegisterPullRequest)(nil),
 		(*Entry_RegisterVersion)(nil),
+		(*Entry_Approve)(nil),
+		(*Entry_Withdraw)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -981,7 +1282,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

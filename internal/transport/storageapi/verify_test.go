@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
@@ -556,15 +557,45 @@ func registrations() (pullRequest, version *margitv1.Entry) {
 	return pullRequest, version
 }
 
-// A signed registration by someone other than the entry's actor is damage in
+// votes returns entries without a sequence that approve the first version of the
+// pull request in registrations and withdraw that approval.
+func votes() (approve, withdraw *margitv1.Entry) {
+	const account, reviewerCredentialID = "01ARYZ6S41TSV4RRFFQ69G5FA4", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+	subject := authn.HumanSubject("https://issuer.example", "bob")
+	digest := bytes.Repeat([]byte{1}, 48)
+	approve = &margitv1.Entry{Actor: subject, ActorAccountId: account, ActorTokenId: reviewerCredentialID, Body: &margitv1.Entry_Approve{
+		Approve: &margitv1.Approve{
+			OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA6", RequestDigest: digest, PullRequestId: pullRequestID, VersionId: firstVersionID,
+			SourceRef: []byte("refs/heads/\xff"), TargetRef: []byte("refs/heads/main"),
+			SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
+			Approval: &margitv1.ReviewApproval{
+				ReviewerSubject: subject, TokenId: reviewerCredentialID, CredentialIssuedAt: timestamppb.New(ulid.Time(reviewerCredentialID)),
+			},
+		},
+	}}
+	withdraw = &margitv1.Entry{Actor: subject, ActorAccountId: account, ActorTokenId: reviewerCredentialID, Body: &margitv1.Entry_Withdraw{
+		Withdraw: &margitv1.Withdraw{
+			OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA7", RequestDigest: digest, PullRequestId: pullRequestID, VersionId: firstVersionID,
+			ReviewerAccountId: account, Withdrawal: &margitv1.ReviewWithdrawal{WithdrawerAccountId: account, WithdrawerSubject: subject},
+		},
+	}}
+	return approve, withdraw
+}
+
+// A signed registration, approval or withdrawal by someone other than the entry's actor is damage in
 // its own entry.
 func TestVerifyRegisterCorrupt(t *testing.T) {
 	pr, ver := registrations()
-	for want, e := range map[string]*margitv1.Entry{"the opener isn't the entry's actor": pr, "the author isn't the entry's actor": ver} {
+	approve, withdraw := votes()
+	for want, e := range map[string]*margitv1.Entry{
+		"the opener isn't the entry's actor": pr, "the author isn't the entry's actor": ver,
+		"the reviewer or token isn't the entry's": approve, "the withdrawer isn't the entry's actor": withdraw,
+	} {
 		v := newVerifyEnv(t)
 		m := proto.CloneOf(read(t, v.env, v.id).Manifest)
 		m.Seq++
 		e.Seq, e.RepoId, e.StateSha384, e.ActorAccountId = m.GetSeq(), v.id, stateHash(t, m), firstVersionID
+		e.ActorTokenId = firstVersionID
 		raw, err := proto.Marshal(e)
 		if err != nil {
 			t.Fatal(err)
@@ -583,8 +614,9 @@ func TestVerifyRegisterCorrupt(t *testing.T) {
 // valid apart from its sequence, and its state hash matches the manifest.
 func TestVerifyReviewWithoutCreation(t *testing.T) {
 	pr, ver := registrations()
+	approve, withdraw := votes()
 	enable := &margitv1.Entry{Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}}}
-	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver} {
+	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver, "approve": approve, "withdraw": withdraw} {
 		t.Run(name, func(t *testing.T) {
 			v := newVerifyEnv(t)
 			m := proto.CloneOf(read(t, v.env, v.id).Manifest)

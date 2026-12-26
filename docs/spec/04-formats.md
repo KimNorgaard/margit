@@ -982,6 +982,8 @@ flowchart LR
     review["EnableReview"]
     regpr["RegisterPullRequest"]
     regver["RegisterVersion"]
+    approve["Approve"]
+    withdraw["Withdraw"]
 
     se --> raw
     se --> sigs
@@ -994,6 +996,8 @@ flowchart LR
     entry --> review
     entry --> regpr
     entry --> regver
+    entry --> approve
+    entry --> withdraw
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -1045,6 +1049,8 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 20 | `enable_review` | `EnableReview` | `oneof body` case for turning on review storage. |
 | 21 | `register_pull_request` | `RegisterPullRequest` | `oneof body` case for registering a pull request with its first version. |
 | 22 | `register_version` | `RegisterVersion` | `oneof body` case for registering a later version of a pull request. |
+| 23 | `approve` | `Approve` | `oneof body` case for approving a registered version. |
+| 24 | `withdraw` | `Withdraw` | `oneof body` case for withdrawing an approval. |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1122,7 +1128,7 @@ A pod refuses a manifest that doesn't match ([Spec 5, The write-ahead log and co
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
-Additional entry body types, such as approvals, are not specified yet.
+Additional entry body types, such as merge cancellations, are not specified yet.
 
 ### 4.3. Push and RefUpdate
 
@@ -1238,6 +1244,70 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 
 These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
+No server writes these entries yet.
+The commit that does is not specified yet.
+
+### 4.9. Approve and Withdraw
+
+An approval counts only for the exact version that the reviewer saw, and only until it is withdrawn ([ADR 0086](../adr/0086-approval-attestations.md)).
+`Approve` records one approval and `Withdraw` one withdrawal.
+Both hold the value that the commit writes to the review index, in the messages of Section 3.5.9, so the signed log keeps every approval even after a later one replaced its record.
+
+`Approve` has these fields.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `operation_id` | `string` | ULID of this approval operation, assigned by the API client or by storage. |
+| 2 | `request_digest` | `bytes` | Digest of the approval request, 48 bytes. |
+| 3 | `pull_request_id` | `string` | ID of the pull request, a ULID. |
+| 4 | `version_id` | `string` | ID of the approved version, a ULID. |
+| 5 | `source_ref` | `bytes` | Full name of the branch with the change. |
+| 6 | `target_ref` | `bytes` | Full name of the branch to merge into. |
+| 7 | `source_oid` | `string` | Commit OID of the source branch. |
+| 8 | `target_oid` | `string` | Commit OID of the target branch. |
+| 9 | `merge_base` | `string` | Commit OID of the merge base of the two. |
+| 10 | `latest_withdrawal_seq` | `uint64` | `seq` of the latest withdrawal of this reviewer's approval of this version, `0` if there is none. |
+| 11 | `approval` | `ReviewApproval` | The value of the approval record. |
+
+For an approval through the API, the client assigns `operation_id` before it sends the request.
+For an approval on the confirmation page that storage serves, storage assigns it and keeps it in the authenticated confirmation cookie, so submitting the page again names the same operation ([ADR 0091](../adr/0091-browser-approval.md)).
+
+The entry repeats the refs and commits of the registration, so it says on its own what the reviewer approved.
+`latest_withdrawal_seq` shows that the approval was made knowing about that withdrawal and isn't an older one that arrived late.
+
+`Withdraw` has these fields.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `operation_id` | `string` | ULID that the client assigned to this withdrawal. |
+| 2 | `request_digest` | `bytes` | Digest of the withdrawal request, 48 bytes. |
+| 3 | `pull_request_id` | `string` | ID of the pull request, a ULID. |
+| 4 | `version_id` | `string` | ID of the version, a ULID. |
+| 5 | `reviewer_account_id` | `string` | Account ID of the person whose approval is withdrawn, a ULID. |
+| 6 | `withdrawal` | `ReviewWithdrawal` | The value of the withdrawal record. |
+
+An approval or a withdrawal is valid when all of these hold.
+
+- Every field except `latest_withdrawal_seq` is set, the IDs are ULIDs as Section 3.5.1 spells them, and `request_digest` is 48 bytes.
+- `approval` and `withdrawal` follow the rules of Section 3.5.9, which allow no unknown field.
+- The refs and OIDs follow the rules of Section 3.5.8, and the two refs differ.
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+- `latest_withdrawal_seq` is `0`, or at least `2` and below the entry's `seq`.
+- The reviewer of an approval is the entry's actor.
+  `actor_account_id` is a ULID and names the reviewer, `reviewer_subject` equals `actor`, and `token_id` equals `actor_token_id`.
+- The person who withdraws is the entry's actor.
+  `withdrawer_account_id` equals `actor_account_id`, and `withdrawer_subject` equals `actor`.
+  `reviewer_account_id` can name someone else, because a repository admin can withdraw anyone's approval.
+
+Refs, default branch and visibility stay as they are, so `state_sha384` equals that of the entry below.
+
+- A writer MUST NOT sign an entry with an invalid approval or withdrawal.
+- A reader MUST reject an entry with an invalid approval or withdrawal as corrupt.
+  A withdrawal that a reader skipped would let the approval count again.
+
+These rules look at one entry.
+They don't show that the version is registered with these refs and commits, that `latest_withdrawal_seq` names a withdrawal, that the digest is that of the request, or that the person may approve or withdraw.
+How the digest is computed is not specified yet ([ADR 0100](../adr/0100-review-request-digest.md)).
 No server writes these entries yet.
 The commit that does is not specified yet.
 
@@ -1848,6 +1918,8 @@ message Entry {
     EnableReview enable_review = 20;
     RegisterPullRequest register_pull_request = 21;
     RegisterVersion register_version = 22;
+    Approve approve = 23;
+    Withdraw withdraw = 24;
   }
 }
 
@@ -1911,6 +1983,49 @@ message RegisterVersion {
   string pull_request_id = 1;
   string version_id = 2;
   ReviewVersion version = 3;
+}
+
+// Approve records a reviewer's approval of one registered version. The entry's
+// actor is the reviewer. Every field but latest_withdrawal_seq is required. No
+// release writes it yet. See docs/adr/0086-approval-attestations.md.
+message Approve {
+  // A ULID. An API client makes it before it sends the approval. For an approval
+  // on storage's confirmation page, storage makes it and keeps it in the
+  // authenticated confirmation cookie. See docs/adr/0091-browser-approval.md.
+  string operation_id = 1;
+  // Digest of the approval request, 48 bytes.
+  bytes request_digest = 2;
+  // ULIDs.
+  string pull_request_id = 3;
+  string version_id = 4;
+  // Full names of two different branches. Git allows names that aren't UTF-8.
+  bytes source_ref = 5;
+  bytes target_ref = 6;
+  // Hex commit IDs of both branch tips and their merge base.
+  string source_oid = 7;
+  string target_oid = 8;
+  string merge_base = 9;
+  // The WAL sequence of the latest withdrawal of the reviewer's approval of this
+  // version, or 0 if there is none.
+  uint64 latest_withdrawal_seq = 10;
+  ReviewApproval approval = 11;
+}
+
+// Withdraw records that a reviewer's approval of a version was withdrawn. The
+// entry's actor withdrew it, and is the reviewer or an admin. Every field is
+// required. No release writes it yet. See
+// docs/adr/0086-approval-attestations.md.
+message Withdraw {
+  // Made by the client before it sends the withdrawal, a ULID.
+  string operation_id = 1;
+  // Digest of the withdrawal request, 48 bytes.
+  bytes request_digest = 2;
+  // ULIDs.
+  string pull_request_id = 3;
+  string version_id = 4;
+  // The account whose approval is withdrawn, a ULID.
+  string reviewer_account_id = 5;
+  ReviewWithdrawal withdrawal = 6;
 }
 ```
 

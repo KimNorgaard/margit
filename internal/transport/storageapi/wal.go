@@ -154,9 +154,11 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 		}
 	case *margitv1.Entry_EnableReview:
 		out.EnableReview = &storageapiv1.WALEnableReview{Marker: b.EnableReview.GetMarker()}
-	case *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion:
+	case *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
+		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
 		// No API may show a pending registration, and storage can't tell whether
-		// the forge published one. See docs/adr/0090-browser-review-actions.md.
+		// the forge published one. Approvals and withdrawals name a registered
+		// version too. See docs/adr/0090-browser-review-actions.md.
 	}
 	return out
 }

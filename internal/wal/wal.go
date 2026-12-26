@@ -4,6 +4,7 @@ package wal
 
 import (
 	"context"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 
@@ -110,7 +111,8 @@ func decodeEntry(se *margitv1.SignedEntry) (*margitv1.Entry, error) {
 // isReview reports whether e has one of the bodies that checkBody checks.
 func isReview(e *margitv1.Entry) bool {
 	switch e.GetBody().(type) {
-	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion:
+	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
+		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
 		return true
 	}
 	return false
@@ -148,6 +150,20 @@ func checkBody(e *margitv1.Entry) error {
 		if err := checkRegisterVersion(e, r.GetPullRequestId(), r.GetVersionId(), r.GetVersion()); err != nil {
 			return fmt.Errorf("register version: %w", err)
 		}
+	case *margitv1.Entry_Approve:
+		if b == nil {
+			return errors.New("approve: nil body")
+		}
+		if err := checkApprove(e, b.Approve); err != nil {
+			return fmt.Errorf("approve: %w", err)
+		}
+	case *margitv1.Entry_Withdraw:
+		if b == nil {
+			return errors.New("withdraw: nil body")
+		}
+		if err := checkWithdraw(e, b.Withdraw); err != nil {
+			return fmt.Errorf("withdraw: %w", err)
+		}
 	}
 	return nil
 }
@@ -169,6 +185,52 @@ func checkRegisterVersion(e *margitv1.Entry, pullRequestID, versionID string, v 
 	}
 	if v.GetAuthorAccountId() != e.GetActorAccountId() || v.GetAuthorSubject() != e.GetActor() {
 		return errors.New("the author isn't the entry's actor")
+	}
+	return nil
+}
+
+func checkApprove(e *margitv1.Entry, a *margitv1.Approve) error {
+	if err := checkOperation(e, a.GetOperationId(), a.GetRequestDigest()); err != nil {
+		return err
+	}
+	v := a.GetApproval()
+	if _, err := reviewindex.ApprovalRecord(a.GetPullRequestId(), a.GetVersionId(), e.GetActorAccountId(), e.GetSeq(), v); err != nil {
+		return err
+	}
+	if v.GetReviewerSubject() != e.GetActor() || v.GetTokenId() != e.GetActorTokenId() {
+		return errors.New("the reviewer or token isn't the entry's actor or token")
+	}
+	if err := reviewindex.CheckComparison(a.GetSourceRef(), a.GetTargetRef(), a.GetSourceOid(), a.GetTargetOid(), a.GetMergeBase()); err != nil {
+		return err
+	}
+	if w := a.GetLatestWithdrawalSeq(); w == 1 || w >= e.GetSeq() {
+		return errors.New("the latest withdrawal isn't an earlier review entry")
+	}
+	return nil
+}
+
+func checkWithdraw(e *margitv1.Entry, w *margitv1.Withdraw) error {
+	if err := checkOperation(e, w.GetOperationId(), w.GetRequestDigest()); err != nil {
+		return err
+	}
+	v := w.GetWithdrawal()
+	if _, err := reviewindex.WithdrawalRecord(w.GetPullRequestId(), w.GetVersionId(), w.GetReviewerAccountId(), e.GetSeq(), v); err != nil {
+		return err
+	}
+	if v.GetWithdrawerAccountId() != e.GetActorAccountId() || v.GetWithdrawerSubject() != e.GetActor() {
+		return errors.New("the withdrawer isn't the entry's actor")
+	}
+	return nil
+}
+
+// checkOperation checks the form of the values that a retry is matched on. It
+// doesn't check that the digest is that of the request.
+func checkOperation(e *margitv1.Entry, operationID string, digest []byte) error {
+	if _, err := reviewindex.AccountOperationKey(e.GetActorAccountId(), operationID); err != nil {
+		return err
+	}
+	if len(digest) != sha512.Size384 {
+		return errors.New("invalid request digest")
 	}
 	return nil
 }
