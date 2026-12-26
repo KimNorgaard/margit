@@ -733,7 +733,6 @@ A page that offers the form again therefore says that a retry changes nothing if
 ### 6.16. The reviewers page
 
 The web UI has a page on which a writer sees who is assigned to a pull request and searches the people who listed themselves, under the same flag as the comment form ([ADR 0095](../adr/0095-browser-reviewer-assignment.md)).
-It changes nothing.
 `GET /{org}/{repo}/pulls/{id}/reviewers` shows it to a signed-in person with an account and write access.
 
 | Query parameter | Value |
@@ -745,6 +744,7 @@ It changes nothing.
 A page has at most 30 handles.
 Its link to the next page keeps `q`, and so does the one back to the first page.
 The page links to the pull request, and a search also links to the assigned reviewers.
+Each person in the list has a form, which section 6.17 describes.
 
 - A forge MUST make every check of section 6.12 for a search and of section 6.13 for the assigned reviewers, with a read token of the session, and MUST ask a session route in place of the active accounts route for tokens, because a session gives no token that can write.
   A search asks the active accounts route of the sessions ([Spec 13, Storage API](13-storage-api.md), section 14.2), and the assigned reviewers need only the write access route (section 14.1 there).
@@ -760,6 +760,57 @@ The page links to the pull request, and a search also links to the assigned revi
 | 404 | Unknown repository or pull request, the visitor can't read the repository, or the query string is malformed, repeats `q` or `cursor`, or has an invalid `cursor` or a `cursor` with an invalid `q` |
 | 422 | `q` breaks the rule of section 6.12, and there is no `cursor` |
 | 503 | Storage or the database can't answer, or the forge is busy |
+
+### 6.17. The forms of the reviewers page
+
+On the reviewers page, each person that a search finds has a form to assign them, and each assigned reviewer has one to remove them ([ADR 0095](../adr/0095-browser-reviewer-assignment.md#forms)).
+The forms make the same changes as section 6.14, under the same rules for keys.
+They send `application/x-www-form-urlencoded` with the fields `csrf`, `idempotency_key` and `context` of section 6.9, the field `handle` and no others.
+
+| Path of the POST | Action in `context` | Effect |
+| --- | --- | --- |
+| `/{org}/{repo}/pulls/{id}/reviewers` | `assign:` followed by the handle | The person is assigned, except on a retry |
+| `/{org}/{repo}/pulls/{id}/reviewers/remove` | `remove:` followed by the handle | The person isn't assigned, except on a retry |
+
+`handle` is the whole handle of the one person in that row, and the page fills it in.
+In `context`, the version ID is empty, because an assignment belongs to the pull request.
+A form has no intent value, because its form token depends on the same CSRF key.
+A form and the API give the same request the same meaning, so a key that one of them used gets its first result from the other too.
+
+Section 6.9's requirements for a form apply to these too.
+
+- A forge MUST make every check of section 6.14 for these forms, retries included, and MUST ask a session route in place of the active accounts route for tokens, because a session gives no token that can write.
+  An assignment asks the active accounts route of the sessions ([Spec 13, Storage API](13-storage-api.md), section 14.2), and a removal needs only the write access route (section 14.1 there).
+- A forge MUST refuse a form whose `handle` isn't the one in `context`, because a typing error in a retry could otherwise change another person's assignment.
+- A forge MUST give the same answer for everyone whom section 6.14 answers with the same 422, because the visitor has no right to know who is suspended or whose listing has ended.
+
+A change redirects with 303 to the page of the assigned reviewers, and so does its retry.
+Every other answer is a page.
+It links to the reviewers page, except after a request from another site or for a malformed path.
+
+| Status | Meaning | Form in the page |
+| --- | --- | --- |
+| 400 | The form is malformed | No |
+| 401 | There is no session, or storage refused it | Yes, with a sign-in link that opens a new tab |
+| 403 | The request came from another site, or `context` doesn't match | No |
+| 403 | The form token is stale, or the visitor may not write | Yes |
+| 404 | Unknown repository or pull request, or the person to remove isn't assigned | Yes, unless the path is malformed |
+| 409 | The pull request is closed, or the key was used for another request | No |
+| 413 | The form is too large | No |
+| 422 | The person can't be assigned | Yes |
+| 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
+
+A form in such a page has an empty field for the handle, because the page can't repeat it.
+Another handle than the first one is a 403 without a form, and so is one that isn't well-formed.
+A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the change may have been made.
+A retry changes nothing if an earlier attempt worked and the database still has its key, even if somebody made the opposite change since.
+A database restored from an older backup can lack that key, and the retry then can make the change again.
+A page that offers the form again says both.
+
+After a restore the operator has replaced the CSRF key, so a form from before it gets 403 and changes nothing.
+Its page asks for the handle again under a new form token, and sending that form is a new decision.
+If the restored database lacks the key, it assigns or removes the person again.
+The page therefore tells the visitor to look at who is assigned first.
 
 ## 7. Failures
 
@@ -797,7 +848,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
-- Forms to open and refresh a pull request, and to assign and remove its reviewers, are not specified yet.
+- Forms to open and refresh a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.

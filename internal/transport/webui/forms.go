@@ -37,7 +37,7 @@ var (
 
 	errFormOrigin = errors.New("webui: form from another site")
 	errStaleForm  = errors.New("webui: stale form token")
-	errOtherForm  = errors.New("webui: form of another account, repository, pull request or comment")
+	errOtherForm  = errors.New("webui: form of another account, repository, pull request, comment or reviewer")
 	errBusy       = errors.New("webui: too many pages at once")
 )
 
@@ -63,7 +63,8 @@ func commentAction(parentID string) string {
 }
 
 // formUse is what a form is for. pullRequestID is empty for a form that opens a
-// pull request or belongs to the reviewer listing.
+// pull request or belongs to the reviewer listing. action names the reviewer or
+// the parent comment too, if the form has one.
 type formUse struct{ accountID, repositoryID, action, pullRequestID string }
 
 // retryHandle lets a visitor send a form again after an unknown outcome. See
@@ -71,8 +72,8 @@ type formUse struct{ accountID, repositoryID, action, pullRequestID string }
 type retryHandle struct {
 	key string
 
-	// versionID is empty for a form that opens a pull request or belongs to the
-	// reviewer listing.
+	// versionID is empty for a form that opens a pull request, belongs to the
+	// reviewer listing or changes the reviewers of a pull request.
 	versionID string
 
 	// context is a checksum without a secret. It catches an accidental switch of
@@ -248,7 +249,7 @@ type pullFormView struct {
 	URL, Key, Version, Context string
 
 	// Pull is the URL of the pull request. It and Version are empty for a form of
-	// the reviewer listing.
+	// the reviewer listing or of the reviewers page.
 	Pull string
 
 	// AskParent adds a field for the ID of the comment to reply to, and says how
@@ -396,10 +397,13 @@ func (h *handler) addComment(r *http.Request, f commentForm, formErr error) erro
 	})
 }
 
-// formAccess has the functions Confirm and WriteAccess of CommentPost.
+// formAccess has the functions Confirm and WriteAccess of CommentPost, and
+// ActiveAccounts of ReviewerQuery.
 type formAccess struct {
 	confirm     func(accountID, repositoryID string) error
 	writeAccess func(ctx context.Context) (repositoryID string, err error)
+
+	activeAccounts func(ctx context.Context, credential string, accountIDs []string) (repositoryID string, active []string, err error)
 }
 
 // submission is what the checks of a form need. err is what is wrong with its
@@ -449,6 +453,7 @@ func (h *handler) submit(r *http.Request, f submission, send func(context.Contex
 		writeAccess: func(ctx context.Context) (string, error) {
 			return h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, r.PathValue("org"), r.PathValue("repo"))
 		},
+		activeAccounts: h.activeAccounts(s, r.PathValue("org"), r.PathValue("repo")),
 	})
 }
 
@@ -491,8 +496,8 @@ type formFailure struct {
 	view   *view
 
 	// restart is the pull request, which the page links to if the form can't
-	// succeed later. It is empty for a form of the reviewer listing, whose page
-	// sets a link of its own.
+	// succeed later. It is empty for a form of the reviewer listing or of the
+	// reviewers page, whose error page has a link of its own.
 	restart string
 }
 

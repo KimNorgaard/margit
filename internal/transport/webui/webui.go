@@ -151,8 +151,11 @@ type view struct {
 	// requests links to it, and so does the error page of a listing form.
 	Listing string
 
-	// Reviewers belongs to the reviewers page of a pull request.
-	Reviewers *reviewerPage
+	// Reviewers belongs to the reviewers page of a pull request. An error page after
+	// sending a form of that page has only its URL, and ReviewerForm to send the
+	// form again.
+	Reviewers    *reviewerPage
+	ReviewerForm *reviewerForm
 
 	// Changes belongs to the pages of a version's changes.
 	Changes *changes
@@ -303,6 +306,8 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 			}
 			if auth.ReadReviewers != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/reviewers", h.page((*handler).reviewers))
+				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/reviewers", h.postAssignment)
+				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/reviewers/remove", h.postRemoval)
 			}
 			if auth.ReadChanges != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))

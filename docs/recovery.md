@@ -1058,6 +1058,7 @@ The backup and restore drill passed on PostgreSQL 17.12 with separate databases 
 It shows that they are refused with a new CSRF key and take effect with the old one.
 `TestListingAfterRestore` and `TestAssignmentAfterRestore` in `internal/forge/reviewers` do the same for the reviewer routes, with copies of the database from before, between and after the requests.
 `TestServeReviewers` in `cmd/margit-forge` runs the forge with only the documented grants, turns the API off, deletes the listings and idempotency keys, and starts the forge with a new CSRF key.
+`TestServeListing` and `TestServeAssignment` there send browser forms from before a restore, with the old CSRF key and with a new one.
 The steps in [Restore with the pull request API](#restore-with-the-pull-request-api) were not rehearsed as a whole.
 
 That drill used schema version 1.

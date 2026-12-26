@@ -3,6 +3,7 @@ package reviewers
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -34,38 +35,47 @@ func (h *handler) assignReviewer(r *http.Request, storage *client.Client) (any, 
 		return nil, err
 	}
 
-	ctx := r.Context()
-	req := AssignRequest{
+	a, err := s.assign(r.Context(), h.db, AssignRequest{
 		RepositoryID: caller.RepositoryID, PullRequestID: r.PathValue("id"),
 		AssignerAccountID: caller.AccountID, AssignerSubject: caller.Subject,
 		Handle: handle, IdempotencyKey: key,
+	})
+	if err != nil {
+		return nil, err
 	}
-	a, done, err := StartAssignment(ctx, h.db, req)
+	return assignedReviewer{handle, a.Created}, nil
+}
+
+// assign assigns the person with r's handle, for a caller whose access has been
+// checked, and maps the errors. Nothing in the answer says why a person can't be
+// assigned.
+func (s search) assign(ctx context.Context, db *sql.DB, r AssignRequest) (Assignment, error) {
+	a, done, err := StartAssignment(ctx, db, r)
 	if err == nil && !done || errors.Is(err, ErrNotAssignable) {
 		// Storage can fail to read account states and still check write access. So
 		// it is asked about an account for every handle, or that failure would tell
 		// a listed, suspended person from a handle that nobody has.
-		accountID := cmp.Or(a.ReviewerAccountID, caller.AccountID)
+		accountID := cmp.Or(a.ReviewerAccountID, s.callerID)
 		active, activeErr := s.active(ctx, []listing{{accountID: accountID}})
 		switch {
 		case activeErr != nil:
-			return nil, activeErr
+			return Assignment{}, activeErr
 		case err == nil && slices.Contains(active, accountID):
-			req.ReviewerAccountID = accountID
-			a, err = Assign(ctx, h.db, req)
+			r.ReviewerAccountID = accountID
+			a, err = Assign(ctx, db, r)
 		default:
 			// Another attempt with the key can have assigned the person since the
 			// first lookup.
-			a, done, err = StartAssignment(ctx, h.db, req)
+			a, done, err = StartAssignment(ctx, db, r)
 			if err == nil && !done {
 				err = ErrNotAssignable
 			}
 		}
 	}
 	if err := s.outcome(ctx, err); err != nil {
-		return nil, err
+		return Assignment{}, err
 	}
-	return assignedReviewer{handle, a.Created}, nil
+	return a, nil
 }
 
 // readHandle returns the handle in the body of an assignment. Assign checks its

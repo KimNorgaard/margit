@@ -65,8 +65,11 @@ With the same flag on, the page of a pull request links a writer to its reviewer
 - Each view shows 30 handles, with First and Next links that keep the search.
 - A reader gets neither the link nor the page.
 - An empty result doesn't say whether somebody was left out.
-
-The forms on that page to assign and remove a reviewer are not built yet.
+- Each person that a search finds has an Assign button, and each assigned reviewer a Remove button.
+  Afterwards the visitor returns to the assigned reviewers.
+- If a person can't be assigned, the page says so without the reason.
+- If the outcome is unknown, the page asks for the reviewer's handle and sends the same request again.
+  It never repeats the handle, and with another one the form is refused and lost.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
 The forms to open and refresh a pull request are not built yet.

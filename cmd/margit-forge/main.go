@@ -79,7 +79,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	var pc profileConfig
 	addProfileFlags(fs, &pc)
 	reviewerSecretFile := fs.String("reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
-	forms := fs.Bool("browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers and find reviewers in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access and active accounts routes")
+	forms := fs.Bool("browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access and active accounts routes")
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}

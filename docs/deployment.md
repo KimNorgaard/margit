@@ -2457,8 +2457,8 @@ The pages need no flag, grant or secret besides those for the API.
 
 Signed-in users with an account and write access can comment on the current version of a pull request in the browser, reply to its comments and close it ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
 Nothing opens a closed pull request again.
-They can also [list themselves as reviewers](#reviewer-listing-page) and [find reviewers](#reviewers-page).
-Opening, refreshing, approving and assigning reviewers in the browser are not built yet.
+They can also [list themselves as reviewers](#reviewer-listing-page) and [find, assign and remove reviewers](#reviewers-page).
+Opening, refreshing and approving in the browser are not built yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
@@ -2512,16 +2512,25 @@ The list of pull requests links to it.
 
 #### Reviewers page
 
-With `-browser-pull-requests` on, a writer can open `/<org>/<repo>/pulls/<id>/reviewers` to see who is assigned to a pull request, and to search the people who listed themselves in the repository ([Spec 14](spec/14-forge-api.md#616-the-reviewers-page), [ADR 0095](adr/0095-browser-reviewer-assignment.md)).
+With `-browser-pull-requests` on, a writer can open `/<org>/<repo>/pulls/<id>/reviewers` to see who is assigned to a pull request and remove them, and to search the people who listed themselves in the repository and assign them ([Spec 14](spec/14-forge-api.md#616-the-reviewers-page), [ADR 0095](adr/0095-browser-reviewer-assignment.md)).
 The page of the pull request links to it for writers.
-Assigning and removing a reviewer still needs the [API](#reviewers).
 
 - The page needs the same [grants](#pull-request-api) as the reviewer routes.
 - It makes five Storage API calls, the session's included, and counts toward the web UI's limit of 16 pages at once.
   A search makes one more for every further 100 listings that it reads.
+- Assigning makes six calls and removing makes five, and both count toward the same limit.
 - A user who can read the repository but not write to it gets a 403, and one who can't read it gets a 404.
-- If storage lacks `/-/sessions/active-accounts` or refuses the reviewer secret, a search is a 503 and the log says which.
-  The assigned reviewers need only `/-/sessions/write-access`.
+- If storage lacks `/-/sessions/active-accounts` or refuses the reviewer secret, a search or an assignment is a 503 and the log says which.
+  The assigned reviewers and a removal need only `/-/sessions/write-access`.
+- Only a person with an unexpired listing and an active account can be assigned, and not the one who opened the pull request.
+  The answer is the same 422 for everyone else, so the page doesn't say why.
+- After a 401, 403, 404, 429, 503 or a lost reply, the change may have been made.
+  The page asks for the reviewer's handle again, and sending the same one makes the change at most once, unless a restored database lacks the record of the first attempt.
+  Another handle is refused and the form is gone, so the user starts again from the reviewers page.
+- After a new sign-in or a new CSRF key, a form from before is 403 and changes nothing.
+  Its page asks for the handle again, and sending it is a new decision.
+  After a restore it can repeat a change that was undone, so the page tells the user to look at who is assigned first.
+- The log has an `assign reviewer failed` or `remove reviewer failed` line for each 503, and a `refused` line for every other refusal.
 - The log has no search, handle, account or repository.
   An ingress that logs URLs records what users search for.
 

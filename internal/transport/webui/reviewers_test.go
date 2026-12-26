@@ -26,6 +26,16 @@ type reviewerStore struct {
 	err     error
 
 	queries []webui.ReviewerQuery
+
+	repository string            // the ID that storage names for a form
+	keys       map[string]string // the operation and the handle of each used idempotency key
+	assigned   map[string]bool   // by handle
+
+	// accepted counts the posts that passed every check, including retries.
+	accepted int
+
+	// before is returned after the checks, and after once the change is made.
+	before, after error
 }
 
 func (s *reviewerStore) read(ctx context.Context, c *client.Client, q webui.ReviewerQuery) ([]string, string, error) {
@@ -52,14 +62,16 @@ func (s *reviewerStore) read(ctx context.Context, c *client.Client, q webui.Revi
 	if err != nil || id != testRepository || !slices.Equal(active, []string{profileAccount}) {
 		return nil, "", errors.New("session check failed")
 	}
+	q.Identify(profileAccount, id)
 	return s.handles, s.next, s.err
 }
 
 // newReviewersEnv returns a signed-in browser of a person with write access.
 func newReviewersEnv(t *testing.T) (*formEnv, *reviewerStore) {
 	t.Helper()
-	e, s := newFormEnv(t), &reviewerStore{handles: []string{"ann", "zz_private"}}
+	e, s := newFormEnv(t), &reviewerStore{handles: []string{annHandle, "zz_private"}, repository: testRepository, keys: map[string]string{}, assigned: map[string]bool{}}
 	e.auth.ReadReviewers = s.read
+	e.auth.AssignReviewer, e.auth.RemoveReviewer = s.change("assign", true), s.change("remove", false)
 	e.pod = e.pullPod(e.pulls)
 	return e, s
 }
@@ -76,14 +88,14 @@ func TestReviewersPage(t *testing.T) {
 
 	w, body := e.b.get(t, e.pod, reviewersPath)
 	e.check(t, w, body, http.StatusOK)
-	contains(t, body, "<h1>Assigned reviewers</h1>", "<li>ann</li>", "<li>zz_private</li>", `<form class="find" action="`+reviewersPath+`" method="get">`)
+	contains(t, body, "<h1>Assigned reviewers</h1>", "<span>"+annHandle+"</span>", "<span>zz_private</span>", `aria-label="Remove `+annHandle+`">Remove</button>`, `<form class="find" action="`+reviewersPath+`" method="get">`)
 	if href(t, body, "Pull request") != secretPull || strings.Contains(body, "<nav") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("headers %v:\n%s", w.Header(), body)
 	}
 
-	// The page changes nothing yet, so its only POST is the one to sign out.
-	if strings.Count(body, `method="post"`) != 1 {
-		t.Errorf("want no form that changes a reviewer:\n%s", body)
+	// Besides the form to sign out, each person has one form.
+	if strings.Count(body, `method="post"`) != 3 || strings.Count(body, ` action="`+removePath+`" method="post">`) != 2 {
+		t.Errorf("want a form to remove each person:\n%s", body)
 	}
 	if q := s.queries[0]; q.Org != "acme" || q.Repo != "secret" || q.PullRequestID != pullID || q.Search || q.Prefix != "" || q.Cursor != "" {
 		t.Errorf("query %+v", q)
@@ -93,7 +105,10 @@ func TestReviewersPage(t *testing.T) {
 	for _, prefix := range []string{"", "zz_"} {
 		w, body = e.b.get(t, e.pod, reviewersPath+"?q="+prefix)
 		e.check(t, w, body, http.StatusOK)
-		contains(t, body, "<h1>Find reviewers</h1>", "<li>zz_private</li>", `name="q" value="`+prefix+`"`)
+		if strings.Count(body, `method="post"`) != 3 || strings.Count(body, ` action="`+reviewersPath+`" method="post">`) != 2 {
+			t.Errorf("want a form to assign each person:\n%s", body)
+		}
+		contains(t, body, "<h1>Find reviewers</h1>", "<span>zz_private</span>", `aria-label="Assign `+annHandle+`">Assign</button>`, `name="q" value="`+prefix+`"`)
 		if q := s.queries[len(s.queries)-1]; !q.Search || q.Prefix != prefix || href(t, body, "Assigned reviewers") != reviewersPath {
 			t.Errorf("query %+v:\n%s", q, body)
 		}
@@ -202,12 +217,17 @@ func TestReviewersLink(t *testing.T) {
 	}
 
 	e.store.writeAccess = nil
-	e.auth.ReadReviewers = nil
+	e.auth.ReadReviewers, e.auth.AssignReviewer, e.auth.RemoveReviewer = nil, nil, nil
 	off := e.pullPod(e.pulls)
 	if _, body := e.b.get(t, off, secretPull); strings.Contains(body, link) {
 		t.Errorf("the link is there with the page off:\n%s", body)
 	}
 	if w, _ := e.b.get(t, off, reviewersPath); w.Code != http.StatusNotFound {
 		t.Errorf("page off: status %d, want 404", w.Code)
+	}
+	for _, path := range []string{reviewersPath, removePath} {
+		if w, _ := e.b.do(t, off, listingRequest(t, path, nil)); w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("post to %s with the page off: status %d, want 405", path, w.Code)
+		}
 	}
 }

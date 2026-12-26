@@ -452,3 +452,46 @@ func FuzzReadListingForm(f *testing.F) {
 		}
 	})
 }
+
+// FuzzReadReviewerForm is FuzzReadListingForm for a form with the handle of a
+// reviewer, which is read as it is.
+func FuzzReadReviewerForm(f *testing.F) {
+	h := newRetryHandle(testUse, "")
+	form := commentValues(h, "")
+	form.Del("body")
+	form.Del("version_id")
+	form.Set("handle", "ann")
+	good := form.Encode()
+	for _, seed := range []string{
+		good, "", good + "&handle=ann", good + "&handle=bob", good + "&version_id=" + testVersion, good + "&x=y",
+		good + ";", good + "%zz", good + "%00", good + "%ff",
+		strings.Replace(good, "handle=ann", "handle=", 1),
+		strings.Replace(good, "handle=", "Handle=", 1),
+		strings.Replace(good, h.key, strings.Repeat("A", 42)+"B", 1),
+		good + strings.Repeat("x", maxFormBody),
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, sent string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(sent))
+		r.Header.Set("Content-Type", formType)
+		csrf, got, reviewer, err := readReviewerForm(httptest.NewRecorder(), r)
+		if err != nil {
+			if !errors.Is(err, errForm) && !errors.Is(err, errFormTooLarge) || csrf != "" || got != (retryHandle{}) || reviewer != "" {
+				t.Fatalf("%q: got %q, %q, %q, %v", sent, csrf, got, reviewer, err)
+			}
+			return
+		}
+		if !validRetryKey(got.key) || got.versionID != "" || !retryContext.MatchString(got.context) {
+			t.Fatalf("%q: malformed retry handle %q", sent, got)
+		}
+		q, err := url.ParseQuery(sent)
+		if err != nil || len(sent) > maxFormBody {
+			t.Fatalf("accepted %q: %v", sent, err)
+		}
+		want := url.Values{"csrf": {csrf}, "idempotency_key": {got.key}, "context": {got.context}, "handle": {reviewer}}
+		if q.Encode() != want.Encode() {
+			t.Fatalf("%q: got %q, %q, %q", sent, csrf, got, reviewer)
+		}
+	})
+}

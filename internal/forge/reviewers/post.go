@@ -49,30 +49,125 @@ func PostWithdrawal(ctx context.Context, db *sql.DB, storage *client.Client, p L
 }
 
 func post(ctx context.Context, db *sql.DB, storage *client.Client, p ListingPost, c change) error {
-	caller, repositoryID, err := access(ctx, storage, p.Org, p.Repo)
+	caller, _, err := sessionWriter(ctx, storage, p, sessionWrite(p.WriteAccess))
 	if err != nil {
 		return err
-	}
-	if err := p.Confirm(*caller.AccountId, repositoryID); err != nil {
-		return err
-	}
-	id, err := p.WriteAccess(ctx)
-	if err != nil {
-		return sessionError("write access", err)
-	}
-	if id != repositoryID {
-		return errTwoRepositories
-	}
-	if err := checkKey(p.IdempotencyKey); err != nil {
-		return &searchRefusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
 	}
 
 	// The API refuses an empty consent value, so its requests never have this
 	// digest.
-	_, err = commit(ctx, db, Request{
-		RepositoryID: repositoryID, AccountID: *caller.AccountId, Subject: caller.Subject, IdempotencyKey: p.IdempotencyKey,
-	}, c, digestOf(c.operation, ""))
+	_, err = commit(ctx, db, caller, c, digestOf(c.operation, ""))
 	return changeError(err)
+}
+
+// AssignmentPost is a request of a signed-in visitor, sent with a form of the web
+// UI, to assign or remove a reviewer. All its strings come from the visitor's
+// request.
+type AssignmentPost struct {
+	Org, Repo, PullRequestID string
+
+	Handle         string // the reviewer's whole handle
+	IdempotencyKey string
+
+	// Confirm is that of ListingPost. Its check of the form token stands in for the
+	// intent value of the API.
+	Confirm func(accountID, repositoryID string) error
+
+	// WriteAccess and ActiveAccounts are those of PageRequest. Only PostRemoval uses
+	// WriteAccess, and only PostAssignment uses ActiveAccounts.
+	WriteAccess    func(ctx context.Context) (repositoryID string, err error)
+	ActiveAccounts func(ctx context.Context, credential string, accountIDs []string) (repositoryID string, active []string, err error)
+}
+
+// PostAssignment is the API's route to assign a reviewer, for the web UI. storage
+// acts as the signed-in visitor with a token that only reads, and credential is
+// the forge's secret for p.ActiveAccounts.
+//
+// The rules for errors are those of PostListing, and no error holds the handle.
+// The API and the forms share the keys and their results, so a retry with either
+// changes nothing.
+func PostAssignment(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p AssignmentPost) error {
+	caller, s, err := p.begin(ctx, storage, sessionActive(credential, p.ActiveAccounts))
+	if err != nil {
+		return err
+	}
+	_, err = s.assign(ctx, db, AssignRequest{
+		RepositoryID: caller.RepositoryID, PullRequestID: p.PullRequestID,
+		AssignerAccountID: caller.AccountID, AssignerSubject: caller.Subject,
+		Handle: p.Handle, IdempotencyKey: p.IdempotencyKey,
+	})
+	return err
+}
+
+// PostRemoval is the API's route to remove a reviewer, for the web UI, under the
+// rules of PostAssignment.
+func PostRemoval(ctx context.Context, db *sql.DB, storage *client.Client, p AssignmentPost) error {
+	caller, s, err := p.begin(ctx, storage, sessionWrite(p.WriteAccess))
+	if err != nil {
+		return err
+	}
+	return s.outcome(ctx, Remove(ctx, db, RemoveRequest{
+		RepositoryID: caller.RepositoryID, PullRequestID: p.PullRequestID,
+		RemoverAccountID: caller.AccountID, RemoverSubject: caller.Subject,
+		Handle: p.Handle, IdempotencyKey: p.IdempotencyKey,
+	}))
+}
+
+// begin answers a visitor who can't read the repository like ReadSessionPage.
+func (p AssignmentPost) begin(ctx context.Context, storage *client.Client, check activeCheck) (Request, search, error) {
+	caller, s, err := sessionWriter(ctx, storage, ListingPost{
+		Org: p.Org, Repo: p.Repo, IdempotencyKey: p.IdempotencyKey, Confirm: p.Confirm,
+	}, check)
+	if errors.Is(err, errUnreadable) {
+		err = errNoRepository
+	}
+	return caller, s, err
+}
+
+// sessionWriter is writer for a form, whose key it checks and returns too. It
+// returns an error of p.Confirm as it is, before it checks write access. It uses
+// check in place of p.WriteAccess.
+func sessionWriter(ctx context.Context, storage *client.Client, p ListingPost, check activeCheck) (Request, search, error) {
+	caller, repositoryID, err := access(ctx, storage, p.Org, p.Repo)
+	if err != nil {
+		return Request{}, search{}, err
+	}
+	if err := p.Confirm(*caller.AccountId, repositoryID); err != nil {
+		return Request{}, search{}, err
+	}
+	s := search{check, repositoryID, *caller.AccountId}
+	if _, err := s.active(ctx, nil); err != nil {
+		return Request{}, search{}, err
+	}
+	if err := checkKey(p.IdempotencyKey); err != nil {
+		return Request{}, search{}, &searchRefusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
+	}
+	return Request{
+		RepositoryID: repositoryID, AccountID: *caller.AccountId, Subject: caller.Subject, IdempotencyKey: p.IdempotencyKey,
+	}, s, nil
+}
+
+// sessionWrite is the activeCheck of a session for an operation that only checks
+// write access, so it never gets account IDs.
+func sessionWrite(writeAccess func(context.Context) (string, error)) activeCheck {
+	return func(ctx context.Context, _ []string) (string, []string, error) {
+		repositoryID, err := writeAccess(ctx)
+		if err != nil {
+			return "", nil, sessionError("write access", err)
+		}
+		return repositoryID, nil, nil
+	}
+}
+
+// sessionActive is the activeCheck of a session for a search or an assignment.
+func sessionActive(credential string, activeAccounts func(context.Context, string, []string) (string, []string, error)) activeCheck {
+	return func(ctx context.Context, accountIDs []string) (string, []string, error) {
+		repositoryID, active, err := activeAccounts(ctx, credential, accountIDs)
+		if err != nil {
+			return "", nil, sessionError("active accounts", err)
+		}
+		return repositoryID, active, nil
+	}
 }
 
 // sessionError is searchStorageError for the methods WriteAccess and
