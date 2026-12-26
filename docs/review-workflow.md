@@ -399,7 +399,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestCompareReview`, `TestCompareReviewOptIn` and `TestCompareReviewSnapshot` in `internal/transport/storageapi`, `TestReviewMarker` in `internal/wal`, and `TestCompareForRegistration`, `TestCompareForRegistrationRefusesReview`, `TestCompareForRegistrationLimit` and `FuzzCompareForRegistration` in `pkg/client` cover it.
       The forge doesn't use it yet, and must not take `ErrTooLarge` from this method for a branch that moved.
     - Built so far: schema version 11 of the forge database, with the table for pending registrations (`TestUpgradeLeavesVersionsUnregistered`, `TestRegistrationConstraints`, `TestRegistrationSends` and `TestRegistrationKeyConstraints` in `internal/forge/collabdb`).
-      Nothing writes it yet.
+      `internal/forge/pulls` starts and loads a pending registration and accounts for its sends, but no route calls that code yet.
+      `TestStartOpenRegistration`, `TestStartRefreshRegistration`, `TestConcurrentRegistrationStart`, `TestRegistrationRacesOpen` and `TestRegistrationLostReplies` cover the start and retries.
+      `TestSends`, `TestCopiedSend` and `TestSendRacesRefusal` cover the accounting on PostgreSQL for a first and a later version, without storage, and the last one covers both orders of a send and a refusal.
+      `TestSendsAfterSuperseded` covers a refusal that arrives after a refresh was superseded.
+      No test covers a refusal that races a publication yet, because nothing publishes.
+    - Left: the requests to storage, the exact match, publication, the grants of the database role and `independent_review_eligible`.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.

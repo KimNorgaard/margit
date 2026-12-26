@@ -1,0 +1,337 @@
+package pulls
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+)
+
+var (
+	// ErrUnpublished means the same request started a registration with the
+	// idempotency key, and no pull request or version has come from it.
+	ErrUnpublished = errors.New("pulls: the registration isn't published")
+
+	// ErrPublished means the idempotency key already has the result of the same
+	// request, registered or not. Replay and StartRefresh return it.
+	ErrPublished = errors.New("pulls: the request already has a result")
+
+	// ErrNotPending means the attempt to register has ended, so nothing may be
+	// sent to storage for it.
+	ErrNotPending = errors.New("pulls: the registration isn't pending")
+
+	// ErrOtherLogin means the sender isn't the recorded author, or is the same
+	// account with another login. Storage would register other values.
+	ErrOtherLogin = errors.New("pulls: another login started the registration")
+
+	errRecorded = errors.New("pulls: the send already got its result")
+)
+
+const statePublished = "published"
+
+// Registration is an attempt to register a version in storage before the forge
+// shows it. It holds what every send repeats. Nobody but the author may learn of
+// it, not even its IDs.
+// See docs/adr/0102-registration-manifest-cap.md.
+type Registration struct {
+	RepositoryID, PullRequestID string
+
+	// ExpectedVersionID is the version that a refresh replaces, and "" for a
+	// registration that opens the pull request.
+	ExpectedVersionID string
+
+	// Marker is the review marker that every send names.
+	Marker string
+
+	// State is pending or refused, or superseded if a close or another refresh
+	// came before the publication.
+	State string
+
+	// Version is what storage registers. CreatedAt is when the attempt started.
+	Version Version
+}
+
+// StartOpenRegistration commits a pending registration for a new pull request
+// and its idempotency key, and returns it. If the same request did so before, it
+// returns that registration as it is now, even if the OIDs, the marker or the
+// login differ.
+//
+// It returns ErrConflict if the key was used for another request, and
+// ErrPublished if it has a result. The caller has made the checks of Open. After
+// any other error the registration may exist, and retrying with the same key is
+// safe. If the schema doesn't match this build, it returns the errors of
+// collabdb.Check.
+func StartOpenRegistration(ctx context.Context, db *sql.DB, r OpenRequest, marker string) (Registration, error) {
+	if err := r.check(); err != nil {
+		return Registration{}, err
+	}
+	k := r.keyUse()
+	return registrationIn(ctx, db, collabdb.Write, func(tx *sql.Tx) (Registration, error) {
+		now := time.Now()
+		err := k.startRegistration(ctx, tx, Registration{
+			PullRequestID: newID(now), Marker: marker,
+			Version: Version{
+				ID: newID(now), Author: r.Opener, SourceRef: r.SourceRef, TargetRef: r.TargetRef,
+				SourceOID: r.SourceOID, TargetOID: r.TargetOID, MergeBaseOID: r.MergeBaseOID,
+			},
+		})
+		if err != nil {
+			return Registration{}, err
+		}
+		return k.registration(ctx, tx)
+	})
+}
+
+// LoadOpenRegistration returns what StartOpenRegistration would for a request
+// that was made before, and otherwise ErrNotFound. It writes nothing and ignores
+// the OIDs of r, so a retry works after a branch was deleted.
+func LoadOpenRegistration(ctx context.Context, db *sql.DB, r OpenRequest) (Registration, error) {
+	if err := r.check(); err != nil {
+		return Registration{}, err
+	}
+	return registrationIn(ctx, db, collabdb.Read, func(tx *sql.Tx) (Registration, error) {
+		return r.keyUse().registration(ctx, tx)
+	})
+}
+
+// StartRefreshRegistration is StartOpenRegistration for a new version of a pull
+// request. The refs are those of the expected version. If the key is unused, it
+// returns the ErrNotFound, ErrClosed and ErrStale of Refresh.
+//
+// The registration blocks neither a close nor another refresh, so publication
+// has to check the pull request again.
+func StartRefreshRegistration(ctx context.Context, db *sql.DB, r RefreshRequest, marker string) (Registration, error) {
+	if err := checkKey(r.IdempotencyKey); err != nil {
+		return Registration{}, err
+	}
+	k := r.keyUse()
+	return registrationIn(ctx, db, collabdb.Write, func(tx *sql.Tx) (Registration, error) {
+		// The key comes last, as in StartRefresh.
+		pr, stateErr := r.expected(ctx, tx)
+		if stateErr == nil {
+			err := k.startRegistration(ctx, tx, Registration{
+				PullRequestID: pr.ID, ExpectedVersionID: pr.Version.ID, Marker: marker,
+				Version: Version{
+					ID: newID(time.Now()), Author: r.Author, SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef,
+					SourceOID: r.SourceOID, TargetOID: r.TargetOID, MergeBaseOID: r.MergeBaseOID,
+				},
+			})
+			if err != nil {
+				return Registration{}, err
+			}
+		}
+		reg, err := k.registration(ctx, tx)
+		if stateErr != nil && errors.Is(err, ErrNotFound) {
+			return Registration{}, stateErr
+		}
+		return reg, err
+	})
+}
+
+// LoadRefreshRegistration is LoadOpenRegistration for StartRefreshRegistration.
+// It works after the pull request was closed or refreshed.
+func LoadRefreshRegistration(ctx context.Context, db *sql.DB, r RefreshRequest) (Registration, error) {
+	if err := checkKey(r.IdempotencyKey); err != nil {
+		return Registration{}, err
+	}
+	return registrationIn(ctx, db, collabdb.Read, func(tx *sql.Tx) (Registration, error) {
+		return r.keyUse().registration(ctx, tx)
+	})
+}
+
+// Send is one request to storage that registers a version. It is unresolved
+// until RecordRefusal commits. Only StartSend makes a usable one, and its copies
+// are the same send.
+type Send struct {
+	repositoryID, pullRequestID, versionID string
+
+	// recorded is a pointer so that copies share it. Otherwise each copy could
+	// subtract the send once.
+	recorded *atomic.Bool
+}
+
+// StartSend records that sender is about to send r to storage. The caller sends
+// it only after StartSend returned without an error, and outside any
+// transaction. It returns ErrNotPending if the attempt has ended or its version
+// was published, and ErrOtherLogin if sender isn't the author in the database,
+// whatever r says.
+//
+// After any other error the send may be recorded. The caller must not make it,
+// and it stays unresolved.
+func StartSend(ctx context.Context, db *sql.DB, r Registration, sender Actor) (*Send, error) {
+	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		n, err := update(ctx, tx, addSend, r.RepositoryID, r.PullRequestID, r.Version.ID, sender.AccountID, []byte(sender.Subject))
+		if err != nil || n > 0 {
+			return err
+		}
+		var other bool
+		err = tx.QueryRowContext(ctx, selectOtherAuthor, r.RepositoryID, r.PullRequestID, r.Version.ID,
+			sender.AccountID, []byte(sender.Subject)).Scan(&other)
+		if err != nil {
+			return fmt.Errorf("pulls: read the author of a registration: %w", err)
+		}
+		if other {
+			return ErrOtherLogin
+		}
+		return ErrNotPending
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Send{repositoryID: r.RepositoryID, pullRequestID: r.PullRequestID, versionID: r.Version.ID, recorded: new(atomic.Bool)}, nil
+}
+
+// RecordRefusal records that storage's answer proves that this send registered
+// nothing. Only the codes that Spec 13 lists for that are such an answer. For
+// any other answer, or a success, the caller records nothing, and the send keeps
+// a refusal of another one from ending the attempt.
+//
+// final says that the refusal ends the attempt, as for a manifest that is too
+// large. It ends only if it is pending and no other send is unresolved or
+// registered the version. Without final it stays pending, as for a conflict that
+// a retry can win.
+//
+// Only the first call on s or a copy of it has an effect, even if it fails. Its commit may have
+// happened, and counting it twice could end the attempt while another send can
+// still register the version. After an error the send at worst stays unresolved.
+func (s *Send) RecordRefusal(ctx context.Context, db *sql.DB, final bool) error {
+	if s.recorded.Swap(true) {
+		return errRecorded
+	}
+	return collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		n, err := update(ctx, tx, resolveSend, s.repositoryID, s.pullRequestID, s.versionID, final)
+		if err == nil && n == 0 {
+			return errors.New("pulls: the registration of a send is gone")
+		}
+		return err
+	})
+}
+
+func (r OpenRequest) keyUse() keyUse {
+	return keyUse{r.RepositoryID, r.Opener.AccountID, r.IdempotencyKey, r.digest()}
+}
+
+func (r RefreshRequest) keyUse() keyUse {
+	return keyUse{r.Version.RepositoryID, r.Author.AccountID, r.IdempotencyKey, r.digest()}
+}
+
+// registrationIn returns the result of f only if the transaction of run, which
+// is collabdb.Read or collabdb.Write, succeeds.
+func registrationIn(ctx context.Context, db *sql.DB, run func(context.Context, *sql.DB, func(*sql.Tx) error) error, f func(*sql.Tx) (Registration, error)) (Registration, error) {
+	var reg Registration
+	err := run(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		reg, err = f(tx)
+		return err
+	})
+	if err != nil {
+		return Registration{}, err
+	}
+	return reg, nil
+}
+
+// startRegistration inserts r under the key, or nothing if the key is taken.
+func (k keyUse) startRegistration(ctx context.Context, tx *sql.Tx, r Registration) error {
+	v := r.Version
+	_, err := tx.ExecContext(ctx, insertRegistration, k.repositoryID, r.PullRequestID, v.ID, k.accountID, k.key, k.digest,
+		[]byte(v.Author.Subject), []byte(v.SourceRef), []byte(v.TargetRef), v.SourceOID, v.TargetOID, v.MergeBaseOID,
+		sql.NullString{String: r.ExpectedVersionID, Valid: r.ExpectedVersionID != ""}, r.Marker)
+	if err != nil {
+		return fmt.Errorf("pulls: start registration: %w", err)
+	}
+	return nil
+}
+
+// registration returns the registration that the key started. Its errors are
+// those of result, and ErrPublished.
+func (k keyUse) registration(ctx context.Context, tx *sql.Tx) (Registration, error) {
+	_, err := k.result(ctx, tx)
+	if err == nil {
+		return Registration{}, ErrPublished
+	}
+	if !errors.Is(err, ErrUnpublished) {
+		return Registration{}, err
+	}
+	r := Registration{RepositoryID: k.repositoryID}
+	v := &r.Version
+	err = tx.QueryRowContext(ctx, selectRegistration, k.repositoryID, k.accountID, k.key).Scan(
+		&r.PullRequestID, &r.ExpectedVersionID, &r.Marker, &r.State,
+		&v.ID, &v.Author.AccountID, &v.Author.Subject, &v.SourceRef, &v.TargetRef,
+		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt)
+	if err != nil {
+		return Registration{}, fmt.Errorf("pulls: read registration: %w", err)
+	}
+
+	// Another pod can publish between the two reads.
+	if r.State == statePublished {
+		return Registration{}, ErrPublished
+	}
+	return r, nil
+}
+
+func update(ctx context.Context, tx *sql.Tx, query string, args ...any) (int64, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("pulls: account for a send: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// insertRegistration inserts both rows, or none if the key is taken. The comment
+// on insertPull describes concurrent requests with one key.
+const insertRegistration = `
+WITH claimed AS (
+	INSERT INTO margit_collaboration.idempotency_keys
+		(repository_id, registration_pull_request_id, registration_version_id, account_id, idempotency_key, request_digest)
+	VALUES ($1, $2, $3, $4, $5, $6)
+	ON CONFLICT (repository_id, account_id, idempotency_key) DO NOTHING
+	RETURNING repository_id, registration_pull_request_id, registration_version_id, account_id
+)
+INSERT INTO margit_collaboration.pull_request_registrations
+	(repository_id, pull_request_id, version_id, author_account_id, author_subject,
+	 source_ref, target_ref, source_oid, target_oid, merge_base_oid, expected_version_id, marker)
+SELECT repository_id, registration_pull_request_id, registration_version_id, account_id, $7::bytea,
+	$8::bytea, $9::bytea, $10::text, $11::text, $12::text, $13::text, $14::text
+FROM claimed`
+
+const selectRegistration = `
+SELECT r.pull_request_id, coalesce(r.expected_version_id, ''), r.marker, r.state,
+	r.version_id, r.author_account_id, r.author_subject, r.source_ref, r.target_ref,
+	r.source_oid, r.target_oid, r.merge_base_oid, r.created_at
+FROM margit_collaboration.idempotency_keys k
+JOIN margit_collaboration.pull_request_registrations r
+	ON r.repository_id = k.repository_id AND r.pull_request_id = k.registration_pull_request_id
+	AND r.version_id = k.registration_version_id
+WHERE k.repository_id = $1 AND k.account_id = $2 AND k.idempotency_key = $3`
+
+// addSend and resolveSend lock the row. PostgreSQL makes the second of two
+// concurrent updates wait and then evaluate the row that the first committed. So
+// either the send is counted before a refusal, which then can't end the attempt,
+// or the attempt has ended and the send isn't counted.
+const (
+	addSend = `
+UPDATE margit_collaboration.pull_request_registrations
+SET unresolved_sends = unresolved_sends + 1
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'pending'
+	AND author_account_id = $4 AND author_subject = $5`
+
+	// selectOtherAuthor tells why addSend changed nothing. The author never
+	// changes, so reading it afterwards is safe.
+	selectOtherAuthor = `
+SELECT EXISTS (
+	SELECT FROM margit_collaboration.pull_request_registrations
+	WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3
+		AND (author_account_id <> $4 OR author_subject <> $5))`
+
+	// A send that registered the version is never subtracted, so the count can't
+	// reach 0 after one.
+	resolveSend = `
+UPDATE margit_collaboration.pull_request_registrations
+SET unresolved_sends = unresolved_sends - 1,
+	state = CASE WHEN $4::boolean AND state = 'pending' AND unresolved_sends = 1 THEN 'refused' ELSE state END
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3`
+)

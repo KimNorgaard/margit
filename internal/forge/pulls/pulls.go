@@ -110,7 +110,7 @@ type OpenRequest struct {
 // it after Replay missed. If that was for the same title, description and refs,
 // Open returns the pull request as it was first opened, but with the description
 // that it has now, even if the OIDs or the login differ. Otherwise it returns
-// ErrConflict.
+// ErrConflict, or ErrUnpublished if the same request started a registration.
 //
 // After any other error the pull request may exist, because the reply to the
 // commit can be lost. Retrying with the same key is safe. If the schema doesn't
@@ -141,7 +141,8 @@ func Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
 // Replay returns what Open returned for the same request, or ErrNotFound if
 // the opener hasn't used the idempotency key in the repository. If the key was
 // used for another title or description, other refs or another operation, it
-// returns ErrConflict.
+// returns ErrConflict. If the same request started a registration that isn't
+// published, it returns ErrUnpublished and nothing about the registration.
 //
 // The caller has authenticated the opener and checked write access for this
 // request, but hasn't compared the branches. Replay ignores the OIDs of r, so a
@@ -193,8 +194,9 @@ type keyResult struct {
 }
 
 // result returns what the key was used for. It returns ErrNotFound if the
-// account hasn't used the key in the repository, and ErrConflict if it used the
-// key for another request.
+// account hasn't used the key in the repository, ErrConflict if it used the key
+// for another request, and ErrUnpublished if the same request started a
+// registration that has no result.
 func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
 	var (
 		res    keyResult
@@ -210,6 +212,12 @@ func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
 	}
 	if !bytes.Equal(stored, k.digest) {
 		return keyResult{}, ErrConflict
+	}
+
+	// Among the requests of this package, only a registration has a key without a
+	// pull request.
+	if res.pullRequestID == "" {
+		return keyResult{}, ErrUnpublished
 	}
 	return res, nil
 }
