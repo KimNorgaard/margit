@@ -322,7 +322,7 @@ func (e *env) countGit() func() int {
 	}
 	dir := e.t.TempDir()
 	log := filepath.Join(dir, "log")
-	script := fmt.Sprintf("#!/bin/sh\necho >>%q\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec %q \"$@\"\n", log, gitPath)
+	script := fmt.Sprintf("#!/bin/sh\necho >>%s\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec %s \"$@\"\n", gitexectest.ShellQuote(log), gitexectest.ShellQuote(gitPath))
 	exe := filepath.Join(dir, "sandbox")
 	if err := os.WriteFile(exe, []byte(script), 0o700); err != nil {
 		e.t.Fatal(err)
@@ -554,7 +554,7 @@ func TestIntroducedAnswer(t *testing.T) {
 			if err := os.WriteFile(file, []byte(answer), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			fakeGit(t, fmt.Sprintf("cat >/dev/null\ncat %q\n", file))
+			fakeGit(t, fmt.Sprintf("cat >/dev/null\ncat %s\n", gitexectest.ShellQuote(file)))
 			got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, &margitv1.Manifest{}, []*margitv1.RefUpdate{update("", c1, "refs/heads/main")})
 			if err == nil || errors.Is(err, push.ErrRefused) {
 				t.Errorf("introduced %d commits, %v, want the answer refused", len(got), err)
@@ -630,8 +630,8 @@ case "$*" in *cat-file*) echo "%[1]s commit" ;; *) echo %[1]s ;; esac
 		}
 		fakeGit(t, fmt.Sprintf(`case "$*" in *cat-file*) exec sed 's/$/ commit/' ;; esac
 cat >/dev/null
-case "$*" in *--max-count*) head -n 1 %[2]q; sleep 0.1; exec tail -n +2 %[2]q ;; *) echo %[1]s ;; esac
-`, c1, page))
+case "$*" in *--max-count*) head -n 1 %[2]s; sleep 0.1; exec tail -n +2 %[2]s ;; *) echo %[1]s ;; esac
+`, c1, gitexectest.ShellQuote(page)))
 		got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, m, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
 		if err == nil || !strings.Contains(err.Error(), "listed the excluded commit") {
 			t.Errorf("introduced %v, %v, want an error", got, err)
@@ -650,7 +650,7 @@ case "$*" in *--max-count*) head -n 1 %[2]q; sleep 0.1; exec tail -n +2 %[2]q ;;
 				time.Sleep(time.Millisecond)
 			}
 		}()
-		if got, err := run(ctx, t, fmt.Sprintf("touch %q; exec sleep 60", started)); err == nil || ctx.Err() == nil {
+		if got, err := run(ctx, t, fmt.Sprintf("touch %s; exec sleep 60", gitexectest.ShellQuote(started))); err == nil || ctx.Err() == nil {
 			t.Errorf("introduced %v, %v, want the walk canceled", got, err)
 		}
 	})
@@ -683,8 +683,8 @@ func TestIntroducedLookUpAnswer(t *testing.T) {
 
 			// The manifest has no refs, so the old walk lists nothing.
 			fakeGit(t, fmt.Sprintf(`cat >/dev/null
-case "$*" in *cat-file*) cat %q ;; *--max-count*) echo %s; echo %s ;; esac
-`, file, c1, c2))
+case "$*" in *cat-file*) cat %s ;; *--max-count*) echo %s; echo %s ;; esac
+`, gitexectest.ShellQuote(file), c1, c2))
 			got, err := push.IntroducedCommits(t.Context(), push.Request{Git: gitexectest.PassThrough(t), GitDir: t.TempDir()}, &margitv1.Manifest{}, []*margitv1.RefUpdate{update("", c1, "refs/heads/new")})
 			if !slices.Equal(got, tc.want) || (err == nil) != (tc.want != nil) || errors.Is(err, push.ErrRefused) {
 				t.Errorf("introduced %v, %v, want %v", got, err, tc.want)

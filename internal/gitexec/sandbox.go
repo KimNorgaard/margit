@@ -14,6 +14,10 @@ import (
 // maxFiles is git's RLIMIT_NOFILE.
 const maxFiles = 4096
 
+// SandboxFailed is the exit status of the git-sandbox subcommand when it can't
+// start git. git doesn't use it, and callers read git's status 1 as an answer.
+const SandboxFailed = 125
+
 // sandbox is the parsed command line of the git-sandbox subcommand.
 type sandbox struct {
 	read, write, hooks string

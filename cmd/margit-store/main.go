@@ -31,7 +31,7 @@ func main() {
 	// which gitexec.Run shows to the server.
 	if len(os.Args) > 1 && os.Args[1] == "git-sandbox" {
 		_, _ = fmt.Fprintln(os.Stderr, gitexec.Sandbox(os.Args[2:]))
-		os.Exit(1)
+		os.Exit(gitexec.SandboxFailed)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)

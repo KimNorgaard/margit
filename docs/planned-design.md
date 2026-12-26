@@ -129,13 +129,10 @@ Policy data comes from three places:
 ### Ref policy
 
 [ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
-[architecture.md](architecture.md#ref-policy-format) covers what exists, which is the format, the manifest version that holds a policy, the entry that records a change and the hash that each WAL entry signs.
-Storing and enforcing a policy are not built yet.
+[architecture.md](architecture.md#ref-policy) covers what exists, which is the format and the check on every push.
+Storing a policy and the check on a merge are not built yet.
 
-- The manifest holds the repository's policy.
-- A branch with a rule can't be deleted or force-pushed.
-  If the rule requires approvals, the branch moves only through a merge.
-- The check runs after authorization and git's object checks, on every push and merge.
+- A merge runs the check again on every attempt, and moves a branch whose rule requires approvals only if it has that many.
 - An admin reads and replaces the policy through the Storage API, and no role bypasses it.
 - Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
 

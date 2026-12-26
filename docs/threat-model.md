@@ -21,7 +21,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 
 Out of scope:
 
-- The rest of the forge, and ref policy.
+- The rest of the forge, and setting a ref policy or merging under one.
 - The operator's object store, network and Kubernetes cluster, beyond what margit requires of them.
   Those requirements are listed under [Deployer requirements](#deployer-requirements).
 - SSH, planned under Git compatibility.
@@ -263,6 +263,7 @@ See [Accepted risks](#accepted-risks).
 | T1.21 | I | Traffic between the ingress and the pod is plain HTTP and carries bearer tokens | None in margit | None | Accepted: the deployer's network or a service mesh protects that hop |
 | T1.22 | E | A caller without `host:admin`, or an administrator who was suspended meanwhile, suspends or reactivates an account through the API | `internal/transport/storageapi/storageapi.go` `routes` (signed-in caller and `HostAdmin`), `internal/accounts/administrator.go` `checkActor` against the generation each write replaces | `storageapi` `TestAccountAdminRefused`, `TestAccountAdminErrors`, `margit-store` `TestServeAccountsAdministrators` | Controlled |
 | T1.23 | D | Many concurrent suspensions and reactivations each load the account directory, up to 8 MiB, or caller lookups keep an administrator from suspending an account | `internal/transport/storageapi/accountadmin.go` `changeAccount` (2 slots per pod, apart from those of caller lookups, 30-second wait, 429) | `storageapi` `TestAccountAdminOverload`, `TestAccountAdminDuringLookups` | Controlled. Host admins can fill the slots of a pod with their own requests |
+| T1.24 | T, E | A caller with `write` force-pushes, deletes or directly moves a branch that a ref policy protects, or races a policy change | `push.go` `checkPolicy` and `recheck`, `internal/admission/policy/refs.go` `CheckRefs` | `policy` `TestCheckRefs`, `push` `TestRefPolicy`, `TestRetryRefPolicy`, `smarthttp` `TestPushRefPolicy` | Controlled for pushes. No release can set a policy yet ([ADR 0093](adr/0093-ref-policy.md)) |
 | T1.25 | I | A reader of the WAL, an error, a log line or a verify report learns which forge cancelled a merge, or which merge it was | `internal/transport/storageapi/wal.go` `toWALEntry` shows the actor `forge` and no body, `internal/wal/wal.go` `checkBody` refuses the actor of a forge in every other entry, and the errors of `decodeEntry` there hold no value from the entry ([ADR 0101](adr/0101-forge-cancellation-actor.md)) | `storageapi` `TestWALMerge`, `TestWALCancelMergeCorrupt`, `TestVerifyRegisterCorrupt`, `wal` `TestMergeRefused`, `TestForgeActorReserved` | Controlled. Nothing writes a cancellation yet |
 
 ### B2: pod to `git` subprocess

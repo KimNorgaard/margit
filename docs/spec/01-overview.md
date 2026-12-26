@@ -177,8 +177,8 @@ The last one is a client of storage and keeps its records in a database of its o
 This series covers the core storage layer and Git over HTTP as they are settled today.
 The capabilities below are planned parts of margit that do not yet have specifications in this series.
 
-- Ref policy is not specified yet, except for the format of a repository's rules ([Spec 4, Data formats](04-formats.md), section 3.6).
-  It will define host baseline rules, the enforcement of ref rules, signature and approval checks, and admission webhooks beyond the authentication and repository authorization in [Spec 9, Authentication and authorization](09-auth.md).
+- Ref policy is not specified yet, except for the format of a repository's rules ([Spec 4, Data formats](04-formats.md), section 3.6) and their check on a push ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
+  The rest will define setting a policy, the check on a merge, host baseline rules, signature and approval checks, and admission webhooks.
 - SSH transport is not specified yet.
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same push path and hooks as HTTP.
 - Git LFS is not specified yet.

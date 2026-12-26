@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 func Main(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "git-sandbox" {
 		_, _ = fmt.Fprintln(os.Stderr, gitexec.Sandbox(os.Args[2:]))
-		os.Exit(1) //nolint:forbidigo,revive // the test binary is the subcommand here
+		os.Exit(gitexec.SandboxFailed) //nolint:forbidigo,revive // the test binary is the subcommand here
 	}
 	m.Run()
 }
@@ -39,4 +40,29 @@ func PassThrough(t *testing.T) *gitexec.Runner {
 		t.Fatal(err)
 	}
 	return &gitexec.Runner{Exe: exe, MaxCPU: time.Hour, MaxMemory: 4 << 30}
+}
+
+// ShellQuote quotes s as one word of a shell script. Go's %q doesn't, because
+// the shell expands $ and backquotes in double quotes.
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// FailLaunch returns a Runner like that of Runner(), except that the sandbox
+// can't start git for commands with the argument arg, because git isn't on its
+// PATH. The package's TestMain must call Main.
+func FailLaunch(t *testing.T, arg string) *gitexec.Runner {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "sandbox")
+	script := fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = %s ]; then PATH=/nonexistent; fi; done\nexport PATH\nexec %s \"$@\"\n", ShellQuote(arg), ShellQuote(self))
+	if err := os.WriteFile(exe, []byte(script), 0o700); /* #nosec G306 -- The stand-in must be executable, and only its owner gets access. */ err != nil {
+		t.Fatal(err)
+	}
+	r := Runner()
+	r.Exe = exe
+	return r
 }

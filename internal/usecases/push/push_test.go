@@ -69,6 +69,9 @@ type env struct {
 	// replaces it.
 	admit admitFunc
 
+	// policy, if set, is the ref policy of every push.
+	policy *margitv1.RefPolicy
+
 	// retried, if set, is the pushes' Retried.
 	retried func()
 
@@ -139,7 +142,7 @@ func (e *env) push(lines string, revs []string) error {
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w, Admit: e.admit, Principal: alice,
+			WAL: e.w, Admit: e.admit, Refs: e.refChecker(), Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 		})
@@ -407,7 +410,7 @@ func TestQuarantine(t *testing.T) {
 			}
 			return push.Commit(t.Context(), push.Request{
 				Git: sandbox,
-				WAL: e.w, Admit: e.admit, RepoID: e.id,
+				WAL: e.w, Admit: e.admit, Refs: e.refChecker(), RepoID: e.id,
 				Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 			})
 		})
@@ -446,7 +449,7 @@ func TestDamagedPack(t *testing.T) {
 				}
 				return push.Commit(t.Context(), push.Request{
 					Git: sandbox,
-					WAL: e.w, Admit: e.admit, RepoID: e.id,
+					WAL: e.w, Admit: e.admit, Refs: e.refChecker(), RepoID: e.id,
 					Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c, "refs/heads/main")),
 				})
 			})
@@ -499,7 +502,7 @@ func TestQuarantineEscape(t *testing.T) {
 		}
 		return push.Commit(t.Context(), push.Request{
 			Git: sandbox,
-			WAL: e.w, Admit: e.admit, RepoID: e.id,
+			WAL: e.w, Admit: e.admit, Refs: e.refChecker(), RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 		})
 	})
@@ -613,7 +616,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Principal: alice,
+			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Refs: e.refChecker(), Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 			Retried: e.retried,
@@ -722,7 +725,7 @@ func TestCatFileAnswer(t *testing.T) {
 			if err := os.WriteFile(answer, []byte(tc.answer(c1)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			script := fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = cat-file ]; then cat >/dev/null; cat %q; exit 0; fi; done\nexec %q \"$@\"\n", answer, realGit)
+			script := fmt.Sprintf("#!/bin/sh\nfor a; do if [ \"$a\" = cat-file ]; then cat >/dev/null; cat %s; exit 0; fi; done\nexec %s \"$@\"\n", gitexectest.ShellQuote(answer), gitexectest.ShellQuote(realGit))
 			if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
