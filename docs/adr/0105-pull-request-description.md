@@ -1,6 +1,6 @@
 # 0105. Pull request description
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-26
 - Feature: [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51), [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, for every POST that returns a pull request and only for the fields named under "Fields", the rule in [0076](0076-pull-request-versions.md#state-and-api), [0078](0078-forge-persistence.md#writes-and-retries), [0090](0090-browser-review-actions.md) and [0099](0099-forge-writes-after-restore.md#outstanding-requests) that a retry returns the first result
