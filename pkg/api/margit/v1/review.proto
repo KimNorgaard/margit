@@ -116,6 +116,59 @@ message MergeBinding {
   string actor_subject = 14;
 }
 
+// ReviewOperation is the value of an operation record, the receipt that a retry
+// of the operation gets back. Exactly one of merge, approve and withdraw is set
+// and says the kind of operation. They aren't a oneof, because a decoder would
+// then drop all but the last one unnoticed. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md and docs/adr/0089-review-index.md.
+message ReviewOperation {
+  // A merge or its cancellation, whose key names the forge client.
+  MergeBinding merge = 1;
+  // The key of the other two names the account of the caller.
+  ApproveOperation approve = 2;
+  WithdrawOperation withdraw = 3;
+  ReviewOutcome outcome = 4;
+  // Key of the WAL entry that committed the outcome. Its sequence is the one of
+  // the record.
+  string entry_key = 5;
+}
+
+// ReviewOutcome says what a recorded operation did. A refused operation leaves
+// no record.
+enum ReviewOutcome {
+  REVIEW_OUTCOME_UNSPECIFIED = 0;
+  // The merge, approval or withdrawal took effect.
+  REVIEW_OUTCOME_COMMITTED = 1;
+  // The merge was cancelled and can't commit any more. Only for a merge.
+  REVIEW_OUTCOME_CANCELLED = 2;
+}
+
+// ApproveOperation holds the values of an approval in a ReviewOperation. Every
+// field is required.
+message ApproveOperation {
+  // Digest of the approval request, 48 bytes.
+  bytes request_digest = 1;
+  // ULIDs.
+  string pull_request_id = 2;
+  string version_id = 3;
+  // As in the approval record.
+  ReviewApproval approval = 4;
+}
+
+// WithdrawOperation holds the values of a withdrawal in a ReviewOperation.
+// Every field is required.
+message WithdrawOperation {
+  // Digest of the withdrawal request, 48 bytes.
+  bytes request_digest = 1;
+  // ULIDs.
+  string pull_request_id = 2;
+  string version_id = 3;
+  // The account whose approval was withdrawn, a ULID.
+  string reviewer_account_id = 4;
+  // As in the withdrawal record. Its account is the one in the key.
+  ReviewWithdrawal withdrawal = 5;
+}
+
 // ReviewChild names a node one level below the branch that holds it.
 message ReviewChild {
   // The first key in the child.
