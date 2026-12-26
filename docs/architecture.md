@@ -578,6 +578,7 @@ Its log names the kind of failure without the text of the store's error.
   It needs the reviewer secret besides the session secret, and checks both before it reads the body.
   It then makes every check of the write access route, and asks the pod's one `accounts.CredentialChecker`.
   Without a decision about the accounts the answer is 503, and never a shorter list ([Spec 13](spec/13-storage-api.md#142-active-accounts)).
+  `pkg/client` calls it with `Sessions.ActiveAccounts`, and tells a pod of an older version from a missing repository as above.
   `margit-forge` doesn't call it yet.
 - An exchange that starts after a confirmed logout fails on every pod.
   A read token issued before the logout works until it expires, at most 5 minutes later.

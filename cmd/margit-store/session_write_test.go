@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -295,6 +296,18 @@ func TestSessionActiveAccounts(t *testing.T) {
 		if want := (map[string]any{"repository_id": repo, "account_ids": []any{alice}}); code != http.StatusOK || !reflect.DeepEqual(out, want) {
 			t.Errorf("secret %d: %d %v, want %v", c, code, out, want)
 		}
+	}
+	sessions := client.NewSessions(srv.URL, session, srv.Client())
+	if got, err := sessions.ActiveAccounts(t.Context(), client.SessionActiveQuery{ID: id, Digest: digestOf("x"), Org: "acme", Repo: "app", Credential: reviewer, AccountIDs: ids}); err != nil || got.RepositoryId != repo || !slices.Equal(got.AccountIds, []string{alice}) {
+		t.Errorf("client: %+v, %v, want %s with %s", got, err, repo, alice)
+	}
+	if got, err := sessions.ActiveAccounts(t.Context(), client.SessionActiveQuery{ID: id, Digest: digestOf("x"), Org: "acme", Repo: "other", Credential: reviewer, AccountIDs: ids}); got != nil || !errors.Is(err, client.ErrWriteDenied) {
+		t.Errorf("client, read only: %+v, %v, want %v", got, err, client.ErrWriteDenied)
+	}
+	if got, err := sessions.ActiveAccounts(t.Context(), client.SessionActiveQuery{ID: id, Digest: digestOf("x"), Org: "acme", Repo: "app", Credential: forgeSecret(5), AccountIDs: ids}); got != nil || err == nil {
+		t.Errorf("client, wrong reviewer secret: %+v, %v, want an error", got, err)
+	} else if e, ok := errors.AsType[*client.Error](err); !ok || e.Code != client.CodeInvalidReviewerClient {
+		t.Errorf("client, wrong reviewer secret: %v, want code %s", err, client.CodeInvalidReviewerClient)
 	}
 	code, out = sessionActive{srv, session, reviewer, id, "app"}.ask(t, []string{})
 	if want := (map[string]any{"repository_id": repo, "account_ids": []any{}}); code != http.StatusOK || !reflect.DeepEqual(out, want) {

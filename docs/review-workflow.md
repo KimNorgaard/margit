@@ -268,6 +268,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
   [#53], [#721], ADR [0095].
     - Evidence: PRs 790, 807 and 948, and the pull request from branch `feat/session-active-accounts`.
       `TestSessionActiveAccounts`, `TestSessionWriteAccessTimeout` and `TestReviewerSecretFiles` in `cmd/margit-store`, and `TestSessionActiveAccounts`, `TestSessionReviewerSecret`, `TestSessionAuthentication`, `TestSessionMalformed` and `FuzzSessionActiveAccountsRequest` in `internal/authn/oidc`.
+      The client method is `Sessions.ActiveAccounts`, with `TestSessionActiveAccounts`, `TestSessionActiveAccountsNotSent`, `TestSessionActiveAccountsSecretStays` and `FuzzSessionActiveAccounts` in `pkg/client`.
       `margit-forge` doesn't call the route until B9.
 - [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and remaining routes of ADR 0095.
   [#53], [#721], ADR [0095].

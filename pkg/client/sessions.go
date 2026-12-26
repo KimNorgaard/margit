@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // Sessions can only call the forge's endpoints under /-/sessions. Its
@@ -21,7 +23,9 @@ type Sessions struct{ api *Client }
 // An invalid origin or empty credential disables all calls.
 func NewSessions(baseURL, secret string, hc *http.Client) *Sessions {
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || secret == "" {
+	// url.Parse drops an empty fragment, so the raw string is checked for #. It
+	// would hide the route and send the credentials to another path.
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.TrimSuffix(u.Path, "/") != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(baseURL, "#") || secret == "" {
 		return &Sessions{}
 	}
 	c := New(baseURL, func(context.Context) (string, error) { return secret, nil }, hc)
@@ -43,10 +47,11 @@ func (c *Client) WithToken(tok string) *Client {
 }
 
 const (
-	createPath      = "/-/sessions"
-	writeAccessPath = "/-/sessions/write-access"
-	idField         = "id"
-	digestField     = "digest"
+	createPath        = "/-/sessions"
+	writeAccessPath   = "/-/sessions/write-access"
+	sessionActivePath = "/-/sessions/active-accounts"
+	idField           = "id"
+	digestField       = "digest"
 
 	// refusedMessage is what storage answers a refused person with. A wrong
 	// forge secret is a 403 too, with another message (Spec 13 section 14).
@@ -57,7 +62,7 @@ const (
 	writeDeniedCode = "write_denied"
 
 	// noRepositoryMessage is the message of the 404 for a missing repository. A
-	// pod without the write access route is a 404 too, with another message
+	// pod without the route that was called is a 404 too, with another message
 	// (Spec 13 section 14.1).
 	noRepositoryMessage = "repository not found"
 )
@@ -67,7 +72,8 @@ const (
 var ErrSignInRefused = errors.New("client: sign-in refused")
 
 // ErrWriteDenied reports that storage denied a valid session write access to
-// the repository. WriteAccess wraps it together with an *Error.
+// the repository. WriteAccess and Sessions.ActiveAccounts wrap it together with
+// an *Error.
 var ErrWriteDenied = errors.New("client: write access denied")
 
 // ErrWriteAccessUnavailable reports a 404 from the write access route that
@@ -75,6 +81,10 @@ var ErrWriteDenied = errors.New("client: write access denied")
 // the route. It comes without an *Error, so that no caller takes the 404 for a
 // missing repository.
 var ErrWriteAccessUnavailable = errors.New("client: storage doesn't serve the session write access route")
+
+// ErrActiveAccountsUnavailable is ErrWriteAccessUnavailable for the active
+// accounts route of the sessions.
+var ErrActiveAccountsUnavailable = errors.New("client: storage doesn't serve the session active accounts route")
 
 var (
 	errSession   = errors.New("client: session request failed")
@@ -143,6 +153,53 @@ func (s *Sessions) WriteAccess(ctx context.Context, id, digest, org, repo string
 	return result.RepositoryID, nil
 }
 
+// SessionActiveQuery is what Sessions.ActiveAccounts asks. It holds secrets, so
+// never log it.
+type SessionActiveQuery struct {
+	// ID and Digest are those of the session.
+	ID, Digest string
+
+	Org, Repo string
+
+	// Credential is the forge's reviewer secret, 32 bytes in unpadded URL-safe
+	// base64.
+	Credential string
+
+	// AccountIDs are up to 100 distinct account IDs. Without any, storage checks
+	// only the write access.
+	AccountIDs []string
+}
+
+// ActiveAccounts makes the check of WriteAccess, and returns those of
+// q.AccountIDs that are active accounts and the ID of the repository that was
+// checked.
+//
+// It returns ErrWriteDenied if storage denies the person, and
+// ErrActiveAccountsUnavailable if storage doesn't serve the route. A 404 *Error
+// means that the repository doesn't exist. Any other 403 *Error is a fault of
+// the forge, with the Code CodeInvalidReviewerClient if storage refused
+// q.Credential.
+func (s *Sessions) ActiveAccounts(ctx context.Context, q SessionActiveQuery) (*storageapiv1.ActiveAccounts, error) {
+	if s.api == nil || !validReviewerSecret(q.Credential) {
+		return nil, errSession
+	}
+	ids := q.AccountIDs
+	if ids == nil {
+		ids = []string{}
+	}
+	one := *s.api
+	one.reviewerClient = q.Credential
+	in := map[string]any{idField: q.ID, digestField: q.Digest, "org": q.Org, "repo": q.Repo, "account_ids": ids}
+	var out storageapiv1.ActiveAccounts
+	if err := (&Sessions{api: &one}).post(ctx, sessionActivePath, in, &out); err != nil {
+		return nil, err
+	}
+	if !validActiveAccounts(&out, ids) {
+		return nil, errSession
+	}
+	return &out, nil
+}
+
 // End returns nil only after storage confirms logout.
 func (s *Sessions) End(ctx context.Context, id, digest string) error {
 	return s.post(ctx, "/-/sessions/end", map[string]any{idField: id, digestField: digest}, nil)
@@ -161,10 +218,14 @@ func (s *Sessions) post(ctx context.Context, path string, in map[string]any, out
 			switch {
 			case path == createPath && e.StatusCode == http.StatusForbidden && e.Message == refusedMessage:
 				return fmt.Errorf("%w: %w", ErrSignInRefused, safe)
-			case path == writeAccessPath && e.StatusCode == http.StatusForbidden && e.Code == writeDeniedCode:
+			case (path == writeAccessPath || path == sessionActivePath) && e.StatusCode == http.StatusForbidden && e.Code == writeDeniedCode:
 				return fmt.Errorf("%w: %w", ErrWriteDenied, safe)
+			case path == sessionActivePath && e.StatusCode == http.StatusForbidden && e.Code == CodeInvalidReviewerClient:
+				safe.Code = CodeInvalidReviewerClient
 			case path == writeAccessPath && e.StatusCode == http.StatusNotFound && e.Message != noRepositoryMessage:
 				return ErrWriteAccessUnavailable
+			case path == sessionActivePath && e.StatusCode == http.StatusNotFound && e.Message != noRepositoryMessage:
+				return ErrActiveAccountsUnavailable
 			}
 			return safe
 		}

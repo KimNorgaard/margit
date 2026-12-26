@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -28,8 +28,6 @@ var (
 	errActiveRequest  = errors.New("client: active accounts need an https://host[:port] server, a client credential and a token")
 	errActiveFailed   = errors.New("client: active accounts request failed")
 	errActiveResponse = errors.New("client: malformed active accounts response")
-
-	reviewerSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 )
 
 // ActiveAccounts returns those of ids that are active accounts, and the ID of
@@ -60,7 +58,7 @@ func (c *Client) ActiveAccounts(ctx context.Context, org, repo, credential strin
 	// checked. New has already removed one trailing slash.
 	u, err := url.Parse(c.baseURL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
-		strings.ContainsAny(c.baseURL, "?#") || !reviewerSecret.MatchString(credential) {
+		strings.ContainsAny(c.baseURL, "?#") || !validReviewerSecret(credential) {
 		return nil, errActiveRequest
 	}
 	if ids == nil {
@@ -96,15 +94,42 @@ func (c *Client) ActiveAccounts(ctx context.Context, org, repo, credential strin
 	if body.N == 0 {
 		return nil, errActiveResponse
 	}
-	if !ulidForm.MatchString(out.RepositoryId) || out.AccountIds == nil {
+	if !validActiveAccounts(&out, ids) {
 		return nil, errActiveResponse
 	}
-	for i, id := range out.AccountIds {
-		if !slices.Contains(ids, id) || slices.Contains(out.AccountIds[:i], id) {
-			return nil, errActiveResponse
-		}
-	}
 	return &out, nil
+}
+
+// validReviewerSecret reports whether storage could accept s as the forge's
+// reviewer secret, 32 bytes in canonical unpadded URL-safe base64.
+func validReviewerSecret(s string) bool {
+	const size = 32
+
+	// The decoder skips line breaks, so the length is checked first.
+	if len(s) != base64.RawURLEncoding.EncodedLen(size) {
+		return false
+	}
+	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	return err == nil && len(b) == size
+}
+
+// validActiveAccounts reports whether out can answer a request for ids. Its
+// account IDs must be some of ids, each once and in the same order.
+func validActiveAccounts(out *storageapiv1.ActiveAccounts, ids []string) bool {
+	if !ulidForm.MatchString(out.RepositoryId) || out.AccountIds == nil {
+		return false
+	}
+
+	// ids can repeat an ID, so finding each one in rest isn't enough.
+	rest := ids
+	for n, id := range out.AccountIds {
+		i := slices.Index(rest, id)
+		if i < 0 || slices.Contains(out.AccountIds[:n], id) {
+			return false
+		}
+		rest = rest[i+1:]
+	}
+	return true
 }
 
 // activeFailure returns the error for err, which sending the request or reading

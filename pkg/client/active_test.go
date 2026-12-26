@@ -131,6 +131,8 @@ func TestActiveAccountsNotSent(t *testing.T) {
 		"no credential":     {"https://git.example", "app", "", static("mgt_x"), errActiveRequest},
 		"padded credential": {"https://git.example", "app", activeSecret + "=", static("mgt_x"), errActiveRequest},
 		"newline":           {"https://git.example", "app", activeSecret + "\n", static("mgt_x"), errActiveRequest},
+		"line break":        {"https://git.example", "app", activeSecret[:42] + "\n", static("mgt_x"), errActiveRequest},
+		"trailing bits":     {"https://git.example", "app", activeSecret[:42] + "B", static("mgt_x"), errActiveRequest},
 		"no token":          {"https://git.example", "app", activeSecret, static(""), errActiveRequest},
 		"token error":       {"https://git.example", "app", activeSecret, fail, boom},
 		"name":              {"https://git.example", "..", activeSecret, static("mgt_x"), ErrName},
@@ -350,15 +352,32 @@ func TestActiveAccountsMalformed(t *testing.T) {
 		"repository form":     `{"repository_id":"` + activeSecret + `","account_ids":[]}`,
 		"no list":             `{"repository_id":"` + activeRepo + `"}`,
 		"null list":           repo + `"account_ids":null}`,
-		"ID nobody asked for": repo + `"account_ids":["` + activeB + `"]}`,
+		"ID nobody asked for": repo + `"account_ids":["` + activeRepo + `"]}`,
 		"repeated ID":         repo + `"account_ids":["` + activeA + `","` + activeA + `"]}`,
+		"other order":         repo + `"account_ids":["` + activeB + `","` + activeA + `"]}`,
 		"repeated field":      repo + `"account_ids":[],"account_ids":[]}`,
 		"data after":          valid + "{}",
 		"over the limit":      strings.Repeat(" ", activeLimit) + valid,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := serveActive(t, http.StatusOK, body)
-			got, err := c.ActiveAccounts(t.Context(), "acme", "app", activeSecret, []string{activeA})
+			got, err := c.ActiveAccounts(t.Context(), "acme", "app", activeSecret, []string{activeA, activeB})
+			if got != nil || !errors.Is(err, errActiveResponse) {
+				t.Errorf("got %+v, err %v, want %v", got, err, errActiveResponse)
+			}
+		})
+	}
+}
+
+// A request that repeats an ID doesn't let the response repeat it.
+func TestActiveAccountsRepeatedInBoth(t *testing.T) {
+	for name, ids := range map[string][]string{
+		"adjacent": {activeA, activeA},
+		"apart":    {activeA, activeB, activeA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := serveActive(t, http.StatusOK, `{"repository_id":"`+activeRepo+`","account_ids":["`+strings.Join(ids, `","`)+`"]}`)
+			got, err := c.ActiveAccounts(t.Context(), "acme", "app", activeSecret, ids)
 			if got != nil || !errors.Is(err, errActiveResponse) {
 				t.Errorf("got %+v, err %v, want %v", got, err, errActiveResponse)
 			}
