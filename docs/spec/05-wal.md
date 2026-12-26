@@ -40,7 +40,7 @@ Compaction later folds older entries out (Section 8).
 Storing descriptors rather than entry bodies keeps `repos/<id>/manifest` small as the log grows.
 
 Each WAL object contains a `SignedEntry` protobuf message whose `entry` field holds the encoded bytes of an `Entry` message.
-`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, who caused the change (`actor`, `actor_token_id`, `request_id`, and `actor_account_id`), and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, `SetVisibility`, `EnableReview`, `RegisterPullRequest`, or `RegisterVersion`).
+`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, who caused the change (`actor`, `actor_token_id`, `request_id`, and `actor_account_id`), and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, `SetVisibility`, `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, or `Withdraw`).
 New change types add new `oneof` cases, so an older consumer decodes an unknown case with no body and skips it ([Spec 4, Data formats](04-formats.md)).
 
 Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` signatures from the writing pod ([Spec 7, Signatures](07-signatures.md)), the log also serves as the repository's signed audit trail.

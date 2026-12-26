@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -120,6 +121,7 @@ func TestEnableReviewRefused(t *testing.T) {
 func TestReviewSequence(t *testing.T) {
 	for name, e := range map[string]*margitv1.Entry{
 		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(),
+		"approve": approve(), "withdraw": withdraw(),
 	} {
 		for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
 			e.Seq = seq
@@ -403,6 +405,181 @@ func TestEncodeRegisterUnknown(t *testing.T) {
 	}
 }
 
+const (
+	otherID              = "01ARYZ6S41TSV4RRFFQ69G5FA3"
+	reviewerCredentialID = "01ARYZ6S41TSV4RRFFQ69G5FA4"
+)
+
+func approve() *margitv1.Entry {
+	return &margitv1.Entry{
+		Seq: 8, RepoId: "01JF0000000000000000000000", Actor: alice, ActorAccountId: accountID, ActorTokenId: reviewerCredentialID,
+		Body: &margitv1.Entry_Approve{Approve: &margitv1.Approve{
+			OperationId: otherID, RequestDigest: bytes.Repeat([]byte{1}, 48), PullRequestId: pullRequestID, VersionId: versionID,
+			SourceRef: []byte("refs/heads/\xff"), TargetRef: []byte("refs/heads/main"),
+			SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
+			Approval: &margitv1.ReviewApproval{
+				ReviewerSubject: alice, TokenId: reviewerCredentialID, CredentialIssuedAt: timestamppb.New(ulid.Time(reviewerCredentialID)),
+			},
+		}},
+	}
+}
+
+// withdraw is by an admin, so the reviewer is another account.
+func withdraw() *margitv1.Entry {
+	return &margitv1.Entry{
+		Seq: 9, RepoId: "01JF0000000000000000000000", Actor: alice, ActorAccountId: accountID, ActorTokenId: reviewerCredentialID,
+		Body: &margitv1.Entry_Withdraw{Withdraw: &margitv1.Withdraw{
+			OperationId: reviewerCredentialID, RequestDigest: bytes.Repeat([]byte{2}, 48), PullRequestId: pullRequestID, VersionId: versionID,
+			ReviewerAccountId: otherID,
+			Withdrawal:        &margitv1.ReviewWithdrawal{WithdrawerAccountId: accountID, WithdrawerSubject: alice},
+		}},
+	}
+}
+
+func TestVote(t *testing.T) {
+	again := approve()
+	again.GetApprove().LatestWithdrawalSeq = 7
+	own := withdraw()
+	own.GetWithdraw().ReviewerAccountId = accountID
+
+	// A field that a later release adds to the body doesn't make it corrupt.
+	newer, newerWithdraw := approve(), withdraw()
+	newer.GetApprove().ProtoReflect().SetUnknown(field(99))
+	newerWithdraw.GetWithdraw().ProtoReflect().SetUnknown(field(99))
+
+	for name, tt := range map[string]struct {
+		entry *margitv1.Entry
+		field protowire.Number
+		body  proto.Message
+	}{
+		"approve after a withdrawal":  {again, 23, again.GetApprove()},
+		"first approval":              {approve(), 23, approve().GetApprove()},
+		"approve with a new field":    {newer, 23, newer.GetApprove()},
+		"withdraw by an admin":        {withdraw(), 24, withdraw().GetWithdraw()},
+		"withdraw by the reviewer":    {own, 24, own.GetWithdraw()},
+		"withdrawal with a new field": {newerWithdraw, 24, newerWithdraw.GetWithdraw()},
+	} {
+		b, err := wal.Encode(tt.entry, signingtest.Signer())
+		if err != nil {
+			t.Fatalf("%s: Encode: %v", name, err)
+		}
+		se, got, err := wal.Decode(b)
+		if err != nil || !proto.Equal(got, tt.entry) {
+			t.Fatalf("%s: Decode = %v, %v, want %v", name, got, err, tt.entry)
+		}
+		if want := protowire.AppendBytes(protowire.AppendTag(nil, tt.field, protowire.BytesType), marshal(t, tt.body)); !bytes.HasSuffix(se.GetEntry(), want) {
+			t.Errorf("%s: entry = %x, want it to end in %x", name, se.GetEntry(), want)
+		}
+	}
+}
+
+// The rules for the values themselves are tested in internal/reviewindex.
+func TestVoteRefused(t *testing.T) {
+	bob := authn.HumanSubject("https://issuer.example", "bob")
+	tests := map[string]*margitv1.Entry{}
+	for name, change := range map[string]func(*margitv1.Entry){
+		"no sequence":        func(e *margitv1.Entry) { e.Seq = 0 },
+		"no actor":           func(e *margitv1.Entry) { e.Actor = "" },
+		"other actor":        func(e *margitv1.Entry) { e.Actor = bob },
+		"no actor account":   func(e *margitv1.Entry) { e.ActorAccountId = "" },
+		"unattributed actor": func(e *margitv1.Entry) { e.ActorAccountId = "unattributed" },
+	} {
+		tests["approve, "+name], tests["withdraw, "+name] = approve(), withdraw()
+		change(tests["approve, "+name])
+		change(tests["withdraw, "+name])
+	}
+	for name, change := range map[string]func(*margitv1.Entry, *margitv1.Approve){
+		"empty":                    func(_ *margitv1.Entry, a *margitv1.Approve) { proto.Reset(a) },
+		"no operation ID":          func(_ *margitv1.Entry, a *margitv1.Approve) { a.OperationId = "" },
+		"no digest":                func(_ *margitv1.Entry, a *margitv1.Approve) { a.RequestDigest = nil },
+		"short digest":             func(_ *margitv1.Entry, a *margitv1.Approve) { a.RequestDigest = a.GetRequestDigest()[1:] },
+		"no pull request ID":       func(_ *margitv1.Entry, a *margitv1.Approve) { a.PullRequestId = "" },
+		"no version ID":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.VersionId = "" },
+		"no source ref":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.SourceRef = nil },
+		"no target ref":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.TargetRef = nil },
+		"same refs":                func(_ *margitv1.Entry, a *margitv1.Approve) { a.SourceRef = a.GetTargetRef() },
+		"no source OID":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.SourceOid = "" },
+		"no target OID":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.TargetOid = "" },
+		"no merge base":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.MergeBase = "" },
+		"withdrawal at creation":   func(_ *margitv1.Entry, a *margitv1.Approve) { a.LatestWithdrawalSeq = 1 },
+		"withdrawal by this entry": func(e *margitv1.Entry, a *margitv1.Approve) { a.LatestWithdrawalSeq = e.GetSeq() },
+		"no approval":              func(_ *margitv1.Entry, a *margitv1.Approve) { a.Approval = nil },
+		"other reviewer":           func(_ *margitv1.Entry, a *margitv1.Approve) { a.Approval.ReviewerSubject = bob },
+		"no actor token":           func(e *margitv1.Entry, _ *margitv1.Approve) { e.ActorTokenId = "" },
+		"other actor token":        func(e *margitv1.Entry, _ *margitv1.Approve) { e.ActorTokenId = otherID },
+		"no issue time":            func(_ *margitv1.Entry, a *margitv1.Approve) { a.Approval.CredentialIssuedAt = nil },
+		"unknown approval field":   func(_ *margitv1.Entry, a *margitv1.Approve) { a.GetApproval().ProtoReflect().SetUnknown(field(99)) },
+	} {
+		e := approve()
+		change(e, e.GetApprove())
+		tests["approve, "+name] = e
+	}
+	for name, change := range map[string]func(*margitv1.Withdraw){
+		"empty":                    func(w *margitv1.Withdraw) { proto.Reset(w) },
+		"no operation ID":          func(w *margitv1.Withdraw) { w.OperationId = "" },
+		"no digest":                func(w *margitv1.Withdraw) { w.RequestDigest = nil },
+		"long digest":              func(w *margitv1.Withdraw) { w.RequestDigest = make([]byte, 49) },
+		"no pull request ID":       func(w *margitv1.Withdraw) { w.PullRequestId = "" },
+		"no version ID":            func(w *margitv1.Withdraw) { w.VersionId = "" },
+		"no reviewer":              func(w *margitv1.Withdraw) { w.ReviewerAccountId = "" },
+		"no withdrawal":            func(w *margitv1.Withdraw) { w.Withdrawal = nil },
+		"other withdrawer":         func(w *margitv1.Withdraw) { w.Withdrawal.WithdrawerSubject = bob },
+		"other withdrawer account": func(w *margitv1.Withdraw) { w.Withdrawal.WithdrawerAccountId = otherID },
+		"unknown withdrawal field": func(w *margitv1.Withdraw) { w.GetWithdrawal().ProtoReflect().SetUnknown(field(99)) },
+	} {
+		e := withdraw()
+		change(e.GetWithdraw())
+		tests["withdraw, "+name] = e
+	}
+	for name, e := range tests {
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, err)
+		}
+		if _, _, err := wal.Decode(marshal(t, &margitv1.SignedEntry{Entry: marshal(t, e)})); !errors.Is(err, wal.ErrCorrupt) {
+			t.Errorf("%s: Decode = %v, want ErrCorrupt", name, err)
+		}
+	}
+}
+
+func TestEncodeVoteNil(t *testing.T) {
+	for name, e := range map[string]*margitv1.Entry{
+		"approve wrapper":  {Body: (*margitv1.Entry_Approve)(nil)},
+		"approve message":  {Body: &margitv1.Entry_Approve{}},
+		"withdraw wrapper": {Body: (*margitv1.Entry_Withdraw)(nil)},
+		"withdraw message": {Body: &margitv1.Entry_Withdraw{}},
+	} {
+		e.Seq, e.Actor, e.ActorAccountId, e.ActorTokenId = 8, alice, accountID, reviewerCredentialID
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("nil %s: Encode = %x, %v, want an error", name, b, err)
+		}
+	}
+}
+
+// A decoder takes a known field that Encode finds among the unknown ones over
+// the value that Encode checked, also when that value is valid.
+func TestEncodeVoteUnknown(t *testing.T) {
+	inApprove, inWithdraw := approve(), withdraw()
+	inApprove.GetApprove().ProtoReflect().SetUnknown(marshal(t, &margitv1.Approve{VersionId: otherID}))
+	inWithdraw.GetWithdraw().ProtoReflect().SetUnknown(marshal(t, &margitv1.Withdraw{ReviewerAccountId: accountID}))
+	tests := map[string]*margitv1.Entry{"version in approve": inApprove, "reviewer in withdraw": inWithdraw}
+	for name, tt := range map[string]struct{ entry, unknown *margitv1.Entry }{
+		"approve over push":     {push(), approve()},
+		"withdraw over push":    {push(), withdraw()},
+		"withdraw over approve": {approve(), withdraw()},
+		"approve over withdraw": {withdraw(), approve()},
+		"push over approve":     {approve(), push()},
+		"push over withdraw":    {withdraw(), push()},
+	} {
+		tt.entry.ProtoReflect().SetUnknown(marshal(t, &margitv1.Entry{Body: tt.unknown.GetBody()}))
+		tests[name] = tt.entry
+	}
+	for name, e := range tests {
+		if b, err := wal.Encode(e, signingtest.Signer()); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want an error", name, b, err)
+		}
+	}
+}
+
 // A body type added by a newer release decodes with no body, and the
 // entry's other fields stay readable.
 func TestUnknownBody(t *testing.T) {
@@ -474,7 +651,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion()} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw()} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)

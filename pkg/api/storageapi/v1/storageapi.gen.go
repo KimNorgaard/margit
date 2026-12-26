@@ -589,7 +589,7 @@ type WALEnableReview struct {
 	Marker string `json:"marker"`
 }
 
-// WALEntry One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, or for a body this server doesn't know.
+// WALEntry One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, for an approval or its withdrawal, or for a body this server doesn't know.
 type WALEntry struct {
 	// Actor The subject of the principal that caused the entry, empty in entries written before margit recorded it.
 	Actor        string `json:"actor"`

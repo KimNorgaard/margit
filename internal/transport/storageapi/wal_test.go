@@ -255,16 +255,19 @@ func TestWALEnableReview(t *testing.T) {
 	}
 }
 
-// A reader sees that a registration was committed and by whom, but not what it
-// registered, because the forge may never have published it.
+// A reader sees that a registration, approval or withdrawal was committed and by
+// whom, but not what it names, because the forge may never have published it.
 func TestWALRegister(t *testing.T) {
 	v := newVerifyEnv(t)
 	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
 	pr, ver := registrations()
-	const tokenID, requestID = "token-1", "request-1"
-	for _, e := range []*margitv1.Entry{pr, ver} {
+	pr.ActorTokenId, ver.ActorTokenId = "token-1", "token-1"
+	approve, withdraw := votes()
+	const requestID = "request-1"
+	entries := []*margitv1.Entry{pr, ver, approve, withdraw}
+	for _, e := range entries {
 		m.Seq++
-		e.Seq, e.StateSha384, e.ActorTokenId, e.RequestId = m.GetSeq(), stateHash(t, m), tokenID, requestID
+		e.Seq, e.StateSha384, e.RequestId = m.GetSeq(), stateHash(t, m), requestID
 		m.Entries = append(m.GetEntries(), v.putEntry(t, e))
 	}
 	v.putManifest(t, m)
@@ -273,20 +276,20 @@ func TestWALRegister(t *testing.T) {
 	var list struct {
 		Entries []map[string]any `json:"entries"`
 	}
-	v.do("GET", path+"?limit=2", "appreader", "").decode(t, http.StatusOK, &list)
-	if len(list.Entries) != 2 {
-		t.Fatalf("%d entries, want 2", len(list.Entries))
+	v.do("GET", path+"?limit=4", "appreader", "").decode(t, http.StatusOK, &list)
+	if len(list.Entries) != 4 {
+		t.Fatalf("%d entries, want 4", len(list.Entries))
 	}
 	for i, listed := range list.Entries {
-		seq := m.GetSeq() - uint64(i)
+		seq, want := m.GetSeq()-uint64(i), entries[len(entries)-1-i]
 		var one map[string]any
 		v.do("GET", fmt.Sprintf("%s/%d", path, seq), "appreader", "").decode(t, http.StatusOK, &one)
 		for route, got := range map[string]map[string]any{"list": listed, "single": one} {
-			if got["seq"] != float64(seq) || got["actor"] != pr.GetActor() || got["actor_token_id"] != tokenID || got["request_id"] != requestID {
+			if got["seq"] != float64(seq) || got["actor"] != want.GetActor() || got["actor_token_id"] != want.GetActorTokenId() || got["request_id"] != requestID {
 				t.Errorf("%s: entry %d = %v, want its metadata", route, seq, got)
 			}
 
-			// An exact set of fields, so a new one can't carry the registration.
+			// An exact set of fields, so a new one can't carry the body.
 			if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
 				t.Errorf("%s: entry %d has fields %v, want no body", route, seq, keys)
 			}

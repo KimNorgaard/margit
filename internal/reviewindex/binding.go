@@ -69,22 +69,33 @@ func checkMergeBinding(b *margitv1.MergeBinding) error {
 		return errors.New("invalid pull request ID")
 	case !ulid.Valid(b.GetVersionId()):
 		return errors.New("invalid version ID")
-	case !validBranch(b.GetSourceRef()):
-		return errors.New("invalid source ref")
-	case !validBranch(b.GetTargetRef()):
-		return errors.New("invalid target ref")
-	case bytes.Equal(b.GetSourceRef(), b.GetTargetRef()):
-		return errors.New("source and target are the same ref")
-	case !validOID(b.GetSourceOid()):
-		return errors.New("invalid source OID")
-	case !validOID(b.GetTargetOid()):
-		return errors.New("invalid target OID")
-	case !validOID(b.GetMergeBase()):
-		return errors.New("invalid merge base")
 	case len(b.ProtoReflect().GetUnknown()) > 0:
 		return errors.New("unknown field")
 	}
+	if err := CheckComparison(b.GetSourceRef(), b.GetTargetRef(), b.GetSourceOid(), b.GetTargetOid(), b.GetMergeBase()); err != nil {
+		return err
+	}
 	return checkPerson(b.GetActorAccountId(), b.GetActorSubject())
+}
+
+// CheckComparison returns an error if a ref or OID is invalid or both refs are
+// the same. It checks only the form of the values.
+func CheckComparison(sourceRef, targetRef []byte, sourceOID, targetOID, mergeBase string) error {
+	switch {
+	case !validBranch(sourceRef):
+		return errors.New("invalid source ref")
+	case !validBranch(targetRef):
+		return errors.New("invalid target ref")
+	case bytes.Equal(sourceRef, targetRef):
+		return errors.New("source and target are the same ref")
+	case !validOID(sourceOID):
+		return errors.New("invalid source OID")
+	case !validOID(targetOID):
+		return errors.New("invalid target OID")
+	case !validOID(mergeBase):
+		return errors.New("invalid merge base")
+	}
+	return nil
 }
 
 // ValidMarker reports whether marker is initial-<ulid>, the only form that a
