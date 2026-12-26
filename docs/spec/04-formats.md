@@ -961,7 +961,8 @@ The hash of a policy is SHA-384 over these bytes, in order:
 
 The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.
 
-The entry that sets a policy, the entry field that signs its hash and the checks on a push or merge are not specified yet.
+Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
+The entry that sets a policy and the checks on a push or merge are not specified yet.
 
 ## 4. Entries
 
@@ -1028,7 +1029,7 @@ Key trust, verification rules, and rotation for WAL signatures are specified in 
 ### 4.2. Entry
 
 `Entry` is the signed message encoded inside `SignedEntry.entry`.
-It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, `review_sha384`, and `actor_account_id`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
+It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id`, `request_id`, `state_sha384`, `review_sha384`, `actor_account_id`, and `ref_policy_sha384`) and a `oneof body` whose cases begin at field `16`, leaving fields `1` through `15` for future header fields that fit in a one-byte protobuf tag.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -1041,6 +1042,7 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
 | 8 | `review_sha384` | `bytes` | SHA-384 digest of `Manifest.review`, empty when the manifest has none. |
 | 9 | `actor_account_id` | `string` | ULID of the actor's human account, empty when authentication found none. |
+| 10 | `ref_policy_sha384` | `bytes` | SHA-384 digest of `Manifest.ref_policy`, empty when the manifest has none. |
 | 16 | `push` | `Push` | `oneof body` case for a Git push. |
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
@@ -1120,10 +1122,20 @@ The root's digest covers the digests of its children, so one hash covers the who
 A hash left over from an earlier attempt would make every pod refuse the manifest that the retry commits.
 A writer that finds invalid `review` stops before it uploads the entry or any review node.
 
-A manifest matches the entry at its `seq` in two cases.
+`ref_policy_sha384` does the same for `Manifest.ref_policy` ([ADR 0093](../adr/0093-ref-policy.md)).
+Without it, a bucket writer could lift the protection of a branch by editing the unsigned manifest.
+It is the hash of Section 3.6, and every entry signs it whatever its body, also when the entry signs `review_sha384`.
+
+- A writer MUST set `ref_policy_sha384` to the hash of `ref_policy` in the manifest that the entry's compare-and-swap writes, including when it retries on a newer manifest, and MUST leave it empty when that manifest has no `ref_policy`.
+
+A policy without rules still has a hash, so an empty `ref_policy_sha384` always means no policy.
+A writer that finds an invalid `ref_policy` stops before it uploads the entry.
+
+A manifest's `review` matches the entry at its `seq` in two cases.
 It has no `review` and the entry has an empty `review_sha384`, or it has valid `review` (Section 3.5) whose hash equals `review_sha384`.
 A manifest that this specification recognizes has no `review`, so every entry that commits has an empty `review_sha384` today, and any other value is a mismatch.
-A pod refuses a manifest that doesn't match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports it ([Spec 13, Storage API](13-storage-api.md), section 12).
+The same two cases apply to `ref_policy` and `ref_policy_sha384`, with the rules of Section 3.6, and a recognized manifest has no `ref_policy` either.
+A pod refuses a manifest unless both match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports each mismatch ([Spec 13, Storage API](13-storage-api.md), section 12).
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
@@ -1909,6 +1921,9 @@ message Entry {
   // if it found none, and in entries written before margit recorded it. Never
   // infer it from actor. See docs/adr/0086-approval-attestations.md.
   string actor_account_id = 9;
+  // SHA-384 of Manifest.ref_policy. Empty in every entry so far. See
+  // docs/adr/0093-ref-policy.md.
+  bytes ref_policy_sha384 = 10;
   oneof body {
     Push push = 16;
     CreateRepository create_repository = 17;

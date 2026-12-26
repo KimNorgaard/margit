@@ -78,6 +78,8 @@ A pod checks a manifest in these steps:
 1. It refuses the manifest if its `review`, or its absence, doesn't match the entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2), also when the entry has no `state_sha384`.
    A manifest that got this far has no `review` today, so any non-empty `review_sha384` is a mismatch.
    A bucket writer can produce that pair by removing `review` and storing the manifest as version `2` with a new checksum.
+1. It refuses the manifest if its `ref_policy`, or its absence, doesn't match the entry's `ref_policy_sha384` in the same way, also when the entry has no `state_sha384`.
+   A manifest that got this far has no `ref_policy` today either, so any non-empty `ref_policy_sha384` is a mismatch.
 1. It accepts the manifest, raises the high-water `seq` to the manifest's `seq` when that is higher, and records the manifest's version.
 
 A failed GET is not a refusal, and the reader may try again.
@@ -96,6 +98,7 @@ Compaction writes no entry, so a manifest it rewrites from a forged state fails 
 - A pod MUST refuse a manifest whose `seq` is below the high-water `seq` it noted before the GET.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest whose `review`, or its absence, doesn't match the `review_sha384` of the entry at its `seq`, also when that entry has no `state_sha384`.
+- Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest whose `ref_policy`, or its absence, doesn't match the `ref_policy_sha384` of the entry at its `seq`, also when that entry has no `state_sha384`.
 - A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
 - A pod MUST check every manifest whose refs, default branch, or visibility it serves, authorizes on, or commits on top of.
 - A pod MUST note the high-water `seq` after a request arrives and before it serves the request from a cached copy, and MUST NOT serve a copy whose `seq` is below the noted value.
@@ -397,10 +400,11 @@ Every state it accepts, when the entry at the manifest's `seq` carries `state_sh
 The check has limits.
 A pod accepts an older manifest whose state matches the entry at its `seq` when that `seq` is at or above the pod's high-water `seq`, and a pod that hasn't read the repository since it started has none.
 A losing writer's signed entry, left behind by a lost compare-and-swap race, can stand in for the winning entry at its `seq`.
-A head entry written before `state_sha384` existed carries no hash, so a pod accepts any state on it at or above its high-water `seq`, unless the entry has a `review_sha384`.
+A head entry written before `state_sha384` existed carries no hash, so a pod accepts any state on it at or above its high-water `seq`, unless the entry has a `review_sha384` or a `ref_policy_sha384`.
 The `review_sha384` check finds removed review state only through the one entry at the manifest's `seq`.
 A bucket writer who also replaces that entry with another signed entry for the same `seq` and state, but without `review_sha384`, passes the check.
 A pod from before the check accepts a manifest without its `review`, and after it commits on top, the entry at the new `seq` has no `review_sha384` and every pod accepts the result.
+The same three limits apply to `ref_policy` and `ref_policy_sha384`.
 A manifest that stays frozen, or a bucket that shows each pod a different history, needs a copy of the state outside the bucket to detect.
 
 One consequence cannot be eliminated over an asynchronous network that loses replies.
