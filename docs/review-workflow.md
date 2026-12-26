@@ -44,8 +44,8 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | S8 | R1, then S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S12, after S8 | S13, S14, B1 | Policy, in `wal.proto` |
+| Review storage | R1, once P2 is checked | S9 | Policy, in `internal/manifest` and `internal/wal` |
+| Review messages | S12 | S13, S14, B1 | Policy, in `wal.proto` |
 | Ref policy | P2, C4 | P3, C3 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
@@ -126,26 +126,35 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Formal model: `just model review/nodes review/two-gcs review/enable`.
 
       R4 owns the rehearsed restore of a single node.
-- [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
+- [x] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
   ADRs [0087], [0089] and [0094].
-    - Needs S7, because production code may accept version 3 only once every writer and GC maintain the index.
-    - Done when commits, compaction, crashes and lost replies are tested on stored version 3 manifests, and no write turns one into version 2.
-      Lose the CAS reply of a settings change after a restore, and show that the gap survives a restart and a compaction (left open by PR 896).
-      Once production code accepts version 3 manifests, a test shows that `serve` writes an observation, deletes an unreferenced node and keeps the live ones.
-    - Done so far: `serve` turns on the GC of [ADR 0094](adr/0094-review-node-retention.md) with its guard, token keys and review markers.
-      `TestMaintainerAbandonedEnable`, `TestReviewObservationsKeys` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover it, the last one on a stored version 3 manifest.
-      The codec accepts version 3 and keeps it on every write.
-      Tests on stored, signed version 3 manifests cover pushes (`TestReviewRecordsPush`), settings (`TestSettingsAdvanceReview`), compaction with a lost reply or a concurrent push (`TestCompactKeepsReview`), the gap after a restore (`TestReviewGapStays`) and `verify` (`TestVerifyStoredReview`).
-      `TestApplyKeepsReview` applies a compaction plan to a newer manifest with a gap, without storing it (PR 961).
-      `TestReviewGapStays` starts with a push, a default branch change or a visibility change that loses its CAS reply, then restarts with the old marker, compacts, commits each type again and compacts once more.
-      `TestPushReadBackSnapshot` in `internal/wal` loses a push's CAS reply and commits a second push before the read-back.
-      On version 2 the second push moves the ref back to its old value.
-      `TestRestoreGapS3` in `internal/wal` restores a manifest from before or after enabling, or the bucket, on a real store.
-      It then loses the CAS reply of a first push, default branch change or visibility change, starts a writer with the old marker, compacts and commits each type again.
-      The `review push`, `review compact`, `gc before observation`, `gc after observation`, `gc review` and `gc retire` cases of `TestCrash` in `cmd/margit-store` kill and restart a pod, a compaction and a GC run on stored, signed version 3 manifests, and lose the replies to a review node, an entry and a manifest CAS.
-      The pushes are killed before and after the upload of the leaf and of the root, and no lost reply may make the pod send a write again.
-      `just e2e` runs them against a real store.
-    - Left: a crash during a settings change on a stored version 3 manifest.
+    - Evidence: PRs 961, 963, 964, 965, 966, 967 and 968.
+      The tests use fixtures for the review state, because nothing can enable review before S9.
+        - Version: `TestReviewRoundTrip` in `internal/manifest` keeps version 3 on a rewrite.
+          `TestGuardRefusesDowngrade` in `internal/wal` refuses a manifest that was rewritten to version 1 or 2 without its review state.
+        - Commits: `TestReviewRecordsPush` and `TestReintroducedLimit` in `internal/usecases/push`, and `TestSettingsAdvanceReview` and `TestPushReadBackSnapshot` in `internal/wal`.
+          The last one loses a push's CAS reply and commits a second push before the read-back.
+        - Compaction: `TestCompactKeepsReview` in `internal/compact` loses the CAS reply or the race to a push.
+          `TestApplyKeepsReview` applies a plan to a newer manifest with a gap, without storing it.
+        - Verify: `TestVerifyStoredReview` in `internal/transport/storageapi`.
+        - Maintenance of `serve`: `TestMaintainerReviewNodes` in `cmd/margit-store` writes an observation, deletes the replaced nodes and keeps the live one, against the fake store.
+          `TestMaintainerAbandonedEnable` and `TestReviewObservationsKeys` cover its markers and token keys.
+        - Crashes, against a real store: the `review push`, `review settings`, `review compact`, `gc before observation`, `gc after observation`, `gc review` and `gc retire` cases of `TestCrash` in `cmd/margit-store`.
+          They kill a pod, a compaction or a GC run around its writes, and check that the manifest still has version 3 and an index that matches the log.
+          Then they start a pod on the same bucket and push to it.
+          The exception is `gc review restore undrained`, which restores a node while its delete is held, lets the GC run finish and checks that the node is gone.
+        - Lost replies, against a real store: the `lost` cases of the same test, for each upload of a push, a settings change and a compaction, and for the manifest CAS of a push and a settings change.
+          The process that lost the reply may not send an object under `repos/` twice or delete one there.
+          The tests don't check for deletes by other processes.
+          The `review compact read-back` case kills a compaction that lost its CAS reply.
+        - Gap after a restore: `TestReviewGapStays` in `internal/compact`, and `TestRestoreGapS3` in `internal/wal` against a real store.
+          The first commit after the restore is a push, a default branch change or a visibility change, and loses its CAS reply.
+          A writer with the old marker, compactions and later commits of each type then leave the gap open.
+          `TestRestoreGapS3` restores a manifest from before or after enabling, or the bucket.
+          A manifest from before enabling has no `review` and so no gap, and the test checks that `review` stays absent.
+
+      `just e2e` runs `TestCrash` in `cmd/margit-store` and `TestRestoreGapS3`.
+      R3 owns the other failure tests of these ADRs, and R4 the rehearsal of the whole restore.
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
     - Needs S8, S10 and R1.
