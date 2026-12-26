@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package margit.v1;
 
+import "google/protobuf/timestamp.proto";
 import "margit/v1/manifest.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
@@ -31,9 +32,8 @@ message ReviewRecord {
   // The WAL sequence that the kind of record defines. Unset for a pull
   // request, which has none.
   uint64 seq = 2;
-  // The encoded message for the kind of record, a ReviewPullRequest or a
-  // ReviewVersion for those two. Empty for an introducer and a ref, which have
-  // only a sequence.
+  // The encoded message for the kind of record, such as a ReviewVersion for a
+  // version. Empty for an introducer and a ref, which have only a sequence.
   bytes value = 3;
 }
 
@@ -62,6 +62,29 @@ message ReviewVersion {
   string source_oid = 3;
   string target_oid = 4;
   string merge_base = 5;
+}
+
+// ReviewApproval is the value of an approval record, whose key names the
+// reviewer's account. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md.
+message ReviewApproval {
+  // The subject that the reviewer acted as.
+  string reviewer_subject = 1;
+  // The ID of the credential that authenticated the approval, a ULID.
+  string token_id = 2;
+  // When that credential was issued, equal to the time in token_id. A later
+  // suspension compares it with AccountState.not_before.
+  google.protobuf.Timestamp credential_issued_at = 3;
+}
+
+// ReviewWithdrawal is the value of a withdrawal record, whose key names the
+// reviewer whose approval was withdrawn. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md.
+message ReviewWithdrawal {
+  // The human account that withdrew it, the reviewer or an admin, a ULID.
+  string withdrawer_account_id = 1;
+  // The subject that account acted as.
+  string withdrawer_subject = 2;
 }
 
 // ReviewChild names a node one level below the branch that holds it.

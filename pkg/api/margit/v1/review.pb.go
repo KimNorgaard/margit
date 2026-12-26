@@ -9,6 +9,7 @@ package margitv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -115,9 +116,8 @@ type ReviewRecord struct {
 	// The WAL sequence that the kind of record defines. Unset for a pull
 	// request, which has none.
 	Seq uint64 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
-	// The encoded message for the kind of record, a ReviewPullRequest or a
-	// ReviewVersion for those two. Empty for an introducer and a ref, which have
-	// only a sequence.
+	// The encoded message for the kind of record, such as a ReviewVersion for a
+	// version. Empty for an introducer and a ref, which have only a sequence.
 	Value         []byte `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -337,6 +337,130 @@ func (x *ReviewVersion) GetMergeBase() string {
 	return ""
 }
 
+// ReviewApproval is the value of an approval record, whose key names the
+// reviewer's account. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md.
+type ReviewApproval struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The subject that the reviewer acted as.
+	ReviewerSubject string `protobuf:"bytes,1,opt,name=reviewer_subject,json=reviewerSubject,proto3" json:"reviewer_subject,omitempty"`
+	// The ID of the credential that authenticated the approval, a ULID.
+	TokenId string `protobuf:"bytes,2,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	// When that credential was issued, equal to the time in token_id. A later
+	// suspension compares it with AccountState.not_before.
+	CredentialIssuedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=credential_issued_at,json=credentialIssuedAt,proto3" json:"credential_issued_at,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ReviewApproval) Reset() {
+	*x = ReviewApproval{}
+	mi := &file_margit_v1_review_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewApproval) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewApproval) ProtoMessage() {}
+
+func (x *ReviewApproval) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_review_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewApproval.ProtoReflect.Descriptor instead.
+func (*ReviewApproval) Descriptor() ([]byte, []int) {
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ReviewApproval) GetReviewerSubject() string {
+	if x != nil {
+		return x.ReviewerSubject
+	}
+	return ""
+}
+
+func (x *ReviewApproval) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *ReviewApproval) GetCredentialIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CredentialIssuedAt
+	}
+	return nil
+}
+
+// ReviewWithdrawal is the value of a withdrawal record, whose key names the
+// reviewer whose approval was withdrawn. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md.
+type ReviewWithdrawal struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The human account that withdrew it, the reviewer or an admin, a ULID.
+	WithdrawerAccountId string `protobuf:"bytes,1,opt,name=withdrawer_account_id,json=withdrawerAccountId,proto3" json:"withdrawer_account_id,omitempty"`
+	// The subject that account acted as.
+	WithdrawerSubject string `protobuf:"bytes,2,opt,name=withdrawer_subject,json=withdrawerSubject,proto3" json:"withdrawer_subject,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *ReviewWithdrawal) Reset() {
+	*x = ReviewWithdrawal{}
+	mi := &file_margit_v1_review_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewWithdrawal) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewWithdrawal) ProtoMessage() {}
+
+func (x *ReviewWithdrawal) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_review_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewWithdrawal.ProtoReflect.Descriptor instead.
+func (*ReviewWithdrawal) Descriptor() ([]byte, []int) {
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ReviewWithdrawal) GetWithdrawerAccountId() string {
+	if x != nil {
+		return x.WithdrawerAccountId
+	}
+	return ""
+}
+
+func (x *ReviewWithdrawal) GetWithdrawerSubject() string {
+	if x != nil {
+		return x.WithdrawerSubject
+	}
+	return ""
+}
+
 // ReviewChild names a node one level below the branch that holds it.
 type ReviewChild struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -349,7 +473,7 @@ type ReviewChild struct {
 
 func (x *ReviewChild) Reset() {
 	*x = ReviewChild{}
-	mi := &file_margit_v1_review_proto_msgTypes[4]
+	mi := &file_margit_v1_review_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -361,7 +485,7 @@ func (x *ReviewChild) String() string {
 func (*ReviewChild) ProtoMessage() {}
 
 func (x *ReviewChild) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_review_proto_msgTypes[4]
+	mi := &file_margit_v1_review_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -374,7 +498,7 @@ func (x *ReviewChild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewChild.ProtoReflect.Descriptor instead.
 func (*ReviewChild) Descriptor() ([]byte, []int) {
-	return file_margit_v1_review_proto_rawDescGZIP(), []int{4}
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ReviewChild) GetFirstKey() []byte {
@@ -413,7 +537,7 @@ type ReviewObservation struct {
 
 func (x *ReviewObservation) Reset() {
 	*x = ReviewObservation{}
-	mi := &file_margit_v1_review_proto_msgTypes[5]
+	mi := &file_margit_v1_review_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -425,7 +549,7 @@ func (x *ReviewObservation) String() string {
 func (*ReviewObservation) ProtoMessage() {}
 
 func (x *ReviewObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_review_proto_msgTypes[5]
+	mi := &file_margit_v1_review_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -438,7 +562,7 @@ func (x *ReviewObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewObservation.ProtoReflect.Descriptor instead.
 func (*ReviewObservation) Descriptor() ([]byte, []int) {
-	return file_margit_v1_review_proto_rawDescGZIP(), []int{5}
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ReviewObservation) GetSchemaVersion() uint64 {
@@ -473,7 +597,7 @@ var File_margit_v1_review_proto protoreflect.FileDescriptor
 
 const file_margit_v1_review_proto_rawDesc = "" +
 	"\n" +
-	"\x16margit/v1/review.proto\x12\tmargit.v1\x1a\x18margit/v1/manifest.proto\"\xc9\x01\n" +
+	"\x16margit/v1/review.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18margit/v1/manifest.proto\"\xc9\x01\n" +
 	"\n" +
 	"ReviewNode\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\x04R\rschemaVersion\x12\x17\n" +
@@ -501,7 +625,14 @@ const file_margit_v1_review_proto_rawDesc = "" +
 	"\n" +
 	"target_oid\x18\x04 \x01(\tR\ttargetOid\x12\x1d\n" +
 	"\n" +
-	"merge_base\x18\x05 \x01(\tR\tmergeBase\"T\n" +
+	"merge_base\x18\x05 \x01(\tR\tmergeBase\"\xa4\x01\n" +
+	"\x0eReviewApproval\x12)\n" +
+	"\x10reviewer_subject\x18\x01 \x01(\tR\x0freviewerSubject\x12\x19\n" +
+	"\btoken_id\x18\x02 \x01(\tR\atokenId\x12L\n" +
+	"\x14credential_issued_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x12credentialIssuedAt\"u\n" +
+	"\x10ReviewWithdrawal\x122\n" +
+	"\x15withdrawer_account_id\x18\x01 \x01(\tR\x13withdrawerAccountId\x12-\n" +
+	"\x12withdrawer_subject\x18\x02 \x01(\tR\x11withdrawerSubject\"T\n" +
 	"\vReviewChild\x12\x1b\n" +
 	"\tfirst_key\x18\x01 \x01(\fR\bfirstKey\x12(\n" +
 	"\x04node\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x04node\"\x93\x01\n" +
@@ -523,27 +654,31 @@ func file_margit_v1_review_proto_rawDescGZIP() []byte {
 	return file_margit_v1_review_proto_rawDescData
 }
 
-var file_margit_v1_review_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_margit_v1_review_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_margit_v1_review_proto_goTypes = []any{
-	(*ReviewNode)(nil),        // 0: margit.v1.ReviewNode
-	(*ReviewRecord)(nil),      // 1: margit.v1.ReviewRecord
-	(*ReviewPullRequest)(nil), // 2: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),     // 3: margit.v1.ReviewVersion
-	(*ReviewChild)(nil),       // 4: margit.v1.ReviewChild
-	(*ReviewObservation)(nil), // 5: margit.v1.ReviewObservation
-	(*ObjectRef)(nil),         // 6: margit.v1.ObjectRef
-	(*ReviewState)(nil),       // 7: margit.v1.ReviewState
+	(*ReviewNode)(nil),            // 0: margit.v1.ReviewNode
+	(*ReviewRecord)(nil),          // 1: margit.v1.ReviewRecord
+	(*ReviewPullRequest)(nil),     // 2: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),         // 3: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),        // 4: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),      // 5: margit.v1.ReviewWithdrawal
+	(*ReviewChild)(nil),           // 6: margit.v1.ReviewChild
+	(*ReviewObservation)(nil),     // 7: margit.v1.ReviewObservation
+	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
+	(*ObjectRef)(nil),             // 9: margit.v1.ObjectRef
+	(*ReviewState)(nil),           // 10: margit.v1.ReviewState
 }
 var file_margit_v1_review_proto_depIdxs = []int32{
-	1, // 0: margit.v1.ReviewNode.records:type_name -> margit.v1.ReviewRecord
-	4, // 1: margit.v1.ReviewNode.children:type_name -> margit.v1.ReviewChild
-	6, // 2: margit.v1.ReviewChild.node:type_name -> margit.v1.ObjectRef
-	7, // 3: margit.v1.ReviewObservation.review:type_name -> margit.v1.ReviewState
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	1,  // 0: margit.v1.ReviewNode.records:type_name -> margit.v1.ReviewRecord
+	6,  // 1: margit.v1.ReviewNode.children:type_name -> margit.v1.ReviewChild
+	8,  // 2: margit.v1.ReviewApproval.credential_issued_at:type_name -> google.protobuf.Timestamp
+	9,  // 3: margit.v1.ReviewChild.node:type_name -> margit.v1.ObjectRef
+	10, // 4: margit.v1.ReviewObservation.review:type_name -> margit.v1.ReviewState
+	5,  // [5:5] is the sub-list for method output_type
+	5,  // [5:5] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_review_proto_init() }
@@ -558,7 +693,7 @@ func file_margit_v1_review_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_review_proto_rawDesc), len(file_margit_v1_review_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
