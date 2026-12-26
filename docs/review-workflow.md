@@ -363,6 +363,8 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Needs S6, S7, S8, S10, P1 and P2.
     - Done when the release is published, a release before N refuses a version 3 and a version 4 manifest, and [`previousRelease`](releasing.md#previous-release) names release N.
       The tests of S8 also pass on version 4 manifests with `review`.
+    - Done so far: `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
+      It runs `v0.1.0-rc.1` on stored manifests of version 3, of version 4 and of version 4 with `review`, each with a valid checksum and a signed head entry.
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
     - Needs S7 and S14.
