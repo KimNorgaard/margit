@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -31,6 +31,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 | `orgs/<org>/org` | `margit.v1.Organization` | Create-only |
 | `auth/accounts` | `margit.v1.SignedAccountDirectory` | Create-only, then CAS |
 | `auth/signing-keys` | `margit.v1.KeySet` | Create-only, then CAS |
+| `auth/signer-keys` | `margit.v1.SignedSignerKeys` | Create-only, then CAS |
 | `auth/revocations` | `margit.v1.Revocations` | Create-only, then CAS |
 | `auth/endorsements/<key-id>/<scope>` | `margit.v1.SignedEndorsement` | Create-only |
 
@@ -2037,6 +2038,42 @@ Verify the intent under [Spec 11](11-audit-log.md#33-bodies).
 For a suspension or a reactivation, that ties the changed account to the administrator and the token in the intent.
 A failed step leaves replay at the last verified generation.
 
+### 5.11. Signer keys
+
+`auth/signer-keys` holds a `SignedSignerKeys`, which has the encoded `SignerKeys` and the two signatures over those bytes ([Spec 7, section 3.2](07-signatures.md#32-signer-keys)).
+[Spec 3, section 4.10](03-bucket-layout.md#410-signer-keys) says who writes it and when.
+
+`SignerKeys` has these fields.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | `1`. |
+| 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
+| 3 | `directory_id` | `string` | The ID of the [account directory](#59-account-directory) that the account IDs come from. |
+| 4 | `generation` | `uint64` | `1` in the first object, and one higher on every write. |
+| 5 | `keys` | `repeated SignerKey` | The keys, removed ones included. |
+
+Each `SignerKey` is one public key.
+The object holds its fingerprint and never the key itself, because a signature carries the public key along.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `fingerprint` | `bytes` | The 32-byte SHA-256 digest of the public key in the SSH wire format. |
+| 2 | `algorithm` | `string` | The SSH key type, such as `ssh-ed25519`. |
+| 3 | `account_id` | `string` | The owner's account ID. |
+| 4 | `title` | `string` | What the owner calls the key, up to 100 characters. |
+| 5 | `added_at` | `google.protobuf.Timestamp` | When the key was added, or last added again. |
+| 6 | `removed_at` | `google.protobuf.Timestamp` | When the key was removed, and absent while it counts. |
+| 7 | `event_id` | `string` | The ULID of the audit event of the last change to the key. |
+| 8 | `removed_by_admin` | `bool` | Whether a host administrator removed the key, also after its owner had, or a restore marked it as removed. |
+
+A fingerprint belongs to one account for good.
+A removed key stays in the list, so nobody else can register it, and only its own account can add it again.
+
+- A reader MUST refuse a `SignerKeys` that names another directory than the one the reader is configured with, or that has a `writer_token` of another length than 16 bytes or a `generation` of 0.
+- A reader MUST refuse a `SignerKeys` in which a fingerprint isn't 32 bytes or appears twice, or in which a key has no algorithm, or an `account_id` or `event_id` that isn't a ULID.
+  With two owners for one key, the answer to who signed a commit would depend on the order of the list.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -2053,7 +2090,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `Lease`, `Cursor`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `SignerKeys`, `Revocations`, `Lease`, `Cursor`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -2072,7 +2109,7 @@ Because pods on release N already read the new format or preserve unknown fields
 
 ### 6.3. Formats not specified yet
 
-Post-push events and SSH keys are not specified yet.
+Post-push events and SSH keys for logging in are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
@@ -2584,6 +2621,11 @@ message AuditEvent {
     SessionGrant session_grant = 21;
     SessionEndRequested session_end_requested = 22;
     AccountDirectoryIntent account_directory_intent = 23;
+    SignerKeyAdded signer_key_added = 24;
+    SignerKeyRemoved signer_key_removed = 25;
+    SignerKeysInitialized signer_keys_initialized = 26;
+    SignerKeysSigned signer_keys_signed = 27;
+    SignerKeysRestored signer_keys_restored = 28;
   }
 }
 
@@ -2658,6 +2700,52 @@ message OrganizationCreated {
 message SigningKeyRevoked {
   repeated string key_ids = 1;
   google.protobuf.Timestamp before = 2;
+}
+
+// SignerKeyAdded records a proposed write that adds a person's SSH signer key,
+// before the write. It never proves that the write succeeded. See
+// docs/adr/0104-ssh-commit-signatures.md.
+message SignerKeyAdded {
+  // As in SignerKey.
+  bytes fingerprint = 1;
+  string algorithm = 2;
+  // The owner of the key.
+  string account_id = 3;
+  string directory_id = 4;
+  // The proposed generation.
+  uint64 generation = 5;
+}
+
+// SignerKeyRemoved is SignerKeyAdded for a write that removes a key.
+message SignerKeyRemoved {
+  bytes fingerprint = 1;
+  string algorithm = 2;
+  string account_id = 3;
+  string directory_id = 4;
+  uint64 generation = 5;
+}
+
+// SignerKeysInitialized records the proposed first write of auth/signer-keys.
+message SignerKeysInitialized {
+  string directory_id = 1;
+}
+
+// SignerKeysSigned records a proposed write that signs auth/signer-keys again
+// with the current signing keys and changes no signer key.
+message SignerKeysSigned {
+  string directory_id = 1;
+  uint64 generation = 2;
+}
+
+// SignerKeysRestored records a proposed write that replaces auth/signer-keys by
+// a copy.
+message SignerKeysRestored {
+  string directory_id = 1;
+  uint64 generation = 2;
+  // The SHA-256 digest of the copy.
+  bytes copy_sha256 = 3;
+  // The keys that the operator marked as removed since the copy.
+  repeated bytes removed_fingerprints = 4;
 }
 ```
 
@@ -3149,5 +3237,64 @@ message ReviewObservation {
   string id = 3;
   // A copy of Manifest.review.
   ReviewState review = 4;
+}
+```
+
+### A.15. signerkeys.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedSignerKeys is the object at auth/signer-keys, rewritten by CAS and
+// never deleted. See docs/adr/0104-ssh-commit-signatures.md.
+message SignedSignerKeys {
+  // An encoded SignerKeys. Signatures cover these exact bytes.
+  bytes signer_keys = 1;
+  // One ML-DSA-87 signature and one ECDSA-P384-SHA384 signature.
+  repeated Signature signatures = 2;
+}
+
+// SignerKeys holds the SSH keys that people sign commits and tags with. They
+// never give access.
+message SignerKeys {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // The directory_id of the account directory that the account IDs are from.
+  string directory_id = 3;
+  // 1 at initialization, and one higher on every write.
+  uint64 generation = 4;
+  // At most one per fingerprint. A removed key stays, so that nobody else can
+  // register it.
+  repeated SignerKey keys = 5;
+}
+
+// SignerKey is the public SSH key of one account.
+message SignerKey {
+  // The 32 bytes of the SHA-256 digest of the public key in the SSH wire
+  // format.
+  bytes fingerprint = 1;
+  // The type of the key, such as ssh-ed25519.
+  string algorithm = 2;
+  string account_id = 3;
+  // What the owner calls the key.
+  string title = 4;
+  // When the key was added, or added again.
+  google.protobuf.Timestamp added_at = 5;
+  // Set while the key is removed.
+  google.protobuf.Timestamp removed_at = 6;
+  // The audit event of the last change.
+  string event_id = 7;
+  // Set while the key is removed and somebody other than its owner removed it.
+  // It then doesn't count toward the owner's limit.
+  bool removed_by_admin = 8;
 }
 ```

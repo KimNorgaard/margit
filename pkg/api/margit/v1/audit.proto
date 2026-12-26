@@ -38,6 +38,11 @@ message AuditEvent {
     SessionGrant session_grant = 21;
     SessionEndRequested session_end_requested = 22;
     AccountDirectoryIntent account_directory_intent = 23;
+    SignerKeyAdded signer_key_added = 24;
+    SignerKeyRemoved signer_key_removed = 25;
+    SignerKeysInitialized signer_keys_initialized = 26;
+    SignerKeysSigned signer_keys_signed = 27;
+    SignerKeysRestored signer_keys_restored = 28;
   }
 }
 
@@ -112,4 +117,50 @@ message OrganizationCreated {
 message SigningKeyRevoked {
   repeated string key_ids = 1;
   google.protobuf.Timestamp before = 2;
+}
+
+// SignerKeyAdded records a proposed write that adds a person's SSH signer key,
+// before the write. It never proves that the write succeeded. See
+// docs/adr/0104-ssh-commit-signatures.md.
+message SignerKeyAdded {
+  // As in SignerKey.
+  bytes fingerprint = 1;
+  string algorithm = 2;
+  // The owner of the key.
+  string account_id = 3;
+  string directory_id = 4;
+  // The proposed generation.
+  uint64 generation = 5;
+}
+
+// SignerKeyRemoved is SignerKeyAdded for a write that removes a key.
+message SignerKeyRemoved {
+  bytes fingerprint = 1;
+  string algorithm = 2;
+  string account_id = 3;
+  string directory_id = 4;
+  uint64 generation = 5;
+}
+
+// SignerKeysInitialized records the proposed first write of auth/signer-keys.
+message SignerKeysInitialized {
+  string directory_id = 1;
+}
+
+// SignerKeysSigned records a proposed write that signs auth/signer-keys again
+// with the current signing keys and changes no signer key.
+message SignerKeysSigned {
+  string directory_id = 1;
+  uint64 generation = 2;
+}
+
+// SignerKeysRestored records a proposed write that replaces auth/signer-keys by
+// a copy.
+message SignerKeysRestored {
+  string directory_id = 1;
+  uint64 generation = 2;
+  // The SHA-256 digest of the copy.
+  bytes copy_sha256 = 3;
+  // The keys that the operator marked as removed since the copy.
+  repeated bytes removed_fingerprints = 4;
 }

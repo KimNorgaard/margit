@@ -21,7 +21,8 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 
 | Use | Algorithm | Code |
 |---|---|---|
-| WAL entries, audit events and endorsements | ML-DSA-87 and ECDSA P-384 with SHA-384, and both must verify ([Spec 7](spec/07-signatures.md)) | `internal/signing` |
+| WAL entries, audit events, endorsements, the account directory and the signer keys | ML-DSA-87 and ECDSA P-384 with SHA-384, and both must verify ([Spec 7](spec/07-signatures.md)) | `internal/signing` |
+| Proofs that a person holds an SSH signer key, verified only ([ADR 0104](adr/0104-ssh-commit-signatures.md)) | Ed25519, ECDSA with P-256, P-384 and P-521, RSA PKCS #1 v1.5 with 2048 to 8192 bits and SHA-256 or SHA-512, Ed25519 and ECDSA P-256 on a hardware key, and ML-DSA-44 with Ed25519, where both must verify. The signed text is hashed with SHA-256 or SHA-512. | `internal/sshsig`, with `golang.org/x/crypto/ssh` |
 | Access tokens | HMAC-SHA-384 ([Spec 9](spec/09-auth.md)) | `internal/authn/token/token.go` |
 | Browser login cookie | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
 | Browser session records ([Spec 4](spec/04-formats.md#58-browsersession)) | HMAC-SHA-384 with the token key | `internal/authn/token/session.go` |
@@ -33,7 +34,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 
 - ML-DSA-87 signs with an empty context string and is randomized.
   ECDSA mixes the random source with the private key and the message, so a failed random source doesn't repeat a nonce.
-- Each signed or MACed message of margit's own formats starts with a domain prefix: `margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession` or `margit.v1.ReviewObservation`, followed by a zero byte.
+- Each signed or MACed message of margit's own formats starts with a domain prefix: `margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession` or `margit.v1.ReviewObservation`, followed by a zero byte.
   A message of one kind therefore never verifies as another.
   Webhook MACs cover the body alone, because receivers expect GitHub's scheme.
 - Token and cookie MACs are compared with `hmac.Equal`, and the login `state` with `subtle.ConstantTimeCompare`.
@@ -48,6 +49,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | Repository state that each WAL entry signs ([ADR 0052](adr/0052-signed-state-hash.md)) | SHA-384 |
 | Review requests, which nothing records yet ([Spec 13](spec/13-storage-api.md#17-review-request-digest)) | SHA-384 |
 | Signing key IDs, token key IDs and endorsed message digests | SHA-384 |
+| Fingerprints of SSH signer keys | SHA-256 |
 | Webhook event IDs | SHA-256, truncated to a version 8 UUID |
 | Issuer part of a human subject | SHA-256, truncated to 128 bits |
 | PKCE challenge of the browser login | SHA-256 |
@@ -102,7 +104,7 @@ The connections are listed in [Deployment](deployment.md#networking).
 | Module | Provides |
 |---|---|
 | Go standard library | Every algorithm in `margit-store` and `margit`, TLS and the random source |
-| AWS SDK, go-jose, go-oidc, `golang.org/x/oauth2` | Protocols on top of the Go standard library |
+| AWS SDK, go-jose, go-oidc, `golang.org/x/oauth2`, `golang.org/x/crypto/ssh` | Protocols on top of the Go standard library |
 | `git` from Alpine | SHA-1 (`SHA1_DC`) and SHA-256 (`SHA256_BLK`), compiled into `git` |
 
 The image also holds OpenSSL's `libcrypto3` and `libssl3` as dependencies of `git`.

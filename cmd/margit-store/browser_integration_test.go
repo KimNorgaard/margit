@@ -109,7 +109,7 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	cfg := storageapi.Config{
 		Store: st, Guard: f.repos.guard, Names: f.repos.names, Audit: aw,
 		Authn: &token.Authenticator{Keys: keys, Revocations: revs, Accounts: f.checker, Now: time.Now}, Authz: builtin.New(),
-		Accounts: f.lookup, AccountStates: f.checker, ReviewerSecrets: f.reviewerSecrets, AccountAdmin: f.admin, Log: o.log, ReadSlots: make(chan struct{}, 1),
+		Accounts: f.lookup, AccountStates: f.checker, ReviewerSecrets: f.reviewerSecrets, AccountAdmin: f.admin, ActorAccounts: f.actors, SignerKeys: f.signerKeys, PublicURL: f.publicURL, Log: o.log, ReadSlots: make(chan struct{}, 1),
 	}
 	for _, f := range o.change {
 		f(&cfg)

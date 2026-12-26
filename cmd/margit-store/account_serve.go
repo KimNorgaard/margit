@@ -124,6 +124,10 @@ func (closedAccounts) LookupHuman(context.Context, string) (string, error) {
 	return "", errPinMismatch
 }
 
+func (closedAccounts) ActorAccount(context.Context, wal.Actor) (string, error) {
+	return "", errPinMismatch
+}
+
 func (closedAccounts) Suspend(context.Context, wal.Actor, string) (accounts.AccountStatus, error) {
 	return accounts.AccountStatus{}, errPinMismatch
 }
@@ -135,7 +139,7 @@ func (closedAccounts) Reactivate(context.Context, wal.Actor, string, string) (ac
 // closeAccounts shuts every person out of the pod. It leaves f.repo nil, so
 // nothing reads, binds or suspends with a stale configuration.
 func (f *authSetup) closeAccounts() {
-	f.accounts, f.checker, f.lookup, f.admin = closedAccounts{}, closedAccounts{}, closedAccounts{}, closedAccounts{}
+	f.accounts, f.checker, f.lookup, f.admin, f.actors = closedAccounts{}, closedAccounts{}, closedAccounts{}, closedAccounts{}, closedAccounts{}
 }
 
 // openAccounts turns accounts on in f if c has a pin. It sends no request to
@@ -193,7 +197,8 @@ func (f *authSetup) useAccounts(ctx context.Context, b accountBootstrap, mode ac
 	if err != nil {
 		return err
 	}
-	f.repo, f.lookup, f.accounts, f.admin = repo, repo, accountPolicy{resolver}, accounts.NewAdministrator(repo)
+	f.repo, f.lookup, f.accounts, f.admin, f.actors = repo, repo, accountPolicy{resolver}, accounts.NewAdministrator(repo), repo
+	f.signerKeys = b.signerKeys()
 
 	// Requests still run after ctx ends, until the server has shut down.
 	f.checker = accounts.NewCredentialChecker(context.WithoutCancel(ctx), repo)

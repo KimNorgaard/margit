@@ -350,7 +350,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, ForgeClients: c.forgeClients, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, RunDir: run})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, ForgeClients: c.forgeClients, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, RunDir: run})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withSessions(withAuth(h, auth), sessions), api)), writeIdle))
 }
 

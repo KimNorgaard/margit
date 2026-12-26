@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -59,6 +60,33 @@ func (r *Repository) LookupHuman(ctx context.Context, principal string) (string,
 		return "", ErrUnbound
 	}
 	return cur.account(subject)
+}
+
+// ActorAccount returns the ID of the account of a human actor, if the live
+// directory still accepts the actor's credential. It returns ErrUnbound for an
+// actor without an account, which a service account is too, and ErrActorRefused
+// for a suspended account and a credential from before its cutoff. On any other
+// error the account is unknown.
+func (r *Repository) ActorAccount(ctx context.Context, a wal.Actor) (string, error) {
+	if !ulid.Valid(a.TokenID) {
+		return "", fmt.Errorf("%w: token ID %q", ErrIntent, a.TokenID)
+	}
+	cur, err := r.Load(ctx)
+	if err != nil {
+		return "", err
+	}
+	d := cur.Directory()
+	if err := checkHoldsStates(d); err != nil {
+		return "", err
+	}
+	id, err := checkActor(d, a)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", ErrUnbound
+	}
+	return id, nil
 }
 
 // GetOrBind returns the account ID that Lookup would, and binds subject to a new

@@ -25,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -174,8 +175,8 @@ type authSetup struct {
 	// leaves repo nil. While accounts are off they must be plain nils, because an
 	// interface that holds a nil pointer counts as on.
 	// accounts decides on every sign-in, checker on every human credential and on
-	// which accounts are active, lookup names the caller's account, and admin
-	// suspends and reactivates accounts.
+	// which accounts are active, lookup names the caller's account, admin suspends
+	// and reactivates accounts, and actors finds the owner of signer keys.
 	repo     *accounts.Repository
 	accounts oidc.AccountPolicy
 	checker  interface {
@@ -189,6 +190,12 @@ type authSetup struct {
 		Suspend(ctx context.Context, actor wal.Actor, subject string) (accounts.AccountStatus, error)
 		Reactivate(ctx context.Context, actor wal.Actor, subject, suspension string) (accounts.AccountStatus, error)
 	}
+	actors interface {
+		ActorAccount(ctx context.Context, a wal.Actor) (string, error)
+	}
+
+	// signerKeys is nil unless useAccounts set it.
+	signerKeys *signerkeys.Repository
 }
 
 // readOIDCFiles reads the secrets and the scope map and finds the issuing

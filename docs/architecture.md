@@ -683,6 +683,24 @@ Nothing calls it yet, and no route takes an approval.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 
+### Signer keys
+
+`auth/signer-keys` says which SSH key belongs to which account, so that margit can later show who signed a commit or a tag ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
+Nothing reads commit signatures yet.
+
+- `internal/sshsig` parses public keys and verifies the signatures that `ssh-keygen -Y sign` writes, for a fixed list of key types.
+- `internal/signerkeys` reads and changes the one signed object that holds every key.
+  A pod refuses an object that is missing, isn't signed by a trusted key, names another account directory or is older than one it has seen.
+- `GET`, `POST` and `DELETE` on `/-/api/v1/signer-keys` let people list, add and remove their own keys, and let a host admin remove anyone's.
+  Each request checks the caller's account against the live directory.
+- Adding a key needs a signature by it over the server's public URL and the account ID, so nobody can register a public key that isn't theirs.
+- A fingerprint belongs to one account for good.
+  A removed key stays in the object, and only its own account can add it again.
+- A retried change never writes over a change that somebody else made to the same key in the meantime.
+- At most 4 of these requests run at once per pod, because each can read 16 MiB.
+- Only `margit-store signer-keys init` creates the object.
+  `sign` signs it again after a key rotation, and `restore` replaces it by a copy from a backup.
+
 ### Signing keys
 
 NSA's December 2026 advisory lists EdDSA and every elliptic curve except P-384 and P-521 as dependencies to inventory and replace.
@@ -1366,7 +1384,9 @@ It calls the Storage API through `pkg/client` and links no server code.
 
 - `margit auth login` stores a token for both API calls and git's credential helper.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
-- `margit org`, `margit repo` and `margit admin` map to the Storage API.
+- `margit org`, `margit repo`, `margit signer-key` and `margit admin` map to the Storage API.
+- `margit signer-key add` runs `ssh-keygen` to prove that the user holds the key, over the URL that it connects to.
+  It reads the `.pub` file and never the private key.
 - `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.
   They wait up to 2 minutes for the response headers, because storage can take 30 seconds to find a slot and 30 more for the change.
   The client checks the status and body together ([Spec 13](spec/13-storage-api.md#43-account-suspension)).

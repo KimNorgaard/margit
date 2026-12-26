@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -99,6 +99,16 @@ A live directory verifier MUST verify both signatures over those bytes before de
 A live directory verifier MUST reject a revoked key even if an endorsement exists.
 The endorsement scopes in section 9 do not cover the account directory.
 Checking the canonical form after verification detects encodings that a recovery tool could not reproduce.
+
+### 3.2. Signer keys
+
+The signed message is the ASCII string `margit.v1.SignerKeys`, one zero byte and the exact bytes of `SignedSignerKeys.signer_keys` ([Spec 4, Data formats](04-formats.md#511-signer-keys)).
+These are margit's own signatures over the list of people's SSH keys.
+The signatures that people make with those keys are not specified yet.
+
+- A verifier of signer keys MUST verify both signatures over those bytes before it decodes them.
+- A verifier of signer keys MUST reject a revoked key even if an endorsement exists.
+  The object has one current version, so the operator signs it again instead of endorsing it (section 8).
 
 ## 4. Keys and key IDs
 
@@ -262,6 +272,8 @@ Rotation takes two rollouts so every pod trusts the new key IDs before any pod s
    At startup, each pod checks that its new key IDs are in its trusted list and publishes the new public keys to `auth/signing-keys` before signing any entry.
    A pod that adds a key then records it in a `SigningKeyAdded` audit event ([Spec 11, Audit log](11-audit-log.md)).
    Running peers that have not cached the updated key set refresh `auth/signing-keys` via conditional GET the first time they verify an entry signed with the new keys.
+1. If the bucket has `auth/signer-keys`, sign that object again with the new keys, using the operator tool.
+   The tool verifies the object with the trusted list first.
 1. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
    Because no pod holds the old private keys anymore, the old keys remain verify-only while their public keys stay in `auth/signing-keys`.
 
@@ -308,6 +320,8 @@ A key that was revoked after it signed an endorsement therefore needs an endorse
 An operator revokes a compromised key pair in three steps.
 
 1. Rotate the keys as section 8 describes, so no pod signs with the compromised keys.
+   If the holder of the compromised keys could write to the bucket, don't sign `auth/signer-keys` again.
+   Restore it from a copy whose digest you trust ([Spec 3, section 4.10](03-bucket-layout.md#410-signer-keys)).
 1. Run the operator tool against the bucket, with the pods' trusted and revoked lists, the compromised key IDs, and a cut-off time.
    The tool finds every message the pair signed: the WAL entries of every named repository, through the manifest and its checkpoints, the audit events, and the endorsements of earlier revocations.
    It reads each message's store `LastModified` with a LIST before it reads the message, and endorses the messages stored before the cut-off.
