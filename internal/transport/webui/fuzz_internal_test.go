@@ -145,7 +145,7 @@ func FuzzParseDiff(f *testing.F) {
 			if added != f.Additions || deleted != f.Deletions {
 				t.Fatalf("%q: file %d has other counts", patch, i)
 			}
-			for _, p := range s.Files[i].Pairs {
+			for _, p := range pairs(s.Files[i].Rows) {
 				sides.WriteString(p.Hunk + p.Left.Text + p.Right.Text)
 			}
 		}

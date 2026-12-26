@@ -83,6 +83,7 @@
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "bidi"}}{{if .HasBidi}}<p class="notice">This page replaces bidirectional control characters with �.</p>
+{{end}}{{if .Unformatted}}<p class="notice">Some text on this page isn't formatted, because that failed or took too long.</p>
 {{end}}{{end}}
 
 {{define "repo"}}{{template "head" .}}
@@ -98,6 +99,7 @@
 {{else}}<p>This directory is empty.</p>
 {{end}}{{if .Readme}}<section class="readme" aria-labelledby="readme"><h2 id="readme"><a href="{{.Readme.URL}}">{{.Readme.Name}}</a></h2>
 {{if .Message}}<p>{{.Message}}</p>
+{{else if .Markdown}}<section class="md" dir="auto">{{.Markdown}}</section>
 {{else if .Text}}<pre><code>{{.Text}}</code></pre>
 {{else}}<p>This file is empty.</p>
 {{end}}</section>
@@ -105,9 +107,10 @@
 
 {{define "file"}}{{template "head" .}}
 {{template "path" .}}
-<p class="notice muted">{{.Size}}</p>
+<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}</p>
 {{if .Message}}<p>{{.Message}}</p>
-{{else if .Text}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{.Text}}</code></pre></div>
+{{else if .Markdown}}<section class="md" dir="auto">{{.Markdown}}</section>
+{{else if .Text}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{if .Code}}{{.Code}}{{else}}{{.Text}}{{end}}</code></pre></div>
 {{else}}<p>This file is empty.</p>
 {{end}}{{template "foot" .}}{{end}}
 
@@ -160,7 +163,7 @@
 {{range .Diff.Files}}<details class="file" id="file-{{.ID}}"{{if not .Closed}} open{{end}}><summary><span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{template "counts" .}}{{if ne .Status "Modified"}} <span class="tag">{{.Status}}</span>{{end}}{{if .URL}} <a href="{{.URL}}">View file</a>{{end}}</summary>
 {{range .Notes}}<p class="muted">{{.}}</p>
 {{end}}{{if .Rows}}<div class="scroll" tabindex="0" role="region" aria-label="Diff of {{.Name.Name}}"><table class="unified"><tbody>
-{{range .Rows}}<tr{{if .Kind}} class="{{.Kind}}"{{end}}><td>{{if .Old}}{{.Old}}{{end}}</td><td>{{if .New}}{{.New}}{{end}}</td><td>{{.Text}}</td></tr>
+{{range .Rows}}<tr{{if .Kind}} class="{{.Kind}}"{{end}}><td>{{if .Old}}{{.Old}}{{end}}</td><td>{{if .New}}{{.New}}{{end}}</td><td>{{if .HTML}}{{.HTML}}{{else}}{{.Text}}{{end}}</td></tr>
 {{end}}</tbody></table></div>
 {{else if .Pairs}}<table class="split"><colgroup><col><col><col><col></colgroup><tbody>
 {{range .Pairs}}{{if .Hunk}}<tr class="hunk"><td colspan="4">{{.Hunk}}</td></tr>{{else}}<tr>{{template "side" .Left}}{{template "side" .Right}}</tr>{{end}}
@@ -177,7 +180,7 @@
 {{end}}</ul>
 {{end}}
 
-{{define "side"}}<td>{{if .Number}}{{.Number}}{{end}}</td><td{{if .Kind}} class="{{.Kind}}"{{end}}>{{.Text}}</td>{{end}}
+{{define "side"}}<td>{{if .Number}}{{.Number}}{{end}}</td><td{{if .Kind}} class="{{.Kind}}"{{end}}>{{if .HTML}}{{.HTML}}{{else}}{{.Text}}{{end}}</td>{{end}}
 
 {{define "branch"}}<bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}{{end}}
 
@@ -207,7 +210,7 @@
   {{- end}}
 </p>
 {{template "bidi" .}}{{with .Pull}}{{if .Description}}<section class="description" aria-label="Description">
-<div class="message" dir="auto">{{.Description}}</div>
+{{if .DescriptionHTML}}<section class="md" dir="auto">{{.DescriptionHTML}}</section>{{else}}<div class="message" dir="auto">{{.Description}}</div>{{end}}
 {{if .Edited}}<p class="muted">Description edited {{.Edited}}</p>
 {{end}}</section>
 {{else if .Edited}}<p class="muted">Description removed {{.Edited}}</p>
@@ -237,7 +240,7 @@
 <h2>Comments on the current version</h2>
 {{if .Pull.Comments}}<ol class="comments">
 {{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{.Date}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
-  {{- if .Parent.Name}} · In reply to {{if .Parent.URL}}<a href="{{.Parent.URL}}"><code>{{.Parent.Name}}</code></a>{{else}}<code>{{.Parent.Name}}</code> on another page{{end}}{{end}}</p><div class="message" dir="auto">{{.Text}}</div>
+  {{- if .Parent.Name}} · In reply to {{if .Parent.URL}}<a href="{{.Parent.URL}}"><code>{{.Parent.Name}}</code></a>{{else}}<code>{{.Parent.Name}}</code> on another page{{end}}{{end}}</p>{{if .HTML}}<section class="md" dir="auto">{{.HTML}}</section>{{else}}<div class="message" dir="auto">{{.Text}}</div>{{end}}
 {{- if .Reply}}
   <details><summary>Reply</summary><form class="reply" action="{{.Reply.URL}}" method="post">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">

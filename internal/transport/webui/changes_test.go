@@ -296,7 +296,7 @@ func FuzzChangesQuery(f *testing.F) {
 			patches = append(patches, r)
 			return []byte(smallPatch), nil
 		},
-	}, slog.New(slog.DiscardHandler))
+	}, nil, slog.New(slog.DiscardHandler))
 	session := browser{sessionCookie: fmt.Sprintf("01J%023d.%s", 0, strings.Repeat("A", 43))}
 
 	valid := func(p string) bool {

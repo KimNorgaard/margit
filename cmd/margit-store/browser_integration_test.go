@@ -124,7 +124,7 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 // authenticates to the session routes with.
 func forgePod(srv *httptest.Server, auth webui.Auth, secret string) http.Handler {
 	auth.Sessions = client.NewSessions(srv.URL, secret, srv.Client())
-	return webui.New(client.New(srv.URL, nil, srv.Client()), &auth, slog.New(slog.DiscardHandler))
+	return webui.New(client.New(srv.URL, nil, srv.Client()), &auth, nil, slog.New(slog.DiscardHandler))
 }
 
 // forgeAuth returns the sign-in configuration that forge pods share. Its
