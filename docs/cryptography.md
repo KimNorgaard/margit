@@ -46,7 +46,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 |---|---|
 | Packs, indexes, WAL entries and checkpoints, checked when read | SHA-384 |
 | Repository state that each WAL entry signs ([ADR 0052](adr/0052-signed-state-hash.md)) | SHA-384 |
-| Review requests, which nothing records yet ([Spec 13](spec/13-storage-api.md#17-review-request-digest)) | SHA-384 |
+| Review requests, which no server records yet ([Spec 13](spec/13-storage-api.md#17-review-request-digest)) | SHA-384 |
 | Signing key IDs, token key IDs and endorsed message digests | SHA-384 |
 | Webhook event IDs | SHA-256, truncated to a version 8 UUID |
 | Issuer part of a human subject | SHA-256, truncated to 128 bits |

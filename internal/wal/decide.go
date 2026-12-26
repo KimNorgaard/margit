@@ -1,0 +1,244 @@
+package wal
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
+)
+
+// ErrOperationReused means that the account already used the operation ID for a
+// request with other values. The call committed nothing.
+var ErrOperationReused = errors.New("wal: operation ID used for another request")
+
+// ErrNotRegistered means that the index lacks the pull request or the version that a
+// withdrawal names. The call committed nothing.
+var ErrNotRegistered = errors.New("wal: pull request version not registered")
+
+// ReviewReceipt is what the review index holds about a committed approval or
+// withdrawal. It says what happened then, not that an approval still counts.
+type ReviewReceipt struct {
+	// Seq is the sequence of the commit.
+	Seq       uint64
+	Operation *margitv1.ReviewOperation
+}
+
+// Approve commits r, the approval of a registered version by a, on top of snap.
+// It writes the entry, the approval record and the receipt with one CAS. It sets
+// the digest and the approval of r's copy itself, from a, marker and the other
+// values, so those in r don't matter. marker is the one that the request names.
+//
+// If the index of snap already has a receipt for the operation ID and account,
+// Approve writes nothing. It returns that receipt for the same request, also when
+// the version is stale or the approval withdrawn by now, and ErrOperationReused
+// for any other.
+//
+// The caller has checked that a is an active human account with Write, and that
+// the request names repoID. commits are those that reviewindex.CheckEligible
+// takes, whose refusal is reviewindex.ErrApprovalRefused. An approval that the rules
+// allow and that would grow the manifest past MaxManifestSize gives
+// ErrManifestTooLarge. That says nothing about another call for the same request.
+//
+// It never retries. ErrConflict means that this call committed nothing and never
+// will, so the caller checks a again and calls it on a newer snapshot. After
+// ErrUnknownOutcome the approval can exist or still appear, and only the same
+// request on a newer snapshot can find its receipt. Any other error means that
+// this call committed nothing.
+func (w *Writer) Approve(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Approve, commits []string) (ReviewReceipt, error) { //nolint:revive // argument-limit: as RegisterPullRequest, with the marker for the digest and the commits.
+	return w.approve(ctx, a, repoID, snap, marker, r, commits, w.ReviewReads())
+}
+
+// approve is Approve with reads, which have read nothing yet.
+func (w *Writer) approve(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Approve, commits []string, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
+	r = proto.CloneOf(r)
+	r.RequestDigest = reviewdigest.Approve(reviewdigest.Approval{
+		OperationID: r.GetOperationId(), Marker: marker, RepoID: repoID,
+		PullRequestID: r.GetPullRequestId(), VersionID: r.GetVersionId(),
+		AccountID: a.AccountID, Subject: a.Subject,
+		SourceRef: r.GetSourceRef(), TargetRef: r.GetTargetRef(),
+		SourceOID: r.GetSourceOid(), TargetOID: r.GetTargetOid(), MergeBase: r.GetMergeBase(),
+		WithdrawalSeq: r.GetLatestWithdrawalSeq(),
+	})
+	r.Approval = &margitv1.ReviewApproval{ReviewerSubject: a.Subject, TokenId: a.TokenID}
+	if ulid.Valid(a.TokenID) {
+		r.Approval.CredentialIssuedAt = timestamppb.New(ulid.Time(a.TokenID))
+	}
+
+	eligible := func(ctx context.Context) error {
+		// CheckEligible keeps no node past maxReviewReads, so this keeps the path that
+		// the update changes. The receipt's is kept already.
+		key, err := reviewindex.ApprovalKey(r.GetPullRequestId(), r.GetVersionId(), a.AccountID)
+		if err != nil {
+			return err
+		}
+		if _, _, err := reads.Lookup(ctx, repoID, snap.Manifest, key); err != nil {
+			return fmt.Errorf("wal: look up the approval: %w", err)
+		}
+		review := snap.Manifest.GetReview()
+		return reviewindex.CheckEligible(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), a.AccountID, r, commits)
+	}
+	return w.decide(ctx, a, repoID, snap, marker, &margitv1.Entry{Body: &margitv1.Entry_Approve{Approve: r}}, eligible, reads)
+}
+
+// Withdraw is Approve for the withdrawal r of a reviewer's approval. The caller has
+// checked that a is an active human account, and either the reviewer with Write or
+// an admin of the repository.
+//
+// It refuses no withdrawal for a limit, a stale version or a missing approval. A
+// version that isn't registered gives ErrNotRegistered, because a withdrawal of it
+// would refuse the reviewer's first approval once it is.
+func (w *Writer) Withdraw(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Withdraw) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
+	r = proto.CloneOf(r)
+	r.RequestDigest = reviewdigest.Withdraw(reviewdigest.Withdrawal{
+		OperationID: r.GetOperationId(), Marker: marker, RepoID: repoID,
+		PullRequestID: r.GetPullRequestId(), VersionID: r.GetVersionId(),
+		AccountID: a.AccountID, Subject: a.Subject,
+		ReviewerAccountID: r.GetReviewerAccountId(),
+	})
+	r.Withdrawal = &margitv1.ReviewWithdrawal{WithdrawerAccountId: a.AccountID, WithdrawerSubject: a.Subject}
+	reads := w.ReviewReads()
+	registered := func(ctx context.Context) error {
+		return checkRegistered(ctx, reads, repoID, snap.Manifest, r.GetPullRequestId(), r.GetVersionId())
+	}
+	return w.decide(ctx, a, repoID, snap, marker, &margitv1.Entry{Body: &margitv1.Entry_Withdraw{Withdraw: r}}, registered, reads)
+}
+
+// checkRegistered returns nil only if the index of m holds a valid registration of
+// both IDs, and ErrNotRegistered if it lacks one.
+func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *margitv1.Manifest, pullRequestID, versionID string) error { //nolint:revive // argument-limit: the arguments of Lookup with the IDs for the key.
+	pullRequestKey, err := reviewindex.PullRequestKey(pullRequestID)
+	if err != nil {
+		return err
+	}
+	versionKey, err := reviewindex.VersionKey(pullRequestID, versionID)
+	if err != nil {
+		return err
+	}
+	pullRequest, foundPullRequest, err := reads.Lookup(ctx, repoID, m, pullRequestKey)
+	if err != nil {
+		return fmt.Errorf("wal: look up the pull request: %w", err)
+	}
+	version, foundVersion, err := reads.Lookup(ctx, repoID, m, versionKey)
+	if err != nil {
+		return fmt.Errorf("wal: look up the version: %w", err)
+	}
+	if !foundPullRequest || !foundVersion {
+		return ErrNotRegistered
+	}
+
+	// An invalid registration isn't a registration.
+	if _, err := reviewindex.DecodePullRequest(pullRequest); err != nil {
+		return err
+	}
+	_, err = reviewindex.DecodeVersion(version)
+	return err
+}
+
+// decide returns the receipt of the request in e, an approval or a withdrawal, or
+// commits e if there is none and check allows it. check uses reads too.
+func (w *Writer) decide(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, e *margitv1.Entry, check func(context.Context) error, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
+	if err := checkVersion(repoID, snap); err != nil {
+		return ReviewReceipt{}, err
+	}
+
+	// As in register, the entry could otherwise commit without its records.
+	if err := w.CheckReview(repoID, snap.Manifest, marker); err != nil {
+		return ReviewReceipt{}, fmt.Errorf("wal: decide in %s: %w", repoID, err)
+	}
+
+	operationID, want := operation(e, "")
+	key, err := reviewindex.AccountOperationKey(a.AccountID, operationID)
+	if err != nil {
+		return ReviewReceipt{}, err
+	}
+	pctx, cancel := context.WithTimeout(ctx, CommitTimeout)
+	defer cancel()
+	rec, found, err := reads.Lookup(pctx, repoID, snap.Manifest, key)
+	if err != nil {
+		return ReviewReceipt{}, fmt.Errorf("wal: look up the receipt: %w", err)
+	}
+	if found {
+		// An invalid receipt isn't an absent one.
+		got, err := reviewindex.DecodeOperation(repoID, rec)
+		if err != nil {
+			return ReviewReceipt{}, fmt.Errorf("wal: look up the receipt: %w", err)
+		}
+
+		// The digest covers the kind, and the other kind has none here.
+		if !bytes.Equal(got.GetApprove().GetRequestDigest(), want.GetApprove().GetRequestDigest()) ||
+			!bytes.Equal(got.GetWithdraw().GetRequestDigest(), want.GetWithdraw().GetRequestDigest()) {
+			return ReviewReceipt{}, ErrOperationReused
+		}
+		return ReviewReceipt{Seq: rec.Seq, Operation: got}, nil
+	}
+	if err := check(pctx); err != nil {
+		return ReviewReceipt{}, err
+	}
+
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		return ReviewReceipt{}, err
+	}
+	start := w.now()
+	entryKey := newEntryKey(repoID, next.GetSeq(), start)
+	if _, err := w.commitEntryAt(ctx, a, repoID, snap, next, start, e, entryKey, &reads.reviewReads); err != nil {
+		return ReviewReceipt{}, err
+	}
+	_, op := operation(e, entryKey)
+	return ReviewReceipt{Seq: e.GetSeq(), Operation: op}, nil
+}
+
+// operation returns the operation ID and the receipt of e, an approval or a
+// withdrawal whose entry has the key entryKey.
+func operation(e *margitv1.Entry, entryKey string) (id string, op *margitv1.ReviewOperation) {
+	op = &margitv1.ReviewOperation{Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: entryKey}
+	if a := e.GetApprove(); a != nil {
+		op.Approve = &margitv1.ApproveOperation{
+			RequestDigest: a.GetRequestDigest(), PullRequestId: a.GetPullRequestId(), VersionId: a.GetVersionId(),
+			Approval: a.GetApproval(),
+		}
+		return a.GetOperationId(), op
+	}
+	r := e.GetWithdraw()
+	op.Withdraw = &margitv1.WithdrawOperation{
+		RequestDigest: r.GetRequestDigest(), PullRequestId: r.GetPullRequestId(), VersionId: r.GetVersionId(),
+		ReviewerAccountId: r.GetReviewerAccountId(), Withdrawal: r.GetWithdrawal(),
+	}
+	return r.GetOperationId(), op
+}
+
+// decisionRecords returns the record of the approval or withdrawal in e, and its
+// receipt. entryKey is the key that e will have.
+func decisionRecords(e *margitv1.Entry, entryKey string) ([]reviewindex.Record, error) {
+	var decision reviewindex.Record
+	var err error
+	if a := e.GetApprove(); a != nil {
+		decision, err = reviewindex.ApprovalRecord(a.GetPullRequestId(), a.GetVersionId(), e.GetActorAccountId(), e.GetSeq(), a.GetApproval())
+	} else {
+		r := e.GetWithdraw()
+		decision, err = reviewindex.WithdrawalRecord(r.GetPullRequestId(), r.GetVersionId(), r.GetReviewerAccountId(), e.GetSeq(), r.GetWithdrawal())
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	id, op := operation(e, entryKey)
+	key, err := reviewindex.AccountOperationKey(e.GetActorAccountId(), id)
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := reviewindex.OperationRecord(e.GetRepoId(), key, e.GetSeq(), op)
+	if err != nil {
+		return nil, err
+	}
+	return []reviewindex.Record{decision, receipt}, nil
+}

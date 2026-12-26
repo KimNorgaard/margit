@@ -47,8 +47,9 @@ const (
 	maxPushOverflow = (8*MaxIntroduced + 1) * maxReviewNode
 
 	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
-	// look up any number of keys. It has room for seven paths of 9 full nodes, and
-	// a registration changes at most two.
+	// look up any number of keys, and of an approval or a withdrawal. It has room for
+	// seven paths of 9 full nodes. A registration changes at most two, and the other
+	// two look up at most three.
 	maxRegisterOverflow = 1 << 20
 )
 
@@ -192,6 +193,10 @@ type reviewBatch struct {
 	// MaxIntroduced.
 	introduced []IntroducedCommit
 
+	// entryKey is the key that the attempt's entry will have. Only an approval or a
+	// withdrawal needs it, for its receipt.
+	entryKey string
+
 	// reads keeps the nodes that earlier attempts of the same push read. Nil
 	// keeps nodes for this attempt only.
 	reads *reviewReads
@@ -317,9 +322,10 @@ func (r *reviewReads) drop() {
 	r.nodes, r.size = nil, 0
 }
 
-// ReviewReads reads review nodes for one registration, from its checks to its
-// commit, and again if the caller retries. Every Get has its own timeout, and nodes
-// are kept as for a push. It must not outlive the request.
+// ReviewReads reads review nodes for one registration, approval or withdrawal, from
+// its checks to its commit, and again if the caller of a registration retries. Every
+// Get has its own timeout, and nodes are kept as for a push. It must not outlive the
+// request.
 type ReviewReads struct{ reviewReads }
 
 // ReviewReads returns a ReviewReads that has read nothing yet.
@@ -394,13 +400,14 @@ func CheckReviewHash(repoID string, m *margitv1.Manifest, e *margitv1.Entry) err
 // with e. If e is a push, it first finds the commits that e introduces on cur. It
 // returns the nodes to upload before the entry, and none if e has no records or
 // next must keep the review state of cur. Every attempt needs its own call, and
-// it uploads nothing.
-func (w *Writer) prepareAttempt(ctx context.Context, a Actor, repoID string, cur, next *margitv1.Manifest, e *margitv1.Entry, review Review, reads *reviewReads) ([]reviewindex.NewNode, error) { //nolint:revive // argument-limit: the arguments of attempt, and what a push keeps for its retries.
+// it uploads nothing. entryKey is as in reviewBatch.
+func (w *Writer) prepareAttempt(ctx context.Context, a Actor, repoID string, cur, next *margitv1.Manifest, e *margitv1.Entry, entryKey string, review Review, reads *reviewReads) ([]reviewindex.NewNode, error) { //nolint:revive // argument-limit: the arguments of attempt, and what a push keeps for its retries.
 	b, err := w.batch(ctx, repoID, cur, e, review, reads)
 	if err != nil || b == nil {
 		return nil, err
 	}
 	e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), repoID, a.AccountID
+	b.entryKey = entryKey
 	return w.prepareReview(ctx, cur, next, e, b)
 }
 
@@ -427,7 +434,7 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 	case w.reviewMarkers[e.GetRepoId()] != r.GetMarker():
 		return nil, fmt.Errorf("%w: the pod's marker isn't the manifest's", errReviewBatch)
 	}
-	records, err := reviewRecords(e, b.introduced)
+	records, err := reviewRecords(e, b)
 	if err != nil {
 		return nil, err
 	}
@@ -460,10 +467,12 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 // reviewRecords returns the review records that need no look at the index, with e's
 // seq. A push has one for each ref it updates or deletes, and one for each
 // introduced commit, under the account in e or Unattributed if e has none. A
-// registration has those of its pull request and version, and a settings change has
-// none. A merge and any other body are refused, because their records would be
-// lost, and so are more than MaxIntroduced commits.
-func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
+// registration has those of its pull request and version, an approval or a
+// withdrawal its own and its receipt, and a settings change none. A merge and any
+// other body are refused, because their records would be lost, and so are more than
+// MaxIntroduced commits.
+func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, error) {
+	introduced := b.introduced
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_Push:
 		if e.GetPush().GetMerge() != nil {
@@ -479,6 +488,11 @@ func reviewRecords(e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewin
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}
 		return registrationRecords(e)
+	case *margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
+		if len(introduced) > 0 {
+			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
+		}
+		return decisionRecords(e, b.entryKey)
 	default:
 		return nil, fmt.Errorf("%w: unsupported entry body %T", errReviewBatch, e.GetBody())
 	}

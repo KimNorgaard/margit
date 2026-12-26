@@ -84,10 +84,24 @@ func resize(t *testing.T, m *margitv1.Manifest, size int) {
 	}
 }
 
-// sizedSnapshot is indexedSnapshot with a stored manifest of size bytes.
+// sizedSnapshot is indexedSnapshot with a stored manifest of size bytes. Its index
+// also has otherPullRequestID with a version that alice registered and bob may
+// approve.
 func sizedSnapshot(t *testing.T, size int) (*casStore, *Writer, manifest.Snapshot) {
 	t.Helper()
 	s, w, snap := indexedSnapshot(t)
+	r := registration()
+	r.FirstVersion.SourceOid = newOID
+	p, err := reviewindex.PullRequestRecord(otherPullRequestID, r.GetPullRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := reviewindex.VersionRecord(otherPullRequestID, firstVersionID, 3, r.GetFirstVersion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap = commitRecords(t, s, w, snap, p, v, introducer(t, 3, newOID, carol))
+	s.puts, s.stored = map[string]int{}, nil
 	m := proto.CloneOf(snap.Manifest)
 	resize(t, m, size)
 	snap = storeReview(t, s.Store, m)
@@ -141,12 +155,19 @@ func compaction(t *testing.T, s *casStore) manifest.Snapshot {
 	return manifest.Snapshot{Manifest: m, Version: v}
 }
 
-type registerFunc func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error)
+type commitFunc func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error)
 
-// registrations returns a function for each registration body.
-func registrations() map[string]registerFunc {
+// sizedApproval approves the version that sizedSnapshot registers.
+func sizedApproval(id string, withdrawalSeq uint64) *margitv1.Approve {
+	r := approval(id, withdrawalSeq)
+	r.PullRequestId = otherPullRequestID
+	return r
+}
+
+// cappedCommits returns a function for each registration body and for an approval.
+func cappedCommits() map[string]commitFunc {
 	actor := Actor{Subject: registerer, AccountID: alice}
-	return map[string]registerFunc{
+	return map[string]commitFunc{
 		"pull request": func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
 			return w.RegisterPullRequest(ctx, actor, reviewRepo, snap, registration(), nil)
 		},
@@ -154,11 +175,17 @@ func registrations() map[string]registerFunc {
 			r := &margitv1.RegisterVersion{PullRequestId: pullRequestID, VersionId: laterVersionID, Version: registeredVersion()}
 			return w.RegisterVersion(ctx, actor, reviewRepo, snap, r, nil)
 		},
+		"approval": func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			if _, err := w.Approve(ctx, reviewer, reviewRepo, snap, podMarker, sizedApproval(approveID, 0), proposed); err != nil {
+				return manifest.Snapshot{}, err
+			}
+			return manifest.Read(ctx, w.guard.g, reviewRepo)
+		},
 	}
 }
 
-// growth returns how many bytes a registration adds to the manifest.
-func growth(t *testing.T, register registerFunc) int {
+// growth returns how many bytes a commit adds to the manifest.
+func growth(t *testing.T, register commitFunc) int {
 	t.Helper()
 	const small = 100_000
 	s, w, snap := sizedSnapshot(t, small)
@@ -167,12 +194,12 @@ func growth(t *testing.T, register registerFunc) int {
 	}
 	n := len(storedManifest(t, s)) - small
 	if n <= 0 {
-		t.Fatalf("a registration adds %d bytes, want more than none", n)
+		t.Fatalf("the commit adds %d bytes, want more than none", n)
 	}
 	return n
 }
 
-// checkTooLarge checks that a registration was refused for the size of the
+// checkTooLarge checks that a commit was refused for the size of the
 // manifest, after the writer stored the entry and its nodes and before a CAS.
 func checkTooLarge(t *testing.T, s *casStore, before []byte, err error) {
 	t.Helper()
@@ -191,9 +218,9 @@ func checkTooLarge(t *testing.T, s *casStore, before []byte, err error) {
 	}
 }
 
-// A registration may write a manifest of exactly the cap and none of a byte more.
+// A registration or an approval may write a manifest of exactly the cap and none of a byte more.
 func TestRegisterManifestSize(t *testing.T) {
-	for name, register := range registrations() {
+	for name, register := range cappedCommits() {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fits := MaxManifestSize - growth(t, register)
@@ -219,9 +246,9 @@ func TestRegisterManifestSize(t *testing.T) {
 	}
 }
 
-// A refused registration stays refused with the same IDs until something makes room.
+// A refused registration or approval stays refused with the same IDs until something makes room.
 func TestRegisterAfterRefusal(t *testing.T) {
-	for name, register := range registrations() {
+	for name, register := range cappedCommits() {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := sizedSnapshot(t, MaxManifestSize)
@@ -243,7 +270,7 @@ func TestRegisterAfterRefusal(t *testing.T) {
 // The writer sends one CAS and reports a conflict. The caller's next attempt is
 // checked against the manifest that won, not the one that the first attempt read.
 func TestRegisterManifestSizeAfterConflict(t *testing.T) {
-	for name, register := range registrations() {
+	for name, register := range cappedCommits() {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				fits := MaxManifestSize - growth(t, register)
@@ -282,10 +309,10 @@ func TestRegisterManifestSizeAfterConflict(t *testing.T) {
 	}
 }
 
-// A registration that landed without a reply is found again at the cap, and isn't
-// refused as too large.
+// A registration or an approval that landed without a reply is found again at the
+// cap, and isn't refused as too large. A repeated approval gets its receipt.
 func TestRegisteredAtManifestSize(t *testing.T) {
-	for name, register := range registrations() {
+	for name, register := range cappedCommits() {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := sizedSnapshot(t, MaxManifestSize-growth(t, register))
@@ -307,8 +334,12 @@ func TestRegisteredAtManifestSize(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.puts = map[string]int{}
-				if _, err := register(t.Context(), w, back); !errors.Is(err, reviewindex.ErrRegistered) {
-					t.Errorf("got %v, want ErrRegistered", err)
+				want := reviewindex.ErrRegistered
+				if name == "approval" {
+					want = nil
+				}
+				if _, err := register(t.Context(), w, back); !errors.Is(err, want) {
+					t.Errorf("got %v, want %v", err, want)
 				}
 				if len(s.puts) != 0 || !bytes.Equal(storedManifest(t, s), before) {
 					t.Errorf("sent %v, want nothing and an unchanged manifest", s.puts)
@@ -321,7 +352,7 @@ func TestRegisteredAtManifestSize(t *testing.T) {
 // A refusal follows a CAS with an unknown outcome only on a newer manifest, where
 // that CAS can no longer land.
 func TestRegisterManifestSizeAfterUnknown(t *testing.T) {
-	for name, register := range registrations() {
+	for name, register := range cappedCommits() {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := sizedSnapshot(t, MaxManifestSize-growth(t, register))
