@@ -756,7 +756,7 @@ The forge then compares every value with the operation it recorded.
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
 | 1 | `operation_id` | `string` | ULID that the forge assigned to this merge. |
-| 2 | `request_digest` | `bytes` | Digest of the merge request, 48 bytes. |
+| 2 | `request_digest` | `bytes` | Digest of the merge request, 48 bytes ([Spec 13, Storage API](13-storage-api.md), section 17). |
 | 3 | `marker` | `string` | The `marker` of the repository's `review` (Section 3.5). |
 | 4 | `forge_client_id` | `string` | ID of the forge client that asked for the merge. |
 | 5 | `repo_id` | `string` | ULID of the repository. |
@@ -792,9 +792,8 @@ As with the records of Section 3.5.8, a longer encoding of the same message is v
 
 A valid binding shows only that its fields are well formed.
 It doesn't show that the version is registered, that the branches are at these commits, that the digest matches the request or that the person may merge.
-For a merge that a person confirms in the browser, `request_digest` covers every other value of the binding ([ADR 0092](../adr/0092-browser-merge.md#ticket)).
-What it covers for other merges, how the values are encoded for it and how it is computed are not specified yet.
-[Spec 13, Storage API](13-storage-api.md) will define them.
+`request_digest` covers every other value of the binding, for every merge and its cancellation.
+[Spec 13, Storage API](13-storage-api.md), section 17, defines the bytes it is computed over.
 An operation record holds a binding (Section 3.5.11), and the entry bodies that will hold one are not specified yet.
 Nothing writes a binding yet.
 
@@ -1307,7 +1306,7 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 
 These rules look at one entry.
 They don't show that the version is registered with these refs and commits, that `latest_withdrawal_seq` names a withdrawal, that the digest is that of the request, or that the person may approve or withdraw.
-How the digest is computed is not specified yet ([ADR 0100](../adr/0100-review-request-digest.md)).
+[Spec 13, Storage API](13-storage-api.md), section 17, defines how the digest is computed.
 No server writes these entries yet.
 The commit that does is not specified yet.
 

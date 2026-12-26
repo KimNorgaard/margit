@@ -143,7 +143,7 @@ S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their t
       Entry bodies 20 to 22, `EnableReview`, `RegisterPullRequest` and `RegisterVersion`, which WAL read and `verify` handle.
       WAL read shows a registration without its body ([0090]).
       Nothing writes these records or entries yet.
-      [ADR 0100](adr/0100-review-request-digest.md) on the request digest is accepted (PR 947), but Spec 13 doesn't define the digest's byte form yet.
+      [Spec 13](spec/13-storage-api.md#17-review-request-digest) defines the request digest of ADR [0100](adr/0100-review-request-digest.md), and `pkg/api/reviewdigest` computes it, but nothing calls it yet.
       `MergeBinding` has a codec with its size limit and a fuzz target for its decoder.
       `ReviewOperation` has a codec for the receipts of approvals, withdrawals, merges and cancellations, with a fuzz target, but nothing writes one yet.
     - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
