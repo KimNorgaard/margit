@@ -295,25 +295,106 @@ func TestReviewRecordsPush(t *testing.T) {
 	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || m.GetSeq() != snap.Manifest.GetSeq()+2 || r.GetThroughSeq() != m.GetSeq() {
 		t.Fatalf("manifest %v, want version 3 with a complete index two commits later", m)
 	}
-	for _, tc := range []struct {
-		oid, account string
-		seq          uint64 // 0 for no record
-	}{
+	e.checkIntroducers(m, []introducer{
 		{c1, account, 0},
 		{c1, reviewindex.Unattributed, 0},
 		{c2, account, 0},
 		{c2, reviewindex.Unattributed, m.GetSeq() - 1},
 		{c3, account, m.GetSeq()},
 		{c3, reviewindex.Unattributed, 0},
-	} {
-		key, err := reviewindex.IntroducerKey(tc.oid, tc.account)
+	})
+}
+
+// introducer is a record that the review index should have, or should lack if
+// seq is 0.
+type introducer struct {
+	oid, account string
+	seq          uint64
+}
+
+func (e *env) checkIntroducers(m *margitv1.Manifest, want []introducer) {
+	e.t.Helper()
+	r := m.GetReview()
+	for _, w := range want {
+		key, err := reviewindex.IntroducerKey(w.oid, w.account)
 		if err != nil {
-			t.Fatal(err)
+			e.t.Fatal(err)
 		}
-		if rec, found, err := reviewindex.Lookup(t.Context(), e.s, e.id, r.GetRoot(), r.GetThroughSeq(), key); err != nil || found != (tc.seq > 0) || rec.Seq != tc.seq {
-			t.Errorf("commit %.7s by %s: seq %d, %t, %v, want seq %d", tc.oid, tc.account, rec.Seq, found, err, tc.seq)
+		if rec, found, err := reviewindex.Lookup(e.t.Context(), e.s, e.id, r.GetRoot(), r.GetThroughSeq(), key); err != nil || found != (w.seq > 0) || rec.Seq != w.seq {
+			e.t.Errorf("commit %.7s by %s: seq %d, %t, %v, want seq %d", w.oid, w.account, rec.Seq, found, err, w.seq)
 		}
 	}
+}
+
+// A commit that Alice introduced on a deleted branch counts toward the limit of
+// Bob's push, and keeps Alice as an introducer when Bob pushes it again.
+func TestReintroducedLimit(t *testing.T) {
+	const (
+		alice = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+		bob   = "01ARYZ6S41TSV4RRFFQ69G5FA2"
+	)
+	e := newEnv(t)
+	base := e.commit()
+	e.mustPush(line(zero, base, "refs/heads/main"), []string{base})
+	snap := waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, reviewMarker)
+	shared := e.chain(base, 1700000000)[0]
+	others := e.chain(shared, days(1700000001, 1000)...)
+
+	e.account = alice
+	if err := e.pushOn(snap, line(zero, shared, "refs/heads/alice"), []string{shared, "^" + base}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pushOn(e.manifest(), line(shared, zero, "refs/heads/alice"), noQuarantine); err != nil {
+		t.Fatal(err)
+	}
+
+	// No ref shows Bob's client that the repository has the shared commit, so the
+	// pack holds it again.
+	e.account = bob
+	pushBob := func(tip string) error {
+		return e.pushOn(e.manifest(), line(zero, tip, "refs/heads/bob"), []string{tip, "^" + base})
+	}
+	before, objects := e.manifest(), e.keys()
+	if err := pushBob(others[999]); !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "more than 1000 commits") {
+		t.Errorf("the shared commit and 1,000 others: %v, want a refusal", err)
+	}
+	if after := e.manifest(); after.Version != before.Version || !proto.Equal(after.Manifest, before.Manifest) {
+		t.Errorf("manifest %v, want it unchanged at %v", after.Manifest, before.Manifest)
+	}
+
+	// A push uploads its entry before the CAS, so no new object means no CAS.
+	if got := e.keys(); !slices.Equal(got, objects) {
+		t.Errorf("%d objects after the refusal, want the same %d", len(got), len(objects))
+	}
+
+	if err := pushBob(others[998]); err != nil {
+		t.Fatalf("the shared commit and 999 others: %v", err)
+	}
+	got, err := wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, seq := got.Manifest, snap.Manifest.GetSeq()
+	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || m.GetSeq() != seq+3 || m.GetReview().GetThroughSeq() != seq+3 {
+		t.Fatalf("manifest %v, want version 3 with a complete index at seq %d", m, seq+3)
+	}
+	e.checkIntroducers(m, []introducer{{shared, alice, seq + 1}, {shared, bob, seq + 3}, {shared, reviewindex.Unattributed, 0}})
+	for _, c := range others[:999] {
+		e.checkIntroducers(m, []introducer{{c, bob, seq + 3}})
+	}
+}
+
+// keys lists every key in the store.
+func (e *env) keys() []string {
+	e.t.Helper()
+	var keys []string
+	for o, err := range e.s.List(e.t.Context(), "", "") {
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		keys = append(keys, o.Key)
+	}
+	return keys
 }
 
 // The limit is 1,000 commits, and a deletion can push a retry over it.

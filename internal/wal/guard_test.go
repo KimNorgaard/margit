@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -265,6 +267,61 @@ func TestGuardRead(t *testing.T) {
 			}
 			if g.HighWater(repo) != want.Manifest.GetSeq() {
 				t.Fatalf("high-water seq %d, want %d", g.HighWater(repo), want.Manifest.GetSeq())
+			}
+		})
+	}
+}
+
+// A pod that starts now refuses a manifest that lost its review state in a
+// downgrade, because its head entry still signs that state. Version 1 has no
+// checksum that could show the change.
+func TestGuardRefusesDowngrade(t *testing.T) {
+	for _, version := range []uint32{1, manifest.SchemaVersion} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			s, _ := seeded(t)
+			snap := waltest.EnableReview(t, s, signingtest.Signer(), repo, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+			if _, err := guard(t, s).Read(t.Context(), repo); err != nil {
+				t.Fatalf("before the downgrade: %v", err)
+			}
+
+			m := proto.CloneOf(snap.Manifest)
+			m.SchemaVersion, m.Review = version, nil
+			b, err := proto.Marshal(m)
+			if version != 1 {
+				b, err = manifest.Encode(repo, m)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(snap.Version)); err != nil {
+				t.Fatal(err)
+			}
+
+			// The manifest decodes, and only its review state differs from what the
+			// head entry signs.
+			stored := read(t, s).Manifest
+			if stored.GetSchemaVersion() != version || stored.GetReview() != nil {
+				t.Fatalf("stored manifest %v, want version %d without review state", stored, version)
+			}
+			head := stored.GetEntries()[len(stored.GetEntries())-1]
+			_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := wal.StateHash(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(e.GetReviewSha384()) == 0 || !bytes.Equal(e.GetStateSha384(), state) {
+				t.Fatalf("head entry %v, want one that signs review state and the manifest's state", e)
+			}
+
+			g, refusals := newGuard(t, s)
+			if _, err := g.Read(t.Context(), repo); !errors.Is(err, wal.ErrStateRefused) || !strings.Contains(err.Error(), "signs review state, and the manifest has none") {
+				t.Errorf("Read = %v, want a refusal for the missing review state", err)
+			}
+			if refusals.Value() != 1 || g.HighWater(repo) != 0 {
+				t.Errorf("%v refusals and high-water seq %d, want 1 and 0", refusals.Value(), g.HighWater(repo))
 			}
 		})
 	}

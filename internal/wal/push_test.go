@@ -19,8 +19,10 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -419,37 +421,85 @@ func (b *beforeGet) Get(ctx context.Context, key string, v objectstore.Version) 
 }
 
 // The read-back returns the manifest it read, even when another push has
-// committed on top, with the version that manifest was read at.
+// committed on top, with the version that manifest was read at. With review
+// state, that manifest has the newer root, which records both introducers.
 func TestPushReadBackSnapshot(t *testing.T) {
-	s := fake.New(nil)
-	snap := setup(t, s)
-	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
+	const (
+		marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+		alice  = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+		bob    = "01ARYZ6S41TSV4RRFFQ69G5FA2"
+	)
+	for name, tt := range map[string]struct {
+		version uint32
+		last    string // Where the second push moves main.
+	}{
+		// The ref is back at its old value, so only the entry's key shows that
+		// the first push committed.
+		"version 2, ref restored": {manifest.SchemaVersion, oidA},
+		"version 3":               {manifest.ReviewSchemaVersion, oidC},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			snap := setup(t, s)
+			if tt.version == manifest.ReviewSchemaVersion {
+				snap = waltest.EnableReview(t, s, signingtest.Signer(), repo, marker)
+			}
+			push := func(s writerStore, account string, snap manifest.Snapshot, old, next string) (manifest.Snapshot, error) {
+				w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).WithReviewMarkers(map[string]string{repo: marker})
+				return w.PushReview(t.Context(), wal.Actor{AccountID: account}, repo, snap, move(old, next), nil, nil, wal.Review{
+					Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+						return []wal.IntroducedCommit{{OID: next}}, nil
+					},
+				})
+			}
+			s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()})
 
-	// The CAS landed at seq 2. Before the read-back, a second push commits
-	// seq 3.
-	var second error
-	bg := &beforeGet{Store: s, key: manifest.Key(repo), hook: func() {
-		cur, err := manifest.Read(t.Context(), s, repo)
-		if err != nil {
-			second = err
-			return
-		}
-		_, second = wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, cur, move(oidB, oidA), nil, nil)
-	}}
+			// The first push's CAS landed. Before its read-back, a second push
+			// commits.
+			var first, second manifest.Snapshot
+			var secondErr error
+			bg := &beforeGet{Store: s, key: manifest.Key(repo), hook: func() {
+				if first, secondErr = manifest.Read(t.Context(), s, repo); secondErr == nil {
+					second, secondErr = push(s, bob, first, oidB, tt.last)
+				}
+			}}
 
-	got, err := wal.NewWriter(bg, guard(t, bg), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
-	if err != nil || second != nil {
-		t.Fatalf("Push: %v, second push: %v", err, second)
-	}
-	stored, err := manifest.Read(t.Context(), s, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.Manifest.GetSeq() != 3 {
-		t.Fatalf("store at seq %d, want 3", stored.Manifest.GetSeq())
-	}
-	if got.Version != stored.Version || !proto.Equal(got.Manifest, stored.Manifest) {
-		t.Fatalf("returned %v at %q, store has %v at %q", got.Manifest, got.Version, stored.Manifest, stored.Version)
+			got, err := push(bg, alice, snap, oidA, oidB)
+			if err != nil || secondErr != nil {
+				t.Fatalf("Push: %v, second push: %v", err, secondErr)
+			}
+			stored, err := guard(t, s).Read(t.Context(), repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, seq := stored.Manifest, snap.Manifest.GetSeq()
+			if m.GetSchemaVersion() != tt.version || m.GetSeq() != seq+2 || mainAt(t, s) != tt.last {
+				t.Fatalf("store has %v, want version %d at seq %d with main at %s", m, tt.version, seq+2, tt.last)
+			}
+			if got.Version != stored.Version || got.Version != second.Version || !proto.Equal(got.Manifest, m) {
+				t.Fatalf("returned %v at %q, store has %v at %q", got.Manifest, got.Version, m, stored.Version)
+			}
+			if tt.version != manifest.ReviewSchemaVersion {
+				return
+			}
+
+			r := got.Manifest.GetReview()
+			if r.GetThroughSeq() != seq+2 || r.GetRoot().GetKey() == first.Manifest.GetReview().GetRoot().GetKey() {
+				t.Errorf("review state %v, want the second push's root", r)
+			}
+			for _, want := range []struct {
+				oid, account string
+				seq          uint64
+			}{{oidB, alice, seq + 1}, {tt.last, bob, seq + 2}} {
+				key, err := reviewindex.IntroducerKey(want.oid, want.account)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rec, found, err := reviewindex.Lookup(t.Context(), s, repo, r.GetRoot(), r.GetThroughSeq(), key); err != nil || !found || rec.Seq != want.seq {
+					t.Errorf("introducer %s of %.7s: seq %d, %t, %v, want seq %d", want.account, want.oid, rec.Seq, found, err, want.seq)
+				}
+			}
+		})
 	}
 }
 
