@@ -21,7 +21,7 @@ A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
 This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
-Section 17 lists what later revisions add.
+Section 17 defines the digest of a review request, which no route uses yet, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
 This spec gives the rules a schema can't express, such as the order of the checks and what a response may reveal.
@@ -1039,7 +1039,104 @@ The write access route tells such a holder where a person may write, and lets no
 The active accounts route of the sessions also needs the reviewer secret.
 A compromised forge holds both secrets, so with the session of a visitor who may write it can check any account ID it knows or guesses.
 
-## 17. Not specified yet
+## 17. Review request digest
+
+A client that loses the reply to an approval or a merge sends the request again.
+Storage must then tell the same request from another one that reuses its operation ID.
+It will therefore record a digest of each request that approves, withdraws, merges or cancels, and compare the digest of a later request with it ([ADR 0100](../adr/0100-review-request-digest.md)).
+The forge computes the digest of a merge too, and it can run another release than storage.
+The digest is therefore computed over the bytes below and not over the JSON body or a protobuf message, because two encoders can write the same values differently.
+
+The routes that take these requests, and how they compare and record the digest, are not specified yet.
+Nothing records a request digest yet.
+Once a release can write a receipt, these bytes stay fixed, because a changed form would turn the retry of a recorded request into a conflict.
+
+### 17.1. Bytes
+
+The digest is SHA-384 without a key, 48 bytes long.
+It is computed over these bytes, in this order.
+
+1. The 23 ASCII bytes `margit.v1.ReviewRequest`.
+1. One zero byte (`0x00`).
+1. The kind of the operation, `merge`, `approve` or `withdraw`, as a length and its ASCII bytes.
+1. The values of that kind, in the order of section 17.2.
+
+Every value except a sequence number is written as its length in bytes and then the bytes themselves.
+A length and a sequence number each take 8 bytes, big-endian.
+The lengths keep the values apart, so moving a byte from the end of one value to the start of the next changes the digest.
+
+- An implementation MUST compute a request digest over exactly these bytes, because storage will refuse a merge if the forge's digest differs from its own.
+
+IDs, the marker, the subject and OIDs are the bytes of their text, in the forms of [Spec 4, Data formats](04-formats.md), section 3.5.10.
+A ref is its raw bytes, because Git allows names that aren't UTF-8.
+An implementation that first turned a ref into text could give two branches the same digest.
+
+A digest shows only that two requests have the same values.
+It doesn't show that a value is well formed or that the caller may do anything, and it has no key, so anyone who knows the values can compute it.
+
+### 17.2. Values
+
+| Place | `merge` | `approve` | `withdraw` |
+| --- | --- | --- | --- |
+| 1 | Operation ID | Operation ID | Operation ID |
+| 2 | Marker | Marker | Marker |
+| 3 | Forge client ID | Repository ID | Repository ID |
+| 4 | Repository ID | Pull request ID | Pull request ID |
+| 5 | Pull request ID | Version ID | Version ID |
+| 6 | Version ID | Caller's account ID | Caller's account ID |
+| 7 | Source ref | Caller's subject | Caller's subject |
+| 8 | Target ref | Source ref | Account ID of the reviewer whose approval is withdrawn |
+| 9 | Source OID | Target ref | |
+| 10 | Target OID | Source OID | |
+| 11 | Merge base | Target OID | |
+| 12 | Actor's account ID | Merge base | |
+| 13 | Actor's subject | Sequence number of the latest withdrawal | |
+
+The values of `merge` are the fields of `MergeBinding` in the order of their field numbers, without `request_digest`.
+A cancellation has no kind of its own.
+It names the binding of the merge it cancels and has the digest of that merge.
+Both will use the same receipt key, the forge client ID with the operation ID, and both will commit through a compare-and-swap of the manifest, so at most one of them commits.
+The order of the commits decides which one, and the order of arrival doesn't.
+A merge that arrives first can stall before its compare-and-swap, and a cancellation that arrives later then finds no receipt and can commit before it.
+The merge loses its compare-and-swap, and a lookup under the shared key then finds the receipt of the cancellation.
+
+An approval names the latest withdrawal of the caller's approval of that version by the `seq` of its commit, which is what a withdrawal record holds ([Spec 4, Data formats](04-formats.md), section 3.5.9).
+An approval that states there is none has `0` in that place.
+No commit has the sequence number `0`, so the two can't be confused.
+
+The token ID, the issue time of the credential, the session and the deadline are not covered.
+A person whose token was renewed between two sends of a request therefore gets the same digest.
+
+### 17.3. Test vectors
+
+The vectors use these values.
+The source ref ends in the byte `0xe9` and isn't valid UTF-8.
+
+| Value | Bytes |
+| --- | --- |
+| Operation ID | `01KDA000000000000000000001` |
+| Marker | `initial-01KDA000000000000000000002` |
+| Forge client ID | `forge-1` |
+| Repository ID | `01KDA000000000000000000003` |
+| Pull request ID | `01KDA000000000000000000004` |
+| Version ID | `01KDA000000000000000000005` |
+| Account ID of the caller or actor | `01KDA000000000000000000006` |
+| Subject of the caller or actor | `oidc-0123456789abcdef0123456789abcdef:alice` |
+| Source ref | `refs/heads/caf` followed by the byte `0xe9` |
+| Target ref | `refs/heads/main` |
+| Source OID | The digit `1`, 40 times |
+| Target OID | The digit `2`, 40 times |
+| Merge base | The digit `3`, 40 times |
+
+| Request | Bytes hashed | Digest in hexadecimal |
+| --- | --- | --- |
+| `merge`, and its cancellation | 505 | `33d400e8c7e718de92102830317976b6c02d7451f326ab261c11b4e87821964a31d4d96d20f21ab5ea5e05f651a439f0` |
+| `approve` without an earlier withdrawal | 500 | `bbf9801a7c82da6732b00354031a97a390fb9aa31c2b15b0cce2c0c6664641cc1c510ee268e3b3b7d71fb92973f04a4b` |
+| `approve` that names the withdrawal with sequence number 42 | 500 | `5fe546a7ac6afd8a6b68dbe86385e5a337220ad34bd97999523d7d7c93ab49cfe37f0f7dc545478aa7f616d8b8992be4` |
+| `withdraw` of the caller's own approval | 337 | `4404b4db5e85f9298f516a7f74f4932765a11457795ce58d12dbb96fbb03a002a5cb0bab191bdf9ad4c635f997eab391` |
+| `withdraw` of the approval of `01KDA000000000000000000007` | 337 | `b0f8421c02d5a1d0d290d60b4dc7ab54621fb887ef7d7db2dba89cdee08953cb28f59db85b7eb69b69f374b7825924a7` |
+
+## 18. Not specified yet
 
 - Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
