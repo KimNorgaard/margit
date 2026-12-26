@@ -4,6 +4,7 @@ package margit.v1;
 
 import "google/protobuf/timestamp.proto";
 import "margit/v1/manifest.proto";
+import "margit/v1/review.proto";
 
 option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 
@@ -49,6 +50,8 @@ message Entry {
     SetDefaultBranch set_default_branch = 18;
     SetVisibility set_visibility = 19;
     EnableReview enable_review = 20;
+    RegisterPullRequest register_pull_request = 21;
+    RegisterVersion register_version = 22;
   }
 }
 
@@ -91,4 +94,25 @@ message SetVisibility {
 message EnableReview {
   // The marker the entry puts in Manifest.review, initial-<ulid>.
   string marker = 1;
+}
+
+// RegisterPullRequest registers a pull request with its first version. The
+// entry's actor is the opener and the version's author. No release writes it
+// yet. See docs/adr/0087-review-storage.md.
+message RegisterPullRequest {
+  // The pull request's ID, a ULID. The ID of the first version is in
+  // pull_request.
+  string pull_request_id = 1;
+  ReviewPullRequest pull_request = 2;
+  ReviewVersion first_version = 3;
+}
+
+// RegisterVersion registers a later version of a pull request. The entry's
+// actor is its author. No release writes it yet. See
+// docs/adr/0087-review-storage.md.
+message RegisterVersion {
+  // The IDs of the pull request and the version, both ULIDs.
+  string pull_request_id = 1;
+  string version_id = 2;
+  ReviewVersion version = 3;
 }

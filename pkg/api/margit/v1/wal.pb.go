@@ -167,6 +167,8 @@ type Entry struct {
 	//	*Entry_SetDefaultBranch
 	//	*Entry_SetVisibility
 	//	*Entry_EnableReview
+	//	*Entry_RegisterPullRequest
+	//	*Entry_RegisterVersion
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -317,6 +319,24 @@ func (x *Entry) GetEnableReview() *EnableReview {
 	return nil
 }
 
+func (x *Entry) GetRegisterPullRequest() *RegisterPullRequest {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_RegisterPullRequest); ok {
+			return x.RegisterPullRequest
+		}
+	}
+	return nil
+}
+
+func (x *Entry) GetRegisterVersion() *RegisterVersion {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_RegisterVersion); ok {
+			return x.RegisterVersion
+		}
+	}
+	return nil
+}
+
 type isEntry_Body interface {
 	isEntry_Body()
 }
@@ -341,6 +361,14 @@ type Entry_EnableReview struct {
 	EnableReview *EnableReview `protobuf:"bytes,20,opt,name=enable_review,json=enableReview,proto3,oneof"`
 }
 
+type Entry_RegisterPullRequest struct {
+	RegisterPullRequest *RegisterPullRequest `protobuf:"bytes,21,opt,name=register_pull_request,json=registerPullRequest,proto3,oneof"`
+}
+
+type Entry_RegisterVersion struct {
+	RegisterVersion *RegisterVersion `protobuf:"bytes,22,opt,name=register_version,json=registerVersion,proto3,oneof"`
+}
+
 func (*Entry_Push) isEntry_Body() {}
 
 func (*Entry_CreateRepository) isEntry_Body() {}
@@ -350,6 +378,10 @@ func (*Entry_SetDefaultBranch) isEntry_Body() {}
 func (*Entry_SetVisibility) isEntry_Body() {}
 
 func (*Entry_EnableReview) isEntry_Body() {}
+
+func (*Entry_RegisterPullRequest) isEntry_Body() {}
+
+func (*Entry_RegisterVersion) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -681,11 +713,140 @@ func (x *EnableReview) GetMarker() string {
 	return ""
 }
 
+// RegisterPullRequest registers a pull request with its first version. The
+// entry's actor is the opener and the version's author. No release writes it
+// yet. See docs/adr/0087-review-storage.md.
+type RegisterPullRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The pull request's ID, a ULID. The ID of the first version is in
+	// pull_request.
+	PullRequestId string             `protobuf:"bytes,1,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	PullRequest   *ReviewPullRequest `protobuf:"bytes,2,opt,name=pull_request,json=pullRequest,proto3" json:"pull_request,omitempty"`
+	FirstVersion  *ReviewVersion     `protobuf:"bytes,3,opt,name=first_version,json=firstVersion,proto3" json:"first_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterPullRequest) Reset() {
+	*x = RegisterPullRequest{}
+	mi := &file_margit_v1_wal_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterPullRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterPullRequest) ProtoMessage() {}
+
+func (x *RegisterPullRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterPullRequest.ProtoReflect.Descriptor instead.
+func (*RegisterPullRequest) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *RegisterPullRequest) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *RegisterPullRequest) GetPullRequest() *ReviewPullRequest {
+	if x != nil {
+		return x.PullRequest
+	}
+	return nil
+}
+
+func (x *RegisterPullRequest) GetFirstVersion() *ReviewVersion {
+	if x != nil {
+		return x.FirstVersion
+	}
+	return nil
+}
+
+// RegisterVersion registers a later version of a pull request. The entry's
+// actor is its author. No release writes it yet. See
+// docs/adr/0087-review-storage.md.
+type RegisterVersion struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The IDs of the pull request and the version, both ULIDs.
+	PullRequestId string         `protobuf:"bytes,1,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string         `protobuf:"bytes,2,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	Version       *ReviewVersion `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterVersion) Reset() {
+	*x = RegisterVersion{}
+	mi := &file_margit_v1_wal_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterVersion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterVersion) ProtoMessage() {}
+
+func (x *RegisterVersion) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterVersion.ProtoReflect.Descriptor instead.
+func (*RegisterVersion) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *RegisterVersion) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *RegisterVersion) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *RegisterVersion) GetVersion() *ReviewVersion {
+	if x != nil {
+		return x.Version
+	}
+	return nil
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
 	"\n" +
-	"\x13margit/v1/wal.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18margit/v1/manifest.proto\"Y\n" +
+	"\x13margit/v1/wal.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18margit/v1/manifest.proto\x1a\x16margit/v1/review.proto\"Y\n" +
 	"\vSignedEntry\x12\x14\n" +
 	"\x05entry\x18\x01 \x01(\fR\x05entry\x124\n" +
 	"\n" +
@@ -694,7 +855,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xfa\x04\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\x99\x06\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -710,7 +871,9 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x11create_repository\x18\x11 \x01(\v2\x1b.margit.v1.CreateRepositoryH\x00R\x10createRepository\x12K\n" +
 	"\x12set_default_branch\x18\x12 \x01(\v2\x1b.margit.v1.SetDefaultBranchH\x00R\x10setDefaultBranch\x12A\n" +
 	"\x0eset_visibility\x18\x13 \x01(\v2\x18.margit.v1.SetVisibilityH\x00R\rsetVisibility\x12>\n" +
-	"\renable_review\x18\x14 \x01(\v2\x17.margit.v1.EnableReviewH\x00R\fenableReviewB\x06\n" +
+	"\renable_review\x18\x14 \x01(\v2\x17.margit.v1.EnableReviewH\x00R\fenableReview\x12T\n" +
+	"\x15register_pull_request\x18\x15 \x01(\v2\x1e.margit.v1.RegisterPullRequestH\x00R\x13registerPullRequest\x12G\n" +
+	"\x10register_version\x18\x16 \x01(\v2\x1a.margit.v1.RegisterVersionH\x00R\x0fregisterVersionB\x06\n" +
 	"\x04body\"[\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
@@ -730,7 +893,16 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x03old\x18\x01 \x01(\x0e2\x15.margit.v1.VisibilityR\x03old\x12'\n" +
 	"\x03new\x18\x02 \x01(\x0e2\x15.margit.v1.VisibilityR\x03new\"&\n" +
 	"\fEnableReview\x12\x16\n" +
-	"\x06marker\x18\x01 \x01(\tR\x06markerB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x06marker\x18\x01 \x01(\tR\x06marker\"\xbd\x01\n" +
+	"\x13RegisterPullRequest\x12&\n" +
+	"\x0fpull_request_id\x18\x01 \x01(\tR\rpullRequestId\x12?\n" +
+	"\fpull_request\x18\x02 \x01(\v2\x1c.margit.v1.ReviewPullRequestR\vpullRequest\x12=\n" +
+	"\rfirst_version\x18\x03 \x01(\v2\x18.margit.v1.ReviewVersionR\ffirstVersion\"\x8c\x01\n" +
+	"\x0fRegisterVersion\x12&\n" +
+	"\x0fpull_request_id\x18\x01 \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x02 \x01(\tR\tversionId\x122\n" +
+	"\aversion\x18\x03 \x01(\v2\x18.margit.v1.ReviewVersionR\aversionB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -744,7 +916,7 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
 	(*Signature)(nil),             // 1: margit.v1.Signature
@@ -755,27 +927,36 @@ var file_margit_v1_wal_proto_goTypes = []any{
 	(*SetDefaultBranch)(nil),      // 6: margit.v1.SetDefaultBranch
 	(*SetVisibility)(nil),         // 7: margit.v1.SetVisibility
 	(*EnableReview)(nil),          // 8: margit.v1.EnableReview
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 10: margit.v1.Pack
-	(Visibility)(0),               // 11: margit.v1.Visibility
+	(*RegisterPullRequest)(nil),   // 9: margit.v1.RegisterPullRequest
+	(*RegisterVersion)(nil),       // 10: margit.v1.RegisterVersion
+	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
+	(*Pack)(nil),                  // 12: margit.v1.Pack
+	(Visibility)(0),               // 13: margit.v1.Visibility
+	(*ReviewPullRequest)(nil),     // 14: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),         // 15: margit.v1.ReviewVersion
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	9,  // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	11, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
 	7,  // 5: margit.v1.Entry.set_visibility:type_name -> margit.v1.SetVisibility
 	8,  // 6: margit.v1.Entry.enable_review:type_name -> margit.v1.EnableReview
-	4,  // 7: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	10, // 8: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	11, // 9: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	11, // 10: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	9,  // 7: margit.v1.Entry.register_pull_request:type_name -> margit.v1.RegisterPullRequest
+	10, // 8: margit.v1.Entry.register_version:type_name -> margit.v1.RegisterVersion
+	4,  // 9: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	12, // 10: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	13, // 11: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	13, // 12: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	14, // 13: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
+	15, // 14: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
+	15, // 15: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -784,12 +965,15 @@ func file_margit_v1_wal_proto_init() {
 		return
 	}
 	file_margit_v1_manifest_proto_init()
+	file_margit_v1_review_proto_init()
 	file_margit_v1_wal_proto_msgTypes[2].OneofWrappers = []any{
 		(*Entry_Push)(nil),
 		(*Entry_CreateRepository)(nil),
 		(*Entry_SetDefaultBranch)(nil),
 		(*Entry_SetVisibility)(nil),
 		(*Entry_EnableReview)(nil),
+		(*Entry_RegisterPullRequest)(nil),
+		(*Entry_RegisterVersion)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -797,7 +981,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

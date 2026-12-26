@@ -611,11 +611,21 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 | `set_visibility` | `old` and `new`, each `public` or `private` |
 | `enable_review` | `marker`, the review marker of the repository ([Spec 4, Data formats](04-formats.md), section 4.7) |
 
-Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, and none is set for an entry body this server doesn't know.
+Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in two cases where none is.
+The first is an entry body this server doesn't know.
+The second is a registration, `RegisterPullRequest` or `RegisterVersion` ([Spec 4, Data formats](04-formats.md), section 4.8).
 `ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
 `WALEntry` leaves out the `actor_account_id` of the stored entry.
 Branch names in `create_repository` and `set_default_branch` have each run of bytes that aren't valid UTF-8 replaced by one U+FFFD.
+
+Storage commits a registration before the forge publishes the pull request or version, and the forge may never publish it.
+Storage can't tell the two cases apart, so the log hides the content of every registration ([ADR 0090](../adr/0090-browser-review-actions.md#registration-and-retries)).
+
+- A server MUST NOT return the pull request ID, version ID, refs or commits of a registration in a `WALEntry`.
+
+The entry still appears with its other fields, because leaving it out would be a silent hole.
+A reader therefore learns that the `actor` changed something at that `time`, and can guess that it was a registration.
 
 ## 10. Audit log
 
@@ -761,7 +771,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
-   `EnableReview` changes none of the three, so there is nothing to undo.
+   `EnableReview`, `RegisterPullRequest` and `RegisterVersion` change none of the three, so there is nothing to undo.
    `CreateRepository` requires no refs, its default branch and private visibility.
    A failed requirement is a problem keyed by the entry, and the replay stops.
    The replay also stops at the first sequence break and at an entry it can't read, which the walk reports.

@@ -240,6 +240,10 @@ func (g *golden) checkSeen() {
 
 		// No release writes it before `margit-store review enable` exists.
 		"margit.v1.EnableReview": true,
+
+		// No release writes them before the registration routes exist.
+		"margit.v1.RegisterPullRequest": true,
+		"margit.v1.RegisterVersion":     true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()

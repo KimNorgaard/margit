@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/compact"
@@ -449,6 +450,86 @@ func TestVerifyEnableReviewCorrupt(t *testing.T) {
 	rep := v.report(t)
 	if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, "marker isn't initial-<ulid>") {
 		t.Errorf("problems %v, want the marker of %s", rep.Problems, d.GetKey())
+	}
+}
+
+const (
+	pullRequestID   = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+	firstVersionID  = "01ARYZ6S41TSV4RRFFQ69G5FA2"
+	secondVersionID = "01ARYZ6S41TSV4RRFFQ69G5FA3"
+)
+
+// registrations returns entries without a sequence that register a pull request
+// and a second version of it.
+func registrations() (pullRequest, version *margitv1.Entry) {
+	const account = "01ARYZ6S41TSV4RRFFQ69G5FA0"
+	subject := authn.HumanSubject("https://issuer.example", "alice")
+	v := &margitv1.ReviewVersion{
+		AuthorAccountId: account, AuthorSubject: subject,
+		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
+	}
+	pullRequest = &margitv1.Entry{Actor: subject, ActorAccountId: account, Body: &margitv1.Entry_RegisterPullRequest{
+		RegisterPullRequest: &margitv1.RegisterPullRequest{
+			PullRequestId: pullRequestID,
+			PullRequest: &margitv1.ReviewPullRequest{
+				OpenerAccountId: account, OpenerSubject: subject,
+				SourceRef: []byte("refs/heads/\xff"), TargetRef: []byte("refs/heads/main"), FirstVersionId: firstVersionID,
+			},
+			FirstVersion: v,
+		},
+	}}
+	version = &margitv1.Entry{Actor: subject, ActorAccountId: account, Body: &margitv1.Entry_RegisterVersion{
+		RegisterVersion: &margitv1.RegisterVersion{PullRequestId: pullRequestID, VersionId: secondVersionID, Version: v},
+	}}
+	return pullRequest, version
+}
+
+// A signed registration by someone other than the entry's actor is damage in
+// its own entry.
+func TestVerifyRegisterCorrupt(t *testing.T) {
+	pr, ver := registrations()
+	for want, e := range map[string]*margitv1.Entry{"the opener isn't the entry's actor": pr, "the author isn't the entry's actor": ver} {
+		v := newVerifyEnv(t)
+		m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+		m.Seq++
+		e.Seq, e.RepoId, e.StateSha384, e.ActorAccountId = m.GetSeq(), v.id, stateHash(t, m), firstVersionID
+		raw, err := proto.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := v.putSigned(t, m.GetSeq(), raw)
+		m.Entries = append(m.GetEntries(), d)
+		v.putManifest(t, m)
+		rep := v.report(t)
+		if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, want) {
+			t.Errorf("problems %v, want %q for %s", rep.Problems, want, d.GetKey())
+		}
+	}
+}
+
+// A log that starts with a signed review entry has no creation. The entry is
+// valid apart from its sequence, and its state hash matches the manifest.
+func TestVerifyReviewWithoutCreation(t *testing.T) {
+	pr, ver := registrations()
+	enable := &margitv1.Entry{Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}}}
+	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver} {
+		t.Run(name, func(t *testing.T) {
+			v := newVerifyEnv(t)
+			m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+			m.Seq, m.Checkpoint = 1, nil
+			e.Seq, e.RepoId, e.StateSha384 = 1, v.id, stateHash(t, m)
+			raw, err := proto.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := v.putSigned(t, 1, raw)
+			m.Entries = []*margitv1.ObjectRef{d}
+			v.putManifest(t, m)
+			rep := v.report(t)
+			if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, "sequence 1") {
+				t.Errorf("problems %v, want the sequence of %s", rep.Problems, d.GetKey())
+			}
+		})
 	}
 }
 
