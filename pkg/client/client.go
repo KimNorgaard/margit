@@ -75,8 +75,9 @@ type Client struct {
 	hc        *http.Client
 	userAgent string
 
-	// reviewerClient is the forge's credential for one ActiveAccounts call. It
-	// is set only on the copy of the client that makes the call.
+	// reviewerClient is the forge's credential for one ActiveAccounts call, with
+	// a token or a session. It is set only on the copy of the client that makes
+	// the call.
 	reviewerClient string
 }
 

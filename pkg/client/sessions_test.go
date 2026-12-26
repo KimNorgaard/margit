@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -270,6 +271,158 @@ func TestSessionWriteAccess(t *testing.T) {
 
 	if _, err := NewSessions("http://example.org", "forge", nil).WriteAccess(t.Context(), "session", "digest", "acme", "widgets"); err == nil {
 		t.Error("accepted HTTP")
+	}
+}
+
+func TestSessionActiveAccounts(t *testing.T) {
+	const (
+		repo   = `{"repository_id":"` + activeRepo + `",`
+		ok     = repo + `"account_ids":["` + activeB + `"]}`
+		denied = `{"message":"leak","code":"write_denied"}`
+		wrong  = `{"message":"leak","code":"invalid_reviewer_client","request_id":"leak"}`
+	)
+	both := []string{activeA, activeB}
+	for name, tc := range map[string]struct {
+		code    int
+		body    string
+		ids     []string
+		want    []string // nil means an error
+		is      error
+		status  int    // of the *Error, or 0 for none
+		errCode string // the Code of the *Error
+	}{
+		"subset":                {code: 200, body: ok, ids: both, want: []string{activeB}},
+		"none active":           {code: 200, body: repo + `"account_ids":[]}`, ids: both, want: []string{}},
+		"empty":                 {code: 200, body: repo + `"account_ids":[]}`, ids: []string{}, want: []string{}},
+		"nil":                   {code: 200, body: repo + `"account_ids":[]}`, want: []string{}},
+		"denied":                {code: 403, body: denied, ids: both, is: ErrWriteDenied, status: 403},
+		"wrong session secret":  {code: 403, body: `{"message":"invalid client credentials","request_id":"leak"}`, ids: both, status: 403},
+		"wrong reviewer secret": {code: 403, body: wrong, ids: both, status: 403, errCode: CodeInvalidReviewerClient},
+		"other code":            {code: 403, body: `{"message":"leak","code":"leak"}`, ids: both, status: 403},
+		"403 not JSON":          {code: 403, body: `write_denied leak`, ids: both, status: 403},
+		"denied, other status":  {code: 401, body: denied, ids: both, status: 401},
+		"secret, other status":  {code: 401, body: wrong, ids: both, status: 401},
+		"older storage":         {code: 404, body: `{"message":"not found","request_id":"leak"}`, ids: both, is: ErrActiveAccountsUnavailable},
+		"404 empty":             {code: 404, ids: both, is: ErrActiveAccountsUnavailable},
+		"no repository":         {code: 404, body: `{"message":"repository not found","request_id":"leak"}`, ids: both, status: 404},
+		"malformed request":     {code: 400, body: `{"message":"leak"}`, ids: both, status: 400},
+		"undecided":             {code: 503, body: `{"message":"leak"}`, ids: both, status: 503},
+		"redirect":              {code: 307, body: ok, ids: both, status: 307},
+		"other success":         {code: 202, body: ok, ids: both},
+		"no content":            {code: 204, ids: both},
+		"empty body":            {code: 200, ids: both},
+		"null":                  {code: 200, body: `null`, ids: both},
+		"no repository ID":      {code: 200, body: `{"account_ids":[]}`, ids: both},
+		"malformed ID":          {code: 200, body: `{"repository_id":"leak","account_ids":[]}`, ids: both},
+		"no list":               {code: 200, body: `{"repository_id":"` + activeRepo + `"}`, ids: both},
+		"null list":             {code: 200, body: repo + `"account_ids":null}`, ids: both},
+		"ID nobody asked for":   {code: 200, body: ok, ids: []string{activeA}},
+		"all active":            {code: 200, body: repo + `"account_ids":["` + activeA + `","` + activeB + `"]}`, ids: both, want: both},
+		"other order":           {code: 200, body: repo + `"account_ids":["` + activeB + `","` + activeA + `"]}`, ids: both},
+		"repeated account ID":   {code: 200, body: repo + `"account_ids":["` + activeA + `","` + activeA + `"]}`, ids: both},
+		"repeated in both":      {code: 200, body: repo + `"account_ids":["` + activeA + `","` + activeA + `"]}`, ids: []string{activeA, activeA}},
+		"repeated field":        {code: 200, body: repo + `"account_ids":[],"account_ids":[]}`, ids: both},
+		"unknown field":         {code: 200, body: repo + `"account_ids":[],"token":"leak"}`, ids: both},
+		"trailing data":         {code: 200, body: ok + ok, ids: both},
+		"over the limit":        {code: 200, body: strings.Repeat(" ", 8192) + ok, ids: both},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var n int
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n++
+				b, _ := io.ReadAll(r.Body)
+				if r.Method != http.MethodPost || r.URL.String() != "/-/sessions/active-accounts" ||
+					r.Header.Get("Authorization") != "Bearer forge" || r.Header.Get("Content-Type") != "application/json" ||
+					!slices.Equal(r.Header.Values("Margit-Reviewer-Client"), []string{activeSecret}) {
+					t.Errorf("wrong request %s %s", r.Method, r.URL)
+				}
+				list := ""
+				if len(tc.ids) > 0 {
+					list = `"` + strings.Join(tc.ids, `","`) + `"`
+				}
+				if want := `{"account_ids":[` + list + `],"digest":"digest","id":"session","org":"acme","repo":"widgets"}`; string(b) != want {
+					t.Errorf("sent %s, want %s", b, want)
+				}
+				w.Header().Set("Location", "/leak")
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			got, err := NewSessions(srv.URL, "forge", srv.Client()).ActiveAccounts(t.Context(), SessionActiveQuery{ID: "session", Digest: "digest", Org: "acme", Repo: "widgets", Credential: activeSecret, AccountIDs: tc.ids})
+			if n != 1 {
+				t.Errorf("%d requests, want 1", n)
+			}
+			if tc.want != nil {
+				if err != nil || got.RepositoryId != activeRepo || !slices.Equal(got.AccountIds, tc.want) {
+					t.Fatalf("got %+v, %v, want %v", got, err, tc.want)
+				}
+				return
+			}
+			if got != nil || err == nil {
+				t.Fatalf("got %+v, %v, want an error", got, err)
+			}
+			for _, sentinel := range []error{ErrWriteDenied, ErrActiveAccountsUnavailable, ErrWriteAccessUnavailable, ErrSignInRefused} {
+				if errors.Is(err, sentinel) != errors.Is(tc.is, sentinel) {
+					t.Errorf("%v, want %v", err, tc.is)
+				}
+			}
+			e, ok := errors.AsType[*Error](err)
+			if ok != (tc.status != 0) || ok && *e != (Error{StatusCode: tc.status, Message: http.StatusText(tc.status), Code: tc.errCode}) {
+				t.Errorf("%#v, want an *Error with only status %d and code %q", err, tc.status, tc.errCode)
+			}
+			if strings.Contains(err.Error(), "leak") {
+				t.Errorf("%v has text from the response", err)
+			}
+		})
+	}
+}
+
+// Nothing is sent without an HTTPS origin or a well-formed reviewer secret, and
+// a transport error keeps no text.
+func TestSessionActiveAccountsNotSent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		base, credential string
+		sent             bool
+	}{
+		"plain HTTP":    {"http://git.example", activeSecret, false},
+		"no host":       {"https:git.example", activeSecret, false},
+		"userinfo":      {"https://user:pw@git.example", activeSecret, false},
+		"path":          {"https://git.example/sub", activeSecret, false},
+		"query":         {"https://git.example?a=b", activeSecret, false},
+		"empty query":   {"https://git.example?", activeSecret, false},
+		"fragment":      {"https://git.example#a", activeSecret, false},
+		"bare #":        {"https://git.example#", activeSecret, false},
+		"slash, bare #": {"https://git.example/#", activeSecret, false},
+		"no secret":     {"https://git.example", "", false},
+		"padded secret": {"https://git.example", activeSecret + "=", false},
+		"newline":       {"https://git.example", activeSecret + "\n", false},
+		"line break":    {"https://git.example", activeSecret[:42] + "\n", false},
+		"trailing bits": {"https://git.example", activeSecret[:42] + "B", false},
+		"transport":     {"https://git.example", activeSecret, true},
+	} {
+		sent := false
+		s := NewSessions(tc.base, "forge", &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+			sent = true
+			return nil, errors.New("leak " + activeSecret)
+		})})
+		got, err := s.ActiveAccounts(t.Context(), SessionActiveQuery{ID: "session", Digest: "digest", Org: "acme", Repo: "widgets", Credential: tc.credential})
+		if got != nil || err != errSession || sent != tc.sent { //nolint:errorlint // A wrapped error could hold a secret.
+			t.Errorf("%s: %+v, %v, sent %v, want %v and sent %v", name, got, err, sent, errSession, tc.sent)
+		}
+	}
+}
+
+// The reviewer secret goes with the active accounts call only.
+func TestSessionActiveAccountsSecretStays(t *testing.T) {
+	var headers [][]string
+	s := NewSessions("https://git.example", "forge", &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		headers = append(headers, r.Header.Values("Margit-Reviewer-Client"))
+		return nil, errors.New("down")
+	})})
+	_, _ = s.ActiveAccounts(t.Context(), SessionActiveQuery{ID: "session", Digest: "digest", Org: "acme", Repo: "widgets", Credential: activeSecret})
+	_, _ = s.WriteAccess(t.Context(), "session", "digest", "acme", "widgets")
+	if len(headers) != 2 || !slices.Equal(headers[0], []string{activeSecret}) || len(headers[1]) != 0 {
+		t.Errorf("reviewer secrets sent: %v, want one on the first request only", headers)
 	}
 }
 
