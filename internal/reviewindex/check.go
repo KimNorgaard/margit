@@ -28,9 +28,9 @@ func CheckResultKey(oid, checkContext, reporter string) ([]byte, error) {
 	switch {
 	case !validOID(oid):
 		return nil, fmt.Errorf("%w: OID", ErrKey)
-	case !validContext(checkContext):
+	case !ValidCheckContext(checkContext):
 		return nil, fmt.Errorf("%w: check context", ErrKey)
-	case !validReporter(reporter):
+	case !ValidReporter(reporter):
 		return nil, fmt.Errorf("%w: reporter", ErrKey)
 	}
 
@@ -84,7 +84,7 @@ func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 	case seq < 2:
 		// Sequence 1 always creates the repository.
 		return errors.New("sequence below 2")
-	case !validContext(c.GetContext()):
+	case !ValidCheckContext(c.GetContext()):
 		return errors.New("invalid context")
 	case c.GetState() < margitv1.CheckState_CHECK_STATE_PENDING || c.GetState() > margitv1.CheckState_CHECK_STATE_SKIPPED:
 		return errors.New("invalid state")
@@ -96,7 +96,7 @@ func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 		return fmt.Errorf("description over the limit of %d bytes", maxDescriptionSize)
 	case !validTargetURL(c.GetTargetUrl()):
 		return errors.New("invalid target URL")
-	case !validReporter(c.GetReporterSubject()):
+	case !ValidReporter(c.GetReporterSubject()):
 		return errors.New("invalid reporter")
 	case !ulid.Valid(c.GetTokenId()):
 		return errors.New("invalid token ID")
@@ -106,11 +106,14 @@ func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 	return nil
 }
 
-func validContext(s string) bool {
+// ValidCheckContext reports whether s can name a check. The rules are in
+// docs/spec/04-formats.md, section 3.5.1.
+func ValidCheckContext(s string) bool {
 	return len(s) >= 1 && len(s) <= maxContextSize && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
-func validReporter(subject string) bool {
+// ValidReporter reports whether subject is the full subject of a service account.
+func ValidReporter(subject string) bool {
 	name, ok := strings.CutPrefix(subject, "serviceaccount:")
 
 	// CheckOrg copies the name into its error, so the size is checked first.

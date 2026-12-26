@@ -65,6 +65,18 @@ message RefPolicyRule {
   // It is uint64 because decoders truncate a larger varint to fit a uint32,
   // which could turn it into 0.
   uint64 required_approvals = 2;
+  // At most 20, sorted by context and then reporter, no duplicates. With any,
+  // only a merge moves the branch, also at 0 approvals. A policy has at most 100
+  // distinct pairs. See docs/adr/0098-required-status-checks.md.
+  repeated RequiredCheck required_checks = 3;
+}
+
+// RequiredCheck names a check that must succeed before a merge.
+message RequiredCheck {
+  // Check name, matched byte for byte.
+  string context = 1;
+  // The only service account whose result counts, as serviceaccount:<name>.
+  string reporter = 2;
 }
 
 // Visibility decides who may read a repository. Readers treat every value

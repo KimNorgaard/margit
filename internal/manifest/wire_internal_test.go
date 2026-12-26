@@ -202,6 +202,7 @@ func TestRefPolicyRefusedBeforeDecoding(t *testing.T) {
 	forms := map[string][]byte{
 		"one policy":         many,
 		"many policies":      split,
+		"many checks":        bytesField(refPolicyField, bytesField(policyRulesField, bytes.Repeat(bytesField(ruleChecksField, nil), 20000))),
 		"long name":          bytesField(refPolicyField, rule(8<<20)),
 		"long names":         bytesField(refPolicyField, bytes.Repeat(rule(2<<10), names)),
 		"names in policies":  bytes.Repeat(bytesField(refPolicyField, rule(2<<10)), names),
@@ -257,6 +258,39 @@ func TestRefPolicyRuleCount(t *testing.T) {
 	// A policy that isn't a message is refused too.
 	if _, err := Decode(reviewRepo, withChecksum(append(b, bytesField(refPolicyField, []byte{0x12, 5})...))); !errors.Is(err, ErrCorrupt) {
 		t.Errorf("truncated rule: got %v, want ErrCorrupt", err)
+	}
+}
+
+// The limit on required checks counts those of all rules in all policies. Unlike
+// CheckRefPolicy, it also applies where one rule has them all.
+func TestRefPolicyCheckCount(t *testing.T) {
+	m := protected()
+	m.RefPolicy = nil
+	plain := marshal(t, m)
+	policy := func(rules, checks int) []byte {
+		rule := bytesField(policyRulesField, bytes.Repeat(bytesField(ruleChecksField, nil), checks))
+		return bytesField(refPolicyField, bytes.Repeat(rule, rules))
+	}
+	for name, tc := range map[string]struct {
+		policies []byte
+		refused  bool
+	}{
+		"2,000 in 100 rules":       {policy(100, 20), false},
+		"2,000 in one rule":        {policy(1, 2000), false},
+		"2,001 in one rule":        {policy(1, 2001), true},
+		"2,001 in three rules":     {policy(3, 667), true},
+		"2,000 in joined policies": {slices.Concat(policy(1, 1000), policy(1, 1000)), false},
+		"2,001 in joined policies": {slices.Concat(policy(1, 1000), policy(1, 1001)), true},
+	} {
+		_, err := open(withChecksum(slices.Concat(plain, tc.policies)))
+		if refused := errors.Is(err, ErrCorrupt) && errors.Is(err, ErrRefPolicy); refused != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s: open = %v, want refused %t", name, err, tc.refused)
+		}
+	}
+
+	// A rule that isn't a message is refused too.
+	if _, err := open(withChecksum(slices.Concat(plain, bytesField(refPolicyField, bytesField(policyRulesField, []byte{0x1a, 5}))))); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("truncated check: got %v, want ErrCorrupt", err)
 	}
 }
 

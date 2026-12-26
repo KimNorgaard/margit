@@ -31,7 +31,7 @@ func (RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates 
 		switch {
 		case !ok:
 			continue
-		case rule.GetRequiredApprovals() > 0:
+		case rule.GetRequiredApprovals() > 0 || len(rule.GetRequiredChecks()) > 0:
 			return denied("%q moves only through a merge", u.GetRef())
 		case u.GetNewOid() == "":
 			return denied("%q can't be deleted", u.GetRef())

@@ -203,7 +203,8 @@ If neither the bucket nor any backup has an intact version of the node, a new `r
   The first one leaves a gap that never closes, so putting the old marker or the node back later doesn't bring review back.
 - Storage refuses every registration, approval, withdrawal, merge and cancel, and earlier approvals no longer count.
   The forge can still read the receipts of earlier merges, unless the lost node is on the path to them.
-- A branch whose rule requires approvals can't move until an admin lowers the number ([ADR 0093](adr/0093-ref-policy.md#restore)).
+- A branch whose rule requires approvals or checks can't move until an admin lowers the number to 0 and removes the checks ([ADR 0093](adr/0093-ref-policy.md#restore), [ADR 0098](adr/0098-required-status-checks.md#consequences)).
+  No release can set a ref policy yet.
 - `verify` keeps reporting the node, because the marker repairs nothing.
 
 1. Stop collaboration writes in the forge for this repository, and let the running ones finish.

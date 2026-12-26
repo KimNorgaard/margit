@@ -466,6 +466,7 @@ func TestPushAdmission(t *testing.T) {
 func TestPushRefPolicy(t *testing.T) {
 	e := newEnv(t, allow)
 	waltest.SetRefPolicy(t, e.s, signingtest.Signer(), e.id, &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
+		{Ref: []byte("refs/heads/checked"), RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}}},
 		{Ref: []byte("refs/heads/main")},
 		{Ref: []byte("refs/heads/reviewed"), RequiredApprovals: 1},
 	}})
@@ -481,10 +482,11 @@ func TestPushRefPolicy(t *testing.T) {
 		args []string
 		show string
 	}{
-		"force push":         {[]string{"--force", "origin", "main~1:main"}, "accepts only a fast-forward"},
-		"delete":             {[]string{"origin", ":main"}, "can't be deleted"},
-		"create":             {[]string{"origin", "main:reviewed"}, "moves only through a merge"},
-		"one refused of two": {[]string{"--force", "origin", "main~1:dev", "main~1:main"}, "accepts only a fast-forward"},
+		"force push":          {[]string{"--force", "origin", "main~1:main"}, "accepts only a fast-forward"},
+		"delete":              {[]string{"origin", ":main"}, "can't be deleted"},
+		"create":              {[]string{"origin", "main:reviewed"}, "moves only through a merge"},
+		"create with a check": {[]string{"origin", "main:checked"}, "moves only through a merge"},
+		"one refused of two":  {[]string{"--force", "origin", "main~1:dev", "main~1:main"}, "accepts only a fast-forward"},
 	} {
 		out, err := gitErr(t, w, append([]string{"push"}, tc.args...)...)
 		if err == nil || !strings.Contains(out, "the ref policy refuses the push") || !strings.Contains(out, tc.show) {

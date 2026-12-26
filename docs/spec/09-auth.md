@@ -1180,12 +1180,15 @@ An administrator has to change the policy, and that leaves an entry in the log.
   Updates include deletes of refs that don't exist.
 - A rule applies to the ref whose name equals its `ref` byte for byte, and a ref without a rule needs no check.
 
-| Update of a branch with a rule | `required_approvals` is `0` | `1` or more |
+| Update of a branch with a rule | `required_approvals` is `0` and `required_checks` is empty | `required_approvals` is `1` or more, or `required_checks` isn't empty |
 | --- | --- | --- |
 | Fast-forward | Allowed | Refused |
 | Create | Allowed | Refused |
 | Not a fast-forward | Refused | Refused |
 | Delete, also of a branch that doesn't exist | Refused | Refused |
+
+A branch with required checks moves only through a merge, even at `0` approvals ([ADR 0098](../adr/0098-required-status-checks.md#rule)).
+The pod doesn't look up check results on a push, so it refuses the push also when every check has succeeded.
 
 An update is a fast-forward when the old commit is the new one or an ancestor of it.
 Git decides that, with `git merge-base --is-ancestor`.
@@ -1322,5 +1325,6 @@ This document relies on the specifications and companion documents below.
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
+- [ADR 0098](../adr/0098-required-status-checks.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
 - [ADR 0083](../adr/0083-account-suspension.md).

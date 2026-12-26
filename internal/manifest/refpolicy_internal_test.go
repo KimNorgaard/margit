@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -33,6 +34,20 @@ func TestRulesJSONSize(t *testing.T) {
 			t.Errorf("%q: rulesJSONSize = %d, %v, want %d", refs, got, err, len(want))
 		}
 	}
+
+	// A rule without checks keeps its form next to one with checks.
+	want := `[{"ref":"a","ref_raw":"YQ==","required_approvals":0,"required_checks":[{"context":"<\"\\\u2029\u00e6>","reporter":"serviceaccount:ci"},{"context":"x","reporter":"serviceaccount:b"}]},` +
+		`{"ref":"b","ref_raw":"Yg==","required_approvals":10}]`
+	want = strings.Replace(want, `\u00e6`, "\u00e6", 1)
+	rules := []*margitv1.RefPolicyRule{
+		{Ref: []byte("a"), RequiredChecks: []*margitv1.RequiredCheck{
+			{Context: "<\"\\\u2029\u00e6>", Reporter: "serviceaccount:ci"}, {Context: "x", Reporter: "serviceaccount:b"},
+		}},
+		{Ref: []byte("b"), RequiredApprovals: 10, RequiredChecks: []*margitv1.RequiredCheck{}},
+	}
+	if got, err := rulesJSONSize(rules); err != nil || got != len(want) {
+		t.Errorf("with checks: rulesJSONSize = %d, %v, want %d", got, err, len(want))
+	}
 }
 
 // The stored bytes and checksums were computed outside Go from the field tables
@@ -41,6 +56,10 @@ const (
 	policyHead   = "08041210070707070707070707070707070707071803223b0a0f726566732f68656164732f6d61696e1228313131313131313131313131313131313131313131313131313131313131313131313131313131313a0f726566732f68656164732f6d61696e"
 	policyReview = "5aa0010a22696e697469616c2d30314152595a365334315453563452524646513639473546415610031a780a427265706f732f30314a46303030303030303030303030303030303030303030302f7265766965772f30314152595a365334315453563452524646513639473546415710081a30050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505050505"
 	policyField  = "62410a1a30314152595a365334315453563452524646513639473546415612130a0f726566732f68656164732f6d61696e1002120e0a0c726566732f68656164732fe9"
+
+	// A policy with one rule, which has 0 approvals and one required check.
+	policyChecksField = "624e0a1a30314152595a365334315453563452524646513639473546415612300a0f726566732f68656164732f6d61696e1a1d0a0863692f6275696c641211736572766963656163636f756e743a6369"
+	policyChecksSum   = "5230814f05943c92d0fbbb6bb8234affd49f0589a04b6bfcb772525208ccfff8c91694ecd0c2cea7ef6b6fc7bd355fa82b9c"
 
 	// The checksums of a manifest without and with policyReview.
 	policySum       = "5230820cc4e77b24409dd9f2612d8b404ff7d9689b88775c2296619056b083c54c64f3d0e14e51b43365dfe1ad97d18c3730"
@@ -61,6 +80,16 @@ func protected() *margitv1.Manifest {
 	return m
 }
 
+// protectedChecked returns a version 4 manifest with a required check.
+func protectedChecked() *margitv1.Manifest {
+	m := protected()
+	m.RefPolicy.Rules = []*margitv1.RefPolicyRule{{
+		Ref:            []byte("refs/heads/main"),
+		RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}},
+	}}
+	return m
+}
+
 func protectedReviewed() *margitv1.Manifest {
 	m := protected()
 	m.Review = reviewed().GetReview()
@@ -74,6 +103,7 @@ func TestRefPolicyStoredBytes(t *testing.T) {
 	}{
 		"without review": {protected(), policyHead + policyField + policySum},
 		"with review":    {protectedReviewed(), policyHead + policyReview + policyField + policyReviewSum},
+		"with a check":   {protectedChecked(), policyHead + policyChecksField + policyChecksSum},
 	} {
 		b, err := Encode(reviewRepo, tc.m)
 		if got := hex.EncodeToString(b); err != nil || got != tc.stored {
@@ -129,6 +159,11 @@ func TestRefPolicyRefused(t *testing.T) {
 		"empty policy":            {func(m *margitv1.Manifest) { m.RefPolicy = &margitv1.RefPolicy{} }, ErrRefPolicy},
 		"unknown field in policy": {func(m *margitv1.Manifest) { m.GetRefPolicy().ProtoReflect().SetUnknown(unknownField()) }, ErrRefPolicy},
 		"unknown field in rule":   {func(m *margitv1.Manifest) { m.GetRefPolicy().GetRules()[1].ProtoReflect().SetUnknown(unknownField()) }, ErrRefPolicy},
+		"unknown field in check": {func(m *margitv1.Manifest) {
+			m.RefPolicy = protectedChecked().GetRefPolicy()
+			m.GetRefPolicy().GetRules()[0].GetRequiredChecks()[0].ProtoReflect().SetUnknown(unknownField())
+		}, ErrRefPolicy},
+		"invalid check":           {func(m *margitv1.Manifest) { m.RefPolicy.Rules[1].RequiredChecks = []*margitv1.RequiredCheck{{}} }, ErrRefPolicy},
 		"invalid last rule":       {func(m *margitv1.Manifest) { m.RefPolicy.Rules[1].RequiredApprovals = 101 }, ErrRefPolicy},
 		"empty review":            {func(m *margitv1.Manifest) { m.Review = &margitv1.ReviewState{} }, ErrCorrupt},
 		"future through_seq":      {func(m *margitv1.Manifest) { m.Review.ThroughSeq = 4 }, ErrCorrupt},
@@ -247,6 +282,7 @@ func FuzzDecodeRefPolicy(f *testing.F) {
 		func(*margitv1.Manifest) {},
 		func(m *margitv1.Manifest) { m.Review = nil },
 		func(m *margitv1.Manifest) { m.RefPolicy.Rules = nil },
+		func(m *margitv1.Manifest) { m.RefPolicy = protectedChecked().GetRefPolicy() },
 		func(m *margitv1.Manifest) { m.ProtoReflect().SetUnknown(unknownField()) },
 
 		// The rest are invalid.
