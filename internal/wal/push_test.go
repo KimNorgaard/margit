@@ -67,7 +67,7 @@ func setup(t *testing.T, s writerStore) manifest.Snapshot {
 func put(t *testing.T, s objectstore.Putter, m *margitv1.Manifest, cond objectstore.Condition) {
 	t.Helper()
 	encode := manifest.Encode
-	if m.GetSchemaVersion() > manifest.ReviewSchemaVersion {
+	if m.GetSchemaVersion() > manifest.RefPolicySchemaVersion {
 		encode = func(_ string, m *margitv1.Manifest) ([]byte, error) { return proto.Marshal(m) }
 	}
 	b, err := encode(repo, m)
@@ -686,7 +686,7 @@ func TestPushReadBackErrors(t *testing.T) {
 		s := fake.New(nil)
 		snap := setup(t, s)
 		m := proto.CloneOf(snap.Manifest)
-		m.SchemaVersion = manifest.ReviewSchemaVersion + 1
+		m.SchemaVersion = manifest.RefPolicySchemaVersion + 1
 		put(t, s, m, objectstore.IfMatch(snap.Version))
 
 		start := time.Now()

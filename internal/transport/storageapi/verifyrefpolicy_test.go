@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -24,6 +25,14 @@ func mainPolicy(revision string, approvals uint64) *margitv1.RefPolicy {
 	return &margitv1.RefPolicy{
 		Revision: revision,
 		Rules:    []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: approvals}},
+	}
+}
+
+// removePolicy leaves m as a valid manifest without a ref policy.
+func removePolicy(m *margitv1.Manifest) {
+	m.SchemaVersion, m.RefPolicy = manifest.SchemaVersion, nil
+	if m.GetReview() != nil {
+		m.SchemaVersion = manifest.ReviewSchemaVersion
 	}
 }
 
@@ -86,7 +95,7 @@ func TestVerifyRefPolicyHash(t *testing.T) {
 		want   []problem
 	}{
 		"match":           {func(*testing.T, *reviewVerify, []byte) {}, nil},
-		"removed":         {func(_ *testing.T, v *reviewVerify, _ []byte) { v.m.RefPolicy = nil }, []problem{{0, removed}}},
+		"removed":         {func(_ *testing.T, v *reviewVerify, _ []byte) { removePolicy(v.m) }, []problem{{0, removed}}},
 		"other approvals": {func(_ *testing.T, v *reviewVerify, _ []byte) { v.m.RefPolicy.Rules[0].RequiredApprovals = 0 }, []problem{{0, other}}},
 		"other revision":  {func(_ *testing.T, v *reviewVerify, _ []byte) { v.m.RefPolicy.Revision = next }, []problem{{0, other}}},
 		"unsigned": {func(t *testing.T, v *reviewVerify, _ []byte) {
@@ -95,7 +104,7 @@ func TestVerifyRefPolicyHash(t *testing.T) {
 		}, []problem{{0, added}, {1, replayed}}},
 		"removed with the head's hash": {func(t *testing.T, v *reviewVerify, _ []byte) {
 			t.Helper()
-			v.m.RefPolicy = nil
+			removePolicy(v.m)
 			v.resign(t, 0, func(e *margitv1.Entry) { e.RefPolicySha384 = nil })
 		}, []problem{{1, replayed}}},
 		"replaced": {func(t *testing.T, v *reviewVerify, _ []byte) {
@@ -138,7 +147,7 @@ func TestVerifyRefPolicyHash(t *testing.T) {
 				if !review {
 					v.m.Review, wantNodes = nil, nil
 				}
-				v.m.RefPolicy = mainPolicy(revision, 1)
+				v.m.SchemaVersion, v.m.RefPolicy = 4, mainPolicy(revision, 1)
 				hash := policyHash(t, v.m.GetRefPolicy())
 				v.add(t, func(e *margitv1.Entry) { setsPolicy(t, e, nil, v.m.GetRefPolicy()) })
 				v.add(t, func(e *margitv1.Entry) { keepsState(e, hash) })

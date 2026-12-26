@@ -33,11 +33,7 @@ func codecs() []codec {
 			return m
 		}, encode, decode},
 		{ReviewSchemaVersion, reviewed, encode, decode},
-		{
-			refPolicyVersion, protected,
-			func(m *margitv1.Manifest) ([]byte, error) { return encodeRefPolicy(reviewRepo, m) },
-			func(b []byte) (*margitv1.Manifest, error) { return decodeRefPolicy(reviewRepo, b) },
-		},
+		{RefPolicySchemaVersion, protected, encode, decode},
 	}
 }
 
@@ -221,10 +217,9 @@ func TestRefPolicyRefusedBeforeDecoding(t *testing.T) {
 		decode func(b []byte) (*margitv1.Manifest, error)
 		want   error
 	}{
-		"version 2":            {plain.valid(), plain.decode, ErrCorrupt},
-		"version 3":            {review.valid(), review.decode, ErrCorrupt},
-		"version 4":            {policy.valid(), policy.decode, ErrRefPolicy},
-		"version 4, in Decode": {policy.valid(), plain.decode, ErrSchemaVersion},
+		"version 2": {plain.valid(), plain.decode, ErrCorrupt},
+		"version 3": {review.valid(), review.decode, ErrCorrupt},
+		"version 4": {policy.valid(), policy.decode, ErrRefPolicy},
 	} {
 		for form, field := range forms {
 			b := withChecksum(slices.Concat(marshal(t, tc.m), field))
@@ -251,16 +246,16 @@ func TestRefPolicyRuleCount(t *testing.T) {
 		m.RefPolicy.Rules = append(m.RefPolicy.Rules, &margitv1.RefPolicyRule{Ref: []byte{'r', 'e', 'f', 's', '/', 'h', 'e', 'a', 'd', 's', '/', 'a' + byte(i/10), 'a' + byte(i%10)}})
 	}
 	b := marshal(t, m)
-	if _, err := decodeRefPolicy(reviewRepo, withChecksum(b)); err != nil {
+	if _, err := Decode(reviewRepo, withChecksum(b)); err != nil {
 		t.Errorf("%d rules: %v", MaxRefPolicyRules, err)
 	}
 	last := bytesField(policyRulesField, bytesField(1, []byte("refs/heads/z")))
-	if _, err := decodeRefPolicy(reviewRepo, withChecksum(append(b, bytesField(refPolicyField, last)...))); !errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrRefPolicy) {
+	if _, err := Decode(reviewRepo, withChecksum(append(b, bytesField(refPolicyField, last)...))); !errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrRefPolicy) {
 		t.Errorf("%d rules: got %v, want ErrCorrupt and ErrRefPolicy", MaxRefPolicyRules+1, err)
 	}
 
 	// A policy that isn't a message is refused too.
-	if _, err := decodeRefPolicy(reviewRepo, withChecksum(append(b, bytesField(refPolicyField, []byte{0x12, 5})...))); !errors.Is(err, ErrCorrupt) {
+	if _, err := Decode(reviewRepo, withChecksum(append(b, bytesField(refPolicyField, []byte{0x12, 5})...))); !errors.Is(err, ErrCorrupt) {
 		t.Errorf("truncated rule: got %v, want ErrCorrupt", err)
 	}
 }
@@ -273,22 +268,22 @@ func TestRefPolicyStoredSize(t *testing.T) {
 	plain := marshal(t, m)
 	half := bytesField(refPolicyField, bytesField(98, make([]byte, MaxRefPolicyJSON/2-5)))
 	atLimit := slices.Concat(plain, half, half)
-	if _, err := open(withChecksum(atLimit), refPolicyVersion); err != nil {
+	if _, err := open(withChecksum(atLimit)); err != nil {
 		t.Errorf("%d bytes: %v", MaxRefPolicyJSON, err)
 	}
 	over := slices.Concat(atLimit, bytesField(refPolicyField, []byte{0x10, 0}))
-	if _, err := open(withChecksum(over), refPolicyVersion); !errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrRefPolicy) {
+	if _, err := open(withChecksum(over)); !errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrRefPolicy) {
 		t.Errorf("%d bytes: got %v, want ErrCorrupt and ErrRefPolicy", MaxRefPolicyJSON+2, err)
 	}
 
 	// 61,438 bytes as JSON. A longer name needs at least 61,441.
 	m = protected()
 	m.RefPolicy.Rules = []*margitv1.RefPolicyRule{{Ref: append([]byte("refs/heads/"), bytes.Repeat([]byte("a"), 26299)...)}}
-	b, err := encodeRefPolicy(reviewRepo, m)
+	b, err := Encode(reviewRepo, m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decodeRefPolicy(reviewRepo, b); err != nil {
+	if _, err := Decode(reviewRepo, b); err != nil {
 		t.Errorf("largest name: %v", err)
 	}
 }

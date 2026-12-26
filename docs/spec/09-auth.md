@@ -1203,8 +1203,7 @@ A policy that makes the manifest unreadable fails the request before this check 
 
 A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 
-No reader accepts a manifest with a `ref_policy` yet, so no push meets a rule today.
-The check comes first, so that the release that accepts such a manifest also enforces it.
+No operation sets a policy yet, so a push meets a rule only if the stored manifest already has one.
 The check on a merge is not specified yet.
 
 ## 10. HTTP status behavior

@@ -283,6 +283,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3 or 4 ([ADR 0087](adr/0087-review-storage.md)).
   They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite of a version 3 manifest stays version 3.
   They refuse a ref policy in schema versions 1 to 3, because it needs version 4 ([ADR 0093](adr/0093-ref-policy.md)).
+  They also refuse a version 4 manifest whose ref policy is missing or invalid, and a rewrite of a version 4 manifest stays version 4 and keeps the policy.
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
@@ -687,7 +688,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 ### Ref policy
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-Pushes enforce a policy, but nothing can store one yet ([planned design](planned-design.md#ref-policy)).
+Pushes enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A policy has at most 100 rules, one per branch and sorted by name, and a revision that is new on every write.
@@ -699,7 +700,7 @@ Pushes enforce a policy, but nothing can store one yet ([planned design](planned
 - A `SetRefPolicy` entry records the old and the new policy, and `verify` replays these entries.
   Readers refuse an entry with an invalid policy, or one that doesn't sign the policy it sets.
 - A manifest with a policy has schema version 4, with or without review state.
-  Every pod still refuses that version, and the first release that accepts it is one that enforces the policy.
+  Every pod reads that version and enforces its policy on pushes.
 
 `admission.RefChecker` is the interface of the check, and `policy.RefChecker` implements it.
 
@@ -731,7 +732,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   Readers refuse one whose reporter or token isn't the entry's actor and token, or that names a human account.
 - WAL read shows such an entry without the commit and the result, and `verify` replays it as no change.
 - Only a manifest with review state, in schema version 3 or 4, can name an index.
-  Pods read a valid version 3 manifest and maintain its index, and they refuse version 4.
+  Pods read a valid manifest of either version and maintain its index.
   No production code writes a check result or a `ReportCheck` entry.
 
 [Spec 4](spec/04-formats.md#3512-check-result-records) defines the record and [the entry](spec/04-formats.md#412-reportcheck).

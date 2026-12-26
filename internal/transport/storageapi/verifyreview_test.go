@@ -22,6 +22,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -330,18 +331,40 @@ func TestVerifyWithoutReview(t *testing.T) {
 	}
 }
 
-// TestVerifyStoredReview verifies a stored version 3 manifest through the API,
-// before and after its root is damaged.
+// TestVerifyStoredReview verifies stored manifests of versions 3 and 4 through the
+// API, before and after the root is damaged.
 func TestVerifyStoredReview(t *testing.T) {
-	v := newReviewVerify(t, 8, false)
-	v.m.SchemaVersion = manifest.ReviewSchemaVersion
-	v.putManifest(t, v.m)
-	if rep := v.report(t); rep.Seq != 8 || rep.Entries != 8 || rep.Packs != 2 || len(rep.Problems) != 0 {
-		t.Errorf("report %v, want 8 entries, 2 packs and no problem", rep)
-	}
-	root := v.m.GetReview().GetRoot().GetKey()
-	v.overwrite(t, root, []byte("junk"))
-	if got := problems(v.report(t)); !slices.Equal(got, []string{root}) {
-		t.Errorf("problems with %q, want only the root %s", got, root)
+	for name, tc := range map[string]struct {
+		review, policy bool
+		seq            uint64
+	}{
+		"review":                {review: true, seq: 8},
+		"ref policy":            {policy: true, seq: 9},
+		"review and ref policy": {review: true, policy: true, seq: 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newReviewVerify(t, 8, false)
+			if tc.review {
+				v.m.SchemaVersion = manifest.ReviewSchemaVersion
+			} else {
+				v.m.Review = nil
+				v.resign(t, 0, func(e *margitv1.Entry) { e.ReviewSha384 = nil })
+			}
+			v.putManifest(t, v.m)
+			if tc.policy {
+				v.m = waltest.SetRefPolicy(t, v.s, signingtest.Signer(), v.id, mainPolicy("01JF000000000000000000000P", 1)).Manifest
+			}
+			if rep := v.report(t); rep.Seq != tc.seq || rep.Entries != tc.seq || rep.Packs != 2 || len(rep.Problems) != 0 {
+				t.Errorf("report %v, want %d entries, 2 packs and no problem", rep, tc.seq)
+			}
+			if !tc.review {
+				return
+			}
+			root := v.m.GetReview().GetRoot().GetKey()
+			v.overwrite(t, root, []byte("junk"))
+			if got := problems(v.report(t)); !slices.Equal(got, []string{root}) {
+				t.Errorf("problems with %q, want only the root %s", got, root)
+			}
+		})
 	}
 }

@@ -6,8 +6,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 
 // Manifest is the current state of one repository, rewritten by CAS.
 message Manifest {
-  // 2, or 3 with review state. A reader also accepts 1, which has no sha384,
-  // and refuses versions it doesn't know.
+  // 2, 3 with review state, or 4 with a ref policy. A reader also accepts 1,
+  // which has no sha384, and refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so manifest versions never repeat.
   bytes writer_token = 2;
@@ -31,7 +31,7 @@ message Manifest {
   // Schema version 3 requires it, and version 4 can have it. Readers and
   // writers refuse it in versions 1 and 2. See docs/adr/0087-review-storage.md.
   ReviewState review = 11;
-  // Reserved for schema version 4. Readers and writers refuse it in every other
+  // Schema version 4 requires it. Readers and writers refuse it in every other
   // version. See docs/adr/0093-ref-policy.md.
   RefPolicy ref_policy = 12;
 }
@@ -48,8 +48,8 @@ message ReviewState {
   ObjectRef root = 3;
 }
 
-// RefPolicy is the ref policy of one repository. Nothing stores one yet. Readers
-// refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
+// RefPolicy is the ref policy of one repository. No operation sets one yet.
+// Readers refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
 message RefPolicy {
   // A ULID, new on every policy write.
   string revision = 1;
