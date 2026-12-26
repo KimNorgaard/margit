@@ -201,12 +201,13 @@ func (p *idp) redeem(_ context.Context, code, nonce, verifier string) (string, w
 }
 
 type authEnv struct {
-	store *sessionStore
-	idp   *idp
-	auth  webui.Auth
-	api   *client.Client
-	logs  bytes.Buffer
-	now   time.Time
+	formatter webui.Formatter // set before pod
+	store     *sessionStore
+	idp       *idp
+	auth      webui.Auth
+	api       *client.Client
+	logs      bytes.Buffer
+	now       time.Time
 
 	// pods are two forge processes with the same configuration.
 	pods [2]http.Handler
@@ -249,7 +250,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 }
 
 func (e *authEnv) pod(auth webui.Auth) http.Handler {
-	return webui.New(e.api, &auth, slog.New(slog.NewJSONHandler(&e.logs, nil)))
+	return webui.New(e.api, &auth, e.formatter, slog.New(slog.NewJSONHandler(&e.logs, nil)))
 }
 
 // browser keeps cookies by name, as a browser does for one site.

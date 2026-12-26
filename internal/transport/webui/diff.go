@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"html/template"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -62,8 +63,8 @@ type diffFile struct {
 	// Notes are git's remarks about the file, such as a new mode.
 	Notes []string
 
-	// Rows are the lines of a unified diff. A split one has Pairs in their
-	// place.
+	// Rows are the lines of the file. A page with a split diff has Pairs in
+	// their place.
 	Rows  []diffRow
 	Pairs []diffPair
 
@@ -79,6 +80,7 @@ type diffRow struct {
 	Kind     string
 	Old, New int
 	Text     string
+	HTML     template.HTML // Text with colors, or empty
 }
 
 // diffPair is a line of a split diff. Hunk is set on a hunk header, which has
@@ -90,6 +92,7 @@ type diffPair struct {
 
 type diffSide struct {
 	Kind, Text string
+	HTML       template.HTML // as in diffRow
 	Number     int
 }
 
@@ -165,9 +168,6 @@ func (v *view) parseDiff(patch string) (d *diff, large bool) {
 		f.Closed = isGenerated(f.path) || f.Additions+f.Deletions > maxAutoLines
 		d.Additions += f.Additions
 		d.Deletions += f.Deletions
-		if v.DiffOptions.Split {
-			f.Pairs, f.Rows = pairs(f.Rows), nil
-		}
 		return true
 	}
 	for line := range strings.Lines(patch) {
@@ -223,6 +223,7 @@ func (v *view) parseDiff(patch string) (d *diff, large bool) {
 		d.Files[0].Closed = false
 	}
 	d.Tree = v.fileTree(sortedFiles(d.Files), 0)
+	v.color(d)
 	return d, false
 }
 
@@ -351,23 +352,26 @@ func pairs(rows []diffRow) []diffPair {
 				left, right = len(result), len(result)
 			}
 			last = &at(left).Left
-			*last = diffSide{r.Kind, r.Text, r.Old}
+			*last = diffSide{r.Kind, r.Text, r.HTML, r.Old}
 			left++
 			continue
 		case kindAdd:
 			last = &at(right).Right
-			*last = diffSide{r.Kind, r.Text, r.New}
+			*last = diffSide{r.Kind, r.Text, r.HTML, r.New}
 			right++
 			continue
 		case kindMeta: // "\ No newline at end of file" is about the line before.
 			if last != nil {
 				last.Text += "\n" + r.Text
+				if last.HTML != "" {
+					last.HTML += template.HTML("\n" + template.HTMLEscapeString(r.Text)) // #nosec G203 -- The text is escaped.
+				}
 			}
 			continue
 		case kindHunk:
 			result, last = append(result, diffPair{Hunk: r.Text}), nil
 		default:
-			result = append(result, diffPair{Left: diffSide{"", r.Text, r.Old}, Right: diffSide{"", r.Text, r.New}})
+			result = append(result, diffPair{Left: diffSide{"", r.Text, r.HTML, r.Old}, Right: diffSide{"", r.Text, r.HTML, r.New}})
 			last = &result[len(result)-1].Right
 		}
 		left, right = len(result), len(result)

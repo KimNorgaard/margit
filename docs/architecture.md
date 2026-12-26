@@ -1262,9 +1262,20 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
 - Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
-- Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
+- Repository text is escaped by `html/template`, except the text that is formatted, and links are built from the raw bytes of names.
+- Markdown and code are formatted on the server ([ADR 0103](adr/0103-rendered-repository-text.md)).
+  `internal/markup` starts the forge's own binary with the subcommand `render`, because neither goldmark nor chroma can be stopped inside a process.
+  The child gets no environment, no secret and no network address, and returns one result for each text.
+- The parent allows 2 children at a time, 300 ms for a text, 1 second and 8 MiB of HTML for a page, and kills the child after that.
+  A child exits at 128 MiB of memory, and on Linux the kernel ends it after 2 seconds of CPU time or at 256 MiB.
+  Text without a result is shown escaped, with a notice.
+- The HTML of Markdown is parsed as a browser would and written again with only the allowed tags and attributes, until reading it changes nothing.
+  So no text can close an element of margit's page.
+- Formatted text sits in an element with the class `md`.
+  Its IDs start with `md-`, and no rule for margit's own elements in the style sheet matches in it, which `TestStyleKeepsOutOfFormattedText` checks.
+- A file page redirects to the directory page if the path is a directory, because a link in Markdown doesn't say what it leads to.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
-  A repository's root directory also shows its README as escaped text, with the limits of a file page, so the largest page is about 11 MiB of HTML.
+  A repository's root directory also shows its README, with the limits of a file page, so the largest page is about 11 MiB of HTML, or 8 MiB more if its text is formatted.
   If the README can't be read within 5 seconds, the page says so and still lists the files.
 - A directory page shows the last commit that changed each entry.
   Storage finds them with `git last-modified` on each request, and `git log` where that fails, without an index ([Spec 13](spec/13-storage-api.md#831-last-commits)).
@@ -1272,7 +1283,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - A file page shows UTF-8 text of at most 1 MiB with line numbers, and only the size of any other file.
   The preview replaces bidirectional control characters with U+FFFD and warns the reader.
   The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.
-- The line numbers are one block of text beside the file, not markup for each line, so the page of a file is at most about 8 MiB of HTML.
+- The line numbers are one block of text beside the file, not markup for each line, so the page of a file is at most about 8 MiB of HTML without colors.
   Characters other than LF that can break a line in a browser are shown as symbols, so the numbers match git's.
 - A history page shows 30 commits of a ref, or of those that change one literal path.
   The link to older commits carries only storage's opaque cursor, which holds the commit the history starts at, so a push doesn't move commits between pages.
@@ -1294,6 +1305,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   If storage can't return the patch, the page shows the commit with a notice.
   The former address of the diff, `/commit/<id>/diff`, redirects to the commit page.
 - The forge splits the patch into files and lines, and shows them unified or side by side with line numbers.
+  The old and the new side of each hunk are colored as separate texts, so a hunk that starts inside a comment can have wrong colors.
   The view and line wrapping are query parameters, so the page needs no script and the forge stores no preference.
   When the patch has several files, lock files, generated files and files with more than 500 changed lines start closed.
 - A patch with more than 20,000 lines or 1,000 files, or one that the forge can't parse, is shown as one text.
@@ -1367,7 +1379,8 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   A URL with more than one cursor is refused.
 - Each comment shows its ID, and a reply names its parent's ID.
   The parent's ID is a link if the parent is on the same page, and otherwise the page says that it is on another one.
-- Comments and titles are escaped as plain text, with the same characters replaced as on a file page.
+- Titles are escaped as plain text, and descriptions and comments are formatted as Markdown in which HTML is text.
+  All have the same characters replaced as on a file page.
 
 ## CLI
 

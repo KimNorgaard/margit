@@ -81,6 +81,9 @@ They fill lookup tables, register types and set default values.
 | `google.golang.org/protobuf` | WAL, manifest and API formats | Both | BSD-3-Clause | None published | Keep |
 | `spf13/cobra` | Commands and flags of the CLI | `margit` | Apache-2.0 | 5.4 | Watch |
 | `jackc/pgx/v5` | PostgreSQL migration commands, forge profiles, pull requests and tests | `margit-forge` | MIT | 5.3 | Watch |
+| `yuin/goldmark` | Markdown parser | `margit-forge` | MIT | 4.5 | Watch |
+| `alecthomas/chroma/v3` | Lexers that color code | `margit-forge` | MIT | 4.1 | Keep |
+| `golang.org/x/net/html` | HTML parser of the Markdown filter | `margit-forge` | BSD-3-Clause | 5.5 | Keep |
 | `anishathalye/porcupine` | Linearizability checker | Tests only | MIT | 2.9 | Watch |
 
 ### AWS SDK for Go v2
@@ -173,6 +176,45 @@ Vetted 2026-12-23.
   The October and November 2026 fixes shipped on the advisory dates.
 - **Replacement:** `github.com/lib/pq` through `database/sql`, subject to separate vetting.
 
+### goldmark
+
+Vetted 2026-12-26.
+
+- **Need:** GitHub Flavored Markdown for files, comments and descriptions ([ADR 0103](adr/0103-rendered-repository-text.md)).
+- **Footprint:** one module, no `os/exec` and no startup network access.
+  `unsafe` in 2 files, to convert between strings and bytes, and one `init` function that fills a table.
+- **Maintenance:** one active maintainer, with releases in December 2026.
+  Version 2 exists, and version 1 still gets releases.
+- **Security:** GO-2026-5320, a bypass of its own HTML escaping, is fixed since v1.7.17.
+  margit doesn't rely on that escaping, because its filter runs afterwards.
+  The parser has no time limit, so it runs in a child process.
+- **Replacement:** `github.com/gomarkdown/markdown`, subject to separate vetting.
+
+### chroma
+
+Vetted 2026-12-26.
+
+- **Need:** lexers for the languages of code and diffs ([ADR 0103](adr/0103-rendered-repository-text.md)).
+- **Footprint:** two modules with `dlclark/regexp2`, which uses MIT.
+  chroma has no `unsafe`, and regexp2 has it in 3 files for its regular expression engine.
+  One lexer has an `init` function, which only sets how it recognizes its language.
+  The linked packages have no `os/exec` and no startup network access.
+- **Maintenance:** more than one active contributor in both, with releases in December 2026.
+- **Security:** no published advisories for chroma.
+  GHSA-wq9v-j77v-qr26 affects regexp2 up to v1.12.0, and margit links v2.10.1.
+  Some lexers panic, change the text or take minutes on crafted input.
+  margit runs them in a child process and drops the colors when the text differs.
+
+### golang.org/x/net
+
+Vetted 2026-12-26.
+
+- **Need:** an HTML parser that builds the same tree as a browser, for the filter of [ADR 0103](adr/0103-rendered-repository-text.md).
+  Only the package `html` is linked.
+- **Footprint:** no `unsafe`, `init` functions or `os/exec` in the linked packages.
+- **Maintenance:** the Go team.
+- **Security:** `govulncheck` finds no open advisory in the pinned version.
+
 ### porcupine
 
 - **Need:** checks recorded histories against a sequential model.
@@ -204,6 +246,7 @@ Reviewed on 2026-12-22 for the first web UI pages, as [ADR 0074](adr/0074-web-ui
 | `golang.org/x/oauth2/google` | `cloud.google.com/go/compute/metadata` | `margit-store` |
 | `cobra` | `pflag`, and `mousetrap` on Windows | `margit` (`pflag`) |
 | `pgx` | `pgpassfile`, `pgservicefile`, `puddle/v2`, `x/sync`, `x/text` | Yes |
+| `chroma` | `regexp2/v2` | `margit-forge` |
 | `oapi-codegen` | `kin-openapi`, `jsonpointer`, `oasdiff/yaml`, `oasdiff/yaml3`, `jsonschema/v6`, `jsonpath`, `yaml/v4`, `x/mod`, `x/text`, `x/tools` | No |
 | `govulncheck` | `x/vuln`, `x/telemetry`, `x/sync`, and also `x/mod` and `x/tools` | No |
 

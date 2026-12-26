@@ -30,6 +30,8 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   A build refuses a database with another schema version than its own.
   With profiles on, the profile page therefore returns 503 and sign-ins create no profiles on forge pods whose build doesn't match the database.
   Git and the repository browser don't use this database.
+- If you run `margit-forge`, give each pod room for 512 MiB more memory and two more processes.
+  It now formats Markdown and colors code in child processes.
 - If you ran `margit-store account init` with an earlier build of `main`, your account directory has version 1.
   `account init` now creates version 2, which pods need before accounts can be enabled.
   Don't run `account init` again.
