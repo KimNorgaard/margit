@@ -307,7 +307,8 @@ func TestRendererFailures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, logs := newTestRenderer()
-			r.limits.text = 2 * time.Second
+			// Less than the child's limit on CPU time, which kills it without a reason.
+			r.limits.text = 1500 * time.Millisecond
 			start := time.Now()
 			got := r.Render(t.Context(), "pull", []Text{good, tc.bad, good})
 			if got[0].Failed || !got[1].Failed || got[2].Failed {
