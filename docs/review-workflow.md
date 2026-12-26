@@ -140,6 +140,8 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
       `TestReviewGapStays` starts with a push, a default branch change or a visibility change that loses its CAS reply, then restarts with the old marker, compacts, commits each type again and compacts once more.
       `TestPushReadBackSnapshot` in `internal/wal` loses a push's CAS reply and commits a second push before the read-back.
       On version 2 the second push moves the ref back to its old value.
+      `TestRestoreGapS3` in `internal/wal` restores a manifest from before or after enabling, or the bucket, on a real store.
+      It then loses the CAS reply of a first push, default branch change or visibility change, starts a writer with the old marker, compacts and commits each type again.
     - Left: the crash, restart and restore drills on stored version 3 manifests, against real stores too.
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
