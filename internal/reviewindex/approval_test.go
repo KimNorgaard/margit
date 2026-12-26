@@ -177,6 +177,27 @@ func TestApprovalValues(t *testing.T) {
 	}
 }
 
+// approvalWithNanos encodes approval with high added to the nanos.
+func approvalWithNanos(t *testing.T, high uint64) []byte {
+	t.Helper()
+	a := approval()
+	nanos := uint64(a.GetCredentialIssuedAt().GetNanos())
+	a.CredentialIssuedAt.Nanos = 0
+	issued := protowire.AppendVarint(protowire.AppendTag(marshal(t, a.GetCredentialIssuedAt()), 2, protowire.VarintType), nanos+high)
+	a.CredentialIssuedAt = nil
+	return protowire.AppendBytes(protowire.AppendTag(marshal(t, a), 3, protowire.BytesType), issued)
+}
+
+// Protobuf keeps the low 32 bits of the nanos, which are the right ones.
+func TestApprovalTruncated(t *testing.T) {
+	for high, ok := range map[uint64]bool{0: true, 1 << 32: false, 1 << 63: false} {
+		got, err := reviewindex.DecodeApproval(approvalRecord(approvalWithNanos(t, high)))
+		if ok != (err == nil) || ok != proto.Equal(got, approval()) || err != nil && !errors.Is(err, reviewindex.ErrRecord) {
+			t.Errorf("nanos with %d added: DecodeApproval = %v, %v", high, got, err)
+		}
+	}
+}
+
 func TestWithdrawalValues(t *testing.T) {
 	type test struct {
 		change func(*margitv1.ReviewWithdrawal)

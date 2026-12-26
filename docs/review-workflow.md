@@ -142,7 +142,8 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
       WAL read shows a registration without its body ([0090]).
       Nothing writes these records or entries yet.
       [ADR 0100](adr/0100-review-request-digest.md) on the request digest is accepted (PR 947), but Spec 13 doesn't define the digest's byte form yet.
-      `MergeBinding` has a codec with its size limit and a fuzz target for its decoder, but no message holds one yet.
+      `MergeBinding` has a codec with its size limit and a fuzz target for its decoder.
+      `ReviewOperation` has a codec for the receipts of approvals, withdrawals, merges and cancellations, with a fuzz target, but nothing writes one yet.
     - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].

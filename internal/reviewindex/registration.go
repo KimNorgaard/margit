@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/refname"
@@ -105,10 +108,45 @@ func decodeValue(r Record, kind byte, m proto.Message) error {
 	if r.Key[0] != kind {
 		return fmt.Errorf("%w: not of kind %d", ErrRecord, kind)
 	}
+	if err := checkVarints(r.UncheckedValue, m.ProtoReflect().Descriptor()); err != nil {
+		return fmt.Errorf("%w: value of kind %d: %w", ErrRecord, kind, err)
+	}
 
 	// The error of Unmarshal could repeat what the value holds.
 	if err := proto.Unmarshal(r.UncheckedValue, m); err != nil {
 		return fmt.Errorf("%w: value of kind %d can't be decoded", ErrRecord, kind)
+	}
+	return nil
+}
+
+// checkVarints refuses an int32 or enum in the encoded message b, at any depth,
+// that decoding would cut to its low 32 bits. It checks every occurrence of a
+// field, although decoding keeps only the last one.
+func checkVarints(b []byte, d protoreflect.MessageDescriptor) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeField(b)
+		if n < 0 {
+			return errors.New("can't be decoded")
+		}
+		_, _, tag := protowire.ConsumeTag(b)
+		value := b[tag:n]
+		b = b[n:]
+
+		f := d.Fields().ByNumber(num)
+		switch {
+		case f == nil:
+		case typ == protowire.VarintType && (f.Kind() == protoreflect.Int32Kind || f.Kind() == protoreflect.EnumKind):
+			// A negative value is encoded as 64 bits.
+			v, _ := protowire.ConsumeVarint(value)
+			if v > math.MaxInt32 && v < 1<<64-1<<31 {
+				return errors.New("number over 32 bits")
+			}
+		case typ == protowire.BytesType && f.Kind() == protoreflect.MessageKind:
+			sub, _ := protowire.ConsumeBytes(value)
+			if err := checkVarints(sub, f.Message()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

@@ -260,8 +260,8 @@ An entry signs a hash of the review state (Section 4.2), and only valid review s
 
 A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
 
-Version `3` and the values of operation records are not specified yet.
-Sections 3.5.8 and 3.5.9 define the values of the other records that have one.
+Version `3` is not specified yet.
+Sections 3.5.8, 3.5.9 and 3.5.11 define the values of the records that have one.
 
 #### 3.5.1. Index keys
 
@@ -328,7 +328,7 @@ Version 4,294,967,297 would then read as `1`, so `schema_version` and `level` ar
 | --- | --- | --- | --- |
 | 1 | `key` | `bytes` | The key (Section 3.5.1). |
 | 2 | `seq` | `uint64` | The WAL sequence number of the record. |
-| 3 | `value` | `bytes` | An encoded message with the rest of the record (Sections 3.5.8 and 3.5.9). |
+| 3 | `value` | `bytes` | An encoded message with the rest of the record (Sections 3.5.8, 3.5.9 and 3.5.11). |
 
 The kind of record decides which of these fields it has.
 An introducer or a ref is only a sequence number, so it has no `value`.
@@ -734,6 +734,8 @@ As in Section 3.5.8, these sizes are not limits for a reader.
 - A reader MUST refuse an approval or withdrawal record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field, including one in the `Timestamp`, or breaks these rules.
   A refused withdrawal record is not an absent one.
   A reader that took it for absent would let the withdrawn approval count again.
+- A reader MUST refuse an approval record whose encoded `nanos` in `credential_issued_at` is outside the range of an `int32`, even if the field occurs again with a valid value.
+  Decoders cut such a value down to its low 32 bits (Section 3.5.2), which can be the right ones, so the check needs the encoded value.
 
 The rule of Section 3.5.8 for a key of another kind applies here too.
 An approval and a withdrawal have keys of the same form, so without that rule one could pass for the other.
@@ -793,8 +795,88 @@ It doesn't show that the version is registered, that the branches are at these c
 For a merge that a person confirms in the browser, `request_digest` covers every other value of the binding ([ADR 0092](../adr/0092-browser-merge.md#ticket)).
 What it covers for other merges, how the values are encoded for it and how it is computed are not specified yet.
 [Spec 13, Storage API](13-storage-api.md) will define them.
-The messages that hold a binding are not specified yet either.
+An operation record holds a binding (Section 3.5.11), and the entry bodies that will hold one are not specified yet.
 Nothing writes a binding yet.
+
+#### 3.5.11. Operation records
+
+A client that loses the reply to an approval, a withdrawal, a merge or a cancellation sends the same operation again.
+Storage has to answer with what happened the first time, even if the approval was withdrawn or the branch moved since then.
+An operation record is the receipt that makes this possible ([ADR 0087](../adr/0087-review-storage.md#operations)).
+The `seq` of the record is the commit that recorded the outcome.
+
+`ReviewOperation` is the `value` of an operation record.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `merge` | `MergeBinding` | The binding of a merge or of the merge that was cancelled (Section 3.5.10). |
+| 2 | `approve` | `ApproveOperation` | The values of an approval. |
+| 3 | `withdraw` | `WithdrawOperation` | The values of a withdrawal. |
+| 4 | `outcome` | `ReviewOutcome` | What the operation did. |
+| 5 | `entry_key` | `string` | Key of the WAL entry that committed the outcome. |
+
+Which of the first three fields is set says the kind of operation, `merge`, `approve` or `withdraw`.
+A cancellation has the kind `merge` and the key of the merge it cancels, so a merge that arrives later finds it.
+The three fields are not a protobuf `oneof`, because a decoder keeps only the last member of a `oneof` and says nothing about the others.
+
+| Value | Name | Meaning |
+| --- | --- | --- |
+| 0 | `REVIEW_OUTCOME_UNSPECIFIED` | Never stored. |
+| 1 | `REVIEW_OUTCOME_COMMITTED` | The approval, withdrawal or merge took effect. |
+| 2 | `REVIEW_OUTCOME_CANCELLED` | The merge was cancelled and can't commit any more. |
+
+A refused operation leaves no record, so there is no value for it.
+
+`ApproveOperation` holds the values of an approval.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `request_digest` | `bytes` | Digest of the approval request, 48 bytes. |
+| 2 | `pull_request_id` | `string` | ID of the pull request. |
+| 3 | `version_id` | `string` | ID of the approved version. |
+| 4 | `approval` | `ReviewApproval` | The value of the approval record (Section 3.5.9). |
+
+`WithdrawOperation` holds the values of a withdrawal.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `request_digest` | `bytes` | Digest of the withdrawal request, 48 bytes. |
+| 2 | `pull_request_id` | `string` | ID of the pull request. |
+| 3 | `version_id` | `string` | ID of the version whose approval was withdrawn. |
+| 4 | `reviewer_account_id` | `string` | Account ID of the person whose approval was withdrawn. |
+| 5 | `withdrawal` | `ReviewWithdrawal` | The value of the withdrawal record (Section 3.5.9). |
+
+These rules apply to a record and its value.
+
+- Exactly one of `merge`, `approve` and `withdraw` is set.
+- `merge` follows the rules of Section 3.5.10, and its `repo_id` is the repository of the index.
+- In `approve` and `withdraw` every field is required, a digest is 48 bytes, and the IDs are ULIDs as Section 3.5.1 spells them.
+  `approval` and `withdrawal` follow the rules of Section 3.5.9.
+- `outcome` is `1` or `2`, and it is `2` only with `merge`.
+- `entry_key` is `repos/<id>/wal/<seq>-<ulid>`, with the ID of the repository of the index and the `seq` of the record in 20 decimal digits ([Spec 3, Bucket layout](03-bucket-layout.md)).
+- A record with `merge` has a forge operation key with the `forge_client_id` and `operation_id` of the binding.
+- A record with `approve` or `withdraw` has an account operation key.
+  With `withdraw`, the account in the key is the `withdrawer_account_id`.
+
+The largest stored binding still fits.
+With 3,584 bytes for the binding, the largest key, a `seq` of 10 bytes and the entry key, the record takes 3,783 of its 4,096 bytes.
+A writer that encodes each field once produces at most 2,811 bytes for a value with `merge`, 539 with `approve` and 552 with `withdraw`.
+As in Section 3.5.8, these three sizes are not limits for a reader.
+
+- A writer MUST refuse to build an operation record that breaks these rules or has an unknown field in any message of the value.
+- A reader MUST refuse an operation record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field in any of its messages or breaks these rules.
+  A receipt under the wrong key would answer one client with the result of another operation.
+- A reader MUST refuse an operation record whose `merge` takes more than 3,584 encoded bytes, before it decodes the `value`.
+  If the field occurs more than once, the sizes add up, because a decoder merges the occurrences.
+- A reader MUST refuse an operation record whose encoded `outcome`, or `nanos` in the `approval`, is outside the range of an `int32`, even if the field occurs again with a valid value.
+  Otherwise an `outcome` of 4,294,967,297 would read as `1`, a committed merge.
+
+The rule of Section 3.5.8 for a key of another kind applies here too.
+
+A valid record shows only that its fields are well formed and agree with each other.
+It doesn't show that the digest is that of the request or that the entry exists.
+A refused record is not an absent one, because treating it as absent would run the operation again.
+How storage answers a retry is not specified yet, and no commit writes these records yet.
 
 ### 3.6. Ref policy
 
@@ -2440,6 +2522,59 @@ message MergeBinding {
   string actor_account_id = 13;
   // The subject that account acts as.
   string actor_subject = 14;
+}
+
+// ReviewOperation is the value of an operation record, the receipt that a retry
+// of the operation gets back. Exactly one of merge, approve and withdraw is set
+// and says the kind of operation. They aren't a oneof, because a decoder would
+// then drop all but the last one unnoticed. Readers refuse unknown fields. See
+// docs/adr/0087-review-storage.md and docs/adr/0089-review-index.md.
+message ReviewOperation {
+  // A merge or its cancellation, whose key names the forge client.
+  MergeBinding merge = 1;
+  // The key of the other two names the account of the caller.
+  ApproveOperation approve = 2;
+  WithdrawOperation withdraw = 3;
+  ReviewOutcome outcome = 4;
+  // Key of the WAL entry that committed the outcome. Its sequence is the one of
+  // the record.
+  string entry_key = 5;
+}
+
+// ReviewOutcome says what a recorded operation did. A refused operation leaves
+// no record.
+enum ReviewOutcome {
+  REVIEW_OUTCOME_UNSPECIFIED = 0;
+  // The merge, approval or withdrawal took effect.
+  REVIEW_OUTCOME_COMMITTED = 1;
+  // The merge was cancelled and can't commit any more. Only for a merge.
+  REVIEW_OUTCOME_CANCELLED = 2;
+}
+
+// ApproveOperation holds the values of an approval in a ReviewOperation. Every
+// field is required.
+message ApproveOperation {
+  // Digest of the approval request, 48 bytes.
+  bytes request_digest = 1;
+  // ULIDs.
+  string pull_request_id = 2;
+  string version_id = 3;
+  // As in the approval record.
+  ReviewApproval approval = 4;
+}
+
+// WithdrawOperation holds the values of a withdrawal in a ReviewOperation.
+// Every field is required.
+message WithdrawOperation {
+  // Digest of the withdrawal request, 48 bytes.
+  bytes request_digest = 1;
+  // ULIDs.
+  string pull_request_id = 2;
+  string version_id = 3;
+  // The account whose approval was withdrawn, a ULID.
+  string reviewer_account_id = 4;
+  // As in the withdrawal record. Its account is the one in the key.
+  ReviewWithdrawal withdrawal = 5;
 }
 
 // ReviewChild names a node one level below the branch that holds it.
