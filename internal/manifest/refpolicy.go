@@ -103,8 +103,8 @@ func rulesJSONSize(rules []*margitv1.RefPolicyRule) (int, error) {
 }
 
 // encodeRefPolicy is Encode for a version 4 manifest of repoID. It never
-// upgrades another version. Only tests call it until pushes enforce the policy
-// and WAL entries sign its hash, because a pod could otherwise skip a rule.
+// upgrades another version. Only tests call it until pushes enforce the policy,
+// because a pod could otherwise skip a rule.
 func encodeRefPolicy(repoID string, m *margitv1.Manifest) ([]byte, error) {
 	if err := validateRefPolicy(repoID, m); err != nil {
 		return nil, err

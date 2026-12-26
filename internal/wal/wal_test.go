@@ -37,7 +37,7 @@ func field(n protowire.Number) []byte {
 
 func TestRoundTrip(t *testing.T) {
 	e := push()
-	e.ReviewSha384 = bytes.Repeat([]byte{8}, 48)
+	e.ReviewSha384, e.RefPolicySha384 = bytes.Repeat([]byte{8}, 48), bytes.Repeat([]byte{10}, 48)
 	b, err := wal.Encode(e, signingtest.Signer())
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
@@ -368,6 +368,7 @@ func TestEncodeRegisterUnknown(t *testing.T) {
 	other.GetRegisterVersion().VersionId = "01ARYZ6S41TSV4RRFFQ69G5FA3"
 	otherBody := marshal(t, &margitv1.Entry{Body: other.GetBody()})
 	account := marshal(t, &margitv1.Entry{ActorAccountId: "01ARYZ6S41TSV4RRFFQ69G5FA3"})
+	policy := marshal(t, &margitv1.Entry{RefPolicySha384: bytes.Repeat([]byte{10}, 48)})
 	pushBody := marshal(t, &margitv1.Entry{Body: push().GetBody()})
 
 	inBody := registerPullRequest()
@@ -383,6 +384,7 @@ func TestEncodeRegisterUnknown(t *testing.T) {
 		"version over pull request": {registerPullRequest(), otherBody},
 		"push over version":         {registerVersion(), pushBody},
 		"actor over pull request":   {registerPullRequest(), account},
+		"policy hash over version":  {registerVersion(), policy},
 	} {
 		tt.entry.ProtoReflect().SetUnknown(tt.unknown)
 		tests[name] = tt.entry
@@ -561,7 +563,14 @@ func TestEncodeVoteUnknown(t *testing.T) {
 	inApprove, inWithdraw := approve(), withdraw()
 	inApprove.GetApprove().ProtoReflect().SetUnknown(marshal(t, &margitv1.Approve{VersionId: otherID}))
 	inWithdraw.GetWithdraw().ProtoReflect().SetUnknown(marshal(t, &margitv1.Withdraw{ReviewerAccountId: accountID}))
-	tests := map[string]*margitv1.Entry{"version in approve": inApprove, "reviewer in withdraw": inWithdraw}
+	policyApprove, policyWithdraw := approve(), withdraw()
+	policy := marshal(t, &margitv1.Entry{RefPolicySha384: bytes.Repeat([]byte{10}, 48)})
+	policyApprove.ProtoReflect().SetUnknown(policy)
+	policyWithdraw.ProtoReflect().SetUnknown(policy)
+	tests := map[string]*margitv1.Entry{
+		"version in approve": inApprove, "reviewer in withdraw": inWithdraw,
+		"policy hash over approve": policyApprove, "policy hash over withdraw": policyWithdraw,
+	}
 	for name, tt := range map[string]struct{ entry, unknown *margitv1.Entry }{
 		"approve over push":     {push(), approve()},
 		"withdraw over push":    {push(), withdraw()},

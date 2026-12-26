@@ -160,6 +160,9 @@ type Entry struct {
 	// if it found none, and in entries written before margit recorded it. Never
 	// infer it from actor. See docs/adr/0086-approval-attestations.md.
 	ActorAccountId string `protobuf:"bytes,9,opt,name=actor_account_id,json=actorAccountId,proto3" json:"actor_account_id,omitempty"`
+	// SHA-384 of Manifest.ref_policy. Empty in every entry so far. See
+	// docs/adr/0093-ref-policy.md.
+	RefPolicySha384 []byte `protobuf:"bytes,10,opt,name=ref_policy_sha384,json=refPolicySha384,proto3" json:"ref_policy_sha384,omitempty"`
 	// Types that are valid to be assigned to Body:
 	//
 	//	*Entry_Push
@@ -267,6 +270,13 @@ func (x *Entry) GetActorAccountId() string {
 		return x.ActorAccountId
 	}
 	return ""
+}
+
+func (x *Entry) GetRefPolicySha384() []byte {
+	if x != nil {
+		return x.RefPolicySha384
+	}
+	return nil
 }
 
 func (x *Entry) GetBody() isEntry_Body {
@@ -1115,7 +1125,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xfc\x06\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xa8\a\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -1126,7 +1136,9 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"request_id\x18\x06 \x01(\tR\trequestId\x12!\n" +
 	"\fstate_sha384\x18\a \x01(\fR\vstateSha384\x12#\n" +
 	"\rreview_sha384\x18\b \x01(\fR\freviewSha384\x12(\n" +
-	"\x10actor_account_id\x18\t \x01(\tR\x0eactorAccountId\x12%\n" +
+	"\x10actor_account_id\x18\t \x01(\tR\x0eactorAccountId\x12*\n" +
+	"\x11ref_policy_sha384\x18\n" +
+	" \x01(\fR\x0frefPolicySha384\x12%\n" +
 	"\x04push\x18\x10 \x01(\v2\x0f.margit.v1.PushH\x00R\x04push\x12J\n" +
 	"\x11create_repository\x18\x11 \x01(\v2\x1b.margit.v1.CreateRepositoryH\x00R\x10createRepository\x12K\n" +
 	"\x12set_default_branch\x18\x12 \x01(\v2\x1b.margit.v1.SetDefaultBranchH\x00R\x10setDefaultBranch\x12A\n" +

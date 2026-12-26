@@ -156,6 +156,19 @@ func TestGuardRead(t *testing.T) {
 			t.Helper()
 			resign(t, s, func(e *margitv1.Entry) { signReview(e); e.StateSha384 = nil })
 		}, refused: true},
+		"ref policy hash": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			resign(t, s, signRefPolicy)
+		}, refused: true},
+		"ref policy hash with the head entry in a checkpoint": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			resign(t, s, signRefPolicy)
+			fold(t, s, checkpointID, 2)
+		}, refused: true},
+		"ref policy hash without a state hash": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
+			t.Helper()
+			resign(t, s, func(e *margitv1.Entry) { signRefPolicy(e); e.StateSha384 = nil })
+		}, refused: true},
 		"lower seq": {after: func(t *testing.T, s *fake.Store, _ *wal.Writer) {
 			t.Helper()
 			forge(t, s, func(m *margitv1.Manifest) { m.Seq = 1; m.Entries = m.GetEntries()[:1]; m.Refs = nil })
@@ -260,6 +273,10 @@ func TestGuardRead(t *testing.T) {
 // signReview sets a review hash, as the entry of a repository with review
 // enabled has.
 func signReview(e *margitv1.Entry) { e.ReviewSha384 = bytes.Repeat([]byte{8}, 48) }
+
+// signRefPolicy sets a ref policy hash, as the entry of a repository with a
+// policy has.
+func signRefPolicy(e *margitv1.Entry) { e.RefPolicySha384 = bytes.Repeat([]byte{10}, 48) }
 
 // resign replaces the head entry with a signed copy that edit changed. The
 // manifest's state stays the same.
