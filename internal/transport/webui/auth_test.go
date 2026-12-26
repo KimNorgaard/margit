@@ -386,14 +386,13 @@ func TestPrivateNavigation(t *testing.T) {
 	e.signIn(t, b)
 	e.store.calls = nil
 	pages := map[string]string{
-		"/acme/secret":                            "plan.txt",
-		"/acme/secret/tree/hidden":                "deep.txt",
-		"/acme/secret/blob/plan.txt":              "PLAN",
-		"/acme/secret/commits/":                   "first commit",
-		"/acme/secret/branches/":                  "<bdi>main</bdi>",
-		"/acme/secret/tags/":                      "private-tag",
-		"/acme/secret/commit/" + oid(5):           "second",
-		"/acme/secret/commit/" + oid(5) + "/diff": "new mode 100755",
+		"/acme/secret":                  "plan.txt",
+		"/acme/secret/tree/hidden":      "deep.txt",
+		"/acme/secret/blob/plan.txt":    "PLAN",
+		"/acme/secret/commits/":         "first commit",
+		"/acme/secret/branches/":        "<bdi>main</bdi>",
+		"/acme/secret/tags/":            "private-tag",
+		"/acme/secret/commit/" + oid(5): "new mode 100755",
 	}
 	for target, want := range pages {
 		w, body := b.get(t, e.pods[0], target)

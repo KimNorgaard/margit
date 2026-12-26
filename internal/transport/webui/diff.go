@@ -1,0 +1,372 @@
+package webui
+
+import (
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	// maxDiffLines and maxDiffFiles bound the diff that is shown file by file,
+	// because each line and each file has markup of its own. A larger one is
+	// shown as one text.
+	maxDiffLines = 20000
+	maxDiffFiles = 1000
+)
+
+// submodule matches the header lines that give a submodule's mode.
+var submodule = regexp.MustCompile(`^(index|new file mode|new mode) .*\b160000$`)
+
+// fileParams are the query parameters that select one changed file.
+var fileParams = []string{"path", "old_path"}
+
+// diff is a patch, file by file.
+type diff struct {
+	Files                []diffFile
+	Dirs                 []diffDir
+	Additions, Deletions int
+}
+
+// diffDir lists the changed files of one directory.
+type diffDir struct {
+	Name  branch
+	Files []diffLink
+}
+
+// diffLink leads to the file with this ID on the same page.
+type diffLink struct {
+	ID   int
+	Name branch
+}
+
+// diffFile is one file of a diff. Old is the name before a rename, or nil. URL
+// is the page of the file after the change, or empty.
+type diffFile struct {
+	ID                   int
+	Name                 branch
+	Old                  *branch
+	Status, URL          string
+	Additions, Deletions int
+
+	// Closed leaves the lines folded until the visitor opens them.
+	Closed bool
+
+	// Notes are git's remarks about the file, such as a new mode.
+	Notes []string
+
+	// Rows are the lines of a unified diff. A split one has Pairs in their
+	// place.
+	Rows  []diffRow
+	Pairs []diffPair
+
+	// path is the raw name, and noBlob is set if no file has it after the
+	// change.
+	path   string
+	noBlob bool
+}
+
+// diffRow is a line of a hunk with its numbers before and after the change,
+// which are 0 where it has none. Kind is as in run.
+type diffRow struct {
+	Kind     string
+	Old, New int
+	Text     string
+}
+
+// diffPair is a line of a split diff. Hunk is set on a hunk header, which has
+// no sides.
+type diffPair struct {
+	Hunk        string
+	Left, Right diffSide
+}
+
+type diffSide struct {
+	Kind, Text string
+	Number     int
+}
+
+// diffOptions is how the visitor chose to see diffs. Each URL is the same page
+// with that one choice changed.
+type diffOptions struct {
+	Split, Wrap       bool
+	SplitURL, WrapURL string
+}
+
+// readDiffOptions reads the choices from the URL. The links keep only the
+// parameters that a page with a diff knows.
+func readDiffOptions(r *http.Request) diffOptions {
+	q := r.URL.Query()
+	o := diffOptions{Split: q.Get("diff") == "split", Wrap: q.Get("wrap") == "1"}
+	link := func(split, wrap bool) string {
+		next := url.Values{}
+		for _, key := range fileParams {
+			if q.Has(key) {
+				next.Set(key, q.Get(key))
+			}
+		}
+		if split {
+			next.Set("diff", "split")
+		}
+		if wrap {
+			next.Set("wrap", "1")
+		}
+		u := url.URL{Path: r.URL.Path, RawQuery: next.Encode()}
+		return u.String()
+	}
+	o.SplitURL, o.WrapURL = link(!o.Split, o.Wrap), link(o.Split, !o.Wrap)
+	return o
+}
+
+// parseDiff splits git's patch into files and lines. It returns nil if the
+// patch is over the limits, and then large is set, or isn't in git's format.
+func (v *view) parseDiff(patch string) (d *diff, large bool) {
+	if strings.Count(patch, "\n") > maxDiffLines {
+		return nil, true
+	}
+	d = &diff{}
+	var (
+		head          []string // the lines of the current file before its first hunk
+		pos           hunk
+		before, after int
+	)
+	finish := func() bool {
+		if head == nil {
+			return true
+		}
+		f := &d.Files[len(d.Files)-1]
+		if !v.describe(f, head) {
+			return false
+		}
+		f.Closed = isGenerated(f.path) || f.Additions+f.Deletions > maxAutoLines
+		d.Additions += f.Additions
+		d.Deletions += f.Deletions
+		if v.DiffOptions.Split {
+			f.Pairs, f.Rows = pairs(f.Rows), nil
+		}
+		return true
+	}
+	for line := range strings.Lines(patch) {
+		kind := pos.kind(line)
+		line = strings.TrimSuffix(line, "\n")
+		if kind == kindMeta && strings.HasPrefix(line, "diff --git ") {
+			if !finish() {
+				return nil, false
+			}
+			if len(d.Files) == maxDiffFiles {
+				return nil, true
+			}
+			d.Files = append(d.Files, diffFile{ID: len(d.Files) + 1})
+			head = []string{line}
+			continue
+		}
+		if head == nil {
+			return nil, false
+		}
+		f := &d.Files[len(d.Files)-1]
+		row := diffRow{Kind: kind, Text: line}
+		switch kind {
+		case kindHunk:
+			before, after = hunkStart(line)
+		case kindAdd:
+			row.New = after
+			after++
+			f.Additions++
+		case kindDel:
+			row.Old = before
+			before++
+			f.Deletions++
+		case "":
+			row.Old, row.New = before, after
+			before++
+			after++
+		case kindMeta:
+			if len(f.Rows) == 0 {
+				head = append(head, line)
+				continue
+			}
+			// git's remark about a missing newline follows the line it is about.
+			if !strings.HasPrefix(line, `\`) || f.Rows[len(f.Rows)-1].Kind == kindHunk {
+				return nil, false
+			}
+		}
+		f.Rows = append(f.Rows, row)
+	}
+	if head == nil || !finish() {
+		return nil, false
+	}
+	if len(d.Files) == 1 {
+		d.Files[0].Closed = false
+	}
+	v.listDirs(d)
+	return d, false
+}
+
+// hunkStart returns the first line numbers of a hunk header.
+func hunkStart(line string) (before, after int) {
+	number := func(s string) int {
+		end := strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' })
+		n, err := strconv.Atoi(s[:max(end, 0)])
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	_, s, _ := strings.Cut(line, "-")
+	_, t, _ := strings.Cut(s, "+")
+	return number(s), number(t)
+}
+
+// describe sets what the lines before the first hunk say about f. It reports
+// whether they name the file.
+func (v *view) describe(f *diffFile, head []string) bool {
+	var from, to, before, after string
+	f.Status = "Modified"
+	for _, line := range head[1:] {
+		note := true
+		switch {
+		case strings.HasPrefix(line, "--- "):
+			before, note = patchName(line[4:], "a/"), false
+		case strings.HasPrefix(line, "+++ "):
+			after, note = patchName(line[4:], "b/"), false
+		case strings.HasPrefix(line, "rename from "):
+			from, note = patchName(line[12:], ""), false
+		case strings.HasPrefix(line, "rename to "):
+			to, note = patchName(line[10:], ""), false
+			f.Status = "Renamed"
+		case strings.HasPrefix(line, "new file mode "):
+			f.Status, note = "Added", line != "new file mode 100644"
+		case strings.HasPrefix(line, "deleted file mode "):
+			f.Status, f.noBlob, note = "Deleted", true, false
+		case strings.HasPrefix(line, "index "):
+			note = false
+		}
+		if submodule.MatchString(line) {
+			f.noBlob = true
+		}
+		if note {
+			f.Notes = append(f.Notes, line)
+		}
+	}
+	switch {
+	case to != "":
+		f.path = to
+	case after != "":
+		f.path = after
+	case before != "":
+		f.path = before
+	default:
+		f.path = headerName(strings.TrimPrefix(head[0], "diff --git "))
+	}
+	if f.path == "" {
+		return false
+	}
+	f.Name = v.fileName(f.path)
+	if from != "" {
+		name := v.fileName(from)
+		f.Old = &name
+	}
+	return true
+}
+
+// headerName returns the name in the first line of a file, which git gives
+// twice. Only that line names a binary or empty file, and one that changed only
+// its mode. A renamed file has lines for its two names.
+func headerName(s string) string {
+	half := len(s) / 2
+	if len(s)%2 == 0 || s[half] != ' ' {
+		return ""
+	}
+	a, b := patchName(s[:half], "a/"), patchName(s[half+1:], "b/")
+	if a != b {
+		return ""
+	}
+	return a
+}
+
+// patchName returns the raw name that a patch gives as s after prefix, or "" for
+// /dev/null and for anything else. git quotes a name with special bytes as C
+// does, with octal escapes that Go reads too, and ends one that holds a space
+// with a tab.
+func patchName(s, prefix string) string {
+	if strings.HasPrefix(s, `"`) {
+		name, err := strconv.Unquote(s)
+		if err != nil {
+			return ""
+		}
+		s = name
+	} else {
+		s = strings.TrimSuffix(s, "\t")
+	}
+	name, ok := strings.CutPrefix(s, prefix)
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// pairs puts the removed lines of a change beside the added ones.
+func pairs(rows []diffRow) []diffPair {
+	var (
+		result []diffPair
+		left   int // the first pair that still lacks a left side
+		right  int // the first pair that still lacks a right side
+		last   *diffSide
+	)
+	at := func(i int) *diffPair {
+		if i == len(result) {
+			result = append(result, diffPair{})
+		}
+		return &result[i]
+	}
+	for _, r := range rows {
+		switch r.Kind {
+		case kindDel:
+			// A removed line after an added one starts another change.
+			if right > left {
+				left, right = len(result), len(result)
+			}
+			last = &at(left).Left
+			*last = diffSide{r.Kind, r.Text, r.Old}
+			left++
+			continue
+		case kindAdd:
+			last = &at(right).Right
+			*last = diffSide{r.Kind, r.Text, r.New}
+			right++
+			continue
+		case kindMeta: // "\ No newline at end of file" is about the line before.
+			if last != nil {
+				last.Text += "\n" + r.Text
+			}
+			continue
+		case kindHunk:
+			result, last = append(result, diffPair{Hunk: r.Text}), nil
+		default:
+			result = append(result, diffPair{Left: diffSide{"", r.Text, r.Old}, Right: diffSide{"", r.Text, r.New}})
+			last = &result[len(result)-1].Right
+		}
+		left, right = len(result), len(result)
+	}
+	return result
+}
+
+// listDirs groups the files of d by directory, in the order of their names.
+func (v *view) listDirs(d *diff) {
+	byDir := map[string][]diffLink{}
+	for _, f := range d.Files {
+		dir, name := path.Split(f.path)
+		byDir[dir] = append(byDir[dir], diffLink{f.ID, v.fileName(name)})
+	}
+	dirs := make([]string, 0, len(byDir))
+	for dir := range byDir {
+		dirs = append(dirs, dir)
+	}
+	slices.Sort(dirs)
+	for _, dir := range dirs {
+		d.Dirs = append(d.Dirs, diffDir{v.fileName(strings.TrimSuffix(dir, "/")), byDir[dir]})
+	}
+}

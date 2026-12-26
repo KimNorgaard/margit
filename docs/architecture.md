@@ -1227,14 +1227,20 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   They cut long names and subjects, list at most 100 parents and show at most 1 MiB of a message.
   The forge accepts up to 16 MiB of JSON per commit response and reads one extra byte to detect overflow.
   JSON escaping can push a valid storage page over that limit, in which case the visitor must use Git to continue.
-- A diff page shows git's unified patch from a commit's first parent to the commit, and says so when the commit is a merge.
+- A commit page shows git's patch from the commit's first parent to the commit, and says so when the commit is a merge.
   A commit without a parent has no diff, and the page links to its files.
+  If storage can't return the patch, the page shows the commit with a notice.
+  The former address of the diff, `/commit/<id>/diff`, redirects to the commit page.
+- The forge splits the patch into files and lines, and shows them unified or side by side with line numbers.
+  The view and line wrapping are query parameters, so the page needs no script and the forge stores no preference.
+  When the patch has several files, lock files, generated files and files with more than 500 changed lines start closed.
+- A patch with more than 20,000 lines or 1,000 files, or one that the forge can't parse, is shown as one text.
 - The forge shows the whole patch returned by storage or none of it.
   Storage can report a large text file as binary and omit its changed lines.
   The page has only a notice when the patch is over 1 MiB, holds a NUL byte or isn't valid UTF-8.
   The forge reads at most the limit plus one byte of it.
-- A diff page replaces the same characters as a file page, but shows the CR of CRLF too, so a change of line endings is visible.
-- Adjacent lines of one kind share one element, and a patch with more than 10,000 such groups is shown without colors.
+- A diff replaces the same characters as a file page, but shows the CR of CRLF too, so a change of line endings is visible.
+- In a patch shown as one text, adjacent lines of one kind share one element, and one with more than 10,000 such groups is shown without colors.
   This keeps a patch of very short lines from growing many times larger as HTML.
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
@@ -1282,7 +1288,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   It reads none if the old or new name marks a lock file or generated file.
   The size of a patch is known only after reading it, and one over 100 KiB is shown only on the file's own page.
   With more than one file, each patch is read only when the visitor opens the file's page.
-- The page of a file shows its patch as a commit's diff page does, with the same limits.
+- The page of a file shows its patch as a commit page does, with the same limits.
 - An anonymous visitor gets the same sign-in page for every pull request URL, before the forge asks storage or the database anything.
 - The pull request pages use the session's read token and share the API's code for access checks and queries.
   `pulls.ReadPull` reads the pull request and its comments under one set of checks, and asks for the repository again after the last query.

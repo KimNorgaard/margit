@@ -87,3 +87,65 @@ func FuzzReadReviewerQuery(f *testing.F) {
 		}
 	})
 }
+
+// FuzzParseDiff checks that a patch is either refused or shown whole. Each line
+// is a row of a file, a remark or part of the header that names the file.
+func FuzzParseDiff(f *testing.F) {
+	const head = "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n"
+	for _, seed := range []string{
+		"", "x", head, head + "@@ -1 +1 @@\n-a\n+b\n", head + "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b",
+		head + "@@ -1,2 +1 @@\n--- a\n-b\n+c\n" + head, "diff --git \"a/\\303\\245\" \"b/\\303\\245\"\nold mode 100644\n",
+		"diff --git a/a b/b\nrename from a\nrename to b\n", head + "@@ -9 +9 @@\n+a\n-b\n", head + "@@ -1 +1 @@\n\n@@ - + @@", "diff --git \"\n",
+		"diff --git \n+++ b/0\n@@ -0 +0 @@\n\\",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, patch string) {
+		var unified, split view
+		split.DiffOptions.Split = true
+		d, large := unified.parseDiff(patch)
+		s, _ := split.parseDiff(patch)
+		if (d == nil) != (s == nil) || d != nil && large {
+			t.Fatalf("%q: unified %v, split %v, large %v", patch, d, s, large)
+		}
+		if d == nil {
+			return
+		}
+		var rows, sides strings.Builder
+		for i, f := range d.Files {
+			if f.path == "" || f.Name.Name == "" && f.Name.Quoted == "" {
+				t.Fatalf("%q: file %d has no name", patch, i)
+			}
+			var added, deleted int
+			for _, r := range f.Rows {
+				rows.WriteString(r.Text + "\n")
+				switch r.Kind {
+				case kindAdd:
+					added++
+				case kindDel:
+					deleted++
+				}
+			}
+			if added != f.Additions || deleted != f.Deletions {
+				t.Fatalf("%q: file %d has other counts", patch, i)
+			}
+			for _, p := range s.Files[i].Pairs {
+				sides.WriteString(p.Hunk + p.Left.Text + p.Right.Text)
+			}
+		}
+
+		// Each row is in the patch in the same order, and a split diff has at least
+		// the text of each changed line.
+		rest := patch + "\n"
+		for line := range strings.Lines(rows.String()) {
+			_, after, ok := strings.Cut(rest, line)
+			if !ok {
+				t.Fatalf("%q: row %q isn't in the patch", patch, line)
+			}
+			rest = after
+		}
+		if sides.Len() < rows.Len()-strings.Count(rows.String(), "\n") {
+			t.Fatalf("%q: the split diff has %d bytes, and the unified one %d", patch, sides.Len(), rows.Len())
+		}
+	})
+}
