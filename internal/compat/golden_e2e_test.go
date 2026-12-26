@@ -4,6 +4,7 @@ package compat
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -77,20 +78,72 @@ func TestWriteGolden(t *testing.T) {
 	e.waitEvent("two")
 	pod.stop(t)
 
+	// rc.1 has neither browser sessions nor accounts.
+	var x *external
+	if previousRelease != "v0.1.0-rc.1" {
+		x = newExternal(t)
+	}
+	e.finishGolden(bin, x, goldenFile(previousRelease), (*golden).checkSeen)
+}
+
+// finishGolden replaces the signing keys and writes the bucket to a zip file.
+// With x, the bucket also gets a browser session and an account directory. The
+// file gets to path only if the current code reads it, it holds no credential
+// and check passes.
+func (e *env) finishGolden(bin string, x *external, path string, check func(*golden)) {
+	e.Helper()
+
 	// A pod with new keys publishes them, and they endorse the old ones. It
 	// runs until the end, so it holds the leases in the golden files.
 	old := e.trusted
-	e.signingKeys = newKeys(t)
-	e.trusted += "," + keyIDs(t, e.signingKeys)
-	e.serve(bin)
+	e.signingKeys = newKeys(e.T)
+	e.trusted += "," + keyIDs(e.T, e.signingKeys)
+	var args []string
+	if x != nil {
+		args = x.serveArgs()
+	}
+	pod := e.serve(bin, args...)
 	for _, key := range []string{"events/lease", "maintenance/lease"} {
 		e.waitFor("the holder of "+key, lease.TTL, func() bool {
 			l, err := lease.Decode(e.object(key))
 			return err == nil && len(l.GetHolder()) > 0
 		})
 	}
-	output(t, bin, e.storeArgs("key", "revoke", "-key-ids="+old, "-trusted-key-ids="+e.trusted, "-before="+time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "-write")...)
-	e.dump(goldenFile(previousRelease))
+
+	// The new keys sign the account directory, because no endorsement covers one
+	// that a revoked key signed.
+	secrets, pin := []string{e.admin, e.token}, ""
+	if x != nil {
+		pin = e.writeAccounts(bin, pod, x)
+		secrets = append(secrets, x.secrets...)
+	}
+	output(e.T, bin, e.storeArgs("key", "revoke", "-key-ids="+old, "-trusted-key-ids="+e.trusted, "-before="+time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "-write")...)
+
+	candidate := filepath.Join(e.TempDir(), "golden.zip")
+	e.dump(candidate, pin)
+	g := newGolden(e.T, candidate)
+	g.readAll()
+	check(g)
+	for key, b := range g.objects {
+		for _, secret := range secrets {
+			if secret != "" && bytes.Contains(b, []byte(secret)) {
+				e.Errorf("%s holds a credential", key)
+			}
+		}
+	}
+	if e.Failed() {
+		e.Fatalf("the new golden files failed a check, so %s is unchanged", path)
+	}
+	b, err := os.ReadFile(candidate)
+	if err != nil {
+		e.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		e.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		e.Fatal(err)
+	}
 }
 
 // newKeys writes a new signing key pair to a directory.
@@ -131,17 +184,18 @@ func (e *env) object(key string) []byte {
 	return b
 }
 
-// dump writes every object except the startup probes to a zip file.
-func (e *env) dump(path string) {
+// dump writes every object except the startup probes to a zip file with the
+// comment pin.
+func (e *env) dump(path, pin string) {
 	e.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		e.Fatal(err)
-	}
 	f, err := os.Create(path)
 	if err != nil {
 		e.Fatal(err)
 	}
 	z := zip.NewWriter(f)
+	if err := z.SetComment(pin); err != nil {
+		e.Fatal(err)
+	}
 	pages := awss3.NewListObjectsV2Paginator(e.s3, &awss3.ListObjectsV2Input{Bucket: &e.bucket})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(e.Context())
