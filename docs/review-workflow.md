@@ -46,6 +46,7 @@ These items can proceed at the same time.
 | Ref policy | P1 | P2, C4 | Review storage, in the manifest codec and the guard |
 | Forge API writes | B10 | B5, and the assignment routes of D1 | B1, in the open and refresh routes |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
+| Reviewer sessions | B11 | B9 | S15, in the session routes |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 C3 waits for C4, P2 and S14.
@@ -257,10 +258,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [x] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
   [#53], [#721], ADR [0095].
     - Evidence: PR 907 at `1132d00`, which was merged to accept the ADR.
-      A decision has no tests of its own, and B9 owns those that the ADR lists.
-- [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and routes of ADR 0095.
+      A decision has no tests of its own, and B9 and B11 own those that the ADR lists.
+- [ ] **B11. Active accounts for browser sessions.** Storage serves POST `/-/sessions/active-accounts`.
   [#53], [#721], ADR [0095].
-    - Needs B8 and D1.
+    - Needs B8, and from D1 only storage's active accounts check and reviewer secret, which are merged (PRs 790 and 807).
+      The route calls nothing in the forge, so it doesn't wait for the rest of D1.
+    - Done when the tests that ADR 0095 lists for the [session route](adr/0095-browser-reviewer-assignment.md#session-route) pass, including 503 without a list when the account directory is unavailable.
+- [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and remaining routes of ADR 0095.
+  [#53], [#721], ADR [0095].
+    - Needs B8, B11 and D1.
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
@@ -334,7 +340,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 ## Deferred
 
 [features.md](features.md) names protected refs, approvals and CI checks as what the first review workflow needs.
-This checklist also includes reviewer search and assignment (D1, B8 and B9).
+This checklist also includes reviewer search and assignment (D1, B8, B9 and B11).
 The work below isn't needed for either, and stays in its milestone.
 
 | ID | Work | Milestone | State |
