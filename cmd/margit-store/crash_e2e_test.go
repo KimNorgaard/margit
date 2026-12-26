@@ -205,8 +205,10 @@ type crashEnv struct {
 	// flags are extra flags of the child when it is a pod.
 	flags []string
 
-	// proxies has every process's proxy, by the name of the process.
-	proxies map[string]*faultproxy.Proxy
+	// proxies has every process's proxy, by the name of the process. proxiesMu
+	// guards it, because tests start processes concurrently.
+	proxiesMu sync.Mutex
+	proxies   map[string]*faultproxy.Proxy
 
 	// held receives when the proxy holds the request to kill the child at.
 	held chan struct{}
@@ -251,6 +253,8 @@ func (e *crashEnv) startFilled() {
 func (e *crashEnv) newProxy(process string) *faultproxy.Proxy {
 	e.Helper()
 	p := faultproxy.New(e, s3Endpoint(), e.bucket)
+	e.proxiesMu.Lock()
+	defer e.proxiesMu.Unlock()
 	e.proxies[fmt.Sprintf("%d %s", len(e.proxies)+1, process)] = p
 	return p
 }
@@ -332,6 +336,8 @@ func (e *crashEnv) keepLog() {
 		faultproxy.Request
 	}
 	var log []request
+	e.proxiesMu.Lock()
+	defer e.proxiesMu.Unlock()
 	for name, p := range e.proxies {
 		for _, r := range p.Log() {
 			log = append(log, request{name, r})
