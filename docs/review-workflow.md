@@ -142,7 +142,10 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
       On version 2 the second push moves the ref back to its old value.
       `TestRestoreGapS3` in `internal/wal` restores a manifest from before or after enabling, or the bucket, on a real store.
       It then loses the CAS reply of a first push, default branch change or visibility change, starts a writer with the old marker, compacts and commits each type again.
-    - Left: the crash, restart and restore drills on stored version 3 manifests, against real stores too.
+      The `review push`, `review compact`, `gc before observation`, `gc after observation`, `gc review` and `gc retire` cases of `TestCrash` in `cmd/margit-store` kill and restart a pod, a compaction and a GC run on stored, signed version 3 manifests, and lose the replies to a review node, an entry and a manifest CAS.
+      The pushes are killed before and after the upload of the leaf and of the root, and no lost reply may make the pod send a write again.
+      `just e2e` runs them against a real store.
+    - Left: a crash during a settings change on a stored version 3 manifest.
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
     - Needs S8, S10 and R1.

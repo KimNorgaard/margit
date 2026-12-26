@@ -42,12 +42,21 @@ const (
 	CondIfMatch
 )
 
-// Rule injects Fault into requests that match Op, Key and Cond. A zero field
-// matches anything, and Key is a path.Match pattern, so * doesn't cross /.
+// maxMatchBody is the largest body that Rule.Body sees, the limit of a review
+// node in docs/spec/04-formats.md.
+const maxMatchBody = 16 << 10
+
+// Rule injects Fault into requests that match Op, Key, Cond and Body. A zero
+// field matches anything, and Key is a path.Match pattern, so * doesn't cross /.
 type Rule struct {
 	Op   Op
 	Key  string
 	Cond Cond
+
+	// Body, if set, must return true for the request's body, and Op must be
+	// OpPut. A body over 16 KiB or of undeclared length never matches. Body can
+	// run for several requests, one at a time, and must not call the proxy.
+	Body func([]byte) bool
 
 	// Skip lets the first Skip matching requests through unchanged.
 	Skip int
@@ -172,7 +181,7 @@ func (p *Proxy) URL() string { return p.srv.URL }
 // Add appends a rule. The first matching rule decides what happens to a
 // request. A bad Key pattern, a negative Truncate, or Truncate or Corrupt on
 // an operation other than GET fails the test, because such a rule would never
-// fire. So does Held on a fault that holds nothing.
+// fire. So does Held on a fault that holds nothing, and Body without OpPut.
 func (p *Proxy) Add(r Rule) {
 	p.tb.Helper()
 	if _, err := path.Match(r.Key, ""); err != nil {
@@ -189,6 +198,10 @@ func (p *Proxy) Add(r Rule) {
 	}
 	if r.Held != nil && r.Fault.kind != delay && r.Fault.kind != delayReply {
 		p.tb.Fatalf("faultproxy: Held needs Delay or DelayReply")
+		return
+	}
+	if r.Body != nil && r.Op != OpPut {
+		p.tb.Fatalf("faultproxy: Body needs OpPut, not Op %d", r.Op)
 		return
 	}
 	p.mu.Lock()
@@ -229,47 +242,74 @@ func (p *Proxy) classify(r *http.Request) (Op, string, Cond) {
 	return OpOther, key, cond
 }
 
-// matches reports whether the rule applies to a request. Truncate and Corrupt
+// matches reports whether the rule applies to a request with a body of size
+// bytes, or -1 if unknown. It leaves calling Body to pick. Truncate and Corrupt
 // match only GET, so they don't use up Skip or shadow later rules.
-func (r *rule) matches(op Op, key string, cond Cond) bool {
+func (r *rule) matches(op Op, key string, cond Cond, size int64) bool {
 	if r.Op != OpAny && r.Op != op || r.Cond != CondAny && r.Cond != cond {
 		return false
 	}
 	if (r.Fault.kind == truncate || r.Fault.kind == corrupt) && op != OpGet {
 		return false
 	}
-	if r.Key == "" {
-		return true
+	if r.Key != "" {
+		if ok, err := path.Match(r.Key, key); err != nil || !ok {
+			return false
+		}
 	}
-	ok, err := path.Match(r.Key, key)
-	return err == nil && ok
+	return r.Body == nil || size >= 0 && size <= maxMatchBody
 }
 
 // pick returns the rule for a request, or nil to forward it unchanged. A rule
 // that is still skipping consumes the match and lets the request through. pick
 // counts the rule as fired up front, so concurrent requests can't exceed
 // Times. A fault that turns out not to apply calls release.
-func (p *Proxy) pick(op Op, key string, cond Cond) *rule {
+//
+// A nil body is one that wasn't read. If the choice depends on it, pick changes
+// nothing and returns true, and the caller reads the body and calls pick again.
+func (p *Proxy) pick(op Op, key string, cond Cond, size int64, body []byte) (*rule, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, r := range p.rules {
-		if !r.matches(op, key, cond) || r.Times > 0 && r.fired >= r.Times {
+		if !r.matches(op, key, cond, size) || r.Times > 0 && r.fired >= r.Times {
 			continue
+		}
+		if r.Body != nil {
+			if body == nil {
+				return nil, true
+			}
+			if !r.Body(body) {
+				continue
+			}
 		}
 		r.seen++
 		if r.seen <= r.Skip {
-			return nil
+			return nil, false
 		}
 		r.fired++
-		return r
+		return r, false
 	}
-	return nil
+	return nil, false
 }
 
 func (p *Proxy) release(r *rule) {
 	p.mu.Lock()
 	r.fired--
 	p.mu.Unlock()
+}
+
+// readBody returns the body of r, never nil, and leaves r ready to forward.
+func readBody(r *http.Request) ([]byte, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, fmt.Errorf("faultproxy: read request: %w", err)
+	}
+
+	// The client sends any other empty body chunked, which S3 stores refuse.
+	if r.Body != http.NoBody {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return body, nil
 }
 
 func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +325,15 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		e.ClientStatus, e.End = clientStatus, time.Now()
 		p.record(e)
 	}
-	rl := p.pick(op, key, cond)
+	rl, unread := p.pick(op, key, cond, r.ContentLength, nil)
+	if unread {
+		body, err := readBody(r)
+		if err != nil {
+			done(0)
+			return
+		}
+		rl, _ = p.pick(op, key, cond, r.ContentLength, body)
+	}
 	var f Fault
 	if rl != nil {
 		f = rl.Fault
@@ -298,12 +346,10 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.kind == delay {
 		// The server notices a client that left only once the body is read.
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		if _, err := readBody(r); err != nil {
 			done(0)
 			return
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
 		if !rl.hold(r) {
 			done(0)
 			return
