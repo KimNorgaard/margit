@@ -1015,6 +1015,9 @@
           },
           {
             "$ref": "#/components/parameters/cursor"
+          },
+          {
+            "$ref": "#/components/parameters/signatures"
           }
         ],
         "responses": {
@@ -1079,6 +1082,9 @@
               "type": "string"
             },
             "description": "A 40-character lowercase hex object ID."
+          },
+          {
+            "$ref": "#/components/parameters/signatures"
           }
         ],
         "responses": {
@@ -1155,6 +1161,9 @@
               "type": "boolean"
             },
             "description": "Adds review to the comparison for a signed-in caller. Any value but true is 422."
+          },
+          {
+            "$ref": "#/components/parameters/signatures"
           }
         ],
         "responses": {
@@ -1871,6 +1880,75 @@
             "forgeClient": []
           }
         ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/tags": {
+      "get": {
+        "operationId": "listTags",
+        "summary": "List the tags, with who signed them.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Keep only the names that start with it."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of tags.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
       }
     },
     "/-/api/v1/repos/{org}/{repo}/tree": {
@@ -2967,6 +3045,56 @@
           "refs"
         ]
       },
+      "Tag": {
+        "type": "object",
+        "description": "A tag, which is a ref under refs/tags/.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "name_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The object that an annotated tag names directly, in lowercase hex. Missing for a lightweight tag, and for one that margit didn't read."
+          },
+          "tagger": {
+            "$ref": "#/components/schemas/Signature"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/SignatureResult"
+          }
+        },
+        "required": [
+          "name",
+          "name_raw",
+          "oid",
+          "signature"
+        ]
+      },
+      "TagList": {
+        "type": "object",
+        "description": "One page of tags, in name order.",
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          }
+        },
+        "required": [
+          "tags"
+        ]
+      },
       "TreeEntry": {
         "type": "object",
         "description": "One entry of a tree.",
@@ -3066,6 +3194,39 @@
           "tz_offset"
         ]
       },
+      "SignatureResult": {
+        "type": "object",
+        "description": "What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown_key",
+              "invalid",
+              "unsupported",
+              "unavailable",
+              "none"
+            ],
+            "description": "verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA256: and the unpadded base64 digest of the key. Only for verified and unknown_key."
+          },
+          "algorithm": {
+            "type": "string",
+            "description": "The SSH type of the key, such as ssh-ed25519. Only for verified and unknown_key."
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The account that registered the key. Only for verified, and only for a caller with a token."
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
       "Commit": {
         "type": "object",
         "description": "A commit.",
@@ -3091,6 +3252,9 @@
           "message": {
             "type": "string",
             "description": "The message, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "signature": {
+            "$ref": "#/components/schemas/SignatureResult"
           }
         },
         "required": [
@@ -4525,6 +4689,14 @@
           "type": "string"
         },
         "description": "The path from the root tree. It may hold /, and every other byte that isn't an unreserved URI character is percent-encoded."
+      },
+      "signatures": {
+        "name": "signatures",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked."
       }
     },
     "headers": {

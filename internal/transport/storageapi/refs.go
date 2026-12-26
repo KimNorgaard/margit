@@ -17,27 +17,44 @@ func (h *handler) listRefs(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
 	limit, ok := parseLimit(q.Get("limit"))
 	if !ok {
-		h.error(w, r, http.StatusUnprocessableEntity, "limit must be an integer from 1 to 100")
+		h.error(w, r, http.StatusUnprocessableEntity, badLimit)
 		return
 	}
 	prefix, cursor := []byte(q.Get("prefix")), []byte(q.Get("cursor"))
+	refs, more := pageRefs(c.snap, limit, cursor, prefix)
 	list := &storageapiv1.RefList{}
-	for _, ref := range c.snap.Manifest.GetRefs() {
-		name := ref.GetName()
-		if !bytes.HasPrefix(name, prefix) || bytes.Compare(name, cursor) <= 0 {
-			continue
-		}
-		if len(list.Refs) == limit {
-			q := url.Values{}
-			if len(prefix) > 0 {
-				q.Set("prefix", string(prefix))
-			}
-			setNext(w, r, limit, string(list.Refs[limit-1].NameRaw), q)
-			break
-		}
+	for _, ref := range refs {
 		list.Refs = append(list.Refs, *toRef(ref))
 	}
+	if more {
+		setRefsNext(w, r, limit, refs, prefix)
+	}
 	h.write(w, r, http.StatusOK, list)
+}
+
+// pageRefs returns the first limit refs after cursor whose names start with every
+// one of prefixes, and whether there are more.
+func pageRefs(snap manifest.Snapshot, limit int, cursor []byte, prefixes ...[]byte) (refs []*margitv1.Ref, more bool) {
+	for _, ref := range snap.Manifest.GetRefs() {
+		name := ref.GetName()
+		if bytes.Compare(name, cursor) <= 0 || slices.ContainsFunc(prefixes, func(p []byte) bool { return !bytes.HasPrefix(name, p) }) {
+			continue
+		}
+		if len(refs) == limit {
+			return refs, true
+		}
+		refs = append(refs, ref)
+	}
+	return refs, false
+}
+
+// setRefsNext links to the page after refs.
+func setRefsNext(w http.ResponseWriter, r *http.Request, limit int, refs []*margitv1.Ref, prefix []byte) {
+	q := url.Values{}
+	if len(prefix) > 0 {
+		q.Set("prefix", string(prefix))
+	}
+	setNext(w, r, limit, string(refs[len(refs)-1].GetName()), q)
 }
 
 // getRef answers one ref. The path holds its name without refs/.
