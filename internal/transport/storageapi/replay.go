@@ -95,6 +95,8 @@ func (r *replay) undo(e *margitv1.Entry) string {
 			return r.fail("the repository is %s, and the entry makes it %s", r.visibility(), visibility(b.SetVisibility.GetNew()))
 		}
 		r.public = manifest.Public(b.SetVisibility.GetOld())
+	case *margitv1.Entry_EnableReview:
+		// The state has no review in it, so there is nothing to undo.
 	case *margitv1.Entry_CreateRepository:
 		switch {
 		case len(r.refs) > 0:

@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -608,8 +608,9 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 | `create_repository` | `org`, `name` and `default_branch` |
 | `set_default_branch` | `old` and `new` |
 | `set_visibility` | `old` and `new`, each `public` or `private` |
+| `enable_review` | `marker`, the review marker of the repository ([Spec 4, Data formats](04-formats.md), section 4.7) |
 
-Exactly one of `push`, `create_repository`, `set_default_branch` and `set_visibility` is set, and none is set for an entry body this server doesn't know.
+Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, and none is set for an entry body this server doesn't know.
 `ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
 `WALEntry` leaves out the `actor_account_id` of the stored entry.
@@ -759,6 +760,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
+   `EnableReview` changes none of the three, so there is nothing to undo.
    `CreateRepository` requires no refs, its default branch and private visibility.
    A failed requirement is a problem keyed by the entry, and the replay stops.
    The replay also stops at the first sequence break and at an entry it can't read, which the walk reports.

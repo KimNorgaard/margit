@@ -2482,6 +2482,9 @@
           },
           "set_visibility": {
             "$ref": "#/components/schemas/WALSetVisibility"
+          },
+          "enable_review": {
+            "$ref": "#/components/schemas/WALEnableReview"
           }
         },
         "required": [
@@ -2587,6 +2590,19 @@
         "required": [
           "old",
           "new"
+        ]
+      },
+      "WALEnableReview": {
+        "type": "object",
+        "description": "Review storage turned on. No release writes this entry yet.",
+        "properties": {
+          "marker": {
+            "type": "string",
+            "description": "The review marker of the repository, initial-<ulid>."
+          }
+        },
+        "required": [
+          "marker"
         ]
       },
       "WALEntryList": {

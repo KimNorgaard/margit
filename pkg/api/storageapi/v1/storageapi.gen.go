@@ -583,6 +583,12 @@ type WALCreateRepository struct {
 	Org           string `json:"org"`
 }
 
+// WALEnableReview Review storage turned on. No release writes this entry yet.
+type WALEnableReview struct {
+	// Marker The review marker of the repository, initial-<ulid>.
+	Marker string `json:"marker"`
+}
+
 // WALEntry One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a body this server doesn't know.
 type WALEntry struct {
 	// Actor The subject of the principal that caused the entry, empty in entries written before margit recorded it.
@@ -591,6 +597,9 @@ type WALEntry struct {
 
 	// CreateRepository A repository create.
 	CreateRepository *WALCreateRepository `json:"create_repository,omitempty"`
+
+	// EnableReview Review storage turned on. No release writes this entry yet.
+	EnableReview *WALEnableReview `json:"enable_review,omitempty"`
 
 	// KeyIds The keys that signed the entry.
 	KeyIds []string `json:"key_ids"`

@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -743,6 +743,7 @@ flowchart LR
     create["CreateRepository"]
     defbr["SetDefaultBranch"]
     vis["SetVisibility"]
+    review["EnableReview"]
 
     se --> raw
     se --> sigs
@@ -752,6 +753,7 @@ flowchart LR
     entry --> create
     entry --> defbr
     entry --> vis
+    entry --> review
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -800,6 +802,7 @@ It carries nine header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_i
 | 17 | `create_repository` | `CreateRepository` | `oneof body` case for repository creation at sequence `1`. |
 | 18 | `set_default_branch` | `SetDefaultBranch` | `oneof body` case for a default-branch change. |
 | 19 | `set_visibility` | `SetVisibility` | `oneof body` case for a visibility change. |
+| 20 | `enable_review` | `EnableReview` | `oneof body` case for turning on review storage. |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -928,6 +931,27 @@ When the previous visibility was unset in the manifest, the writer records `old`
 | --- | --- | --- | --- |
 | 1 | `old` | `Visibility` | Previous repository visibility, with an unset visibility recorded as `VISIBILITY_PRIVATE`. |
 | 2 | `new` | `Visibility` | New repository visibility. |
+
+### 4.7. EnableReview
+
+`EnableReview` records that review storage was turned on for a repository ([ADR 0087](../adr/0087-review-storage.md)).
+Only an entry can say who did that and when, because `Manifest.review` names neither.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `marker` | `string` | The marker that the entry puts in `Manifest.review`, `initial-` followed by a ULID. |
+
+The entry repeats the marker because `review_sha384` covers it only as part of a hash, and later entries change that hash.
+It holds nothing else about the index.
+`through_seq` is the entry's own `seq`, and the ref records follow from the refs in the manifest.
+Refs, default branch and visibility stay as they are, so `state_sha384` equals that of the preceding entry when that entry carries a state hash.
+
+- A writer MUST NOT sign an `EnableReview` whose `marker` isn't `initial-` followed by a ULID.
+  A `restored-` marker says that a restore can have dropped review records, and no manifest may hold one (Section 3.5).
+- A reader MUST reject an entry with such an `EnableReview` as corrupt, a missing `marker` included.
+
+No server writes this entry yet.
+The commit that does is not specified yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -1507,6 +1531,7 @@ message Entry {
     CreateRepository create_repository = 17;
     SetDefaultBranch set_default_branch = 18;
     SetVisibility set_visibility = 19;
+    EnableReview enable_review = 20;
   }
 }
 
@@ -1542,6 +1567,13 @@ message SetDefaultBranch {
 message SetVisibility {
   Visibility old = 1;
   Visibility new = 2;
+}
+
+// EnableReview turns on review storage for the repository. No release writes it
+// yet. See docs/adr/0087-review-storage.md.
+message EnableReview {
+  // The marker the entry puts in Manifest.review, initial-<ulid>.
+  string marker = 1;
 }
 ```
 

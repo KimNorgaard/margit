@@ -4,10 +4,12 @@ package wal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -34,12 +36,30 @@ func Message(entry []byte) []byte {
 	return append([]byte(messagePrefix), entry...)
 }
 
-// Encode encodes e, signs it with s and wraps both in a SignedEntry.
+// Encode encodes e, signs it with s and wraps both in a SignedEntry. It refuses
+// an EnableReview body that Decode would refuse, and an entry whose unknown fields
+// add, remove or change such a body.
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
+	if err := checkBody(e); err != nil {
+		return nil, fmt.Errorf("wal: encode entry: %w", err)
+	}
 	eb, err := proto.Marshal(e)
 	if err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}
+
+	// Unknown fields are encoded last, so they can replace the checked body.
+	if b := e.GetEnableReview(); b != nil || len(e.ProtoReflect().GetUnknown()) > 0 {
+		got := &margitv1.Entry{}
+		if err := proto.Unmarshal(eb, got); err != nil {
+			return nil, fmt.Errorf("wal: encode entry: %w", err)
+		}
+		signed := got.GetEnableReview()
+		if (signed == nil) != (b == nil) || signed.GetMarker() != b.GetMarker() {
+			return nil, errors.New("wal: encode entry: enable review: unknown fields replace the body")
+		}
+	}
+
 	sigs, err := s.Sign(Message(eb))
 	if err != nil {
 		return nil, fmt.Errorf("wal: sign entry: %w", err)
@@ -81,5 +101,24 @@ func decodeEntry(se *margitv1.SignedEntry) (*margitv1.Entry, error) {
 	if err := proto.Unmarshal(se.GetEntry(), e); err != nil {
 		return nil, fmt.Errorf("%w: decode entry: %w", ErrCorrupt, err)
 	}
+	if err := checkBody(e); err != nil {
+		return nil, fmt.Errorf("%w: decode entry: %w", ErrCorrupt, err)
+	}
 	return e, nil
+}
+
+// checkBody returns an error if e enables review with a marker that no manifest
+// may have. It accepts every other body, unknown ones included.
+func checkBody(e *margitv1.Entry) error {
+	b, ok := e.GetBody().(*margitv1.Entry_EnableReview)
+	if !ok {
+		return nil
+	}
+	if b == nil {
+		return errors.New("enable review: nil body")
+	}
+	if err := manifest.CheckMarker(b.EnableReview.GetMarker()); err != nil {
+		return fmt.Errorf("enable review: %w", err)
+	}
+	return nil
 }

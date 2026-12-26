@@ -152,6 +152,8 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 		out.SetVisibility = &storageapiv1.WALSetVisibility{
 			Old: visibility(b.SetVisibility.GetOld()), New: visibility(b.SetVisibility.GetNew()),
 		}
+	case *margitv1.Entry_EnableReview:
+		out.EnableReview = &storageapiv1.WALEnableReview{Marker: b.EnableReview.GetMarker()}
 	}
 	return out
 }

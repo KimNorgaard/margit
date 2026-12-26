@@ -312,7 +312,26 @@ func (v *verifyEnv) putEntry(t *testing.T, e *margitv1.Entry) *margitv1.ObjectRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := fmt.Sprintf("repos/%s/wal/%020d-01JF000000000000000000000Z", v.id, e.GetSeq())
+	return v.putObject(t, e.GetSeq(), b)
+}
+
+// putSigned is putEntry for an encoded entry, which wal.Encode may refuse.
+func (v *verifyEnv) putSigned(t *testing.T, seq uint64, entry []byte) *margitv1.ObjectRef {
+	t.Helper()
+	sigs, err := signingtest.Signer().Sign(wal.Message(entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := proto.Marshal(&margitv1.SignedEntry{Entry: entry, Signatures: sigs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v.putObject(t, seq, b)
+}
+
+func (v *verifyEnv) putObject(t *testing.T, seq uint64, b []byte) *margitv1.ObjectRef {
+	t.Helper()
+	key := fmt.Sprintf("repos/%s/wal/%020d-01JF000000000000000000000Z", v.id, seq)
 	if _, err := v.s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
@@ -408,6 +427,28 @@ func TestVerifyReplay(t *testing.T) {
 				t.Errorf("replay stopped at %d, want %d", stopped, tc.stoppedAt)
 			}
 		})
+	}
+}
+
+// A signed EnableReview without a marker is damage in its own entry, and the
+// replay stops there.
+func TestVerifyEnableReviewCorrupt(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	m.Seq++
+	raw, err := proto.Marshal(&margitv1.Entry{
+		Seq: m.GetSeq(), RepoId: v.id, StateSha384: stateHash(t, m),
+		Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := v.putSigned(t, m.GetSeq(), raw)
+	m.Entries = append(m.GetEntries(), d)
+	v.putManifest(t, m)
+	rep := v.report(t)
+	if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, "marker isn't initial-<ulid>") {
+		t.Errorf("problems %v, want the marker of %s", rep.Problems, d.GetKey())
 	}
 }
 
