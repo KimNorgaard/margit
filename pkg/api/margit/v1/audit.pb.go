@@ -101,6 +101,11 @@ type AuditEvent struct {
 	//	*AuditEvent_SessionGrant
 	//	*AuditEvent_SessionEndRequested
 	//	*AuditEvent_AccountDirectoryIntent
+	//	*AuditEvent_SignerKeyAdded
+	//	*AuditEvent_SignerKeyRemoved
+	//	*AuditEvent_SignerKeysInitialized
+	//	*AuditEvent_SignerKeysSigned
+	//	*AuditEvent_SignerKeysRestored
 	Body          isAuditEvent_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -250,6 +255,51 @@ func (x *AuditEvent) GetAccountDirectoryIntent() *AccountDirectoryIntent {
 	return nil
 }
 
+func (x *AuditEvent) GetSignerKeyAdded() *SignerKeyAdded {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SignerKeyAdded); ok {
+			return x.SignerKeyAdded
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetSignerKeyRemoved() *SignerKeyRemoved {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SignerKeyRemoved); ok {
+			return x.SignerKeyRemoved
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetSignerKeysInitialized() *SignerKeysInitialized {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SignerKeysInitialized); ok {
+			return x.SignerKeysInitialized
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetSignerKeysSigned() *SignerKeysSigned {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SignerKeysSigned); ok {
+			return x.SignerKeysSigned
+		}
+	}
+	return nil
+}
+
+func (x *AuditEvent) GetSignerKeysRestored() *SignerKeysRestored {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SignerKeysRestored); ok {
+			return x.SignerKeysRestored
+		}
+	}
+	return nil
+}
+
 type isAuditEvent_Body interface {
 	isAuditEvent_Body()
 }
@@ -286,6 +336,26 @@ type AuditEvent_AccountDirectoryIntent struct {
 	AccountDirectoryIntent *AccountDirectoryIntent `protobuf:"bytes,23,opt,name=account_directory_intent,json=accountDirectoryIntent,proto3,oneof"`
 }
 
+type AuditEvent_SignerKeyAdded struct {
+	SignerKeyAdded *SignerKeyAdded `protobuf:"bytes,24,opt,name=signer_key_added,json=signerKeyAdded,proto3,oneof"`
+}
+
+type AuditEvent_SignerKeyRemoved struct {
+	SignerKeyRemoved *SignerKeyRemoved `protobuf:"bytes,25,opt,name=signer_key_removed,json=signerKeyRemoved,proto3,oneof"`
+}
+
+type AuditEvent_SignerKeysInitialized struct {
+	SignerKeysInitialized *SignerKeysInitialized `protobuf:"bytes,26,opt,name=signer_keys_initialized,json=signerKeysInitialized,proto3,oneof"`
+}
+
+type AuditEvent_SignerKeysSigned struct {
+	SignerKeysSigned *SignerKeysSigned `protobuf:"bytes,27,opt,name=signer_keys_signed,json=signerKeysSigned,proto3,oneof"`
+}
+
+type AuditEvent_SignerKeysRestored struct {
+	SignerKeysRestored *SignerKeysRestored `protobuf:"bytes,28,opt,name=signer_keys_restored,json=signerKeysRestored,proto3,oneof"`
+}
+
 func (*AuditEvent_TokenIssued) isAuditEvent_Body() {}
 
 func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
@@ -301,6 +371,16 @@ func (*AuditEvent_SessionGrant) isAuditEvent_Body() {}
 func (*AuditEvent_SessionEndRequested) isAuditEvent_Body() {}
 
 func (*AuditEvent_AccountDirectoryIntent) isAuditEvent_Body() {}
+
+func (*AuditEvent_SignerKeyAdded) isAuditEvent_Body() {}
+
+func (*AuditEvent_SignerKeyRemoved) isAuditEvent_Body() {}
+
+func (*AuditEvent_SignerKeysInitialized) isAuditEvent_Body() {}
+
+func (*AuditEvent_SignerKeysSigned) isAuditEvent_Body() {}
+
+func (*AuditEvent_SignerKeysRestored) isAuditEvent_Body() {}
 
 // AccountDirectoryIntent records a proposed write of the account directory,
 // before the write. It never proves that the write succeeded. See
@@ -835,6 +915,336 @@ func (x *SigningKeyRevoked) GetBefore() *timestamppb.Timestamp {
 	return nil
 }
 
+// SignerKeyAdded records a proposed write that adds a person's SSH signer key,
+// before the write. It never proves that the write succeeded. See
+// docs/adr/0104-ssh-commit-signatures.md.
+type SignerKeyAdded struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// As in SignerKey.
+	Fingerprint []byte `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Algorithm   string `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	// The owner of the key.
+	AccountId   string `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	DirectoryId string `protobuf:"bytes,4,opt,name=directory_id,json=directoryId,proto3" json:"directory_id,omitempty"`
+	// The proposed generation.
+	Generation    uint64 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignerKeyAdded) Reset() {
+	*x = SignerKeyAdded{}
+	mi := &file_margit_v1_audit_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignerKeyAdded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignerKeyAdded) ProtoMessage() {}
+
+func (x *SignerKeyAdded) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignerKeyAdded.ProtoReflect.Descriptor instead.
+func (*SignerKeyAdded) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *SignerKeyAdded) GetFingerprint() []byte {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return nil
+}
+
+func (x *SignerKeyAdded) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *SignerKeyAdded) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SignerKeyAdded) GetDirectoryId() string {
+	if x != nil {
+		return x.DirectoryId
+	}
+	return ""
+}
+
+func (x *SignerKeyAdded) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+// SignerKeyRemoved is SignerKeyAdded for a write that removes a key.
+type SignerKeyRemoved struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fingerprint   []byte                 `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Algorithm     string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	DirectoryId   string                 `protobuf:"bytes,4,opt,name=directory_id,json=directoryId,proto3" json:"directory_id,omitempty"`
+	Generation    uint64                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignerKeyRemoved) Reset() {
+	*x = SignerKeyRemoved{}
+	mi := &file_margit_v1_audit_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignerKeyRemoved) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignerKeyRemoved) ProtoMessage() {}
+
+func (x *SignerKeyRemoved) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignerKeyRemoved.ProtoReflect.Descriptor instead.
+func (*SignerKeyRemoved) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *SignerKeyRemoved) GetFingerprint() []byte {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return nil
+}
+
+func (x *SignerKeyRemoved) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *SignerKeyRemoved) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SignerKeyRemoved) GetDirectoryId() string {
+	if x != nil {
+		return x.DirectoryId
+	}
+	return ""
+}
+
+func (x *SignerKeyRemoved) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+// SignerKeysInitialized records the proposed first write of auth/signer-keys.
+type SignerKeysInitialized struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DirectoryId   string                 `protobuf:"bytes,1,opt,name=directory_id,json=directoryId,proto3" json:"directory_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignerKeysInitialized) Reset() {
+	*x = SignerKeysInitialized{}
+	mi := &file_margit_v1_audit_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignerKeysInitialized) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignerKeysInitialized) ProtoMessage() {}
+
+func (x *SignerKeysInitialized) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignerKeysInitialized.ProtoReflect.Descriptor instead.
+func (*SignerKeysInitialized) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SignerKeysInitialized) GetDirectoryId() string {
+	if x != nil {
+		return x.DirectoryId
+	}
+	return ""
+}
+
+// SignerKeysSigned records a proposed write that signs auth/signer-keys again
+// with the current signing keys and changes no signer key.
+type SignerKeysSigned struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DirectoryId   string                 `protobuf:"bytes,1,opt,name=directory_id,json=directoryId,proto3" json:"directory_id,omitempty"`
+	Generation    uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignerKeysSigned) Reset() {
+	*x = SignerKeysSigned{}
+	mi := &file_margit_v1_audit_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignerKeysSigned) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignerKeysSigned) ProtoMessage() {}
+
+func (x *SignerKeysSigned) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignerKeysSigned.ProtoReflect.Descriptor instead.
+func (*SignerKeysSigned) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SignerKeysSigned) GetDirectoryId() string {
+	if x != nil {
+		return x.DirectoryId
+	}
+	return ""
+}
+
+func (x *SignerKeysSigned) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+// SignerKeysRestored records a proposed write that replaces auth/signer-keys by
+// a copy.
+type SignerKeysRestored struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	DirectoryId string                 `protobuf:"bytes,1,opt,name=directory_id,json=directoryId,proto3" json:"directory_id,omitempty"`
+	Generation  uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// The SHA-256 digest of the copy.
+	CopySha256 []byte `protobuf:"bytes,3,opt,name=copy_sha256,json=copySha256,proto3" json:"copy_sha256,omitempty"`
+	// The keys that the operator marked as removed since the copy.
+	RemovedFingerprints [][]byte `protobuf:"bytes,4,rep,name=removed_fingerprints,json=removedFingerprints,proto3" json:"removed_fingerprints,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *SignerKeysRestored) Reset() {
+	*x = SignerKeysRestored{}
+	mi := &file_margit_v1_audit_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignerKeysRestored) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignerKeysRestored) ProtoMessage() {}
+
+func (x *SignerKeysRestored) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignerKeysRestored.ProtoReflect.Descriptor instead.
+func (*SignerKeysRestored) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *SignerKeysRestored) GetDirectoryId() string {
+	if x != nil {
+		return x.DirectoryId
+	}
+	return ""
+}
+
+func (x *SignerKeysRestored) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *SignerKeysRestored) GetCopySha256() []byte {
+	if x != nil {
+		return x.CopySha256
+	}
+	return nil
+}
+
+func (x *SignerKeysRestored) GetRemovedFingerprints() [][]byte {
+	if x != nil {
+		return x.RemovedFingerprints
+	}
+	return nil
+}
+
 var File_margit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_margit_v1_audit_proto_rawDesc = "" +
@@ -844,7 +1254,7 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x05event\x18\x01 \x01(\fR\x05event\x124\n" +
 	"\n" +
 	"signatures\x18\x02 \x03(\v2\x14.margit.v1.SignatureR\n" +
-	"signatures\"\x90\x06\n" +
+	"signatures\"\xa0\t\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
@@ -860,7 +1270,12 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x13signing_key_revoked\x18\x14 \x01(\v2\x1c.margit.v1.SigningKeyRevokedH\x00R\x11signingKeyRevoked\x12>\n" +
 	"\rsession_grant\x18\x15 \x01(\v2\x17.margit.v1.SessionGrantH\x00R\fsessionGrant\x12T\n" +
 	"\x15session_end_requested\x18\x16 \x01(\v2\x1e.margit.v1.SessionEndRequestedH\x00R\x13sessionEndRequested\x12]\n" +
-	"\x18account_directory_intent\x18\x17 \x01(\v2!.margit.v1.AccountDirectoryIntentH\x00R\x16accountDirectoryIntentB\x06\n" +
+	"\x18account_directory_intent\x18\x17 \x01(\v2!.margit.v1.AccountDirectoryIntentH\x00R\x16accountDirectoryIntent\x12E\n" +
+	"\x10signer_key_added\x18\x18 \x01(\v2\x19.margit.v1.SignerKeyAddedH\x00R\x0esignerKeyAdded\x12K\n" +
+	"\x12signer_key_removed\x18\x19 \x01(\v2\x1b.margit.v1.SignerKeyRemovedH\x00R\x10signerKeyRemoved\x12Z\n" +
+	"\x17signer_keys_initialized\x18\x1a \x01(\v2 .margit.v1.SignerKeysInitializedH\x00R\x15signerKeysInitialized\x12K\n" +
+	"\x12signer_keys_signed\x18\x1b \x01(\v2\x1b.margit.v1.SignerKeysSignedH\x00R\x10signerKeysSigned\x12Q\n" +
+	"\x14signer_keys_restored\x18\x1c \x01(\v2\x1d.margit.v1.SignerKeysRestoredH\x00R\x12signerKeysRestoredB\x06\n" +
 	"\x04body\"\x9d\x02\n" +
 	"\x16AccountDirectoryIntent\x12!\n" +
 	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\x12\x14\n" +
@@ -902,7 +1317,40 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\"`\n" +
 	"\x11SigningKeyRevoked\x12\x17\n" +
 	"\akey_ids\x18\x01 \x03(\tR\x06keyIds\x122\n" +
-	"\x06before\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x06beforeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x06before\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x06before\"\xb2\x01\n" +
+	"\x0eSignerKeyAdded\x12 \n" +
+	"\vfingerprint\x18\x01 \x01(\fR\vfingerprint\x12\x1c\n" +
+	"\talgorithm\x18\x02 \x01(\tR\talgorithm\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
+	"\fdirectory_id\x18\x04 \x01(\tR\vdirectoryId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
+	"generation\"\xb4\x01\n" +
+	"\x10SignerKeyRemoved\x12 \n" +
+	"\vfingerprint\x18\x01 \x01(\fR\vfingerprint\x12\x1c\n" +
+	"\talgorithm\x18\x02 \x01(\tR\talgorithm\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
+	"\fdirectory_id\x18\x04 \x01(\tR\vdirectoryId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
+	"generation\":\n" +
+	"\x15SignerKeysInitialized\x12!\n" +
+	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\"U\n" +
+	"\x10SignerKeysSigned\x12!\n" +
+	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\"\xab\x01\n" +
+	"\x12SignerKeysRestored\x12!\n" +
+	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12\x1f\n" +
+	"\vcopy_sha256\x18\x03 \x01(\fR\n" +
+	"copySha256\x121\n" +
+	"\x14removed_fingerprints\x18\x04 \x03(\fR\x13removedFingerprintsB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_audit_proto_rawDescOnce sync.Once
@@ -916,7 +1364,7 @@ func file_margit_v1_audit_proto_rawDescGZIP() []byte {
 	return file_margit_v1_audit_proto_rawDescData
 }
 
-var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_margit_v1_audit_proto_goTypes = []any{
 	(*SignedAuditEvent)(nil),       // 0: margit.v1.SignedAuditEvent
 	(*AuditEvent)(nil),             // 1: margit.v1.AuditEvent
@@ -928,13 +1376,18 @@ var file_margit_v1_audit_proto_goTypes = []any{
 	(*SigningKeyAdded)(nil),        // 7: margit.v1.SigningKeyAdded
 	(*OrganizationCreated)(nil),    // 8: margit.v1.OrganizationCreated
 	(*SigningKeyRevoked)(nil),      // 9: margit.v1.SigningKeyRevoked
-	(*Signature)(nil),              // 10: margit.v1.Signature
-	(*timestamppb.Timestamp)(nil),  // 11: google.protobuf.Timestamp
-	(AccountMutation)(0),           // 12: margit.v1.AccountMutation
+	(*SignerKeyAdded)(nil),         // 10: margit.v1.SignerKeyAdded
+	(*SignerKeyRemoved)(nil),       // 11: margit.v1.SignerKeyRemoved
+	(*SignerKeysInitialized)(nil),  // 12: margit.v1.SignerKeysInitialized
+	(*SignerKeysSigned)(nil),       // 13: margit.v1.SignerKeysSigned
+	(*SignerKeysRestored)(nil),     // 14: margit.v1.SignerKeysRestored
+	(*Signature)(nil),              // 15: margit.v1.Signature
+	(*timestamppb.Timestamp)(nil),  // 16: google.protobuf.Timestamp
+	(AccountMutation)(0),           // 17: margit.v1.AccountMutation
 }
 var file_margit_v1_audit_proto_depIdxs = []int32{
-	10, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
-	11, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	15, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
+	16, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
 	5,  // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
 	6,  // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
 	7,  // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
@@ -943,16 +1396,21 @@ var file_margit_v1_audit_proto_depIdxs = []int32{
 	3,  // 7: margit.v1.AuditEvent.session_grant:type_name -> margit.v1.SessionGrant
 	4,  // 8: margit.v1.AuditEvent.session_end_requested:type_name -> margit.v1.SessionEndRequested
 	2,  // 9: margit.v1.AuditEvent.account_directory_intent:type_name -> margit.v1.AccountDirectoryIntent
-	12, // 10: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
-	11, // 11: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
-	11, // 12: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
-	11, // 13: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
-	11, // 14: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	10, // 10: margit.v1.AuditEvent.signer_key_added:type_name -> margit.v1.SignerKeyAdded
+	11, // 11: margit.v1.AuditEvent.signer_key_removed:type_name -> margit.v1.SignerKeyRemoved
+	12, // 12: margit.v1.AuditEvent.signer_keys_initialized:type_name -> margit.v1.SignerKeysInitialized
+	13, // 13: margit.v1.AuditEvent.signer_keys_signed:type_name -> margit.v1.SignerKeysSigned
+	14, // 14: margit.v1.AuditEvent.signer_keys_restored:type_name -> margit.v1.SignerKeysRestored
+	17, // 15: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
+	16, // 16: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
+	16, // 17: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
+	16, // 18: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
+	16, // 19: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_audit_proto_init() }
@@ -971,6 +1429,11 @@ func file_margit_v1_audit_proto_init() {
 		(*AuditEvent_SessionGrant)(nil),
 		(*AuditEvent_SessionEndRequested)(nil),
 		(*AuditEvent_AccountDirectoryIntent)(nil),
+		(*AuditEvent_SignerKeyAdded)(nil),
+		(*AuditEvent_SignerKeyRemoved)(nil),
+		(*AuditEvent_SignerKeysInitialized)(nil),
+		(*AuditEvent_SignerKeysSigned)(nil),
+		(*AuditEvent_SignerKeysRestored)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -978,7 +1441,7 @@ func file_margit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_audit_proto_rawDesc), len(file_margit_v1_audit_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

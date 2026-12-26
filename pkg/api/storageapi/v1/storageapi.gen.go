@@ -129,6 +129,18 @@ type ActiveAccountsRequest struct {
 	AccountIds []string `json:"account_ids"`
 }
 
+// AddSignerKeyRequest A signer key to add.
+type AddSignerKeyRequest struct {
+	// Proof An armored SSH signature by the key in the namespace margit-signer-key. It covers the lines margit-signer-key-v1, the URL of the server and the caller's account ID, each with a newline.
+	Proof string `json:"proof"`
+
+	// PublicKey The key as in a .pub file, on one line.
+	PublicKey string `json:"public_key"`
+
+	// Title What the person calls the key, at most 100 characters without control characters.
+	Title string `json:"title"`
+}
+
 // AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.
 type AuditAccountDirectoryIntent struct {
 	AccountId   *string `json:"account_id,omitempty"`
@@ -173,6 +185,21 @@ type AuditEvent struct {
 	// SessionGrant A browser session grant before the session record is created.
 	SessionGrant *AuditSessionGrant `json:"session_grant,omitempty"`
 
+	// SignerKeyAdded A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.
+	SignerKeyAdded *AuditSignerKeyChange `json:"signer_key_added,omitempty"`
+
+	// SignerKeyRemoved A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.
+	SignerKeyRemoved *AuditSignerKeyChange `json:"signer_key_removed,omitempty"`
+
+	// SignerKeysInitialized A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.
+	SignerKeysInitialized *AuditSignerKeysWrite `json:"signer_keys_initialized,omitempty"`
+
+	// SignerKeysRestored A proposed write that replaces the signer keys by a copy. It doesn't prove that the write succeeded.
+	SignerKeysRestored *AuditSignerKeysRestored `json:"signer_keys_restored,omitempty"`
+
+	// SignerKeysSigned A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.
+	SignerKeysSigned *AuditSignerKeysWrite `json:"signer_keys_signed,omitempty"`
+
 	// SigningKeyAdded A new signing key.
 	SigningKeyAdded *AuditSigningKeyAdded `json:"signing_key_added,omitempty"`
 
@@ -216,6 +243,35 @@ type AuditSessionGrant struct {
 
 	// Writable Ascending zero-based positions in scopes whose exact target also had write or admin at sign-in. Empty unless the session was created with write.
 	Writable []uint32 `json:"writable"`
+}
+
+// AuditSignerKeyChange A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.
+type AuditSignerKeyChange struct {
+	// AccountId The owner of the key.
+	AccountId   string `json:"account_id"`
+	Algorithm   string `json:"algorithm"`
+	DirectoryId string `json:"directory_id"`
+
+	// Fingerprint SHA256: and the unpadded base64 digest, as ssh-keygen prints it.
+	Fingerprint string `json:"fingerprint"`
+	Generation  uint64 `json:"generation"`
+}
+
+// AuditSignerKeysRestored A proposed write that replaces the signer keys by a copy. It doesn't prove that the write succeeded.
+type AuditSignerKeysRestored struct {
+	// CopySha256 The digest of the copy in lowercase hex.
+	CopySha256  string `json:"copy_sha256"`
+	DirectoryId string `json:"directory_id"`
+	Generation  uint64 `json:"generation"`
+
+	// RemovedFingerprints The keys that the operator marked as removed since the copy.
+	RemovedFingerprints []string `json:"removed_fingerprints"`
+}
+
+// AuditSignerKeysWrite A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.
+type AuditSignerKeysWrite struct {
+	DirectoryId string `json:"directory_id"`
+	Generation  uint64 `json:"generation"`
 }
 
 // AuditSigningKeyAdded A new signing key.
@@ -601,6 +657,27 @@ type Signature struct {
 
 	// TzOffset The offset from UTC the commit was made in, such as +0200.
 	TzOffset string `json:"tz_offset"`
+}
+
+// SignerKey A public SSH key that a person signs commits and tags with.
+type SignerKey struct {
+	// AddedAt When the key was added, or added again. RFC 3339 in UTC.
+	AddedAt time.Time `json:"added_at"`
+
+	// Algorithm The type of the key, such as ssh-ed25519.
+	Algorithm string `json:"algorithm"`
+
+	// Fingerprint SHA256: and the unpadded base64 digest, as ssh-keygen prints it.
+	Fingerprint string `json:"fingerprint"`
+
+	// RemovedAt When the key was removed. RFC 3339 in UTC, or null.
+	RemovedAt *time.Time `json:"removed_at"`
+	Title     string     `json:"title"`
+}
+
+// SignerKeyList The signer keys of one account.
+type SignerKeyList struct {
+	SignerKeys []SignerKey `json:"signer_keys"`
 }
 
 // SuspendAccountRequest The body of a suspension.
@@ -999,6 +1076,9 @@ type RegisterVersionJSONRequestBody = RegisterVersionRequest
 
 // RevokeJSONRequestBody defines body for Revoke for application/json ContentType.
 type RevokeJSONRequestBody = RevokeRequest
+
+// AddSignerKeyJSONRequestBody defines body for AddSignerKey for application/json ContentType.
+type AddSignerKeyJSONRequestBody = AddSignerKeyRequest
 
 // IssueTokenJSONRequestBody defines body for IssueToken for application/json ContentType.
 type IssueTokenJSONRequestBody = IssueTokenRequest

@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest of a review request, which no route uses yet, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -117,7 +117,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Caller identity, account suspension, organization create and get, audit log, tokens, verify, usage |
+| The host | Caller identity, account suspension, signer keys, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, active accounts, registrations, refs, browse, write-ahead log |
 
@@ -453,6 +453,63 @@ It proves nothing about another request for the same IDs that is still running (
   Only the same login can send it again, because the account and the subject are among the values.
 
 Registering with a browser session is not specified yet (section 14.3).
+
+### 4.6. Signer keys
+
+People sign commits and tags with SSH keys, and margit can say who signed one only if it knows whose key it is ([ADR 0104](../adr/0104-ssh-commit-signatures.md)).
+These routes let people register their own keys.
+A registered key never gives access.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/signer-keys` | Signed in, `WriteSelf` on the host | 200 and a `SignerKeyList` |
+| `POST /-/api/v1/signer-keys` | Signed in, `WriteSelf` on the host | 201 and a `SignerKey`, or 200 if the caller already has the key |
+| `DELETE /-/api/v1/signer-keys/{fingerprint}` | Signed in, and `WriteSelf` or `HostAdmin` on the host | 200 and a `SignerKey` |
+
+`SignerKeyList` has `signer_keys`, the caller's keys, removed ones included.
+`SignerKey` has `fingerprint` as `SHA256:` and 43 base64 characters, `algorithm`, `title`, `added_at`, and `removed_at`, which is null while the key counts.
+In the path, the fingerprint is the 32 bytes of the digest in unpadded base64url.
+
+`AddSignerKeyRequest` has three fields.
+
+| Field | Content |
+| --- | --- |
+| `public_key` | One line as in a `.pub` file, with the key type, the key and an optional comment |
+| `title` | What the person calls the key, up to 100 characters, without control characters and characters that change the direction of text |
+| `proof` | A signature by the new key, as `ssh-keygen -Y sign` writes it |
+
+The proof is a signature in the namespace `margit-signer-key` over three lines, each with a newline at the end.
+They are `margit-signer-key-v1`, the server's public URL and the caller's account ID.
+The URL has the scheme, the host in lowercase, and the port unless it is the default, with nothing after them.
+Without a proof, somebody could register another person's public key and show up as the signer of that person's commits.
+A proof names the server and the account, so one that was given to another server or by another person is worthless here.
+
+The key types are `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, `ssh-rsa` with 2048 to 8192 bits, `sk-ssh-ed25519@openssh.com`, `sk-ecdsa-sha2-nistp256@openssh.com` and `ssh-mldsa44-ed25519`.
+
+- A server MUST take the account from the caller's credential, checked against the live directory for each request.
+  A suspended person is 401, and a caller without an account, such as a service account, is 403.
+- A server MUST refuse with 422 a request to add a key whose proof doesn't verify with that key for this server and this account, before it says anything about who has the key.
+- A server MUST answer 409 when the key belongs to another account, also when that account removed it.
+- A server MUST need `WriteSelf` to remove the caller's own key, and `HostAdmin` to remove anyone else's.
+- A server MUST answer a caller without `HostAdmin` with the same 404 for another account's key as for one that nobody has.
+- A server MUST answer 503 when it can't read, verify or trust the signer keys, and not an empty list.
+  That includes a server whose operator hasn't created them yet.
+- A server MUST answer 503 when it can't establish whether a change took effect.
+  Sending the request again is safe, because adding a key that is there and removing one that is gone change nothing.
+- A server MUST NOT answer 200 to a removal while the key still counts.
+  If the owner added the key again before the removal took effect, the answer is 503, and the client sends the removal again.
+- A server MUST bound the requests for signer keys that run at once, because each can read 16 MiB.
+  margit runs 4 per pod.
+  A request that gets no slot within 30 seconds is 429 with `Retry-After: 10` on a closed connection.
+
+A removal by a host administrator is written even if the owner, or a thief with the owner's token, removed the key before.
+The key then no longer counts toward the owner's 200 ([Spec 3, Bucket layout](03-bucket-layout.md#410-signer-keys)), and its `removed_at` stays.
+
+The answer to an add can show a key with `removed_at` set.
+Somebody then removed the key between the server's write and its answer.
+
+With accounts off, the routes answer 501.
+A pod that runs an older version answers 404.
 
 ## 5. Organizations
 
@@ -859,6 +916,9 @@ A corrupt object at a key that isn't a ULID shows only in the list.
 | `session_grant` | `session_id`, `subject`, `scopes`, `writable` and `expires` |
 | `session_end_requested` | `session_id` and `subject` |
 | `account_directory_intent` | `directory_id`, `epoch`, `generation`, `writer_token` in lowercase hexadecimal and `mutation` as the protobuf enum name. Only a bind includes `issuer` and `subject`. Only a bind, a suspension or a reactivation includes `account_id`. |
+| `signer_key_added`, `signer_key_removed` | `fingerprint`, `algorithm`, `account_id`, `directory_id` and `generation` |
+| `signer_keys_initialized`, `signer_keys_signed` | `directory_id` and `generation` |
+| `signer_keys_restored` | `directory_id`, `generation`, `copy_sha256` in lowercase hexadecimal and `removed_fingerprints` |
 
 At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
 
@@ -1198,6 +1258,12 @@ This table covers the routes under `/-/api/v1/`.
 | A suspension or reactivation doesn't apply to the account's current state, or another change superseded it (section 4.3) | 409 |
 | An administrator asks to reactivate their own account (section 4.3) | 403 |
 | A suspension or reactivation reaches a server with accounts off (section 4.3) | 501 |
+| The `public_key`, `title` or `proof` of a signer key fails its check, or the account or the server can hold no more keys (section 4.6) | 422 |
+| A signer key belongs to another account (section 4.6) | 409 |
+| A caller without a human account, or without write access anywhere, uses the signer key routes (section 4.6) | 403 |
+| The signer keys can't be read or trusted (section 4.6) | 503 |
+| A signer key request gets no slot in time (section 4.6) | 429 |
+| A signer key request reaches a server with accounts off (section 4.6) | 501 |
 | A caller or active accounts request gets no account lookup slot in time (section 4.1) | 429 |
 | A suspension or reactivation gets no slot in time (section 4.3) | 429 |
 | A git check already runs on the pod (section 12.1) | 429 |
@@ -1205,7 +1271,7 @@ This table covers the routes under `/-/api/v1/`.
 | A browse request gets no read slot in time (section 8.7) | 429 |
 | A response over 64 KiB passes the bound on waiting responses (section 8.7) | 429 |
 | A token issue request reaches a server without an issuing key | 501 |
-| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md), and section 4.3 for accounts) | 503 |
+| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 4.3 for accounts, and section 4.6 for signer keys) | 503 |
 | A WAL entry fails its checks, or the chain skips a sequence number | 500 |
 | Any other failure | 500 |
 
@@ -1223,6 +1289,9 @@ The route that reads a registration names the accounts and subjects of a registr
 The routes that register take the opener and the author from that person's token, so a forge can't choose either.
 A compromised forge can still register versions as anyone whose write token it holds.
 The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.
+A stolen token with a `write` scope can register the thief's SSH key for its owner, and commits signed with that key then name the owner until someone removes it.
+Revoking the token doesn't remove the key.
+Adding a key tells its holder whether another account has it, which only the holder of the private key can ask.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
 That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.

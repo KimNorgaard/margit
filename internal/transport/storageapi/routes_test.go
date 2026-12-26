@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestRoutesWrapped(t *testing.T) {
 			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
-		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000").Replace(path)
+		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000", "{fingerprint}", strings.Repeat("a", 43)).Replace(path)
 		checked = nil
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
@@ -86,7 +87,7 @@ func (s stubAuthn) Authenticate(*http.Request) (authn.Principal, string, error) 
 // recorder has no read deadline, so closeUnread logs a line for each request.
 func TestPathsNotLogged(t *testing.T) {
 	const marker = "7f3a"
-	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{seq}", marker, "{id}", marker, "{pull_request_id}", marker, "{version_id}", marker)
+	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{seq}", marker, "{id}", marker, "{pull_request_id}", marker, "{version_id}", marker, "{fingerprint}", marker)
 	alice := authn.Principal{Subject: "alice", TokenID: "T1"}
 	revoked := &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"}
 	for name, a := range map[string]stubAuthn{
@@ -166,6 +167,24 @@ func TestReadSelfRoute(t *testing.T) {
 	}
 	if !found {
 		t.Error("the caller route doesn't declare ReadSelf")
+	}
+}
+
+// TestWriteSelfRoutes fails for any other route that declares WriteSelf, because
+// the built-in authorizer grants it to everyone who can write to a repository.
+func TestWriteSelfRoutes(t *testing.T) {
+	var got []string
+	for _, rt := range routes {
+		if rt.act == authz.WriteSelf {
+			got = append(got, rt.pattern)
+			if rt.caller != signedIn {
+				t.Errorf("%q: caller %d, want a signed-in one", rt.pattern, rt.caller)
+			}
+		}
+	}
+	want := []string{"GET /-/api/v1/signer-keys", "POST /-/api/v1/signer-keys", "DELETE /-/api/v1/signer-keys/{fingerprint}"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

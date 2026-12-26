@@ -45,6 +45,9 @@ const MaxLookups = maxLookups
 // once.
 const MaxAccountChanges = maxAccountChanges
 
+// MaxSignerRequests is the number of requests about signer keys that run at once.
+const MaxSignerRequests = maxSignerRequests
+
 // SetReadWait changes the wait for a read slot, an account lookup slot or an
 // account change slot until the returned function runs.
 func SetReadWait(d time.Duration) (restore func()) {

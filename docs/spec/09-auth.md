@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -1036,7 +1036,7 @@ Every repository grant is bounded to a single organization.
 Authorization knows three kinds of target.
 A repository is `{org, repo}`.
 An organization is `{org}` with no repository name, and only `Admin` applies to it, for creating a repository inside it.
-The host is the empty target, and only `HostAdmin` and `ReadSelf` apply to it.
+The host is the empty target, and only `HostAdmin`, `ReadSelf` and `WriteSelf` apply to it.
 
 When matching a `<org>/<repo>:<action>` scope against a repository or organization target and an action, all three conditions below MUST hold.
 
@@ -1058,7 +1058,7 @@ Scopes attached to the anonymous principal are ignored.
 
 ### 8.3. Built-in authorizer
 
-Authorization defines five actions, `Read`, `Write`, `Admin`, `HostAdmin` and `ReadSelf`.
+Authorization defines six actions, `Read`, `Write`, `Admin`, `HostAdmin`, `ReadSelf` and `WriteSelf`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
 The active accounts route of the Storage API checks `Write` too, and needs a client secret of the forge besides the caller's token ([Spec 13, Storage API](13-storage-api.md), section 4.2).
 `Admin` covers changes to a repository's settings and repository creation.
@@ -1067,10 +1067,14 @@ The active accounts route of the Storage API checks `Write` too, and needs a cli
 No scope grants `ReadSelf`, because the built-in authorizer allows it for every named principal.
 A server MUST NOT check `ReadSelf` for any other route, because that would open the route to everyone who can sign in.
 
+`WriteSelf` covers a person changing what belongs to their own account, which today is their signer keys ([Spec 13, Storage API](13-storage-api.md), section 4.6).
+The built-in authorizer allows it for a human whose token can write to some repository.
+The tokens of a browser session only read, so a compromised forge can't change the accounts of its visitors.
+
 The built-in authorizer evaluates rules in the exact order below.
 
 1. If the action and target don't fit together, deny.
-   `HostAdmin` and `ReadSelf` fit only the host target.
+   `HostAdmin`, `ReadSelf` and `WriteSelf` fit only the host target.
    `Admin` fits an organization or a repository.
    `Read` and `Write` fit only a repository.
    Any other action fits nothing.
@@ -1078,6 +1082,7 @@ The built-in authorizer evaluates rules in the exact order below.
 1. If the action is `Read` and the repository is public, allow for any caller including anonymous.
 1. If the principal is anonymous, deny.
 1. If the action is `ReadSelf`, allow.
+1. If the action is `WriteSelf`, allow when the principal is a human who carries a valid repository scope with `write` or `admin`, and deny otherwise.
 1. If the action is `HostAdmin`, allow when the principal carries the scope `host:admin`, and deny otherwise.
 1. If any scope on the principal matches the target and action, allow.
 1. Otherwise deny.

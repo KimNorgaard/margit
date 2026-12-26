@@ -76,6 +76,7 @@ They fill lookup tables, register types and set default values.
 | `aws/smithy-go` | Error types of the AWS SDK | `margit-store` | Apache-2.0 | 7.2 | Keep |
 | `coreos/go-oidc/v3` | OIDC discovery and ID token checks | `margit-store` | Apache-2.0 | 4.2 | Watch |
 | `go-jose/go-jose/v4` | JWKS parsing and JWT signatures | `margit-store` | Apache-2.0 | 6.6 | Keep |
+| `golang.org/x/crypto` | SSH public keys and signatures | `margit-store` | BSD-3-Clause | 5.0 | Keep |
 | `golang.org/x/oauth2` | OAuth 2.0 flows and Google credentials | Both | BSD-3-Clause | 3.5 | Keep |
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |
 | `google.golang.org/protobuf` | WAL, manifest and API formats | Both | BSD-3-Clause | None published | Keep |
@@ -126,6 +127,17 @@ They fill lookup tables, register types and set default values.
 - **Security:** 10 advisories in 2026, all but one of them panics or denial of service.
   All are fixed in the version margit uses.
   margit parses keys from the configured identity provider and tokens from any client, so treat its advisories as reachable until shown otherwise.
+
+### golang.org/x/crypto
+
+- **Need:** parsing SSH public keys and verifying SSH signatures of every accepted type, security keys and the ML-DSA-44 composite included ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
+  margit imports only `ssh`, and uses none of its client or server code.
+- **Footprint:** `ssh` also links `blowfish`, `chacha20`, `cryptobyte` and `curve25519`.
+  `unsafe` in one file, to compare the addresses of buffers, and six files with an `init` function that fills tables.
+  Nothing runs a program or uses the network by itself.
+- **Maintenance:** the Go team.
+- **Security:** 32 advisories in the Go vulnerability database, all fixed in the pinned version.
+  Most are in the SSH client, server and agent, which margit doesn't use.
 
 ### golang.org/x/oauth2
 
