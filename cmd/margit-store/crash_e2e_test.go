@@ -73,6 +73,10 @@ type crashSeed struct {
 	// policy is the ref policy of the repository, or nil. Only a seed with review
 	// state has one.
 	policy *margitv1.RefPolicy
+
+	// flags are extra flags of every pod, and env the extra environment of every
+	// child process.
+	flags, env []string
 }
 
 // reviewed reports whether the manifest has review state.
@@ -416,7 +420,7 @@ func (e *crashEnv) spawn(point string, args ...string) *process {
 	}
 	defer func() { _ = stderr.Close() }()
 	cmd := exec.Command(os.Args[0], args...) //nolint:noctx // The test kills it.
-	cmd.Env = append(os.Environ(), "MARGIT_FAILPOINT="+point, "MARGIT_FAILPOINT_HELD="+e.heldFile)
+	cmd.Env = slices.Concat(os.Environ(), e.seed.env, []string{"MARGIT_FAILPOINT=" + point, "MARGIT_FAILPOINT_HELD=" + e.heldFile})
 
 	// git processes inherit it, so a pipe would keep Wait from returning.
 	cmd.Stderr = stderr
@@ -444,7 +448,7 @@ func (e *crashEnv) serve(point, endpoint, cacheDir string, flags ...string) (*pr
 		"serve", "-admin-listen=127.0.0.1:0", "-listen=127.0.0.1:0", "-store=s3", "-bucket=" + e.bucket,
 		"-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + cacheDir, "-trusted-key-ids=" + strings.Join(trustedIDs(e.T), ","),
 		"-s3-endpoint=" + endpoint, "-s3-path-style",
-	}, flags...)
+	}, slices.Concat(e.seed.flags, flags)...)
 	if e.seed.reviewed() {
 		args = append(args, "-review-markers-file="+e.seed.markers)
 	}
@@ -753,7 +757,23 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	// introduces it. The token has no account.
 	reaches := map[string][]string{e.seed.next: {e.seed.next}, e.seed.last: {e.seed.next, e.seed.last}}
 	want, refs, enabled := map[string]uint64{}, map[string]bool{}, false
+	registered := map[string]proto.Message{}
+	register := func(k string, seq uint64, value proto.Message) {
+		e.Helper()
+		if _, ok := want[k]; ok {
+			e.Fatalf("the log registers %q twice", k)
+		}
+		want[k], registered[k] = seq, value
+	}
 	for _, entry := range log {
+		// The record of a pull request has no seq.
+		if r := entry.GetRegisterPullRequest(); r != nil {
+			register(key(reviewindex.PullRequestKey(r.GetPullRequestId())), 0, r.GetPullRequest())
+			register(key(reviewindex.VersionKey(r.GetPullRequestId(), r.GetPullRequest().GetFirstVersionId())), entry.GetSeq(), r.GetFirstVersion())
+		}
+		if r := entry.GetRegisterVersion(); r != nil {
+			register(key(reviewindex.VersionKey(r.GetPullRequestId(), r.GetVersionId())), entry.GetSeq(), r.GetVersion())
+		}
 		for _, u := range entry.GetPush().GetUpdates() {
 			ref := key(reviewindex.RefKey(u.GetRef()))
 			refs[ref] = true
@@ -780,14 +800,14 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	if err := reviewindex.Walk(e.Context(), e.store, e.seed.repoID, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
 		e.Fatalf("review index: %v", err)
 	}
-	got := map[string]uint64{}
+	got, records := map[string]uint64{}, map[string]reviewindex.Record{}
 	var collect func(n *reviewindex.Node, err error)
 	collect = func(n *reviewindex.Node, err error) {
 		if err != nil {
 			e.Fatalf("review index: %v", err)
 		}
 		for _, rec := range n.Records {
-			got[string(rec.Key)] = rec.Seq
+			got[string(rec.Key)], records[string(rec.Key)] = rec.Seq, rec
 		}
 		for i, c := range n.Children {
 			collect(n.DecodeChild(i, getObject(e.T, e.store, c.GetNode().GetKey())))
@@ -796,6 +816,18 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	collect(reviewindex.DecodeRoot(getObject(e.T, e.store, r.GetRoot().GetKey()), e.seed.repoID))
 	if !maps.Equal(got, want) {
 		e.Fatalf("the review index has %d records that differ from the %d that the log implies", len(got), len(want))
+	}
+	for k, value := range registered {
+		var rec proto.Message
+		var err error
+		if _, ok := value.(*margitv1.ReviewPullRequest); ok {
+			rec, err = reviewindex.DecodePullRequest(records[k])
+		} else {
+			rec, err = reviewindex.DecodeVersion(records[k])
+		}
+		if err != nil || !proto.Equal(rec, value) {
+			e.Fatalf("the review index has %v for %q, %v, and the signed entry has %v", rec, k, err, value)
+		}
 	}
 }
 
@@ -943,8 +975,8 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 }
 
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
-// and around the writes of a settings change, and checks that readers see a whole
-// state and that a restart recovers.
+// and around the writes of a settings change and a registration, and checks that
+// readers see a whole state and that a restart recovers.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -965,6 +997,7 @@ func TestCrash(t *testing.T) {
 		crashReviewNodes(t, s)
 		crashRetire(t, s)
 		crashReviewRestore(t, s)
+		crashRegister(t, s)
 	}
 }
 
