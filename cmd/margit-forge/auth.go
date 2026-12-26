@@ -44,7 +44,7 @@ func addAuthFlags(fs *flag.FlagSet, c *authConfig) {
 	fs.StringVar(&c.clientSecretFile, "oidc-client-secret-file", "", "`file` with the OIDC client's secret")
 	fs.StringVar(&c.sessionSecretFile, "session-secret-file", "", "`file` with the secret for the store's session endpoints")
 	fs.StringVar(&c.loginKeyFile, "login-key-file", "", "`file` with the key that seals login cookies")
-	fs.StringVar(&c.csrfKeyFile, "csrf-key-file", "", "`file` with the key of the sign-out form's tokens")
+	fs.StringVar(&c.csrfKeyFile, "csrf-key-file", "", "`file` with the key of the web UI's form tokens and the pull request API's intent values")
 }
 
 // check returns whether sign-in is on, and what is wrong with the flags or "".

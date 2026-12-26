@@ -142,7 +142,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	anonymous := client.New(*storage, nil, nil)
 	handler := webui.New(anonymous, auth, log)
 	if reviewerSecret != "" {
-		handler = withAPI(pulls.NewHandler(store.db, anonymous, reviewerSecret, log), handler)
+		handler = withAPI(pulls.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log), handler)
 	}
 	return serveHTTP(ctx, ln, handler)
 }

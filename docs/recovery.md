@@ -219,6 +219,7 @@ If you also restore the manifest, the bucket or the forge database, follow the [
 
 This takes the repository back to the push that wrote the old manifest.
 Later pushes are lost, default branch and visibility changes included, so tell its users to push again.
+If the forge's [pull request API](deployment.md#pull-request-api) was ever on, even if it is off now, follow [Restore with the pull request API](#restore-with-the-pull-request-api), which includes the steps below.
 
 A manifest can be restored for about 7 days after it was replaced.
 After that, GC may have deleted packs that only it names.
@@ -323,6 +324,7 @@ Writing the wrong ID gives readers of `acme/widgets` another repository, so comp
 ## Restore a bucket
 
 Restore to a new, empty bucket, so nothing of the old state mixes in.
+If the forge's [pull request API](deployment.md#pull-request-api) was ever on, even if it is off now, follow [Restore with the pull request API](#restore-with-the-pull-request-api), which includes the steps below.
 If you ever initialized accounts, a copy of `auth/accounts` can verify even when it lacks a binding or suspension.
 Use the account steps below even if you intend to restore both buckets to the same point ([ADR 0079](adr/0079-storage-account-directory.md)).
 
@@ -648,10 +650,30 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db &&
 ### Restore the database
 
 Run these steps on the drill server on a schedule, and with the first backup after each migration.
-For a real restore, stop all `margit-forge database` jobs and point the `forge-restore` services and DSN file at a new database on the production server.
+For a real restore, if the [pull request API](deployment.md#pull-request-api) was ever on, even if it is off now, follow [Restore with the pull request API](#restore-with-the-pull-request-api), which includes the steps below.
+For any real restore, stop all `margit-forge database` jobs and point the `forge-restore` services and DSN file at a new database on the production server.
 Restore only dumps you made, because a dump can run any SQL as the restoring role.
 
-1. Create the `migrator` role if the server lacks it, and then an empty database:
+1. Create the roles that the server lacks, and then an empty database.
+   The dump holds no roles, so a clean server has neither of these:
+
+    - `migrator` owns the database and its tables.
+    - `forge_serve` is the role of `margit-forge serve`, which the [grants](#set-the-grants-of-serve) below name.
+      You need it only if you use [profiles](deployment.md#database-role) or the [pull request API](deployment.md#pull-request-api) was ever on.
+      It must be a role of its own, without superuser or other administrative attributes, ownership or membership in `migrator`.
+      If yours has another name, use that name here and in the grants.
+
+   In a drill, nothing connects as `forge_serve`, so create it without login or password, as a role with `CREATEROLE`:
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -d service=forge-restore-admin \
+     -c 'CREATE ROLE forge_serve NOLOGIN'
+   ```
+
+   Never copy production passwords or client keys to the drill server.
+   For a real restore to a server that lacks the roles, create them from the definitions you keep with the server's configuration, because `serve` must be able to log in.
+
+   Then create the database:
 
    ```sh
    psql -X -v ON_ERROR_STOP=1 -d service=forge-restore-admin \
@@ -787,11 +809,16 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
    `psql` must print `INSERT 0 1` four times, five times with version 6, eight times with version 7, nine times with version 8 or ten times from version 9, then `SET CONSTRAINTS` and `ROLLBACK`.
 
 1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
-   Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
    The dump omits database privileges and `--no-acl` skips object privileges.
+
+    1. In a drill as well as in a real restore, first run `margit-forge database migrate` from the deployed build with the DSN file of the new database, if that build is newer than the one that made the backup.
+       The grants below name tables and columns that an older schema lacks, and a migration changes no grants.
+       `margit-forge database check` from the deployed build must then print `collaboration schema matches this build`.
+    1. Set the [grants for the role of `serve`](#set-the-grants-of-serve).
+    1. Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
+
 1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
-   After a real restore, run `migrate` if the deployed build is newer.
-   Then [delete all reviewer listings](#delete-reviewer-listings).
+   After a real restore, [delete all reviewer listings](#delete-reviewer-listings) in the new database.
    Disable handle assignment and the [pull request API](#reconcile-with-storage) on all pods and [restore missing handles](#restore-missing-handles) before cutover.
    Point the production DSN files, including the one of `margit-forge serve`, and the `forge` service at the new database.
    Restart every forge pod, because `serve` reads its DSN file only at startup, and take a new backup.
@@ -804,12 +831,23 @@ If a step fails, leave production on its current database:
   The transaction normally leaves it empty, but a lost connection can hide a commit.
 - After a failed `migrate`, run `check`.
   Completed steps stay committed, so fix the cause and run `migrate` again if `check` reports `needs a migration`.
+  Set the grants only after `check` reports a match.
 - If `check` reports `incompatible collaboration schema`, use the build that last migrated the database, or restore.
   Never edit the ledger.
 - If `check` reports `no collaboration schema` on an existing installation, check the DSN file, then restore.
   **Never run `bootstrap` to repair it.**
   It creates an empty schema that passes `check` and hides the loss.
 - To go back to an older build, restore the backup from before the migration, because that build refuses a newer schema.
+
+### Set the grants of `serve`
+
+Do this after the last migration, on the restored database or the promoted server.
+Do it after a failover even if no migration was needed, because the standby has the grants of the old server, which can come from an earlier version of these instructions.
+
+1. Connect as the owner of the tables, which is the role that ran the migrations.
+   Compare the output of `\conninfo` with the server you restored to or promoted before you run anything else.
+1. If you use [profiles](deployment.md#database-role), run the SQL block there.
+1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, the `REVOKE` included, and then the query below it, which must return `f`.
 
 ### Reconcile with storage
 
@@ -820,9 +858,10 @@ A restored database then also needs the steps in [Restore missing handles](#rest
 Turn assignment off before you restore the bucket too, and leave it off until the storage accounts are reconciled and production uses the restored bucket.
 
 With the pull request API, a pull request names a repository, an account and three commits.
-Remove `-reviewer-secret-file` from every forge pod before you restore the database, the bucket or one manifest, and wait until the old pods have stopped.
+Before you restore the database, the bucket or one manifest, even if the API is off now, start with the first step of [Restore with the pull request API](#restore-with-the-pull-request-api).
 A comment names an account and a version of a pull request.
-A restored database lacks the pull requests, versions and comments made after the dump, and a retry with an old key then makes a new one.
+A restored database lacks the pull requests, versions and comments made after the dump, and their idempotency keys.
+Only a new CSRF key makes the forge refuse a delayed request with such a key.
 A pull request that was closed after the dump is open again, and one that was refreshed has its earlier version as the current one.
 A restored bucket can lack the commits or the account that these records name.
 margit has no tool that compares them, so keep the API off until you have checked those records against storage.
@@ -830,38 +869,132 @@ margit has no tool that compares them, so keep the API off until you have checke
 ADR 0078 requires a restore of either store, even of one manifest, to follow this order:
 
 1. Stop the affected collaboration writes and drain operations in flight.
-1. Restore, then start a new operation epoch so that storage rejects delayed requests.
+1. Restore, then make storage and the forge reject delayed requests.
 1. Reconcile accounts, repositories, version commits and operation outcomes with storage.
 1. Rebuild the projection from the verified WAL.
 1. Reopen the records that match, and keep disputed ones blocked.
 
-The epoch, the outcome lookup and the [projector](https://github.com/KimNorgaard/margit/issues/49) are not built, and editing rows by hand can't replace them.
+The next section has the steps for this order.
+The outcome lookup and the [projector](https://github.com/KimNorgaard/margit/issues/49) are not built, and editing rows by hand can't replace them.
+
+### Restore with the pull request API
+
+These steps apply to a restore of the forge database, the bucket or one manifest if the [pull request API](deployment.md#pull-request-api) was ever on ([ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore), [ADR 0099](adr/0099-forge-writes-after-restore.md#restore-and-rollout)).
+A failover to a standby that lacks commits counts as a restore of the database.
+Follow them even if the API is off now.
+Otherwise a delayed request from when it was on can take effect once you turn it on again with the same CSRF key.
+
+A request to open, refresh, comment or close from before the restore can still arrive after it.
+The forge refuses such a request only if its CSRF key was replaced, because the intent value in the request depends on that key.
+The forge can't detect a restore or an old CSRF key, so don't skip a step.
+
+1. Remove `-reviewer-secret-file`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+   Sign-in and the repository browser keep working, but a sign-in creates no profile.
+   With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
+1. Stop every storage pod and every other writer to the bucket, such as `margit-store` commands, and wait until all have exited.
+   Do this even if you restore only the database.
+1. Get confirmation from the object store's provider, or from whoever runs the store, that no write sent before then can still land.
+   Exited pods, elapsed time, an unchanged manifest and revoked credentials don't prove it.
+   **Without the confirmation, don't restore**, and keep every storage pod stopped.
+1. Give every affected repository a new `restored-` marker in the [marker file](deployment.md#markers-in-a-restore), even if review was never enabled there.
+   A restore of the bucket affects every repository in it.
+   A restore of only the database affects the repositories with review enabled, and no release can enable it yet.
+1. Restore:
+
+    - For the database, follow [Restore the database](#restore-the-database) up to and including the step that migrates it and sets the grants.
+    - After a failover, there is nothing to restore.
+      Write a DSN file that names the promoted server, because the production DSN file can still name the old one.
+      If the standby has an older schema than the deployed build, run `margit-forge database migrate` with the new file as `-database-dsn-file`.
+      Then [set the grants](#set-the-grants-of-serve) on the promoted server.
+    - For the bucket, follow [Restore a bucket](#restore-a-bucket).
+    - For one manifest, follow [Restore a manifest](#restore-a-manifest).
+
+   Don't edit a restored manifest.
+   Where those sections start or restart storage pods, start all of them with the new marker file, and never use a rolling restart.
+
+1. If only the database was restored, start the storage pods again, all with the new marker file if you changed it.
+1. [Delete every reviewer listing](#delete-reviewer-listings) in the database that the forge pods will use, also if you failed over or restored only the bucket or one manifest.
+1. If you restored the database or failed over, [restore the missing handles](#restore-missing-handles) in that database, up to the cutover.
+   If you can't, continue with assignment off and leave it off.
+1. Generate a CSRF key that was never used before, as in [Secrets](deployment.md#secrets), and give it to every forge pod.
+   Don't take one from a backup.
+   For a restored database, finish its [cutover](#restore-the-database) in the same rollout, still without the flags of the first step.
+   After a failover, point the production DSN files, including the one of `margit-forge serve`, and the `forge` service at the promoted server in the same rollout, also without those flags.
+   Restart every forge pod, because `serve` reads its DSN file and CSRF key only at startup.
+   Wait until every running pod has the new key and the DSN of the database in which you deleted the listings.
+   Also wait until no pod with the old key is left or can come back, such as from an old ReplicaSet.
+1. Finish [Reconcile with storage](#reconcile-with-storage).
+1. Check that every forge pod runs a build that requires the header `Margit-Write-Intent`.
+   An older build ignores the header, and the new CSRF key then stops nothing.
+1. Set `-reviewer-secret-file` and `-browser-pull-requests` again, if you want the API and the forms on.
+   Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
+
+A delayed API request then gets 409 with `intent value is stale`, and a delayed form gets 403.
+Neither changes anything, whether or not the database holds its idempotency key.
+Clients get a new value and follow the [retry rules of Spec 14](spec/14-forge-api.md#51-the-intent-value).
+The new CSRF key applies to every repository, also after a restore of one manifest.
 
 ### Delete reviewer listings
 
 This section applies to every restore of a database at schema version 7 or later, also one from a physical backup or a WAL archive.
+Run any migration that the deployed build needs first.
+If the schema is still older than version 7, skip this section, because the table doesn't exist yet.
+This section also applies after a failover, and when you restore only the bucket or one manifest.
 
 A row in `reviewer_listings` is a person's consent to be found as a reviewer in one repository.
 A backup can hold a listing that the person has withdrawn since, and nothing in the restored database shows that.
-[ADR 0084](adr/0084-reviewer-search-and-assignment.md#consequences) therefore requires you to delete all of them before any forge pod uses the restored database:
+[ADR 0084](adr/0084-reviewer-search-and-assignment.md#consequences) therefore requires you to delete all of them before any forge pod uses the restored database.
 
-```sh
-psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
-BEGIN;
-SET LOCAL synchronous_commit = on;
-DELETE FROM margit_collaboration.reviewer_listings;
-COMMIT;
-SQL
-```
+Delete them in the database that the forge pods will use when the API is on again.
+Which libpq service names it depends on the case:
 
+| Case | Database | Service |
+|---|---|---|
+| You restored the database | The new database on the production server, which the forge pods use after the cutover | `forge-restore`, if it points there and not at the drill server |
+| You failed over | The promoted server | A service that points at the promoted server. `forge` can still point at the old one. |
+| You restored only the bucket or one manifest | The current production database | `forge` |
+
+If you restored the bucket or a manifest as well as the database, or as well as a failover, use the row for the database or the failover.
+
+1. Set `target` to that service and run the block.
+   It shows where it is connected and waits for your answer before it deletes anything:
+
+   ```sh
+   target=
+   psql -X -v ON_ERROR_STOP=1 -d "service=${target:?set it to the service from the table}" <<'SQL'
+   \conninfo
+   \prompt 'Type delete to delete all listings on this server: ' answer
+   SELECT :'answer' = 'delete' AS confirmed \gset
+   \if :confirmed
+   BEGIN;
+   SET LOCAL synchronous_commit = on;
+   DELETE FROM margit_collaboration.reviewer_listings;
+   COMMIT;
+   \else
+   \echo 'Nothing was deleted.'
+   \endif
+   SQL
+   ```
+
+   The first line is empty on purpose, so the command fails until you fill in the service.
+
+1. Before you answer, compare the database, host, address and port with the server you restored to or promoted, or with the current production server.
+   They must also match the DSN file that `margit-forge serve` has when the API is on again.
+   After a failover, compare the address too, because a host name can still resolve to the old server.
+   If anything differs, press Enter, which deletes nothing, and correct the service or the DSN file.
+1. If everything matches, type `delete`.
+
+The check and the deletion use the same connection, so a DNS change in between can't redirect the deletion.
+Keep the block as it is and don't type the statements into an interactive `psql`.
+Interactive `psql` reconnects by itself when it loses the connection, possibly to another server, but with its input from the block it exits.
 If the server, database or role defaults `synchronous_commit` to `off`, a crash soon after the commit could bring the listings back, so the block sets it to `on`.
-`psql` must print `BEGIN`, `SET`, `DELETE` with the number of deleted rows, and `COMMIT`.
+After you type `delete`, `psql` must print `BEGIN`, `SET`, `DELETE` with the number of deleted rows, and `COMMIT`.
 The number is 0 while no build writes listings.
-If `COMMIT` is missing, run the block again before you continue.
+If `COMMIT` is missing, run the block again, with the same comparison, before you continue.
 People list themselves again afterwards, with a new idempotency key.
 A retry with a key that the backup holds returns the old result and lists nobody.
-A key used after the backup is lost, so a delayed request with it runs again and can list somebody who has withdrawn since.
-Drain or reject such requests before you reopen the forge, as in [Reconcile with storage](#reconcile-with-storage).
+A key used after the backup is lost, so a delayed request with it could run again and list somebody who has withdrawn since.
+The forge refuses such a request once it has a new CSRF key, as in [Restore with the pull request API](#restore-with-the-pull-request-api).
 Keep the rows in `reviewer_assignments`, which don't depend on a listing.
 
 ### Restore missing handles
@@ -883,9 +1016,9 @@ A logical dump cannot serve as that base, and asynchronous archiving can miss th
 If you cannot prove the history is complete, leave assignment disabled.
 The dumps alone aren't enough, and neither the bucket nor margit's logs hold any handles.
 
-After a restore:
+After a restore, or a failover to a standby that lacks commits:
 
-1. Before any forge pod uses the restored database, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
+1. Before any forge pod uses the restored database or the promoted server, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
    Existing profiles are kept, and people can sign in.
    The [profile page](deployment.md#profile-page) tells a person whose handle was lost that they have no profile, and doesn't create one.
 1. Get every `account_id`, `handle` and `created_at` from the history, up to the last commit before the loss.
@@ -894,6 +1027,7 @@ After a restore:
    Stop if an account has two handles or a handle has two accounts, and find out which row is right.
 1. Compare the whole table with the history again, and take a new backup.
 1. Finish the production cutover in [Restore the database](#restore-the-database) with assignment still off.
+   After a failover, point the DSN files and the `forge` service at the promoted server instead.
 1. Set `-profile-assign-handles` again only when every forge pod uses the reconciled database.
 
 If the history has a gap, or you can't tell whether it has one, keep assignment off.
@@ -915,4 +1049,8 @@ On GCS the same steps apply, but the commands differ and were not tested.
 
 The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request, from version 5 with a comment, from version 6 with a profile and a pull request, from version 7 with keys and a listing and from version 8 with listing keys and an assignment, the constraints of `profiles` and of the pull request, comment, key and reviewer tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
-That drill used schema version 1, so the inserts into `profiles` and the pull request, comment, key and reviewer tables were not part of it.
+`TestIntentAfterRestore` in `internal/forge/pulls` delivers API requests from before a restore, of a copied database and of only the bucket.
+It shows that they are refused with a new CSRF key and take effect with the old one.
+The steps in [Restore with the pull request API](#restore-with-the-pull-request-api) were not rehearsed as a whole.
+
+The drill of the database used schema version 1, so the inserts into `profiles` and the pull request, comment, key and reviewer tables were not part of it.

@@ -223,7 +223,8 @@ The Storage API gains rename, transfer, provenance, ref policy, approvals, statu
   Keep disputed results blocked.
 - Storage and the forge each refuse delayed requests from before a restore.
     - Storage refuses delayed registrations, approvals and merges, because the operator gives every affected repository a new `restored-` marker ([ADR 0087](adr/0087-review-storage.md#restore)).
-    - The forge refuses delayed collaboration writes, such as comments, closes and reviewer assignments, which storage never processes.
+    - The forge refuses delayed collaboration writes, which storage never processes.
+      It does so [today](architecture.md#forge-pull-requests) for opening, refreshing, commenting and closing, and listing requests and reviewer assignments follow.
       The operator replaces the forge's CSRF key, which makes the intent value of a Forge API write ([ADR 0099](adr/0099-forge-writes-after-restore.md)), the consent value of a listing request ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)) and the token of a browser form stale.
 - Storage verifies identity, permissions and admission independently of PostgreSQL.
   It records the facts needed to enforce independent review and decides whether a fast-forward can commit.

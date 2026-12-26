@@ -390,6 +390,7 @@ func TestHandlerClose(t *testing.T) {
 	a.writers["mgt_bob"] = true
 	elsewhere := a.close("mgt_bob", "key-1", id, version)
 	elsewhere.URL.Path = strings.Replace(elsewhere.URL.Path, "/app/", "/other/", 1)
+	a.setIntent(elsewhere, "mgt_bob")
 	for _, r := range []*http.Request{
 		elsewhere,
 		a.close("mgt_bob", "key-1", otherID, version),

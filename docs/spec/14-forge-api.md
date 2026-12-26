@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -59,7 +59,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 A diff needs no second check of the repository.
 Storage authorizes the comparison that the response consists of, and the recorded commit IDs fix what it compares.
 
-A POST also needs a person with write access.
+A POST also needs a person with write access, and so does the GET of section 5.1.
 
 - A server MUST answer 403 unless the caller's `kind` is `human` and `account_id` is not null.
 - A server MUST check the caller's write access with an empty list on the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2), because a readable repository says nothing about writing.
@@ -84,16 +84,59 @@ Another person can use the same key, and a second login of the same account can 
   A path whose pull request ID isn't a ULID is an unknown path, and the server answers it with 404 without looking the key up.
 - A server MUST NOT acknowledge a pull request, a version, a comment or a close before PostgreSQL has committed it durably together with its key.
 
-After a 503 or a lost reply the change may have been made, and the client sends the request again with the same key.
+After a 503 or a lost reply the change may have been made, and the client sends the request again with the same key and the same intent value (section 5.1).
 The same goes for a 401, 403, 404 or 429, because the last check of section 4 comes after the commit.
 That check withholds the response and undoes nothing, so a retry gets it once the caller has access again.
 An earlier attempt can still be running then, and the second lookup doesn't see it until it commits.
 A 422 about the branches is therefore final only when no other attempt with the key is running.
 
+### 5.1. The intent value
+
+A write can be delayed on its way and arrive after the operator has restored the database, the bucket or one manifest.
+The restored database can lack the key of a request that already took effect, so the key doesn't stop it.
+It could then repeat a comment, or close a pull request that was open again.
+Storage can't refuse it either, because these changes are only in the forge's database.
+
+Every POST of sections 6.1 and 6.6 to 6.8 therefore carries an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
+The client gets it from `GET /-/forge/v1/repos/{org}/{repo}/write-intent`, which answers 200 and `{"intent":"<value>"}`, and sends it in the header `Margit-Write-Intent`.
+
+The value is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
+It covers the text `margit-write-intent-v1`, the caller's account ID and the repository ID, separated by NUL.
+The forge doesn't store it, and it grants nothing without an access token.
+One value serves any number of changes by the account in the repository, on every forge pod with the same CSRF key.
+The routes of section 6.11 and the forms of the web UI have values of their own for the same purpose and refuse this one.
+
+- A server MUST make the checks of section 4 for a write before it returns or checks an intent value, because the value proves nothing about the caller.
+- A server MUST NOT change anything when it answers the GET.
+- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7 or 6.8 that doesn't have exactly one well-formed intent value.
+- A server MUST compare the intent value in constant time before it looks the key up or compares branches, and answer a wrong one with 409 and the message `intent value is stale`, even if the key is recorded, because the record can come from a restored backup.
+- A server MUST NOT let the intent value decide whether a request is a retry, because a client that lost a reply could then never learn the outcome with a new value.
+
+A malformed body or key can be refused before the checks of section 4, as that answer says nothing about the repository.
+A malformed or stale intent value is refused after them, and before the pull request ID in the path is looked at.
+
+A client gets the value first.
+Only then does it ask the person to confirm the change or, in a script, read the state that it acts on.
+It stores the request, the key, and the account ID and repository ID that storage returns ([Spec 13, Storage API](13-storage-api.md), section 4.1), and then sends the request.
+
+- A client MUST NOT replace the intent value of a change that the person has already confirmed, except as described below, because an old decision would then pass for a new one.
+  The forge can't detect this.
+
+The answer `intent value is stale` refuses only the send that it answers.
+If the client never sent the key before, nothing changed, and it starts again with a GET.
+If it did and never got a success, an earlier send can have made the change.
+The same goes for a request that was first sent without the header, to a server that didn't ask for it yet.
+The client then tells the person that the outcome is unknown, gets a new value, and asks storage for the account ID and the repository ID again.
+If both are those of the first send, it asks the person to confirm again and sends the same request and key with the new value.
+The answer is the first result if the key is recorded, and otherwise the server handles the request as new.
+
+- A client MUST NOT retry with a new intent value when the account ID or the repository ID differs from that of the first send or wasn't stored, because the key is unknown under other IDs and the server would make the change again.
+
 ## 6. Pull requests
 
 | Method and path | Caller needs | Success |
 | --- | --- | --- |
+| `GET /-/forge/v1/repos/{org}/{repo}/write-intent` | An account and write access | 200 and an intent value (section 5.1) |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls` | An account and write access | 201 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls` | Read access | 200 and a page of pull requests |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}` | Read access | 200 and a pull request |
@@ -371,6 +414,7 @@ A browser has a session cookie and no access token, so it can't use the routes a
 The web UI therefore has a form of its own to comment on the current version, which the operator turns on separately, together with the close form of section 6.10 ([ADR 0090](../adr/0090-browser-review-actions.md)).
 Each comment on the page also has a form to reply to it, which differs only in the field `parent_id`.
 It makes the same record as section 6.6, under the same rules for keys.
+It has no intent value, because its form token depends on the same CSRF key.
 
 The form sends `POST /{org}/{repo}/pulls/{id}/comments` as `application/x-www-form-urlencoded`, with five fields, and a reply has a sixth.
 
@@ -589,11 +633,11 @@ The list therefore holds everyone who is assigned, and a handle in it doesn't me
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7 or 6.8 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
-| 403 | Storage denied the caller, or the caller of a POST or of a route in section 6.11, 6.12 or 6.13 is not a person with an account |
+| 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12 or 6.13 is not a person with an account |
 | 404 | Unknown path, repository, pull request, version or parent comment |
-| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the consent value is stale |
+| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12 or 6.13, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
@@ -640,3 +684,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0090](../adr/0090-browser-review-actions.md).
 - [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).
+- [ADR 0099](../adr/0099-forge-writes-after-restore.md).

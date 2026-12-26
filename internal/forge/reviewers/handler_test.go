@@ -200,6 +200,7 @@ func TestHandlerSelfConsent(t *testing.T) {
 			"other account":    reviewers.ConsentValue(csrfKey, alice, repo),
 			"other repository": reviewers.ConsentValue(csrfKey, bob, otherRepo),
 			"other key":        reviewers.ConsentValue(newKey, bob, repo),
+			"write intent":     pulls.WriteIntent(csrfKey, bob, repo),
 		} {
 			t.Run(method+" "+name, func(t *testing.T) {
 				a.wantConflict(a.request(method, "mgt_bob", "list-1", value), staleConsent)

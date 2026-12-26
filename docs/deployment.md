@@ -1864,7 +1864,7 @@ The forge needs every flag here except the last two, or none of them:
 | `-oidc-client-secret-file` | empty | File with that client's secret |
 | `-session-secret-file` | empty | File with the session secret, the same as on storage |
 | `-login-key-file` | empty | File with the key that encrypts the login cookie |
-| `-csrf-key-file` | empty | File with the key that protects the sign-out and pull request forms |
+| `-csrf-key-file` | empty | File with the key that protects the sign-out and pull request forms, and makes the intent values of the [pull request API](#pull-request-api) |
 | `-oidc-scopes` | `openid` | Comma-separated scopes to request, `openid` included |
 | `-oidc-algorithms` | As on storage | Accepted ID token signature algorithms, which must match storage's if you set them there |
 
@@ -1938,11 +1938,12 @@ The forge accepts one value of each of its other secrets:
 | Secret | Effect of replacing it |
 |---|---|
 | Login key | Sign-ins in progress fail, and the user starts again |
-| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment or close from such a page is refused once, and the answer has a new form |
+| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment or close from such a page is refused once, and the answer has a new form. The [pull request API](#pull-request-api) refuses every earlier intent value with 409 |
 | OIDC client secret | Sign-ins fail on pods whose secret the IdP doesn't accept, so let the IdP accept both during the rollout if it can |
 
 None of them ends a session.
 While a rollout replaces the login key or the CSRF key, sign-in or sign-out can also fail when two requests reach pods with different keys.
+While the CSRF key is replaced, the API can answer 409 to a valid intent value for the same reason.
 
 Keep storage pod clocks within one minute of each other and of the object store.
 A slower pod can reject a newly created session or read token if the issuing pod is more than a minute ahead.
@@ -2046,13 +2047,13 @@ Each forge pod opens at most 10 connections.
 
 #### Restore safety
 
-A database restore can lose handles that people already have, and the forge can't detect that.
+A database restore, or a failover to a standby that lacks commits, can lose handles that people already have, and the forge can't detect that.
 A new person could then take somebody else's handle.
 
 - Before you set `-profile-assign-handles`, set up the [history of the `profiles` table](recovery.md#restore-missing-handles).
-- Before any pod uses a restored database, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
+- Before any pod uses a restored database, or a promoted standby that lacks commits, remove `-profile-assign-handles` from every pod and stop the pods that still run with it.
   Existing profiles are kept, and sign-in works without creating new ones.
-- Set the flag again only after you have restored the missing handles and every forge pod uses the restored database.
+- Set the flag again only after you have restored the missing handles and every forge pod uses that database.
   If you can't restore them, leave it off.
 
 ### Pull request API
@@ -2115,22 +2116,34 @@ The forge refuses to start if it equals the session secret, the login key or the
 It reads the file only at startup.
 To rotate the secret, let storage accept the old and the new one, roll out the forge with the new one, and then remove the old one from storage.
 
+Every request that opens, refreshes, comments on or closes a pull request needs an intent value in the header `Margit-Write-Intent` ([Spec 14](spec/14-forge-api.md#51-the-intent-value), [ADR 0099](adr/0099-forge-writes-after-restore.md)).
+Get it with the same access token before you decide on the change:
+
+```sh
+curl --fail-with-body -H @auth-header \
+  https://forge.example.com/-/forge/v1/repos/acme/app/write-intent | jq -r .intent > write-intent
+```
+
+One value serves every change of one account in one repository, until the forge's CSRF key is replaced.
+In the examples below, the file `auth-header` holds the caller's access token as `Authorization: Bearer <token>`.
+
 Generate an idempotency key once for each pull request, each comment, each refresh and each close, and keep it until the request has succeeded:
 
 ```sh
 uuidgen > idempotency-key
 ```
 
-The example opens a pull request with that key and the caller's access token, which the file `auth-header` holds as `Authorization: Bearer <token>`:
+The example opens a pull request with that value and key:
 
 ```sh
 curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(cat idempotency-key)" \
+  -H "Margit-Write-Intent: $(cat write-intent)" \
   -d '{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}' \
   https://forge.example.com/-/forge/v1/repos/acme/app/pulls
 ```
 
-To read the pull request and comment on it as a developer, put that developer's token in `auth-header`.
+To read the pull request and comment on it as a developer, put that developer's token in `auth-header` and get a new `write-intent` with it.
 Set `pull_id` to the `id` in the response above:
 
 ```sh
@@ -2147,26 +2160,37 @@ uuidgen > comment-idempotency-key
 ```sh
 curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(cat comment-idempotency-key)" \
+  -H "Margit-Write-Intent: $(cat write-intent)" \
   -d "{\"version_id\":\"$version_id\",\"body\":\"Why is this a list?\"}" \
   "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id/comments"
 ```
 
 To reply to a comment, add its `id` to the body as `parent_id`, with the `version_id` that it is on.
 
-- After a 429, a 503 or a lost reply, send the same request with the same key again.
+- After a 429, a 503 or a lost reply, send the same request with the same key and intent value again.
   A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.
   The retry returns the first result if the first attempt succeeded.
   A caller who loses access during a request can get a 401, 403 or 404 after the change was stored, and the same retry returns the result once they have access again.
+- A 409 with `intent value is stale` has one of three causes:
+    - The CSRF key was replaced since the client got the value.
+    - The value is for another account than that of the access token.
+    - The value is for another repository.
+
+  If the client sent the key before and got no success, the change may exist, so it must follow the [retry rules of Spec 14](spec/14-forge-api.md#51-the-intent-value) and not only get a new value.
+- Builds before the intent value ignore the header.
+  After a restore, turn the API on only when every forge pod runs a build that checks it.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
 - Opening or refreshing a pull request makes up to six Storage API calls, and closing one or commenting makes four.
+  Getting an intent value makes three.
   Reading a pull request makes four, or five if the first 100 branches of the repository don't show whether its version is outdated.
   Reading a diff and each kind of list make three.
   Opening and refreshing a pull request, reading a diff and that fifth call each compare commits, which takes one of storage's read slots.
   A pod runs 16 requests at once and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.
-- Remove the flag from every forge pod before you restore the database or the bucket, and see [Reconcile with storage](recovery.md#reconcile-with-storage).
+- Remove the flag from every forge pod before you restore the database, the bucket or one manifest, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
+  Follow those steps also if the API was on earlier and is off now.
 
 #### Pull request pages
 
