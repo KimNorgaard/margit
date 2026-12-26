@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -88,8 +89,9 @@ func (p partitioned) Get(ctx context.Context, key string, ifNoneMatch objectstor
 	if err != nil {
 		return nil, errors.Join(errPartitioned, err)
 	}
-	defer func() { _ = o.Body.Close() }()
-	b, err := io.ReadAll(o.Body)
+	stored := o.Body
+	defer func() { _ = stored.Close() }()
+	b, err := io.ReadAll(stored)
 	if err != nil {
 		return nil, errors.Join(errPartitioned, err)
 	}
@@ -162,28 +164,30 @@ func TestLinearizableS3(t *testing.T) {
 // TestLinearizableCompactS3 is TestLinearizableS3 with a compactor folding
 // entries and GC deleting while the writers push.
 func TestLinearizableCompactS3(t *testing.T) {
-	p, s := newBucket(t)
+	for _, reviewed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("review=%t", reviewed), func(t *testing.T) {
+			p, s := newBucket(t)
+			setup(t, s)
+			if reviewed {
+				storeReview(t, s)
+			}
 
-	setup(t, s)
+			for range 5 {
+				for _, f := range []faultproxy.Fault{
+					faultproxy.DropResponse(),
+					faultproxy.FailAfter(http.StatusPreconditionFailed, "PreconditionFailed"),
+					faultproxy.FailAfter(http.StatusServiceUnavailable, "SlowDown"),
+					faultproxy.Fail(http.StatusServiceUnavailable, "SlowDown"),
+					faultproxy.DelayReply(time.Hour),
+					faultproxy.Delay(time.Hour),
+				} {
+					p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/manifest", Cond: faultproxy.CondIfMatch, Skip: 2, Times: 1, Fault: f})
+				}
+			}
 
-	for range 5 {
-		for _, f := range []faultproxy.Fault{
-			faultproxy.DropResponse(),
-			faultproxy.FailAfter(http.StatusPreconditionFailed, "PreconditionFailed"),
-			faultproxy.FailAfter(http.StatusServiceUnavailable, "SlowDown"),
-			faultproxy.Fail(http.StatusServiceUnavailable, "SlowDown"),
-			faultproxy.DelayReply(time.Hour),
-			faultproxy.Delay(time.Hour),
-		} {
-			p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/manifest", Cond: faultproxy.CondIfMatch, Skip: 2, Times: 1, Fault: f})
-		}
-	}
-
-	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc deleted abandoned nodes"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
-		t.Fatalf("results %v, want commits, conflicts, unknown outcomes, compactions, deletes, and deleted observations and abandoned and replaced review nodes", counts)
-	}
-	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
-		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)
+			counts := runWriters(t, s, 8, 40, true, nil)
+			checkCompact(t, s, reviewed, counts)
+			wantCounts(t, counts, resConflict, resUnknown)
+		})
 	}
 }

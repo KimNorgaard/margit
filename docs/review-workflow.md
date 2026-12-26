@@ -141,6 +141,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           The last one loses a push's CAS reply and commits a second push before the read-back.
         - Compaction: `TestCompactKeepsReview` in `internal/compact` loses the CAS reply or the race to a push, with a complete index and with a gap.
           `TestApplyKeepsReview` applies a plan to a newer manifest, also with both, without storing it.
+        - Races: `TestLinearizableCompact` in `internal/wal` runs eight writers with compaction and GC on a stored index, and `TestLinearizableCompactS3` does so against a real store.
         - Verify: `TestVerifyStoredReview` in `internal/transport/storageapi`.
         - Maintenance of `serve`: `TestMaintainerReviewNodes` in `cmd/margit-store` writes an observation, deletes the replaced nodes and keeps the live one, against the fake store.
           `TestMaintainerAbandonedEnable` and `TestReviewObservationsKeys` cover its markers and token keys.
