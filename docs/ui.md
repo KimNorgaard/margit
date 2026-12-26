@@ -23,19 +23,25 @@ Next, add review screens alongside the pull request workflow.
 
 ## Diffs
 
-Commit pages and the Changes pages show diffs the same way.
+Commit, pull request and Changes pages show diffs the same way.
 
 - Each file can be collapsed, and a diff of several files has a list of them on the left.
 - Diffs are unified by default, with links to show them side by side and to wrap long lines.
 
 ## Pull request pages
 
-Signed-in users can list pull requests, read the comments on the current version and open its changes ([how they work](deployment.md#pull-request-pages)).
+Signed-in users can list pull requests, read the changes in the current version and the comments on it ([how they work](deployment.md#pull-request-pages)).
 
+- The page of a pull request shows its title, state, branches and commits at the top.
+  The diff of all commits follows, and selecting a commit shows only its changes.
+- The comments are beside the diff, and below it on narrow screens, with a link to them at the top.
+- Selecting a commit, a diff view or another page of comments keeps the other choices, which are all in the URL.
+- The page links to the Changes page only when it can't show the diff, for example because it is too large or one file isn't UTF-8.
+  Other files can still be read one by one there.
 - The Changes page belongs to one recorded version, whose ID is in its URL, so a push or refresh doesn't change what it compares.
 - It lists the changed files with their line counts, and links back to the current discussion.
 - Each text file links to a page with its diff, unless a path is over 4,096 bytes or the link would be over 8 KiB.
-  Nothing loads a diff in the background, and the conversation page reads none.
+  Nothing loads a diff in the background.
 - The Changes page shows a diff itself only when the list is complete and holds a single text file with at most 500 changed lines, and the diff is at most 100 KiB.
   It doesn't for a lock file or generated file, judged by the old or new name.
   Otherwise the visitor opens each diff from its file.

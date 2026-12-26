@@ -118,8 +118,8 @@ type Auth struct {
 	ReadPull  func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (pr *PullDetails, next string, err error)
 
 	// ReadChanges and ReadFilePatch read the changes in the recorded version that
-	// r names, also when it isn't the current one. Both are set or both are nil,
-	// and without them the changes pages don't exist. The rules for access and
+	// r names, also when it isn't the current one. They and ReadReview are all set
+	// or all nil, and without them the changes pages don't exist. The rules for access and
 	// errors are those of ListPulls. Status 422 means that the recorded commits
 	// can't be compared or that the answer is too large.
 	//
@@ -127,6 +127,12 @@ type Auth struct {
 	// the patch of one file.
 	ReadChanges   func(ctx context.Context, c *client.Client, r DiffRequest) (*Comparison, error)
 	ReadFilePatch func(ctx context.Context, c *client.Client, r DiffRequest) ([]byte, error)
+
+	// ReadReview reads the changes in the recorded version that r names together
+	// with one patch. Its error is one that costs the visitor the page, with status
+	// 409 for a commit that the version doesn't list. Review.Err is any other
+	// failure to read the changes. The rules for both are those of ReadChanges.
+	ReadReview func(ctx context.Context, c *client.Client, r DiffRequest) (Review, error)
 
 	// AddComment posts a comment on a version. It is nil when the pull request
 	// forms are off, and set only together with ListPulls and ReadPull. The rules

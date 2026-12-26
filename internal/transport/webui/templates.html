@@ -193,23 +193,28 @@
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "pull"}}{{template "head" .}}
-<div class="bar">
-  <h1><bdi>{{.Pull.Title}}</bdi></h1>
-  <span class="tag">{{.Pull.State}}</span>{{if .Pull.Outdated}} <span class="tag">Outdated</span>{{end}}
-  {{- if .Pull.Changes}}
-  <a href="{{.Pull.Changes}}">Changes</a>
-  {{- end}}
+<div class="bar"><h1><bdi>{{.Pull.Title}}</bdi></h1></div>
+<p class="summary"><span class="tag">{{.Pull.State}}</span>{{if .Pull.Outdated}} <span class="tag">Outdated</span>{{end}}
+  <span>{{template "branch" .Pull.Source}} at <a href="{{.Pull.SourceCommit.URL}}"><code>{{.Pull.SourceCommit.Name}}</code></a> into {{template "branch" .Pull.Target}} at <a href="{{.Pull.TargetCommit.URL}}"><code>{{.Pull.TargetCommit.Name}}</code></a></span>
+  <span class="muted">Merge base <a href="{{.Pull.MergeBase.URL}}"><code>{{.Pull.MergeBase.Name}}</code></a></span>
+  <span class="muted">Opened {{.Pull.Date}}</span>
+  <a href="#comments">Comments</a>
   {{- if .Pull.Reviewers}}
   <a href="{{.Pull.Reviewers}}">Reviewers</a>
   {{- end}}
-</div>
+</p>
 {{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice">A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
-{{end}}<dl>
-  <dt>Opened</dt><dd>{{.Pull.Date}}</dd>
-  <dt>Source</dt><dd>{{template "branch" .Pull.Source}} at <a href="{{.Pull.SourceCommit.URL}}"><code>{{.Pull.SourceCommit.Name}}</code></a></dd>
-  <dt>Target</dt><dd>{{template "branch" .Pull.Target}} at <a href="{{.Pull.TargetCommit.URL}}"><code>{{.Pull.TargetCommit.Name}}</code></a></dd>
-  <dt>Merge base</dt><dd><a href="{{.Pull.MergeBase.URL}}"><code>{{.Pull.MergeBase.Name}}</code></a></dd>
-</dl>
+{{end}}<div class="review">
+<div>
+{{if .Pull.Commits}}<ol class="commits select" tabindex="0" aria-label="Commits to show, newest first">
+  <li{{if not .Pull.Selected}} class="current"{{end}}><a href="{{.Pull.AllCommits}}"{{if not .Pull.Selected}} aria-current="true"{{end}}>All commits</a></li>
+{{range .Pull.Commits}}  <li{{if .Current}} class="current"{{end}}><a href="{{.SelectURL}}"{{if .Current}} aria-current="true"{{end}}><bdi>{{.Subject}}</bdi></a> <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <a href="{{.URL}}"><code>{{.ShortOID}}</code></a></span></li>
+{{end}}{{if .Pull.MoreCommits}}  <li class="muted">{{.Pull.MoreCommits}} older commits aren't listed. Read them with git.</li>
+{{end}}</ol>
+{{end}}{{with .Pull.Selected}}{{if gt .Parents 1}}<p class="notice"><strong>Merge commit.</strong> The diff compares it with its first parent only.</p>
+{{end}}{{end}}{{template "patch" .}}{{if .Pull.Changes}}<p><a href="{{.Pull.Changes}}">Open the changed files of all commits one by one</a></p>
+{{end}}</div>
+<section id="comments">
 <h2>Comments on the current version</h2>
 {{if .Pull.Comments}}<ol class="comments">
 {{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{.Date}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
@@ -228,7 +233,9 @@
 {{end}}{{template "comment-form" .}}{{if .CloseForm}}<details><summary>Close pull request</summary>
 {{template "close-form" .}}</details>
 {{end}}{{if .FormNote}}<p class="muted">{{.FormNote}}</p>
-{{end}}{{template "foot" .}}{{end}}
+{{end}}</section>
+</div>
+{{template "foot" .}}{{end}}
 
 {{define "handle"}}  <input type="hidden" name="idempotency_key" value="{{.Key}}">
 {{if .Version}}  <input type="hidden" name="version_id" value="{{.Version}}">

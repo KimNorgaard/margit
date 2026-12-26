@@ -16,6 +16,9 @@ const (
 	// shown as one text.
 	maxDiffLines = 20000
 	maxDiffFiles = 1000
+
+	// splitView is the value of the diff parameter for a split diff.
+	splitView = "split"
 )
 
 // submodule matches the header lines that give a submodule's mode.
@@ -96,29 +99,46 @@ type diffOptions struct {
 	SplitURL, WrapURL string
 }
 
-// readDiffOptions reads the choices from the URL. The links keep only the
-// parameters that a page with a diff knows.
+// readDiffOptions reads the choices from the URL.
 func readDiffOptions(r *http.Request) diffOptions {
 	q := r.URL.Query()
-	o := diffOptions{Split: q.Get("diff") == "split", Wrap: q.Get("wrap") == "1"}
-	link := func(split, wrap bool) string {
-		next := url.Values{}
-		for _, key := range fileParams {
-			if q.Has(key) {
-				next.Set(key, q.Get(key))
-			}
-		}
-		if split {
-			next.Set("diff", "split")
-		}
-		if wrap {
-			next.Set("wrap", "1")
-		}
-		u := url.URL{Path: r.URL.Path, RawQuery: next.Encode()}
-		return u.String()
+	o := diffOptions{Split: q.Get("diff") == splitView, Wrap: q.Get("wrap") == "1"}
+	split, wrap := splitView, "1"
+	if o.Split {
+		split = ""
 	}
-	o.SplitURL, o.WrapURL = link(!o.Split, o.Wrap), link(o.Split, !o.Wrap)
+	if o.Wrap {
+		wrap = ""
+	}
+	o.SplitURL, o.WrapURL = viewURL(r, "diff", split), viewURL(r, "wrap", wrap)
 	return o
+}
+
+// viewURL returns the URL of the same page with one parameter changed, or
+// removed if value is "". It keeps only the values that a page with a diff
+// knows, because the page of a pull request can have hundreds of these links.
+func viewURL(r *http.Request, key, value string) string {
+	q, next := r.URL.Query(), url.Values{}
+	keep := []string{"commit", cursorParam}
+	if r.PathValue("version") != "" {
+		keep = fileParams
+	}
+	for _, k := range keep {
+		if v := q.Get(k); v != "" {
+			next.Set(k, v)
+		}
+	}
+	for k, v := range map[string]string{"diff": splitView, "wrap": "1"} {
+		if q.Get(k) == v {
+			next.Set(k, v)
+		}
+	}
+	next.Set(key, value)
+	if value == "" {
+		next.Del(key)
+	}
+	u := url.URL{Path: r.URL.Path, RawQuery: next.Encode()}
+	return u.String()
 }
 
 // parseDiff splits git's patch into files and lines. It returns nil if the

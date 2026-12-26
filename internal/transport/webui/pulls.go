@@ -14,12 +14,18 @@ import (
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
+// cursorParam is the query parameter that selects a page of a list.
+const cursorParam = "cursor"
+
 var (
 	errPulls = errors.New("webui: pull requests unavailable")
 
 	// errStalePage means that the pull request was refreshed while the page was
 	// read, or since the page that its cursor comes from.
 	errStalePage = errors.New("webui: pull request refreshed")
+
+	// errNoCommit means that the current version doesn't list the selected commit.
+	errNoCommit = errors.New("webui: commit not in the pull request")
 )
 
 // PullRequest is what the list shows of a pull request. It has no field for a
@@ -74,15 +80,33 @@ type pullDetails struct {
 	SourceCommit, TargetCommit, MergeBase crumb
 	Outdated                              bool
 
-	// Changes is the URL of the current version's changes, and empty when those
-	// pages are off.
+	// Changes is the URL of the list of changed files in the current version, and
+	// empty unless this page can't show the diff.
 	Changes string
 
 	// Reviewers is the URL of the reviewers page, and empty unless the visitor can
 	// write.
 	Reviewers string
 
+	// Commits are those of the current version, newest first, and MoreCommits
+	// counts the ones that storage left out. AllCommits is the page with the
+	// changes of all of them, and Selected the commit whose changes are shown, or
+	// nil.
+	Commits     []reviewCommit
+	MoreCommits int64
+	AllCommits  string
+	Selected    *reviewCommit
+
 	Comments []commentRow
+}
+
+// reviewCommit is a commit of a pull request. SelectURL is the same page with
+// only the changes of this commit.
+type reviewCommit struct {
+	commitRow
+	SelectURL string
+	Current   bool
+	Parents   int
 }
 
 type commentRow struct {
@@ -124,6 +148,10 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
+	selected := r.URL.Query()["commit"]
+	if len(selected) > 1 || len(selected) == 1 && !objectID.MatchString(selected[0]) {
+		return nil, errNotFound
+	}
 	org, name := r.PathValue("org"), r.PathValue("repo")
 	pr, next, err := h.auth.ReadPull(ctx, h.client, org, name, r.PathValue("id"), cursor)
 	if statusCode(err) == http.StatusConflict {
@@ -134,7 +162,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	repo := &storageapiv1.Repository{Org: org, Name: name}
 	v := &view{Template: "pull", Org: org, Repo: name}
-	v.page(pullURL(repo, pr.ID), cursor, next)
+	v.page(viewURL(r, cursorParam, ""), cursor, next)
 	commit := func(oid string) crumb { return crumb{Name: short(oid), URL: commitURL(repo, oid)} }
 	v.Pull = &pullDetails{
 		pullRow:      v.pullRow(repo, pr.PullRequest),
@@ -153,8 +181,10 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		}
 		v.Pull.Comments[i] = row
 	}
-	if h.auth.ReadChanges != nil {
-		v.Pull.Changes = changesURL(repo, pr.ID, pr.VersionID)
+	if h.auth.ReadReview != nil {
+		if err := h.review(ctx, r, v, pr); err != nil {
+			return nil, err
+		}
 	}
 	if h.auth.AddComment != nil {
 		if err := h.offerForms(ctx, r, v, pr); err != nil {
@@ -163,6 +193,58 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.Title = v.Pull.Title + " · " + org + "/" + name
 	return v, nil
+}
+
+// review adds the commits of the current version to v, and the diff of all of
+// them or of the one that the query selects.
+func (h *handler) review(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
+	selected := r.URL.Query().Get("commit")
+	got, err := h.auth.ReadReview(ctx, h.client, DiffRequest{Org: v.Org, Repo: v.Repo, ID: pr.ID, Version: pr.VersionID, Commit: selected})
+	if statusCode(err) == http.StatusConflict {
+		return errNoCommit
+	}
+	if err != nil {
+		return pullError(err)
+	}
+	repo := &storageapiv1.Repository{Org: v.Org, Name: v.Repo}
+	v.DiffOptions = readDiffOptions(r)
+	v.Pull.AllCommits = viewURL(r, "commit", "")
+	if got.Changes != nil {
+		v.Pull.MoreCommits = max(got.Changes.AheadBy-int64(len(got.Changes.Commits)), 0)
+		v.Pull.Commits = make([]reviewCommit, len(got.Changes.Commits))
+		for i, c := range got.Changes.Commits {
+			row := reviewCommit{v.commitRow(repo, c), viewURL(r, "commit", c.Oid), c.Oid == selected, len(c.Parents)}
+			v.Pull.Commits[i] = row
+			if row.Current {
+				v.Pull.Selected = &row
+			}
+		}
+	}
+	switch {
+	case statusCode(got.Err) == http.StatusUnprocessableEntity && got.Changes == nil:
+		v.Message = "The commits of this version can't be compared, or the answer is too large. Compare them with git."
+	case statusCode(got.Err) == http.StatusUnprocessableEntity:
+		v.Message = "This diff is larger than 1 MiB or can't be read, so it isn't shown."
+	case got.Err != nil:
+		// The browser may be gone, as in fail.
+		if r.Context().Err() == nil {
+			h.log.WarnContext(ctx, "pull request page without a diff", "error", got.Err)
+		}
+		v.Message = "The diff can't be read right now. Reload the page to try again."
+	case v.Pull.Selected != nil && v.Pull.Selected.Parents == 0:
+		v.Message = "This is an initial commit, so it has no parent to compare with."
+	default:
+		head := pr.SourceOID
+		if selected != "" {
+			head = selected
+		}
+		v.setPatch(got.Patch, "No files are changed.")
+		v.linkFiles(repo, head)
+	}
+	if got.Changes != nil && v.Diff == nil && v.Patch == nil && (got.Err != nil || len(got.Patch) > 0) {
+		v.Pull.Changes = changesURL(repo, pr.ID, pr.VersionID)
+	}
+	return nil
 }
 
 // pullCursor returns the cursor of a pull request page. It refuses an anonymous
@@ -174,10 +256,10 @@ func (h *handler) pullCursor(r *http.Request) (string, error) {
 		return "", errSignIn
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q["cursor"]) > 1 {
+	if err != nil || len(q[cursorParam]) > 1 {
 		return "", errNotFound
 	}
-	return q.Get("cursor"), nil
+	return q.Get(cursorParam), nil
 }
 
 // pullError marks an error without a status as an outage.

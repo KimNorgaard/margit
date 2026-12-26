@@ -171,6 +171,15 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 				map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": oid("1")},
 			}})
 		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare":
+			if r.Header.Get("Accept") == "text/plain" {
+				if want := (url.Values{"base": {oid("3")}, "head": {oid("1")}}); r.URL.RawQuery != want.Encode() {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = io.WriteString(w, "diff --git a/old.go b/new.go\nrename from old.go\nrename to new.go\n@@ -0,0 +1 @@\n+package search\n")
+				return
+			}
 			writeJSON(w, map[string]any{
 				"base_oid": oid("2"), "head_oid": oid("1"), "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
 				"commits": []any{map[string]any{"oid": oid("1")}}, "truncated": false,
@@ -236,7 +245,7 @@ func TestServePullPages(t *testing.T) {
 	filePatch := changes + "?old_path=old.go&path=new.go"
 	for path, want := range map[string][]string{
 		"/acme/app/pulls":          {"Add search", "Open", "topic", "main"},
-		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", `<a href="` + changes + `">`},
+		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", "All commits", "new.go", "package search"},
 	} {
 		status, body := getPage(t, base, path, session)
 		if status != http.StatusOK || strings.Contains(body, "Outdated") {

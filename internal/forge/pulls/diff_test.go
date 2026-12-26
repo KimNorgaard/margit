@@ -284,3 +284,105 @@ func TestReadDiffRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestReadReview reads a version and single commits in it. A diff that can't be
+// read is no error, but access that is lost meanwhile always is.
+func TestReadReview(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	_, id, diff := a.open(pullsPath, "key-1")
+	_, version := commentsOf(diff)
+	source, target, mergeBase := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	middle, root := strings.Repeat("4", 40), strings.Repeat("5", 40)
+	valid := pulls.DiffRequest{Org: "acme", Repo: "app", ID: id, Version: version}
+
+	// answer serves the comparison, and as patch the two commits it is between.
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.Header.Get("Accept") == "text/plain" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(q.Get("base") + " " + q.Get("head")))
+			return
+		}
+		if q.Get("base") != target || q.Get("head") != source {
+			t.Errorf("compared %s, want the recorded commits", r.URL.RawQuery)
+		}
+		reply(w, http.StatusOK, map[string]any{
+			"base_oid": target, "head_oid": source, "merge_base": mergeBase, "ahead_by": 3, "behind_by": 1, "files": []any{}, "truncated": false,
+			"commits": []any{
+				map[string]any{"oid": source, "parents": []string{middle, target}},
+				map[string]any{"oid": middle, "parents": []string{root}},
+				map[string]any{"oid": root, "parents": []string{}},
+			},
+		})
+	}
+	for commit, want := range map[string]string{
+		"": mergeBase + " " + source, source: middle + " " + source, middle: root + " " + middle, root: "",
+	} {
+		f, c := newStorage(t)
+		f.answers["compare"] = answer
+		r := valid
+		r.Commit = commit
+		got, err := pulls.ReadReview(t.Context(), db, c.WithToken("mgt_bob"), r)
+		if err != nil || got.Err != nil || len(got.Changes.Commits) != 3 || string(got.Patch) != want {
+			t.Errorf("commit %q: got %+v, %v, want the patch %q", commit, got, err, want)
+		}
+	}
+
+	for name, tt := range map[string]struct {
+		change func(*pulls.DiffRequest)
+		status int
+	}{
+		"unlisted commit":  {func(r *pulls.DiffRequest) { r.Commit = mergeBase }, http.StatusConflict},
+		"other repository": {func(r *pulls.DiffRequest) { r.Repo = "other" }, http.StatusNotFound},
+		"other version":    {func(r *pulls.DiffRequest) { r.Version = id }, http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, c := newStorage(t)
+			f.answers["compare"] = answer
+			r := valid
+			tt.change(&r)
+			got, err := pulls.ReadReview(t.Context(), db, c.WithToken("mgt_bob"), r)
+			wantNothingShown(t, got.Changes != nil || got.Patch != nil, err, tt.status)
+		})
+	}
+
+	// The comparison or only the patch fails.
+	for _, onlyPatch := range []bool{false, true} {
+		failing := func(status int) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if onlyPatch && r.Header.Get("Accept") != "text/plain" {
+					answer(w, r)
+					return
+				}
+				refuse(status, "")(w, r)
+			}
+		}
+		for from, to := range map[int]int{
+			http.StatusUnprocessableEntity: http.StatusUnprocessableEntity,
+			http.StatusTooManyRequests:     http.StatusTooManyRequests,
+			http.StatusInternalServerError: http.StatusServiceUnavailable,
+		} {
+			f, c := newStorage(t)
+			f.answers["compare"] = failing(from)
+			got, err := pulls.ReadReview(t.Context(), db, c.WithToken("mgt_bob"), valid)
+			if err != nil || (got.Changes != nil) != onlyPatch {
+				t.Errorf("only the patch fails %v with %d: got %+v, %v", onlyPatch, from, got, err)
+			}
+			wantNothingShown(t, got.Patch != nil, got.Err, to)
+		}
+		for name, tt := range lostAccess {
+			for _, then := range []http.HandlerFunc{answer, failing(http.StatusInternalServerError)} {
+				t.Run(name, func(t *testing.T) {
+					f, c := newStorage(t)
+					f.answers["compare"] = func(w http.ResponseWriter, r *http.Request) {
+						then(w, r)
+						tt.change(&api{fakeStorage: f})
+					}
+					got, err := pulls.ReadReview(t.Context(), db, c.WithToken("mgt_bob"), valid)
+					wantNothingShown(t, got.Changes != nil || got.Patch != nil, err, tt.status)
+				})
+			}
+		}
+	}
+}

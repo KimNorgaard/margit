@@ -1813,7 +1813,7 @@ Releases don't include it, so build it with `just build`.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   The [profile page](#profile-page) makes two and reads the forge database.
   A list of pull requests makes four, the session's included, and reads the forge database.
-  The [pull request pages](#pull-request-pages) of one pull request make five to nine and read it too.
+  The [pull request pages](#pull-request-pages) of one pull request make five to eleven, or up to thirteen with the [forms](#pull-request-forms) on, and read it too.
   Storage sees them all coming from the forge.
 - `GET /` answers without calling storage, so it works as a probe.
 
@@ -2430,25 +2430,27 @@ If the server, database or role defaults `synchronous_commit` to `off`, a crash 
 
 With the API on, every page of a repository except an error page links to `/{org}/{repo}/pulls`, which lists its pull requests.
 The page of a pull request shows its branches, its recorded commits and the comments on its current version.
-It links to the changes in that version, which list the changed files, and each text file links to its diff.
-A link to the changes keeps showing the same version after a refresh.
+It also shows the diff of that version, of all its commits or of a selected one.
+If the diff can't be read, the page has a notice in its place, and unless the diff is only too large the log has a `pull request page without a diff` line.
+If the page can't show the diff but knows the files, it links to a list of the changed files, and each text file there links to its diff.
+A link to that list keeps showing the same version after a refresh.
 Opening and refreshing need the API, and so do commenting and closing unless the [pull request forms](#pull-request-forms) are on.
 The pages need no flag, grant or secret besides those for the API.
 
 | Status | Meaning |
 |---|---|
 | 401 | The visitor isn't signed in, or storage refused the session |
-| 404 | There is no such pull request, the user can't read the repository, the URL's `cursor`, `path` or `old_path` is invalid or repeated, or the API is off |
-| 409 | The pull request was refreshed while the page loaded, or since the previous page of comments. The page links to the current version |
+| 404 | There is no such pull request, the user can't read the repository, the URL's `cursor`, `commit`, `path` or `old_path` is invalid or repeated, the current version doesn't list the `commit`, or the API is off |
+| 409 | The pull request was refreshed while the page read it, or since the previous page of comments. The page links to the current version |
 | 422 | The recorded commits of the version can't be compared. Use git to compare them |
 | 503 | Storage or PostgreSQL failed or is busy, the schema doesn't match the build, or a storage pod lacks `GET /-/api/v1/caller` |
 
 - An anonymous visitor gets the 401 for public repositories too, whether or not the repository exists.
-- The page of a pull request takes one of storage's read slots only when the first 100 branches of the repository don't show whether the version is outdated.
-  It then includes a comparison.
+- The page of a pull request makes a comparison and reads a patch, one after the other, and each takes one of storage's read slots.
+  It makes one more comparison when the first 100 branches of the repository don't show whether the version is outdated.
 - The list of changes and the diff of a file each include a comparison, which takes one of storage's read slots.
   The list of changes includes a second one when it tries to show the diff of a single file with few changed lines.
-- With the session's call included, the page of a pull request makes five Storage API calls, or six when it needs the comparison.
+- With the session's call included, the page of a pull request makes up to ten Storage API calls, or eleven when it needs the extra comparison.
   The list of changes makes five, or nine when it tries to show a diff itself, even if the diff turns out to be too large to show.
   The diff of a file makes five.
 - These pages count toward the web UI's limit of 16 pages at once, apart from the 16 requests of the API.

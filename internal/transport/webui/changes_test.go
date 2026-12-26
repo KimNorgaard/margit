@@ -93,18 +93,11 @@ func renamed(from, to string) storageapiv1.FileChange {
 	return f
 }
 
-// Each page reads only what it shows: the conversation nothing, the summary no
-// patch, and the page of a file one patch and no summary.
+// Each page reads only what it shows: the summary no patch, and the page of a file one patch and no summary.
 func TestChangesReads(t *testing.T) {
 	const from, to = "old &?#%\xff.go", "a/\xfe +;=é.go"
 	s := newChangeStore(changed("f.go", 10, 2), renamed(from, to), changed("i.png", -1, -1), changed("go.sum", 5, 0))
 	_, pod, b := changesPod(t, s)
-
-	_, body := b.get(t, pod, "/acme/secret/pulls/"+pullID)
-	s.wantReads(t, 0, 0)
-	if got := href(t, body, "Changes"); got != changesPath {
-		t.Errorf("the pull request links to %q, want %q", got, changesPath)
-	}
 
 	w, body := b.get(t, pod, changesPath)
 	if len(s.summaries) != 1 || s.summaries[0] != (webui.DiffRequest{Org: "acme", Repo: "secret", ID: pullID, Version: versionID}) {

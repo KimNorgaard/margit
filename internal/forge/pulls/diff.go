@@ -6,14 +6,20 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"time"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// DiffRequest names what ReadChanges or ReadFilePatch reads. All of it comes
-// from the visitor's request.
+// reviewTimeout bounds the comparison and the patch of ReadReview together. The
+// page has other content, which a slow diff must not hold up.
+const reviewTimeout = 20 * time.Second
+
+// DiffRequest names what ReadChanges, ReadFilePatch or ReadReview reads. All of
+// it comes from the visitor's request.
 type DiffRequest struct {
 	Org, Repo string
 
@@ -23,8 +29,61 @@ type DiffRequest struct {
 
 	// Path and OldPath select one changed file by the raw bytes of PathRaw and
 	// OldPathRaw in the comparison. OldPath is "" unless the file was renamed.
-	// ReadChanges ignores both.
+	// Only ReadFilePatch uses them.
 	Path, OldPath string
+
+	// Commit is the full ID of one commit of the version, or "" for all of them.
+	// Only ReadReview uses it.
+	Commit string
+}
+
+// Review is the comparison of a version's recorded commits with a patch, which
+// is that of the version or of one commit in it. Changes is nil and Patch is
+// empty if they can't be read, and Err says why.
+type Review struct {
+	Changes *storageapiv1.Comparison
+	Patch   []byte
+	Err     error
+}
+
+// ReadReview returns the changes in a version for the web UI. The patch of a
+// commit is the one from its first parent, and is empty if it has no parent.
+//
+// An error means that the visitor may not see the version, that the commit isn't
+// among those that the comparison lists, which is a refusal with status 409, or
+// that access couldn't be checked. Any other failure is in Err, so that it
+// doesn't cost the visitor the rest of the page. Otherwise both kinds of error
+// are as for ReadChanges.
+func ReadReview(ctx context.Context, db *sql.DB, storage *client.Client, r DiffRequest) (Review, error) {
+	c := call{client: storage, org: r.Org, repo: r.Repo}
+	pr, err := c.version(ctx, db, r.ID, r.Version)
+	if err != nil {
+		return Review{}, err
+	}
+	diffCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
+	defer cancel()
+	var v Review
+	v.Changes, v.Err = c.changes(diffCtx, pr.Version)
+	found := true
+	switch {
+	case v.Err != nil:
+	case r.Commit == "":
+		v.Patch, v.Err = c.patch(diffCtx, pr.Version)
+	default:
+		i := slices.IndexFunc(v.Changes.Commits, func(commit storageapiv1.Commit) bool { return commit.Oid == r.Commit })
+		found = i >= 0
+		if found && len(v.Changes.Commits[i].Parents) > 0 {
+			v.Patch, v.Err = c.client.ComparePatch(diffCtx, c.org, c.repo, v.Changes.Commits[i].Parents[0], r.Commit)
+			v.Err = diffError(v.Err)
+		}
+	}
+	if err := c.checkRead(ctx, pr.RepositoryID); err != nil {
+		return Review{}, err
+	}
+	if !found {
+		return Review{}, &refusal{http.StatusConflict, "the version has no such commit"}
+	}
+	return v, nil
 }
 
 // ReadChanges returns the comparison of a version's recorded commits for the
