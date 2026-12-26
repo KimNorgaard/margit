@@ -158,6 +158,15 @@ type Auth struct {
 	// or the cursor is malformed. Its errors never hold a handle or the search.
 	ReadReviewers func(ctx context.Context, c *client.Client, q ReviewerQuery) (handles []string, next string, err error)
 
+	// AssignReviewer assigns a listed person to an open pull request, and
+	// RemoveReviewer removes an assignment. They are set or nil together with
+	// ReadReviewers, and their rules are those of AddComment, except that status 409
+	// means that the pull request is closed or the key was used for another request,
+	// and 422 that the person can't be assigned, without the reason. A removal has
+	// status 404 also if the person isn't assigned. Their errors never hold a handle.
+	AssignReviewer func(ctx context.Context, c *client.Client, p AssignmentPost) error
+	RemoveReviewer func(ctx context.Context, c *client.Client, p AssignmentPost) error
+
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
 

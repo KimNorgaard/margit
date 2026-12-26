@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, and optional pages to list oneself as a reviewer and to find reviewers, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, and optional pages to list oneself as a reviewer and to find, assign and remove reviewers, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -1239,6 +1239,12 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   It checks write access before the first lookup and after the last one, so a visitor who loses access meanwhile sees no handle.
   A search also looks up the pull request, so a URL with another repository's pull request is a 404.
   A repository that the visitor can't read is a 404 too, where the API passes on storage's 403.
+- Each person on that page has a form to assign or remove them ([Spec 14](spec/14-forge-api.md#617-the-forms-of-the-reviewers-page)).
+  The forms call `reviewers.PostAssignment` and `reviewers.PostRemoval` in the same process, which run the code of the API routes with the session routes.
+  The form token takes the place of the intent value, because both depend on the CSRF key.
+  The checksum of the retry handle covers the person's handle, so a retry with another handle is a 403.
+  The page that offers a retry says that it changes nothing only while the database has the first result, because a restore can lose it.
+  The digest is that of the API, so a form and an API request with the same key are one request.
 - The page of a pull request links to the reviewers page only for a writer, and shows no handle.
 - The page of a pull request links to the changes in its current version, and reads no diff itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.

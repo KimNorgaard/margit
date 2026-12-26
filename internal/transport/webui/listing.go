@@ -208,7 +208,8 @@ func (h *handler) failListing(w http.ResponseWriter, r *http.Request, action str
 	h.failForm(w, r, formFailure{form: action + " reviewer", status: status, view: v}, err)
 }
 
-// listingStatus returns the status of the page for an error of changeListing.
+// listingStatus returns the status of the page for an error of changeListing or
+// changeReviewer.
 func listingStatus(err error) int {
 	switch {
 	case errors.Is(err, errFormOrigin), errors.Is(err, errOtherForm), errors.Is(err, errStaleForm):

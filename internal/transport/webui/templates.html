@@ -18,7 +18,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
+  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
 <main>
@@ -247,6 +247,14 @@
 </form>
 {{end}}{{end}}
 
+{{define "reviewer-form"}}{{with .ReviewerForm}}<form action="{{.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{template "handle" .}}  <label for="reviewer">Handle of the reviewer</label>
+  <input id="reviewer" name="handle" required maxlength="64" pattern="[a-z0-9_\-]+" title="Lowercase letters a to z, digits, _ and -" autocapitalize="none" autocomplete="off" spellcheck="false">
+  <button type="submit">{{if .Assign}}Retry assigning{{else}}Retry removing{{end}}</button>
+</form>
+{{end}}{{end}}
+
 {{define "listing"}}{{template "head" .}}
 <div class="bar">
   <h1>Reviewer listing</h1>
@@ -271,8 +279,12 @@
   <input id="q" name="q" value="{{.Prefix}}" maxlength="64" pattern="[a-z0-9_\-]*" title="Lowercase letters a to z, digits, _ and -" autocapitalize="none" autocomplete="off" spellcheck="false">
   <button type="submit">Search</button>
 </form>
-{{if .Handles}}<ul class="commits" aria-label="{{if .Search}}Listed reviewers{{else}}Assigned reviewers{{end}}">
-{{range .Handles}}  <li>{{.}}</li>
+{{if .Forms}}<ul class="commits" aria-label="{{if .Search}}Listed reviewers{{else}}Assigned reviewers{{end}}">
+{{range .Forms}}  <li><span>{{.Handle}}</span><form action="{{.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{template "handle" .}}  <input type="hidden" name="handle" value="{{.Handle}}">
+  <button type="submit" aria-label="{{if .Assign}}Assign{{else}}Remove{{end}} {{.Handle}}">{{if .Assign}}Assign{{else}}Remove{{end}}</button>
+</form></li>
 {{end}}</ul>
 {{else if .Search}}<p>No reviewers found. A search finds only people who listed themselves in this repository.</p>
 {{else}}<p>No assigned reviewers found.</p>
@@ -324,8 +336,9 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{template "comment-form" .}}{{template "close-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
+{{template "comment-form" .}}{{template "close-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
+{{end}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
 {{end}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

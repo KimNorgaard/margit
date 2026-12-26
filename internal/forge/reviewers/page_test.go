@@ -34,6 +34,11 @@ func (s *searchStorage) page(t *testing.T, tok string, p reviewers.PageRequest, 
 			return got.RepositoryId, got.AccountIds, nil
 		}
 	}
+	p.Identify = func(accountID, repositoryID string) {
+		if accountID != alice || repositoryID != repo {
+			t.Errorf("identified as %s in %s", accountID, repositoryID)
+		}
+	}
 	p.WriteAccess = func(ctx context.Context) (string, error) {
 		if p.Search {
 			t.Error("a search used the write access route")

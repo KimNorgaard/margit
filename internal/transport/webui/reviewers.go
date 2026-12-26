@@ -28,6 +28,10 @@ type ReviewerQuery struct {
 
 	Cursor string
 
+	// Identify gets the IDs of the visitor's account and of the repository, as
+	// storage names them, before the page is returned.
+	Identify func(accountID, repositoryID string)
+
 	// WriteAccess is that of CommentPost. The assigned reviewers use it, and a
 	// search uses ActiveAccounts.
 	WriteAccess func(ctx context.Context) (repositoryID string, err error)
@@ -44,9 +48,12 @@ type reviewerPage struct {
 	// URL is the page of the assigned reviewers, and Pull that of the pull request.
 	URL, Pull string
 
-	Search  bool
-	Prefix  string
-	Handles []string
+	Search bool
+	Prefix string
+
+	// Forms has a form for each person in the list. In a search they assign, and
+	// otherwise they remove.
+	Forms []reviewerForm
 }
 
 // reviewersURL returns the reviewers page of a pull request.
@@ -85,15 +92,9 @@ func (h *handler) reviewers(ctx context.Context, r *http.Request) (*view, error)
 	q.WriteAccess = func(ctx context.Context) (string, error) {
 		return h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, repo.Org, repo.Name)
 	}
-	q.ActiveAccounts = func(ctx context.Context, credential string, accountIDs []string) (string, []string, error) {
-		got, err := h.auth.Sessions.ActiveAccounts(ctx, client.SessionActiveQuery{
-			ID: s.id, Digest: s.digest, Org: repo.Org, Repo: repo.Name, Credential: credential, AccountIDs: accountIDs,
-		})
-		if err != nil {
-			return "", nil, err
-		}
-		return got.RepositoryId, got.AccountIds, nil
-	}
+	q.ActiveAccounts = h.activeAccounts(s, repo.Org, repo.Name)
+	use := formUse{pullRequestID: q.PullRequestID}
+	q.Identify = func(accountID, repositoryID string) { use.accountID, use.repositoryID = accountID, repositoryID }
 	handles, next, err := h.auth.ReadReviewers(ctx, h.client, q)
 	switch code := statusCode(err); {
 	case code == http.StatusForbidden:
@@ -106,7 +107,15 @@ func (h *handler) reviewers(ctx context.Context, r *http.Request) (*view, error)
 
 	page := &reviewerPage{
 		URL: reviewersURL(repo, q.PullRequestID), Pull: pullURL(repo, q.PullRequestID),
-		Search: q.Search, Prefix: q.Prefix, Handles: handles,
+		Search: q.Search, Prefix: q.Prefix, Forms: make([]reviewerForm, len(handles)),
+	}
+	action := actionRemove
+	if q.Search {
+		action = actionAssign
+	}
+	for i, handle := range handles {
+		use.action = reviewerAction(action, handle)
+		page.Forms[i] = newReviewerForm(page.URL, action, handle, newRetryHandle(use, ""))
 	}
 	v := &view{Template: "reviewers", Title: "Reviewers · " + repo.Org + "/" + repo.Name, Org: repo.Org, Repo: repo.Name, Reviewers: page}
 	first := page.URL
@@ -115,4 +124,18 @@ func (h *handler) reviewers(ctx context.Context, r *http.Request) (*view, error)
 	}
 	v.page(first, q.Cursor, next)
 	return v, nil
+}
+
+// activeAccounts returns the function ActiveAccounts of ReviewerQuery for a
+// session.
+func (h *handler) activeAccounts(s *session, org, repo string) func(context.Context, string, []string) (string, []string, error) {
+	return func(ctx context.Context, credential string, accountIDs []string) (string, []string, error) {
+		got, err := h.auth.Sessions.ActiveAccounts(ctx, client.SessionActiveQuery{
+			ID: s.id, Digest: s.digest, Org: org, Repo: repo, Credential: credential, AccountIDs: accountIDs,
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		return got.RepositoryId, got.AccountIds, nil
+	}
 }
