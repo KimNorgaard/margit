@@ -437,7 +437,7 @@ One record for each commit is not enough here, so the reader follows every child
 It reads each node once, sends at most 32 requests at a time, and counts a commit that it was given twice only once.
 Once the count is over the limit, the reader stops and knows only that there are more records than the limit.
 A refused node on the way to a count within the limit means no count, because a record in it would be missing from the number.
-No operation counts records yet.
+A registration counts the records of its proposed commits in this way ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
 
 #### 3.5.4. Splitting a node
 
@@ -724,7 +724,7 @@ Besides the limits on the decoded fields above, a reader limits only the size of
 - A reader MUST refuse to decode the `value` of a record whose key is of another kind.
 
 A valid record shows only that its fields are well formed.
-Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check, which is not specified yet.
+Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
 A registration commits these records with its entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4), but no server takes a request for one yet.
 
 #### 3.5.9. Approval and withdrawal records
@@ -1398,7 +1398,7 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 
 These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
-[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4, describes the commit.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4, describes what a writer checks first and the commit.
 No server takes a request for one yet.
 
 ### 4.9. Approve and Withdraw

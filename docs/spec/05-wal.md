@@ -232,10 +232,73 @@ Before it uploads anything, the writer refuses a registration if the index can't
 All of these are failures before commit (Section 6).
 The commit makes one attempt.
 The retry of Section 6.1 is only for pushes, because a registration depends on the tips of two branches and another write can have moved either.
-A registration that loses its compare-and-swap therefore reports conflict.
+An attempt that loses its compare-and-swap therefore ends in a conflict, and the next one starts again with the checks below (Section 3.4.2).
 
-The checks of the branch tips, the merge base, the limits of a version and the pull request of a later version are not specified yet.
-Neither are the requests for a registration, who may send them, and what follows a conflict or an unknown outcome.
+The API routes for registrations, and who may send them, are not specified yet.
+
+#### 3.4.1. Checking a request
+
+The forge asks for a registration and can be wrong about any value, so the writer checks each one against the repository.
+A request names the repository ID, the marker, the pull request ID, the version ID, the tip commits of the source and the target branch, and their merge base.
+The first one for a pull request also names both refs.
+
+- A writer MUST take the opener and the author from the authenticated caller, and MUST refuse a caller without a human account.
+  A request has no field for either, because the opener can't approve and the forge must not choose who that is.
+- It MUST refuse a request that names another repository ID than its own, or a marker other than the one it holds and the one in `review`, or a repository whose `through_seq` differs from `seq`.
+  After a restore, the writer holds a `restored-` marker, which is never in `review`, so it refuses every request ([ADR 0087](../adr/0087-review-storage.md#restore)).
+- If the index holds the pull request ID or the version ID with any other value, the writer MUST refuse the request, and if it holds both with the same values, the writer MUST answer with them and write nothing.
+  The writer looks here before it looks at the branches, so a request whose reply was lost gets its answer even after a branch has moved or the manifest has reached the cap.
+  The account ID and the subject are among the values, so only the same login can send a request again.
+- A writer MUST refuse a later version of a pull request that the index doesn't hold, and MUST take the refs of a later version from the pull request record.
+  A pull request that was opened without registration can't become eligible for independent review later.
+
+If the index holds neither ID, or only the pull request of a later version, the writer checks the commits.
+
+- Both branches MUST be at the commits that the request names, in the manifest that the compare-and-swap replaces.
+- The merge base MUST be the one that `git merge-base <target> <source>` prints.
+  Compare in the [Storage API](13-storage-api.md) runs the same command, so both name the same commit where a history has several merge bases.
+  Branches without a common history have none, and the writer refuses them.
+- The version MUST have at most 1,000 proposed commits, and these MUST have at most 2,000 introducer records together.
+  The proposed commits are those that the source reaches and the target doesn't, whatever their dates are ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
+  The limits bound what an approval and a merge have to read later.
+
+Git reads the local copy, under the same checks of its packs and indexes as for a push that raises `through_seq` ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+The local copy can be newer than the manifest that the writer replaces.
+It then still has both commits, their history never changes, and the compare-and-swap fails.
+
+The writer MUST fail the request if its local copy lacks a commit that Git listed as proposed.
+A push can bring such a commit in its quarantine, but a registration has none, so the two answers of Git contradict each other.
+
+#### 3.4.2. Attempts
+
+Git can run for most of a minute, and other writers don't wait for it.
+Both the repository and the caller's access can therefore change before the commit.
+
+The writer MUST check in every attempt that the caller may still write to the repository, first before it reads the manifest and again after the checks of Section 3.4.1, and MUST end the request if the check fails or finds another account, subject or token than the request started with.
+The caller can lose access between two attempts, and the second check is there because the first is old once the writer has read the index and Git has run.
+It therefore also comes before the answer to a request whose registration exists.
+
+After a lost compare-and-swap, the writer MUST repeat every check of Section 3.4.1 on the newer manifest before it commits there, or report conflict.
+Another push can move a branch, or another request can register the same ID, between two attempts.
+It MUST NOT retry more than 5 times, and MUST NOT start a retry once 10 seconds have passed since the request's first attempt began.
+
+It MUST stop an attempt that isn't ready to commit 60 seconds after it began.
+Git may have to walk the whole history of the target branch to tell which commits are proposed, and it holds up pushes to the repository on this pod meanwhile.
+The commit then has its own 60 seconds (Section 4).
+All attempts share the review nodes they read ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+
+#### 3.4.3. What an outcome proves
+
+A conflict or a manifest too large (Section 3.3) proves that this request registered nothing.
+It proves nothing about another request for the same registration that is still running, which can commit once compaction makes room ([ADR 0102](../adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)).
+The writer doesn't retry a registration that is too large.
+
+After an unknown outcome, the caller keeps the registration pending and reads it by its IDs, or sends the same request again.
+A registration that it finds was committed.
+One that it doesn't find can still appear, because the compare-and-swap can land after the read.
+
+A request to read a registration names the repository ID, the marker and both IDs, and passes the same checks of the first two.
+The answer comes from the current index and holds the pull request and the version, or says that they aren't registered.
 
 ## 4. Time bounds
 
@@ -248,6 +311,8 @@ If the preparation takes longer, the writer uploads nothing, even if it finished
 Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 A registration has no pack to upload first, so it prepares its index under that deadline too.
+Each attempt of a registration has its own 60 seconds for this, which start once its checks are done (Section 3.4.2).
+It uploads a new entry, so the entry is still never older than the commit bound at its read-back.
 Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
 These requests are each review node GET and PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
@@ -265,7 +330,9 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
-| Preparation of the review index for each retry and for a registration, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Checks of a registration, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
+| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| The same for a registration, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
@@ -369,7 +436,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Manifest too large | The next manifest of a push or a registration was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a registration, not specified yet |
+| Manifest too large | The next manifest of a push or a registration was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a registration, see Section 3.4.3 |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
@@ -623,6 +690,7 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [ADR 0008](../adr/0008-protobuf-formats.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
+- [ADR 0086](../adr/0086-approval-attestations.md).
 - [ADR 0087](../adr/0087-review-storage.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
