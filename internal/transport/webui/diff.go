@@ -3,7 +3,6 @@ package webui
 import (
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,13 +29,15 @@ var fileParams = []string{"path", "old_path"}
 // diff is a patch, file by file.
 type diff struct {
 	Files                []diffFile
-	Dirs                 []diffDir
+	Tree                 fileTree
 	Additions, Deletions int
 }
 
-// diffDir lists the changed files of one directory.
-type diffDir struct {
+// fileTree is a directory with changed files in it or below it. Name can hold
+// several directories.
+type fileTree struct {
 	Name  branch
+	Dirs  []fileTree
 	Files []diffLink
 }
 
@@ -221,7 +222,7 @@ func (v *view) parseDiff(patch string) (d *diff, large bool) {
 	if len(d.Files) == 1 {
 		d.Files[0].Closed = false
 	}
-	v.listDirs(d)
+	d.Tree = v.fileTree(sortedFiles(d.Files), 0)
 	return d, false
 }
 
@@ -374,19 +375,48 @@ func pairs(rows []diffRow) []diffPair {
 	return result
 }
 
-// listDirs groups the files of d by directory, in the order of their names.
-func (v *view) listDirs(d *diff) {
-	byDir := map[string][]diffLink{}
-	for _, f := range d.Files {
-		dir, name := path.Split(f.path)
-		byDir[dir] = append(byDir[dir], diffLink{f.ID, v.fileName(name)})
+// sortedFiles returns the files in the order of their paths.
+func sortedFiles(files []diffFile) []*diffFile {
+	sorted := make([]*diffFile, len(files))
+	for i := range files {
+		sorted[i] = &files[i]
 	}
-	dirs := make([]string, 0, len(byDir))
-	for dir := range byDir {
-		dirs = append(dirs, dir)
+	slices.SortStableFunc(sorted, func(a, b *diffFile) int { return strings.Compare(a.path, b.path) })
+	return sorted
+}
+
+// fileTree returns the tree of the files, which are sorted by path and have the
+// first skip bytes of it in common. A directory that holds only another one
+// shares its row, so the tree has no more directories than files.
+func (v *view) fileTree(files []*diffFile, skip int) fileTree {
+	var t fileTree
+	for len(files) > 0 {
+		first := files[0].path
+		name, _, isDir := strings.Cut(first[skip:], "/")
+		if !isDir {
+			t.Files = append(t.Files, diffLink{files[0].ID, v.fileName(name)})
+			files = files[1:]
+			continue
+		}
+
+		// The files of a directory follow each other, so what the first and the last
+		// have in common, all of them have.
+		dir := first[:skip+len(name)+1]
+		n := 1
+		for n < len(files) && strings.HasPrefix(files[n].path, dir) {
+			n++
+		}
+		last := files[n-1].path
+		end := len(dir)
+		for i := end; i < min(len(first), len(last)) && first[i] == last[i]; i++ {
+			if first[i] == '/' {
+				end = i + 1
+			}
+		}
+		sub := v.fileTree(files[:n], end)
+		sub.Name = v.fileName(first[skip : end-1])
+		t.Dirs = append(t.Dirs, sub)
+		files = files[n:]
 	}
-	slices.Sort(dirs)
-	for _, dir := range dirs {
-		d.Dirs = append(d.Dirs, diffDir{v.fileName(strings.TrimSuffix(dir, "/")), byDir[dir]})
-	}
+	return t
 }

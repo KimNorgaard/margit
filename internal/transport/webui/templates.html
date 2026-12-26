@@ -154,12 +154,8 @@
   {{- end}}
 </div>
 <div class="diff{{if .DiffOptions.Wrap}} wrap{{end}}">
-{{if gt (len .Diff.Files) 1}}<nav class="tree" aria-label="Changed files">
-{{range .Diff.Dirs}}{{if .Name.Name}}<p>{{template "branch" .Name}}</p>
-{{end}}<ul>
-{{range .Files}}<li><a href="#file-{{.ID}}">{{template "branch" .Name}}</a></li>
-{{end}}</ul>
-{{end}}</nav>
+{{if gt (len .Diff.Files) 1}}<nav class="tree" aria-label="Changed files"><details open><summary>Files</summary>
+{{template "tree" .Diff.Tree}}</details></nav>
 {{end}}<div>
 {{range .Diff.Files}}<details class="file" id="file-{{.ID}}"{{if not .Closed}} open{{end}}><summary><span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{template "counts" .}}{{if ne .Status "Modified"}} <span class="tag">{{.Status}}</span>{{end}}{{if .URL}} <a href="{{.URL}}">View file</a>{{end}}</summary>
 {{range .Notes}}<p class="muted">{{.}}</p>
@@ -172,6 +168,13 @@
 {{end}}</details>
 {{end}}</div>
 </div>
+{{end}}
+
+{{define "tree"}}<ul>
+{{range .Dirs}}<li><details open><summary>{{template "branch" .Name}}</summary>
+{{template "tree" .}}</details></li>
+{{end}}{{range .Files}}<li><a href="#file-{{.ID}}">{{template "branch" .Name}}</a></li>
+{{end}}</ul>
 {{end}}
 
 {{define "side"}}<td>{{if .Number}}{{.Number}}{{end}}</td><td{{if .Kind}} class="{{.Kind}}"{{end}}>{{.Text}}</td>{{end}}

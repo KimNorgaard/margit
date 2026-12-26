@@ -119,11 +119,12 @@ textarea{width:100%;padding:8px 12px;font:inherit;color:inherit;background:var(-
 .plus{color:var(--plus)}
 .minus{color:var(--error)}
 .diff{display:grid;grid-template-columns:minmax(0,1fr);gap:0 24px;align-items:start}
-.diff:has(>.tree){grid-template-columns:240px minmax(0,1fr)}
+.diff:has(>.tree>[open]){grid-template-columns:240px minmax(0,1fr)}
 .tree{position:sticky;top:0;max-height:100vh;padding:8px 0;overflow:auto;overflow-wrap:anywhere}
-.tree p{margin:8px 0 0;color:var(--muted)}
-.tree ul{padding:0;list-style:none}
-.tree p+ul{padding-left:12px}
+.tree ul{margin:0;padding:0;list-style:none}
+.tree li ul{margin-left:4px;padding-left:12px;border-left:1px solid var(--line)}
+.tree summary{padding:2px 0}
+.tree li summary{width:auto;color:var(--muted)}
 .tree a{display:block;padding:2px 0;color:var(--text)}
 .file{margin-bottom:16px;border:1px solid var(--line);border-radius:6px}
 .file>summary{width:auto;padding:6px 12px;color:var(--text);background:var(--soft);border-radius:5px;overflow-wrap:anywhere}
@@ -151,7 +152,7 @@ main>.summary{max-width:none}
 .review{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:0 24px;align-items:start}
 .review>section{position:sticky;top:0;max-height:100vh;overflow:auto;padding-bottom:16px}
 .review h2{padding-top:0}
-.review .diff:has(>.tree){grid-template-columns:200px minmax(0,1fr)}
+.review .diff:has(>.tree>[open]){grid-template-columns:200px minmax(0,1fr)}
 .select{max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:6px}
 .select li:last-child{border-bottom:0}
 .select .current{background:var(--soft);box-shadow:inset 2px 0 var(--accent)}
@@ -169,8 +170,8 @@ main>.summary{max-width:none}
   .review>section{position:static;max-height:none}
 }
 @media(max-width:860px){
-  .review .diff:has(>.tree),
-  .diff:has(>.tree){grid-template-columns:minmax(0,1fr)}
+  .review .diff:has(>.tree>[open]),
+  .diff:has(>.tree>[open]){grid-template-columns:minmax(0,1fr)}
   .tree{position:static;max-height:240px;margin-bottom:16px}
 }
 @media(max-width:600px){

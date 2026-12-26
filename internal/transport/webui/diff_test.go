@@ -71,7 +71,7 @@ func TestDiff(t *testing.T) {
 			split: []string{"hunk|@@ -1 +1 @@", "|1|-a|1|+b", "hunk|@@ -1 +1 @@", "|1|-Subproject commit 1|1|+Subproject commit 2"},
 			want: []string{
 				"<bdi>d/blå</bdi> → <bdi>d/e/new</bdi>", "similarity index 100%", "Binary files /dev/null and b/i m.png differ",
-				`<a href="/acme/app/blob/i%20m.png?ref=`, `<a href="/acme/app/blob/a%20b?ref=`, `<p><bdi>d/e</bdi></p>`,
+				`<a href="/acme/app/blob/i%20m.png?ref=`, `<a href="/acme/app/blob/a%20b?ref=`, `<summary><bdi>d/e</bdi></summary>`,
 				"<bdi>sub</bdi></span> <span class=\"plus\">+1</span> <span class=\"minus\">−1</span></summary>",
 			},
 		},
@@ -107,6 +107,35 @@ func TestDiff(t *testing.T) {
 				contains(t, body, tt.want...)
 			}
 		})
+	}
+}
+
+// TestDiffTree checks the nesting of the file tree. A directory that holds only
+// another one shares its row.
+func TestDiffTree(t *testing.T) {
+	var patch strings.Builder
+	for _, name := range []string{"a-b/x", "a/b/c/1", "a/b/c/2", "docs/adr/1", "docs/spec/deep/1", "docs/ui", "docs2/x", "top"} {
+		fmt.Fprintf(&patch, "diff --git a/%[1]s b/%[1]s\nold mode 100644\nnew mode 100755\n", name)
+	}
+	_, body := getDiff(t, newStorage(), patch.String())
+	_, tree, _ := strings.Cut(body, `<nav class="tree"`)
+	tree, _, _ = strings.Cut(tree, "</nav>")
+	var got strings.Builder
+	for _, m := range regexp.MustCompile(`<(/?ul)>|<summary>(?:<bdi>)?([^<]*)|#file-(\d+)"><bdi>([^<]*)`).FindAllStringSubmatch(tree, -1) {
+		switch {
+		case m[1] == "ul":
+			got.WriteString("{")
+		case m[1] == "/ul":
+			got.WriteString("}")
+		case m[2] != "":
+			got.WriteString(" " + m[2])
+		default:
+			got.WriteString(" " + m[4] + "=" + m[3])
+		}
+	}
+	const want = " Files{ a-b{ x=1} a/b/c{ 1=2 2=3} docs{ adr{ 1=4} spec/deep{ 1=5} ui=6} docs2{ x=7} top=8}"
+	if got.String() != want {
+		t.Errorf("tree\n%s, want\n%s", got.String(), want)
 	}
 }
 
