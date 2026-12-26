@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -65,56 +66,123 @@ const (
 	resUnknown  = "unknown"
 	// resFailed is a push that stopped before it sent the manifest CAS.
 	resFailed = "failed"
+
+	// resolve replaces resUnknown with one of these.
+	resLanded = "unknown, landed"
+	resAbsent = "unknown, not landed"
 )
 
+// resolve returns ops with the outcome of every unknown push taken from landed,
+// which holds the new OID of every push in the log. The log must be read after the
+// last operation in ops returned, so that a push it lacks landed after all of them
+// or never. A landed push keeps its open end, because only its call bounds it.
+//
+// This accepts no history that leaving the outcomes open would refuse. If the log
+// lost a push, a read of its OID or a push on top of it has no explanation.
+func resolve(ops []porcupine.Operation, landed map[string]bool) []porcupine.Operation {
+	ops = slices.Clone(ops)
+	for i, op := range ops {
+		in, iok := op.Input.(linIn)
+		out, ook := op.Output.(linOut)
+		if !iok || !ook || in.read || in.compact || out.result != resUnknown {
+			continue
+		}
+		out.result = resAbsent
+		if landed[in.new] {
+			out.result = resLanded
+		}
+		ops[i].Output = out
+	}
+	return ops
+}
+
+// checkOutcomes checks that the log has every push that was acknowledged and none
+// that failed or conflicted, given ops and landed as for resolve. The model can't
+// see a push that lands after the last read.
+func checkOutcomes(ops []porcupine.Operation, landed map[string]bool) error {
+	var errs []error
+	for _, op := range ops {
+		in, iok := op.Input.(linIn)
+		out, ook := op.Output.(linOut)
+		if !iok || !ook || in.read || in.compact || out.result == resUnknown {
+			continue
+		}
+		if want := out.result == resOK; landed[in.new] != want {
+			errs = append(errs, fmt.Errorf("push %s->%s: %s, but in the log = %t", in.old, in.new, out.result, !want))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // refModel is main as a register with compare-and-set. Every push writes a
-// fresh OID, so main never returns to an old value.
-var refModel = porcupine.Model{
-	Init: func() any { return oidA },
-	Step: func(state, in, out any) (bool, any) {
-		s, sok := state.(string)
-		i, iok := in.(linIn)
-		o, ook := out.(linOut)
-		if !sok || !iok || !ook {
-			return false, state
+// fresh OID, so main never returns to an old value. It takes the operations that
+// resolve returns.
+//
+// An operation that is legal in every state and changes none can't make a history
+// illegal. These have a partition of their own, because the checker would
+// otherwise try every subset of those that overlap.
+func refModel(compacting bool) porcupine.Model {
+	noEffect := func(in linIn, out linOut) bool {
+		if in.read {
+			return false
 		}
-		if i.read {
-			return o.oid == s, s
-		}
-		if i.compact {
-			return true, s
-		}
-		switch o.result {
-		case resOK:
-			return s == i.old, i.new
-		case resConflict:
-			return s != i.old, s
-		case resFailed:
-			return true, s
-		default:
-			// An unknown push may land at any point after its call. Its return
-			// time is the end of the history, so the checker can also place it
-			// last, where it changes nothing that is checked.
-			if s == i.old {
-				return true, i.new
+
+		// A compaction rewrites the manifest at the same seq, so a push that
+		// loses its CAS to one conflicts while main is still at its old OID.
+		return in.compact || out.result == resFailed || out.result == resAbsent || compacting && out.result == resConflict
+	}
+	return porcupine.Model{
+		Partition: func(ops []porcupine.Operation) [][]porcupine.Operation {
+			parts := make([][]porcupine.Operation, 2)
+			for _, op := range ops {
+				in, iok := op.Input.(linIn)
+				out, ook := op.Output.(linOut)
+				i := 0
+				if iok && ook && noEffect(in, out) {
+					i = 1
+				}
+				parts[i] = append(parts[i], op)
 			}
-			return true, s
-		}
-	},
-	DescribeOperation: func(in, out any) string {
-		i, iok := in.(linIn)
-		o, ook := out.(linOut)
-		if !iok || !ook {
-			return fmt.Sprintf("%v -> %v", in, out)
-		}
-		if i.read {
-			return "read -> " + short(o.oid)
-		}
-		if i.compact {
-			return "compact: " + o.result
-		}
-		return fmt.Sprintf("push %s->%s: %s", short(i.old), short(i.new), o.result)
-	},
+			return slices.DeleteFunc(parts, func(p []porcupine.Operation) bool { return len(p) == 0 })
+		},
+		Init: func() any { return oidA },
+		Step: func(state, in, out any) (bool, any) {
+			s, sok := state.(string)
+			i, iok := in.(linIn)
+			o, ook := out.(linOut)
+			if !sok || !iok || !ook {
+				return false, state
+			}
+			if noEffect(i, o) {
+				return true, s
+			}
+			if i.read {
+				return o.oid == s, s
+			}
+			switch o.result {
+			case resOK, resLanded:
+				return s == i.old, i.new
+			case resConflict:
+				return s != i.old, s
+			default:
+				return false, s
+			}
+		},
+		DescribeOperation: func(in, out any) string {
+			i, iok := in.(linIn)
+			o, ook := out.(linOut)
+			if !iok || !ook {
+				return fmt.Sprintf("%v -> %v", in, out)
+			}
+			if i.read {
+				return "read -> " + short(o.oid)
+			}
+			if i.compact {
+				return "compact: " + o.result
+			}
+			return fmt.Sprintf("push %s->%s: %s", short(i.old), short(i.new), o.result)
+		},
+	}
 }
 
 // short returns the distinctive end of an OID for the visualization.
@@ -324,23 +392,16 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 	call := h.now()
 	final := verify(t, s)
 	h.add(writers, linIn{read: true}, linOut{oid: final}, call, h.now())
-	verifyRefs(t, s, first.Manifest, sent)
+	landed := verifyRefs(t, s, first.Manifest, sent)
 	if reviewed {
 		verifyIndex(t, s, first.Manifest)
 	}
 
-	model := refModel
-	if compacting {
-		// A compaction rewrites the manifest at the same seq, so a push that
-		// loses its CAS to one conflicts while main is still at its old OID.
-		model.Step = func(state, in, out any) (bool, any) {
-			if o, ok := out.(linOut); ok && o.result == resConflict {
-				return true, state
-			}
-			return refModel.Step(state, in, out)
-		}
+	if err := checkOutcomes(h.ops, landed); err != nil {
+		t.Errorf("results contradict the log: %v", err)
 	}
-	res, info := porcupine.CheckOperationsVerbose(model, h.ops, time.Minute)
+	model := refModel(compacting)
+	res, info := porcupine.CheckOperationsVerbose(model, resolve(h.ops, landed), time.Minute)
 	if res != porcupine.Ok {
 		// Kept with go test -artifacts.
 		path := t.ArtifactDir() + "/history.html"
@@ -522,14 +583,16 @@ func refKey(t *testing.T, ref []byte) []byte {
 // verifyRefs replays the pushes since first on its refs, and checks that the
 // manifest has exactly the refs they leave. The model covers only main. Each push
 // must have the account and updates in sent, which holds them by the new OID of
-// main, and must move each ref from where the pushes before left it.
-func verifyRefs(t *testing.T, s objectstore.Getter, first *margitv1.Manifest, sent map[string]sentPush) {
+// main, and must move each ref from where the pushes before left it. It returns the
+// new OID of main in each push.
+func verifyRefs(t *testing.T, s objectstore.Getter, first *margitv1.Manifest, sent map[string]sentPush) map[string]bool {
 	t.Helper()
 	snap, err := manifest.Read(t.Context(), s, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := refsOf(first)
+	landed := map[string]bool{}
 	for _, e := range committed(t, s, snap.Manifest) {
 		if e.GetSeq() <= first.GetSeq() {
 			continue
@@ -545,6 +608,7 @@ func verifyRefs(t *testing.T, s objectstore.Getter, first *margitv1.Manifest, se
 		if e.GetActorAccountId() != push.account {
 			t.Fatalf("entry %d has account %q, but %q sent the push", e.GetSeq(), e.GetActorAccountId(), push.account)
 		}
+		landed[updates[0].GetNewOid()] = true
 		for _, u := range updates {
 			ref := string(u.GetRef())
 			if u.GetOldOid() != want[ref] {
@@ -562,6 +626,7 @@ func verifyRefs(t *testing.T, s objectstore.Getter, first *margitv1.Manifest, se
 	if len(got) != len(want) {
 		t.Errorf("the manifest has %d refs, but the entries leave %d", len(got), len(want))
 	}
+	return landed
 }
 
 // verifyIndex checks that the stored manifest has version 3 and a complete and
@@ -987,6 +1052,220 @@ func gcLoop(t *testing.T, s *committedTrees, h *history, client int, reviewed bo
 			h.add(client, linIn{read: true}, linOut{oid: oid}, h.observedAt(id), ret)
 			counts["observed"]++
 		}
+	}
+}
+
+// simulate returns a history of clients that each read main and push to it
+// pushes times, with a compactor and GC observations alongside, and the new OIDs
+// that landed. A push or compaction has one instant in its interval at which it
+// takes effect, and the simulation runs them in the order of those instants.
+func simulate(seed uint64, clients, pushes int) (ops []porcupine.Operation, landed map[string]bool) {
+	rnd := rand.New(rand.NewPCG(seed, 0))
+	landed = map[string]bool{}
+	main := oidA
+	type client struct {
+		call, at int64
+		read     bool
+		old      string
+		pushes   int
+	}
+	cs := make([]client, clients+2)
+	for c := range cs {
+		cs[c] = client{call: int64(c), at: int64(c) + 1 + rnd.Int64N(20), read: true}
+	}
+	for {
+		// The compactor and GC, the last two, stop with the writers.
+		c := -1
+		for i := range clients {
+			if cs[i].pushes < pushes && (c < 0 || cs[i].at < cs[c].at) {
+				c = i
+			}
+		}
+		if c < 0 {
+			break
+		}
+		for i := clients; i < len(cs); i++ {
+			if cs[i].at < cs[c].at {
+				c = i
+			}
+		}
+		cl := &cs[c]
+		ret := cl.at + 1 + rnd.Int64N(20)
+		op := porcupine.Operation{ClientId: c, Call: cl.call, Return: ret}
+		wait := int64(50)
+		switch {
+		case c == clients:
+			op.Input, op.Output = linIn{compact: true}, linOut{result: resOK}
+			if rnd.IntN(5) == 0 {
+				op.Output, op.Return = linOut{result: resUnknown}, math.MaxInt64
+			}
+			wait = 500
+		case c == clients+1:
+			// An observation spans the GC run that wrote it.
+			ret += 1000
+			op.Input, op.Output, op.Return = linIn{read: true}, linOut{oid: main}, ret
+			wait = 500
+		case cl.read:
+			cl.old, wait = main, 0
+			op.Input, op.Output = linIn{read: true}, linOut{oid: main}
+		default:
+			next := fmt.Sprintf("%020d%020d", c+1, cl.pushes+1)
+			cl.pushes++
+			lands := cl.old == main && rnd.IntN(3) > 0
+			if lands {
+				main = next
+				landed[next] = true
+			}
+			res := resOK
+			switch n := rnd.IntN(10); {
+			case n < 3:
+				res, op.Return = resUnknown, math.MaxInt64
+			case !lands && n < 4:
+				res = resFailed
+			case !lands:
+				res = resConflict
+			}
+			op.Input, op.Output = linIn{old: cl.old, new: next}, linOut{result: res}
+		}
+		ops = append(ops, op)
+		if c < clients {
+			cl.read = !cl.read
+		}
+		cl.call = ret + wait
+		cl.at = cl.call + 1 + rnd.Int64N(100)
+	}
+	end := int64(math.MaxInt64 - 2)
+	return append(ops, porcupine.Operation{ClientId: clients, Input: linIn{read: true}, Output: linOut{oid: main}, Call: end, Return: end + 1}), landed
+}
+
+// TestCheckManyUnknown checks a history of the size that TestLinearizableCompactS3
+// records, and that the checker refuses it after each change that no run may show.
+// With this seed, a check that leaves the outcomes of the unknown pushes open and
+// has one partition takes more than a minute, and either change alone more than 20
+// seconds.
+func TestCheckManyUnknown(t *testing.T) {
+	ops, landed := simulate(35, 8, 40)
+	counts := map[string]int{}
+	for _, op := range resolve(ops, landed) {
+		in, iok := op.Input.(linIn)
+		out, ook := op.Output.(linOut)
+		if iok && ook && !in.read && !in.compact {
+			counts[out.result]++
+		}
+	}
+	wantCounts(t, counts, resOK, resConflict, resFailed, resLanded, resAbsent)
+	if n := counts[resLanded] + counts[resAbsent]; n < 88 {
+		t.Fatalf("%d unknown pushes, want at least the 88 of the run that timed out", n)
+	}
+
+	if err := checkOutcomes(ops, landed); err != nil {
+		t.Fatalf("simulated results contradict the log: %v", err)
+	}
+
+	// find returns the index of the first push with a result, among those whose OID
+	// a later read saw if seen is set.
+	find := func(result string, seen bool) (int, linIn) {
+		for i, op := range resolve(ops, landed) {
+			in, iok := op.Input.(linIn)
+			out, ook := op.Output.(linOut)
+			if !iok || !ook || in.read || in.compact || out.result != result {
+				continue
+			}
+			if !seen || slices.ContainsFunc(ops, func(r porcupine.Operation) bool { return r.Output == linOut{oid: in.new} }) {
+				return i, in
+			}
+		}
+		t.Fatalf("no push is %s", result)
+		return 0, linIn{}
+	}
+	ok, _ := find(resOK, true)
+	conflict, _ := find(resConflict, false)
+	unknown, seen := find(resLanded, true)
+	_, absent := find(resAbsent, false)
+	for _, tc := range []struct {
+		name   string
+		change func(ops []porcupine.Operation, landed map[string]bool)
+		want   porcupine.CheckResult
+	}{
+		{"unchanged", func([]porcupine.Operation, map[string]bool) {}, porcupine.Ok},
+		{"log lost a push", func(_ []porcupine.Operation, landed map[string]bool) {
+			delete(landed, seen.new)
+		}, porcupine.Illegal},
+		{"log has a push that never landed", func(_ []porcupine.Operation, landed map[string]bool) {
+			landed[absent.new] = true
+		}, porcupine.Illegal},
+		{"failed push landed", func(ops []porcupine.Operation, _ map[string]bool) {
+			ops[ok].Output = linOut{result: resFailed}
+		}, porcupine.Illegal},
+		{"conflicting push landed", func(ops []porcupine.Operation, _ map[string]bool) {
+			ops[ok].Output = linOut{result: resConflict}
+		}, porcupine.Illegal},
+		{"acknowledged push lost", func(ops []porcupine.Operation, _ map[string]bool) {
+			ops[conflict].Output = linOut{result: resOK}
+		}, porcupine.Illegal},
+		{"unknown push seen before its call", func(ops []porcupine.Operation, _ map[string]bool) {
+			ops[unknown].Call = math.MaxInt64 - 3
+		}, porcupine.Illegal},
+		{"stale last read", func(ops []porcupine.Operation, _ map[string]bool) {
+			ops[len(ops)-1].Output = linOut{oid: oidA}
+		}, porcupine.Illegal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ops, landed := slices.Clone(ops), maps.Clone(landed)
+			tc.change(ops, landed)
+			if res := porcupine.CheckOperationsTimeout(refModel(true), resolve(ops, landed), time.Minute); res != tc.want {
+				t.Errorf("history is %s, want %s", res, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckOutcomes checks pushes whose result only the log can contradict,
+// because the model accepts the history. A push whose outcome is unknown may
+// still land after the last read.
+func TestCheckOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		result  string
+		read    string
+		commits bool
+		wantErr bool
+	}{
+		{result: resFailed, read: oidA, commits: true, wantErr: true},
+		{result: resConflict, read: oidA, commits: true, wantErr: true},
+		{result: resOK, read: oidB, commits: false, wantErr: true},
+		{result: resUnknown, read: oidA, commits: true},
+		{result: resFailed, read: oidA, commits: false},
+		{result: resConflict, read: oidA, commits: false},
+		{result: resOK, read: oidB, commits: true},
+		{result: resUnknown, read: oidA, commits: false},
+	} {
+		t.Run(fmt.Sprintf("%s commits=%t", tc.result, tc.commits), func(t *testing.T) {
+			s := fake.New(nil)
+			first := setup(t, s)
+			ret := int64(2)
+			if tc.result == resUnknown {
+				ret = math.MaxInt64
+			}
+			ops := []porcupine.Operation{
+				{ClientId: 0, Input: linIn{old: oidA, new: oidB}, Output: linOut{result: tc.result}, Call: 1, Return: ret},
+				{ClientId: 1, Input: linIn{read: true}, Output: linOut{oid: tc.read}, Call: 3, Return: 4},
+			}
+
+			// The commit comes after the last read in ops and before the log is read.
+			if tc.commits {
+				if _, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, first, move(oidA, oidB), nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			landed := verifyRefs(t, s, first.Manifest, map[string]sentPush{oidB: {updates: move(oidA, oidB)}})
+
+			if res := porcupine.CheckOperationsTimeout(refModel(true), resolve(ops, landed), time.Minute); res != porcupine.Ok {
+				t.Errorf("history is %s, want %s", res, porcupine.Ok)
+			}
+			if err := checkOutcomes(ops, landed); (err != nil) != tc.wantErr {
+				t.Errorf("checkOutcomes: %v, want an error = %t", err, tc.wantErr)
+			}
+		})
 	}
 }
 
