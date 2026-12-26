@@ -108,6 +108,44 @@ func TestReadCloseForm(t *testing.T) {
 	}
 }
 
+// TestReadListingForm checks that a form of the listing page has no version ID,
+// so neither it nor a close form is taken for the other.
+func TestReadListingForm(t *testing.T) {
+	h := newRetryHandle(testUse, "")
+	form := commentValues(h, "")
+	form.Del("body")
+	form.Del("version_id")
+	good := form.Encode()
+	for name, tt := range map[string]struct {
+		body string
+		err  error
+	}{
+		"form":          {good, nil},
+		"version ID":    {good + "&version_id=" + testVersion, errForm},
+		"empty version": {good + "&version_id=", errForm},
+		"repeated":      {good + "&csrf=SECRET", errForm},
+		"empty":         {"", errForm},
+		"over 64 KiB":   {good + "&x=" + strings.Repeat("x", maxFormBody), errFormTooLarge},
+	} {
+		request := func() *http.Request {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tt.body))
+			r.Header.Set("Content-Type", formType)
+			return r
+		}
+		csrf, got, err := readListingForm(httptest.NewRecorder(), request())
+		want, wantToken := h, "token"
+		if tt.err != nil {
+			want, wantToken = retryHandle{}, ""
+		}
+		if got != want || csrf != wantToken || !errors.Is(err, tt.err) {
+			t.Errorf("%s: got %q, %q, %v", name, csrf, got, err)
+		}
+		if _, got, err := readCloseForm(httptest.NewRecorder(), request()); err == nil && name != "version ID" || err != nil && got != (retryHandle{}) {
+			t.Errorf("%s as a close form: got %q, %v", name, got, err)
+		}
+	}
+}
+
 func TestRetryHandle(t *testing.T) {
 	h := newRetryHandle(testUse, testVersion)
 	if !h.matches(testUse) {
@@ -367,6 +405,48 @@ func FuzzReadCloseForm(f *testing.F) {
 			t.Fatalf("accepted %q: %v", sent, err)
 		}
 		want := url.Values{"csrf": {csrf}, "idempotency_key": {got.key}, "version_id": {got.versionID}, "context": {got.context}}
+		if q.Encode() != want.Encode() {
+			t.Fatalf("%q: got %q, %q", sent, csrf, got)
+		}
+	})
+}
+
+// FuzzReadListingForm is FuzzReadCloseForm for a form without a version ID.
+func FuzzReadListingForm(f *testing.F) {
+	h := newRetryHandle(testUse, "")
+	form := commentValues(h, "")
+	form.Del("body")
+	form.Del("version_id")
+	good := form.Encode()
+	for _, seed := range []string{
+		good, "", good + "&version_id=" + testVersion, good + "&version_id=", good + "&csrf=x", good + "&x=y",
+		good + ";", good + "%zz", good + "%00", good + "%ff",
+		strings.Replace(good, "csrf=", "Csrf=", 1),
+		strings.Replace(good, h.key, strings.Repeat("A", 42)+"B", 1),
+		strings.Replace(good, h.context, h.context[1:], 1),
+		good + strings.Repeat("x", maxFormBody),
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, sent string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(sent))
+		r.Header.Set("Content-Type", formType)
+		csrf, got, err := readListingForm(httptest.NewRecorder(), r)
+		if err != nil {
+			if !errors.Is(err, errForm) && !errors.Is(err, errFormTooLarge) || csrf != "" || got != (retryHandle{}) {
+				t.Fatalf("%q: got %q, %q, %v", sent, csrf, got, err)
+			}
+			return
+		}
+		key, err := base64.RawURLEncoding.DecodeString(got.key)
+		if err != nil || len(key) != 32 || base64.RawURLEncoding.EncodeToString(key) != got.key || got.versionID != "" || !retryContext.MatchString(got.context) {
+			t.Fatalf("%q: malformed handle %q", sent, got)
+		}
+		q, err := url.ParseQuery(sent)
+		if err != nil || len(sent) > maxFormBody {
+			t.Fatalf("accepted %q: %v", sent, err)
+		}
+		want := url.Values{"csrf": {csrf}, "idempotency_key": {got.key}, "context": {got.context}}
 		if q.Encode() != want.Encode() {
 			t.Fatalf("%q: got %q, %q", sent, csrf, got)
 		}

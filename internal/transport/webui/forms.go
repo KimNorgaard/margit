@@ -63,7 +63,7 @@ func commentAction(parentID string) string {
 }
 
 // formUse is what a form is for. pullRequestID is empty for a form that opens a
-// pull request.
+// pull request or belongs to the reviewer listing.
 type formUse struct{ accountID, repositoryID, action, pullRequestID string }
 
 // retryHandle lets a visitor send a form again after an unknown outcome. See
@@ -71,7 +71,8 @@ type formUse struct{ accountID, repositoryID, action, pullRequestID string }
 type retryHandle struct {
 	key string
 
-	// versionID is empty for a form that opens a pull request.
+	// versionID is empty for a form that opens a pull request or belongs to the
+	// reviewer listing.
 	versionID string
 
 	// context is a checksum without a secret. It catches an accidental switch of
@@ -176,8 +177,23 @@ func parseForm(w http.ResponseWriter, r *http.Request) error {
 // refuses a form that doesn't have each of their fields and of others once, or
 // that has any other field.
 func readHandle(r *http.Request, others ...string) (csrf string, handle retryHandle, err error) {
+	csrf, h, err := readUnversionedHandle(r, append([]string{"version_id"}, others...)...)
+	if err != nil {
+		return "", retryHandle{}, err
+	}
+
+	// A version ID is a ULID, like a session ID.
+	h.versionID = r.PostForm.Get("version_id")
+	if !sessionID.MatchString(h.versionID) {
+		return "", retryHandle{}, errForm
+	}
+	return csrf, h, nil
+}
+
+// readUnversionedHandle is readHandle for a form without a version ID.
+func readUnversionedHandle(r *http.Request, others ...string) (csrf string, handle retryHandle, err error) {
 	// PostForm leaves out the query, and is empty for another content type.
-	fields := append([]string{"csrf", "idempotency_key", "version_id", "context"}, others...)
+	fields := append([]string{"csrf", "idempotency_key", "context"}, others...)
 	if len(r.PostForm) != len(fields) {
 		return "", retryHandle{}, errForm
 	}
@@ -186,14 +202,8 @@ func readHandle(r *http.Request, others ...string) (csrf string, handle retryHan
 			return "", retryHandle{}, errForm
 		}
 	}
-	h := retryHandle{
-		key:       r.PostForm.Get("idempotency_key"),
-		versionID: r.PostForm.Get("version_id"),
-		context:   r.PostForm.Get("context"),
-	}
-
-	// A version ID is a ULID, like a session ID.
-	if !validRetryKey(h.key) || !sessionID.MatchString(h.versionID) || !retryContext.MatchString(h.context) {
+	h := retryHandle{key: r.PostForm.Get("idempotency_key"), context: r.PostForm.Get("context")}
+	if !validRetryKey(h.key) || !retryContext.MatchString(h.context) {
 		return "", retryHandle{}, errForm
 	}
 	return r.PostForm.Get("csrf"), h, nil
@@ -232,12 +242,13 @@ type ClosePost struct {
 	WriteAccess func(ctx context.Context) (repositoryID string, err error)
 }
 
-// pullFormView is a form that changes a pull request, with its retry handle and
-// without any input.
+// pullFormView is a form that changes a pull request or the visitor's reviewer
+// listing, with its retry handle and without any input.
 type pullFormView struct {
 	URL, Key, Version, Context string
 
-	// Pull is the URL of the pull request.
+	// Pull is the URL of the pull request. It and Version are empty for a form of
+	// the reviewer listing.
 	Pull string
 
 	// AskParent adds a field for the ID of the comment to reply to, and says how
@@ -448,7 +459,7 @@ func (h *handler) failComment(w http.ResponseWriter, r *http.Request, f commentF
 		v.CommentForm = newPullFormView(r, routeComments, f.handle)
 		v.CommentForm.AskParent = f.parentID != ""
 	}
-	h.failForm(w, r, formFailure{"comment", status, v}, err)
+	h.failForm(w, r, formFailure{"comment", status, v, requestPullURL(r)}, err)
 }
 
 // failClose answers a refused or failed close, as failComment does.
@@ -457,11 +468,11 @@ func (h *handler) failClose(w http.ResponseWriter, r *http.Request, handle retry
 	if keepsHandle(handle, status, err) {
 		v.CloseForm = newPullFormView(r, routeClose, handle)
 	}
-	h.failForm(w, r, formFailure{"close", status, v}, err)
+	h.failForm(w, r, formFailure{"close", status, v, requestPullURL(r)}, err)
 }
 
 // uselessHandle reports whether the handle of a form that failed with status and
-// err can't succeed later, so the visitor has to start from the pull request.
+// err can't succeed later, so the visitor has to start from the page of the form.
 func uselessHandle(status int, err error) bool {
 	return errors.Is(err, errOtherForm) || status == http.StatusConflict
 }
@@ -475,6 +486,11 @@ type formFailure struct {
 	form   string
 	status int
 	view   *view
+
+	// restart is the pull request, which the page links to if the form can't
+	// succeed later. It is empty for a form of the reviewer listing, whose page
+	// sets a link of its own.
+	restart string
 }
 
 // failForm logs err and sends the page of f.
@@ -483,9 +499,9 @@ func (h *handler) failForm(w http.ResponseWriter, r *http.Request, f formFailure
 		return // The browser is gone.
 	}
 	status, v := f.status, f.view
-	v.NoForms = errors.Is(err, errFormOrigin)
+	v.NoForms = v.NoForms || errors.Is(err, errFormOrigin)
 	if uselessHandle(status, err) {
-		v.Restart = requestPullURL(r)
+		v.Restart = f.restart
 	}
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "10")

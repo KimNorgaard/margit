@@ -2457,17 +2457,18 @@ The pages need no flag, grant or secret besides those for the API.
 
 Signed-in users with an account and write access can comment on the current version of a pull request in the browser, reply to its comments and close it ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
 Nothing opens a closed pull request again.
-Opening, refreshing and approving in the browser are not built yet.
+They can also [list themselves as reviewers](#reviewer-listing-page).
+Opening, refreshing, approving and assigning reviewers in the browser are not built yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply and close. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply and close, and the reviewer listing page. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
 
 Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access`, and wait until no older pod runs.
-With the flag on, a sign-in, a comment or a close that reaches an older pod is 503.
+With the flag on, a sign-in, the reviewer listing page or a form that reaches an older pod is 503.
 To go back to an older storage build, remove the flag from every forge pod first.
 
-- Users who signed in before the flag was on have to sign in again to comment or close.
+- Users who signed in before the flag was on have to sign in again to comment, close or use the reviewer listing page.
 - After you remove the flag, the forms and their routes are gone.
   Sessions keep the right to prove write access for up to 8 hours.
   If a cookie may be stolen, revoke its subject before you set the flag again.
@@ -2490,6 +2491,24 @@ If the user enters the ID of another comment, the retry is refused and the form 
 After the same answers to a close, the pull request may be closed, and the page has a button that sends the same close again.
 A 409 means that this form closed nothing.
 Either the pull request was closed by another request or refreshed after the page was loaded, or the form's key was already used for another request, such as one through the API.
+
+#### Reviewer listing page
+
+With `-browser-pull-requests` on, a writer can open `/<org>/<repo>/reviewers` to list themselves as a [reviewer](#reviewers), renew the listing or withdraw it ([Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page), [ADR 0095](adr/0095-browser-reviewer-assignment.md)).
+The list of pull requests links to it.
+
+- The page needs the same [grants](#pull-request-api) and the same storage build as the reviewer routes and the other forms.
+- Listing needs a [profile](#profiles).
+  Without one the form is 422.
+- The page and each form make four Storage API calls, the session's included, and count toward the web UI's limit of 16 pages at once.
+- The page doesn't say whether the visitor is listed.
+- A user who can read the repository but not write to it gets a 403.
+  A person who lost write access can't withdraw, so [remove the listing by hand](#remove-a-reviewer-by-hand) on request.
+- After a 401, 403, 404, 429, 503 or a lost reply, the change may have been made, and sending the same form again makes it at most once.
+  A retry doesn't undo a newer decision, so a user who wants the change now sends a new form from the listing page.
+- After a new sign-in or a new CSRF key, a form to list oneself from before is 403, and the user starts again from the listing page.
+- The log has a `list reviewer failed` or `withdraw reviewer failed` line for each 503, and a `refused` line for every other refusal.
+  None has the account or the repository.
 
 ## Webhooks
 

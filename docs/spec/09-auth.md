@@ -810,8 +810,10 @@ Every response from the forge carries `Cache-Control: no-store`, so going back a
 Another site can make a browser send a form, so a logout has to prove that it came from a page of the forge.
 Every page for a request with a session cookie has a form that sends `POST /-/logout` with the field `csrf`.
 Its value is the unpadded base64url of HMAC-SHA-384, under the form key, over the value of the session cookie.
-The exception is the answer to a pull request form that fails the origin check below.
-It has no form and no form token, because the request may come from another site ([Spec 14, Forge API](14-forge-api.md), sections 6.9 and 6.10).
+Two answers to the forms of [Spec 14, Forge API](14-forge-api.md), are exceptions, and have no form and no form token.
+One is the answer to a form that fails the origin check below, because the request may come from another site (sections 6.9, 6.10 and 6.15).
+The other is the answer to a form to list oneself as a reviewer whose form token is stale, because an old decision must not get a new token (section 6.15).
+A visitor who wants to sign out opens another page first.
 
 1. The forge MUST refuse a logout with an `Origin` other than `null` or its own.
    With `Sec-Fetch-Site`, the value has to be `same-origin`, and without it, `Origin` has to be the forge's own.
@@ -822,7 +824,7 @@ It has no form and no form token, because the request may come from another site
 1. The forge MUST NOT clear the session cookie until storage confirms the logout.
    It then redirects with 303 to `/`.
 
-The comment and close forms of [Spec 14, Forge API](14-forge-api.md), sections 6.9 and 6.10, use the same origin check and the same form token.
+The forms of [Spec 14, Forge API](14-forge-api.md), sections 6.9, 6.10 and 6.15, use the same origin check and the same form token.
 
 A refused logout is a 403 page, and an unconfirmed one is a 503 page with the form, so the visitor can try again.
 Logout leaves the session at the IdP alone.
@@ -1231,7 +1233,7 @@ Leaving the cookie intact when `state` does not match prevents an attacker from 
 
 The session cookie is a bearer credential too.
 Whoever steals it reads what its owner can read, through the forge, until the session expires, is ended or is revoked, and can neither push nor administer anything.
-With the pull request forms on, they can also comment on and close pull requests as its owner, in repositories the owner may write to.
+With the pull request forms on, they can also comment on and close pull requests as its owner, and list the owner as a reviewer or withdraw the listing, in repositories the owner may write to.
 Bucket read access gives no way into a session, because the record holds only the digest of the secret and the session routes also need the forge's secret.
 Bucket write access can't forge a record, because a record needs a token key.
 It can delete or roll back a logout marker, which restores an ended session until its 8 hours are over.

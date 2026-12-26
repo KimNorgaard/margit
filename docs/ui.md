@@ -48,13 +48,24 @@ With `-browser-pull-requests` on, the page of a pull request has a form to comme
 - If the outcome of a close is unknown, the page has a button that sends the same close again.
   If the pull request was closed or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
 
+With the same flag on, a writer can list themselves as a reviewer in the browser ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
+
+- The list of pull requests links to the repository's reviewer listing page, which only a person with write access can use.
+- The page has a notice of what writers can see and do, a button to list oneself or renew for 30 days, and a button to withdraw.
+- It can't show whether the visitor is listed, because the API doesn't say so either.
+- If the outcome is unknown, the page has the same form again and a link to the listing page.
+  The form repeats the earlier request and changes nothing if that one worked, and the listing page is for a new decision.
+  A form to list oneself that is out of date, such as one from before a new sign-in, only gets the link.
+
+The page that shows, finds, assigns and removes the reviewers of a pull request is not built yet.
+
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
 The forms to open and refresh a pull request are not built yet.
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
-- Approval, withdrawal, merge and reviewer assignment are outside that decision.
+- Approval, withdrawal of an approval, merge and reviewer assignment are outside that decision.
 - Pull request pages call the Forge API's code in the same process and offer no operation or data that the API lacks.
-  Repository pages still use only the public APIs.
+  Repository pages still use only the public APIs, except the reviewer listing page.
 - The forms are behind `-browser-pull-requests`, which is off by default and needs sign-in and the pull request API.
 - Open and refresh register with storage through new session routes, and session tokens stay read-only.
   They need a forge client credential and ship only in a release where the API registers too.
@@ -126,7 +137,7 @@ The core content is in the initial HTML response, so it is server-rendered.
 
 ## Constraints from the architecture
 
-- Repository pages use only the public APIs.
+- Repository pages use only the public APIs, except the reviewer listing page.
   Pull request pages follow the [boundary above](#pull-request-pages).
 - Raw file content is served as `text/plain` with `nosniff`, or as an attachment.
   Repository content is never rendered as HTML from margit's origin.

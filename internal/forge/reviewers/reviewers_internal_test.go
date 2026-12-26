@@ -53,6 +53,16 @@ func TestDigestOf(t *testing.T) {
 			t.Errorf("%s: got %s, want %s", operation, got, want)
 		}
 	}
+
+	// The forms of the web UI have no consent value.
+	for operation, want := range map[string]string{
+		"list reviewer":     "1744ede97c8d10b0a5973d86b6ba2006e1322951eef53f8aad5da0915f8f6235c545c404b1d14d88b22419f9308f11c6",
+		"withdraw reviewer": "c5691bb72935357a75fdc14112b0ef3adb78f081d2ed813e7085bde6cb48a5dc2a72d2167c984c8126aaf362d00d315e",
+	} {
+		if got := hex.EncodeToString(digestOf(operation, "")); got != want {
+			t.Errorf("%s without a value: got %s, want %s", operation, got, want)
+		}
+	}
 }
 
 // The caller controls the length of the consent value, so refusing one must not

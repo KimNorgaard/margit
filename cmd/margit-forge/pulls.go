@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -75,13 +76,19 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 }
 
 // allowForms turns on the web UI's forms to comment on and close a pull request,
-// which write to db.
+// and to list oneself as a reviewer or withdraw. They write to db.
 func allowForms(auth *webui.Auth, db *sql.DB) {
 	auth.AddComment = func(ctx context.Context, c *client.Client, p webui.CommentPost) error {
 		return pulls.PostComment(ctx, db, c, pulls.CommentPost(p))
 	}
 	auth.ClosePull = func(ctx context.Context, c *client.Client, p webui.ClosePost) error {
 		return pulls.PostClose(ctx, db, c, pulls.ClosePost(p))
+	}
+	auth.ListReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
+		return reviewers.PostListing(ctx, db, c, reviewers.ListingPost(p))
+	}
+	auth.WithdrawReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
+		return reviewers.PostWithdrawal(ctx, db, c, reviewers.ListingPost(p))
 	}
 }
 

@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, and an optional page to list oneself as a reviewer, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -1197,6 +1197,14 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   After a reply, the form asks for the parent's ID again.
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.
+- The same flag turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
+  Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
+  The form token takes the place of the consent value, because both depend on the CSRF key.
+  The digest of a form has an empty consent value, so a withdrawal can be retried after a new CSRF key and still gets the first result.
+- The form token of a form to list oneself is checked before storage is asked anything.
+  If it is stale, the answer has neither the handle nor any form, not even the one to sign out, so an old decision never gets a new token.
+- A retry of a listing form that already worked changes nothing, even after the opposite decision.
+  The page that offers the retry says so, and links to the listing page for a new decision.
 - The page of a pull request links to the changes in its current version, and reads no diff itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
   It lists the changed files with their line counts, and says so when files or commits are missing.

@@ -18,7 +18,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
+  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
 <main>
@@ -161,6 +161,9 @@
 <div class="bar">
   <h1>Pull requests</h1>
   <a href="/{{.Org}}/{{.Repo}}">Files on the default branch</a>
+{{- if .Listing}}
+  <a href="{{.Listing}}">Reviewer listing</a>
+{{- end}}
 </div>
 {{template "bidi" .}}{{if .Pulls}}<ol class="commits" aria-label="Pull requests, newest first">
 {{range .Pulls}}  <li><a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{.State}} · {{template "branch" .Source}} into {{template "branch" .Target}} · {{.Date}}</span></li>
@@ -206,8 +209,8 @@
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "handle"}}  <input type="hidden" name="idempotency_key" value="{{.Key}}">
-  <input type="hidden" name="version_id" value="{{.Version}}">
-  <input type="hidden" name="context" value="{{.Context}}">
+{{if .Version}}  <input type="hidden" name="version_id" value="{{.Version}}">
+{{end}}  <input type="hidden" name="context" value="{{.Context}}">
 {{end}}
 
 {{define "comment-form"}}{{if .CommentForm}}{{if .CommentForm.AskParent}}<p class="notice" id="parent-help">This form replies to a comment on version <code>{{.CommentForm.Version}}</code>. Copy the ID of that comment from the <a href="{{.CommentForm.Pull}}" target="_blank" rel="noopener">current discussion</a>. If it isn't on any page there, the pull request may have a newer version. Then look for the comment's text in the API's list, which needs an access token: <code>GET /-/forge/v1/repos{{.CommentForm.Pull}}/versions/{{.CommentForm.Version}}/comments</code>. Don't enter the ID of another comment, because the retry is then refused and this form is lost.</p>
@@ -227,6 +230,30 @@
 {{template "handle" .CloseForm}}  <button type="submit">Close pull request</button> <span class="muted">This merges nothing, and a closed pull request can't be opened again.</span>
 </form>
 {{end}}{{end}}
+
+{{define "list-form"}}{{if .ListForm}}<p id="listing-notice">If you list yourself, everyone with write access to this repository can find your handle and assign you as a reviewer of its pull requests. The listing ends after 30 days unless you renew it, and you can withdraw it earlier. Writers can still see your assignments after the listing ends or you withdraw it.</p>
+<form class="listing" action="{{.ListForm.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+{{template "handle" .ListForm}}  <button type="submit" aria-describedby="listing-notice">{{if eq .Template "error"}}Retry listing me for 30 days{{else}}List me or renew for 30 days{{end}}</button>
+</form>
+{{end}}{{end}}
+
+{{define "withdraw-form"}}{{if .WithdrawForm}}<form class="withdraw" action="{{.WithdrawForm.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+{{template "handle" .WithdrawForm}}  <button type="submit">{{if eq .Template "error"}}Retry my withdrawal{{else}}Withdraw my listing{{end}}</button> <span class="muted">This keeps your assignments.</span>
+</form>
+{{end}}{{end}}
+
+{{define "listing"}}{{template "head" .}}
+<div class="bar">
+  <h1>Reviewer listing</h1>
+  <a href="/{{.Org}}/{{.Repo}}/pulls">Pull requests</a>
+  <a href="/{{.Org}}/{{.Repo}}">Files on the default branch</a>
+</div>
+<h2>List yourself</h2>
+{{template "list-form" .}}<h2>Withdraw</h2>
+{{template "withdraw-form" .}}<p class="muted">This page can't show whether you are listed. You return to it after a form succeeds. If the form repeated a request that had already worked, it changed nothing.</p>
+{{template "foot" .}}{{end}}
 
 {{define "file-name"}}<span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{end}}
 
@@ -273,7 +300,8 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{template "comment-form" .}}{{template "close-form" .}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
+{{template "comment-form" .}}{{template "close-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
+{{end}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

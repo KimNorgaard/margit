@@ -143,6 +143,13 @@ type Auth struct {
 	// version, or because the key was used for another request.
 	ClosePull func(ctx context.Context, c *client.Client, p ClosePost) error
 
+	// ListReviewer lists the visitor as a reviewer in a repository or renews the
+	// listing, and WithdrawReviewer removes it. They are set or nil together with
+	// AddComment, and their rules are the same, except that status 409 means that
+	// the key was used for another request, and 422 that the visitor has no profile.
+	ListReviewer     func(ctx context.Context, c *client.Client, p ListingPost) error
+	WithdrawReviewer func(ctx context.Context, c *client.Client, p ListingPost) error
+
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
 
@@ -502,7 +509,7 @@ func failAuth(err error) (int, *view, bool) {
 		return http.StatusUnauthorized, v, true
 	case errors.Is(err, errSignIn):
 		// The header of an anonymous visitor's page has the sign-in link.
-		v.Title, v.Message = "Sign-in required", "Sign in to see pull requests. They are shown only to signed-in users, also for public repositories."
+		v.Title, v.Message = "Sign-in required", "Sign in to see this page. Pull requests and reviewer listings are shown only to signed-in users, also for public repositories."
 		return http.StatusUnauthorized, v, true
 	case errors.Is(err, ErrSignInRefused):
 		v.Title, v.Message, v.OfferSignIn = "Sign-in failed", "You aren't signed in. Start the sign-in again.", true
