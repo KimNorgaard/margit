@@ -141,6 +141,12 @@ func (v *check) run(ctx context.Context) error {
 	}
 	v.seq = snap.Manifest.GetSeq()
 	v.replay = newReplay(snap.Manifest)
+
+	// Creation commits entry 1, so no repository has a manifest at 0. The walk
+	// finds no gap there and would pass it.
+	if v.seq == 0 {
+		v.problem(manifest.Key(v.repoID), "seq is 0, and a repository starts at entry 1")
+	}
 	if err := v.chain(ctx, snap.Manifest); err != nil {
 		return err
 	}

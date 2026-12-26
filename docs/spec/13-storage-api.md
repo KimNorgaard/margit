@@ -745,6 +745,7 @@ The server sets no time bound on it, and the client sets its own timeout.
 1. It walks the WAL from the manifest's `seq` down to 1, through the checkpoint chain, as WAL read does (section 9).
    It reads each entry with every check of [Spec 5, The write-ahead log and commit protocol](05-wal.md), and each checkpoint with its size and hash.
    Every sequence number from `seq` down to 1 MUST appear exactly once.
+   A server MUST report a manifest whose `seq` is 0 as a problem keyed by the manifest, because every repository has its `CreateRepository` entry at `seq` 1 ([Spec 4, Data formats](04-formats.md), section 4.4).
    A number in the wrong place, or a chain that ends above 1, is a problem keyed by the manifest or checkpoint that holds the break, and the walk goes on from the entry it found.
    A checkpoint that fails ends the walk, because the entries below it can't be found.
    A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `review`, or its absence, doesn't match that entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
@@ -772,6 +773,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
    `EnableReview`, `RegisterPullRequest` and `RegisterVersion` change none of the three, so there is nothing to undo.
    `CreateRepository` requires no refs, its default branch and private visibility.
+   A server MUST report a `CreateRepository` entry above `seq` 1, and an entry of any other type it knows at `seq` 1, as a problem when the replay reaches it, because a repository's log starts with its creation ([Spec 4, Data formats](04-formats.md), section 4.4).
    A failed requirement is a problem keyed by the entry, and the replay stops.
    The replay also stops at the first sequence break and at an entry it can't read, which the walk reports.
    An entry of a type the server doesn't know counts as no change when it and the entry below it carry equal hashes.

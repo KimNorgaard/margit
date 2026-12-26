@@ -71,6 +71,16 @@ func (r *replay) undo(e *margitv1.Entry) string {
 			return r.fail("the state differs from the one the entry signs")
 		}
 	}
+
+	// An entry of an unknown type has no body, and the switch handles it.
+	_, creation := e.GetBody().(*margitv1.Entry_CreateRepository)
+	switch {
+	case creation && e.GetSeq() != 1:
+		return r.fail("the repository is created at entry %d, not at entry 1", e.GetSeq())
+	case !creation && e.GetBody() != nil && e.GetSeq() == 1:
+		return r.fail("entry 1 isn't the creation of the repository")
+	}
+
 	switch b := e.GetBody().(type) {
 	case *margitv1.Entry_Push:
 		for _, u := range b.Push.GetUpdates() {
