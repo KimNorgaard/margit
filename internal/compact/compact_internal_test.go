@@ -1,6 +1,7 @@
 package compact
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
@@ -8,8 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // TestPackMissingObjects checks that pack refuses a new pack that lacks an
@@ -126,5 +131,106 @@ func TestPackMissingIndex(t *testing.T) {
 	_, _, err := pack(t.Context(), gitexectest.Runner(), gitDir, out, 2)
 	if err == nil || !strings.Contains(err.Error(), "0 pack indexes") {
 		t.Fatalf("pack = %v, want an error about the indexes", err)
+	}
+}
+
+// TestApplyKeepsReview checks that a plan keeps the review state and seq of the
+// manifest it is applied to, which after a lost CAS is newer than the one it was
+// built on. It calls apply because the manifest codec refuses version 3.
+func TestApplyKeepsReview(t *testing.T) {
+	const prefix = "repos/01JF8ZQ3V5X6Y7Z8A9B0C1D2E3/"
+	ref := func(key string) *margitv1.ObjectRef {
+		return &margitv1.ObjectRef{Key: prefix + key, Size: 8, Sha384: bytes.Repeat([]byte{5}, 48)}
+	}
+	pack := func(id string) *margitv1.Pack {
+		return &margitv1.Pack{Data: ref("packs/" + id + ".pack"), Index: ref("packs/" + id + ".idx")}
+	}
+	entries := []*margitv1.ObjectRef{ref("wal/1"), ref("wal/2"), ref("wal/3"), ref("wal/4")}
+	a, b, pushed, merged := pack("a"), pack("b"), pack("pushed"), pack("merged")
+
+	for name, tc := range map[string]struct {
+		plan    plan
+		folded  int
+		packs   []*margitv1.Pack // after the plan, without the push's
+		through uint64           // of the base at seq 3
+		newer   uint64           // through_seq after the push at seq 4
+	}{
+		"fold, complete":   {plan{folded: entries[:2]}, 2, []*margitv1.Pack{a, b}, 3, 4},
+		"fold, gap":        {plan{folded: entries[:2]}, 2, []*margitv1.Pack{a, b}, 1, 1},
+		"repack, complete": {plan{pack: merged, replaced: []*margitv1.Pack{a, b}}, 0, nil, 3, 4},
+		"repack, gap":      {plan{pack: merged, replaced: []*margitv1.Pack{a, b}}, 0, nil, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := &margitv1.Manifest{
+				SchemaVersion: 3,
+				WriterToken:   bytes.Repeat([]byte{1}, 16),
+				Seq:           3,
+				Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: strings.Repeat("1", 40)}},
+				Packs:         []*margitv1.Pack{a, b},
+				Entries:       entries[:3],
+				DefaultBranch: []byte("refs/heads/main"),
+				Review: &margitv1.ReviewState{
+					Marker:     "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+					ThroughSeq: tc.through,
+					Root:       ref("review/01ARYZ6S41TSV4RRFFQ69G5FAW"),
+				},
+			}
+
+			// The push that wins first. It leaves review alone after a gap.
+			newer := proto.CloneOf(base)
+			newer.WriterToken = bytes.Repeat([]byte{2}, 16)
+			newer.Seq = 4
+			newer.Refs[0].Oid = strings.Repeat("2", 40)
+			newer.Packs = append(newer.Packs, pushed)
+			newer.Entries = entries
+			if tc.newer != tc.through {
+				newer.Review.ThroughSeq = tc.newer
+				newer.Review.Root = ref("review/01ARYZ6S41TSV4RRFFQ69G5FAX")
+				newer.Review.Root.Size = 9
+				newer.Review.Root.Sha384 = bytes.Repeat([]byte{6}, 48)
+			}
+
+			p := tc.plan
+			p.ref = ref("checkpoints/c")
+			var tokens [][]byte
+			for _, m := range []*margitv1.Manifest{base, newer} {
+				if err := manifest.CheckReview("01JF8ZQ3V5X6Y7Z8A9B0C1D2E3", m); err != nil {
+					t.Fatalf("review state of the input: %v", err)
+				}
+				before := proto.CloneOf(m)
+				got, err := p.apply(m)
+				if err != nil {
+					t.Fatalf("apply at seq %d: %v", m.GetSeq(), err)
+				}
+				if !proto.Equal(m, before) {
+					t.Errorf("apply changed its input to %v, want %v", m, before)
+				}
+
+				token := got.GetWriterToken()
+				if len(token) != 16 || bytes.Equal(token, before.GetWriterToken()) {
+					t.Errorf("writer token = %x, want 16 new bytes", token)
+				}
+				tokens = append(tokens, token)
+
+				// Everything else, review and seq included, is the input's.
+				want := proto.CloneOf(before)
+				want.WriterToken = token
+				want.Checkpoint = p.ref
+				want.Entries = want.GetEntries()[tc.folded:]
+				want.Packs = append([]*margitv1.Pack{}, tc.packs...)
+				if m == newer {
+					want.Packs = append(want.Packs, pushed)
+				}
+				if p.pack != nil {
+					want.Packs = append(want.Packs, p.pack)
+				}
+				if !proto.Equal(got, want) {
+					t.Errorf("apply at seq %d = %v, want %v", m.GetSeq(), got, want)
+				}
+			}
+			if bytes.Equal(tokens[0], tokens[1]) {
+				t.Error("both applies gave the same writer token")
+			}
+		})
 	}
 }
