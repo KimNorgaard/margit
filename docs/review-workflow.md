@@ -44,7 +44,7 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | S8 | R1, then S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
+| Review messages | S12, after S8 | S13, S14, B1 | Policy, in `wal.proto` |
 | Ref policy | P2, C4 | P3, C3 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
@@ -139,17 +139,17 @@ S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their t
     - Blocked until release N is tagged, because [release N must not be able to enable review](adr/0087-review-storage.md#rollout).
     - Done when it refuses a `restored-` marker, a repository that already has `review`, accounts that are off and a missing `-confirm-never-restored`.
       The ADR 0094 tests of an abandoned enable, and of one that commits during a GC run, also pass with the command.
-- [ ] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
-  ADRs [0087] and [0089].
-    - Needs S1.
-    - Merged so far: the values of pull request and version records, with a fuzz target for their decoders (PR 924).
-      Entry bodies 20 to 22, `EnableReview`, `RegisterPullRequest` and `RegisterVersion`, which WAL read and `verify` handle.
-      WAL read shows a registration without its body ([0090]).
-      Nothing writes these records or entries yet.
-      [Spec 13](spec/13-storage-api.md#17-review-request-digest) defines the request digest of ADR [0100](adr/0100-review-request-digest.md), and `pkg/api/reviewdigest` computes it, but nothing calls it yet.
-      `MergeBinding` has a codec with its size limit and a fuzz target for its decoder.
-      `ReviewOperation` has a codec for the receipts of approvals, withdrawals, merges and cancellations, with a fuzz target, but nothing writes one yet.
-    - Done when the size limits hold for the largest binding and receipt, the decoders have fuzz targets, WAL read and `verify` handle each body, and Spec 13 defines the request digest.
+- [x] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
+  ADRs [0087], [0089], [0100](adr/0100-review-request-digest.md) and [0101](adr/0101-forge-cancellation-actor.md).
+    - Evidence: PRs 924, 937, 944, 946, 955, 957, 959 and 980.
+        - Size limits: `TestMergeBindingLimits` and `TestOperationLimits` in `internal/reviewindex`, and `TestMergeBindingSize` in `internal/wal`.
+        - Decoders: `FuzzDecodeRegistration`, `FuzzDecodeReviewDecision`, `FuzzDecodeMergeBinding` and `FuzzDecodeOperation` in `internal/reviewindex`, and `FuzzDecode` in `internal/wal`.
+        - Entries: `TestMergeRefused` and `TestForgeActorReserved` in `internal/wal`.
+        - WAL read: `TestWALEnableReview`, `TestWALRegister` and `TestWALMerge` in `internal/transport/storageapi`.
+        - `verify`: `TestReplayUndo`, `TestVerifyRegisterCorrupt` and `TestVerifyReviewWithoutCreation` in `internal/transport/storageapi`.
+        - Request digest of [Spec 13](spec/13-storage-api.md#17-review-request-digest): `TestVectors` in `pkg/api/reviewdigest`.
+
+      Nothing writes these records or entries or calls the digest until S9 and S12 to S14.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
     - Evidence: PR 922.
@@ -180,7 +180,7 @@ All items belong to [#36] and ADR [0093].
 - [x] **P1. Policy format.** Schema version 4, `Manifest.ref_policy`, `SetRefPolicy` and `ref_policy_sha384`.
     - Evidence: PRs 932, 940, 942 and 945.
       `TestRefPolicyStoredBytes` in `internal/manifest` covers version 4 with and without `review`.
-      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all ten entry types.
+      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all eleven entry types.
       `TestGuardChecksRefPolicy` and `TestGuardRead` in `internal/wal` cover a policy, or an absence, that the head entry doesn't sign.
       `TestVerifyRefPolicyHash` and `TestVerifyRefPolicyRemoved` in `internal/transport/storageapi` cover the same check and the replay in `verify`.
       These tests use fixtures, because production code refuses version 4 (`TestWriterRefusesRefPolicy`) and nothing writes a `SetRefPolicy` entry.

@@ -32,6 +32,9 @@ func TestReplayUndo(t *testing.T) {
 	register := &margitv1.Entry{Seq: 6, Body: &margitv1.Entry_RegisterPullRequest{}}
 	version := &margitv1.Entry{Seq: 5, Body: &margitv1.Entry_RegisterVersion{}}
 	withdraw := &margitv1.Entry{Seq: 8, Body: &margitv1.Entry_Withdraw{}}
+	cancel := &margitv1.Entry{Seq: 9, Body: &margitv1.Entry_CancelMerge{}}
+	merge := push(10, "refs/heads/main", a, b)
+	merge.GetPush().Merge = &margitv1.MergeBinding{}
 	approve := &margitv1.Entry{Seq: 7, Body: &margitv1.Entry_Approve{}}
 	const priv, pub = margitv1.Visibility_VISIBILITY_PRIVATE, margitv1.Visibility_VISIBILITY_PUBLIC
 	start := &margitv1.Manifest{
@@ -65,10 +68,11 @@ func TestReplayUndo(t *testing.T) {
 			enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
 		}},
 		"reviews, no hash": {entries: []*margitv1.Entry{
-			withdraw, approve, register, version, enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
+			merge, cancel, withdraw, approve, register, version, enable(4), push(3, "refs/heads/main", "", a), vis(2, priv, pub), create("refs/heads/main"),
 		}},
 		"enable review signs another state": {entries: []*margitv1.Entry{hashed(enable(4), &margitv1.Manifest{})}, problem: "the state differs"},
 		"ref elsewhere":                     {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", a)}, problem: `"refs/heads/main" is at ` + b},
+		"merge elsewhere":                   {entries: []*margitv1.Entry{{Seq: 3, Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: b, NewOid: a}}, Merge: &margitv1.MergeBinding{}}}}}, problem: `"refs/heads/main" is at ` + b},
 		"ref absent":                        {entries: []*margitv1.Entry{push(3, "refs/heads/dev", a, b)}, problem: "is at absent"},
 		"visibility":                        {entries: []*margitv1.Entry{vis(3, pub, priv)}, problem: "the repository is public"},
 		"default branch":                    {entries: []*margitv1.Entry{branch(3, "refs/heads/a", "refs/heads/b")}, problem: "the default branch is"},

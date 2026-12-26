@@ -106,7 +106,7 @@ func (r *replay) undo(e *margitv1.Entry) string {
 		}
 		r.public = manifest.Public(b.SetVisibility.GetOld())
 	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
-		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
+		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw, *margitv1.Entry_CancelMerge:
 		// The state has no review in it, so there is nothing to undo.
 	case *margitv1.Entry_SetRefPolicy:
 		// wal.Read has checked that the entry signs the new policy.

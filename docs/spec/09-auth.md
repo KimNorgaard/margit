@@ -77,6 +77,9 @@ Named subjects carry a namespace prefix so identities from distinct sources cann
 Earlier versions gave humans the subject `oidc:<sub>`, which does not name the issuer.
 Pods no longer issue tokens with that prefix and refuse any token that carries it (Section 4.3).
 
+A WAL entry that cancels a merge has an `actor` that starts with `forge:` ([Spec 11, Audit log](11-audit-log.md), section 2).
+That names a forge client and not a principal, so no token carries such a subject.
+
 Groups grant no permissions in the built-in authorizer.
 They are carried on the principal and passed to admission for future authorization models.
 

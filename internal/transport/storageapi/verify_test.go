@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha512"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -582,16 +583,66 @@ func votes() (approve, withdraw *margitv1.Entry) {
 	return approve, withdraw
 }
 
-// A signed registration, approval or withdrawal by someone other than the entry's actor is damage in
-// its own entry.
+// merges returns entries without a sequence or a repository ID that merge the
+// first version of the pull request in registrations and cancel that merge.
+func merges() (merge, cancel *margitv1.Entry) {
+	const account = "01ARYZ6S41TSV4RRFFQ69G5FA8"
+	subject := authn.HumanSubject("https://issuer.example", "carol")
+	source, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	b := &margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA9", RequestDigest: bytes.Repeat([]byte{2}, 48),
+		Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV", ForgeClientId: "client-7",
+		PullRequestId: pullRequestID, VersionId: firstVersionID,
+		SourceRef: []byte("refs/heads/\xff"), TargetRef: []byte("refs/heads/main"), SourceOid: source, TargetOid: target, MergeBase: target,
+		ActorAccountId: account, ActorSubject: subject,
+	}
+	merge = &margitv1.Entry{Actor: subject, ActorAccountId: account, ActorTokenId: "token-2", Body: &margitv1.Entry_Push{Push: &margitv1.Push{
+		Updates: []*margitv1.RefUpdate{{Ref: b.GetTargetRef(), OldOid: target, NewOid: source}}, Merge: b,
+	}}}
+	cancel = &margitv1.Entry{
+		Actor: "forge:client-7", RequestId: "01ARYZ6S41TSV4RRFFQ69G5FB2",
+		Body: &margitv1.Entry_CancelMerge{CancelMerge: &margitv1.CancelMerge{Merge: proto.CloneOf(b)}},
+	}
+	return merge, cancel
+}
+
+// checkNoBinding returns an error if text holds the forge client in b or any
+// value of b but the repository ID.
+func checkNoBinding(text string, b *margitv1.MergeBinding) error {
+	for _, v := range []string{
+		b.GetForgeClientId(), b.GetOperationId(), string(b.GetRequestDigest()), base64.StdEncoding.EncodeToString(b.GetRequestDigest()),
+		b.GetMarker(), b.GetPullRequestId(), b.GetVersionId(), string(b.GetSourceRef()), base64.StdEncoding.EncodeToString(b.GetSourceRef()),
+		string(b.GetTargetRef()), base64.StdEncoding.EncodeToString(b.GetTargetRef()),
+		b.GetSourceOid(), b.GetTargetOid(), b.GetMergeBase(), b.GetActorAccountId(), b.GetActorSubject(),
+	} {
+		if v == "" || strings.Contains(text, v) {
+			return fmt.Errorf("%q is in %s", v, text)
+		}
+	}
+	return nil
+}
+
+func setBindingRepo(e *margitv1.Entry, repoID string) {
+	for _, b := range []*margitv1.MergeBinding{e.GetPush().GetMerge(), e.GetCancelMerge().GetMerge()} {
+		if b != nil {
+			b.RepoId = repoID
+		}
+	}
+}
+
+// A signed registration, approval, withdrawal, merge or cancellation by someone
+// other than the entry's actor is damage in its own entry.
 func TestVerifyRegisterCorrupt(t *testing.T) {
 	pr, ver := registrations()
 	approve, withdraw := votes()
+	merge, cancel := merges()
 	for want, e := range map[string]*margitv1.Entry{
 		"the opener isn't the entry's actor": pr, "the author isn't the entry's actor": ver,
 		"the reviewer or token isn't the entry's": approve, "the withdrawer isn't the entry's actor": withdraw,
+		"the person who merges isn't the entry's actor": merge, "a cancellation has neither": cancel,
 	} {
 		v := newVerifyEnv(t)
+		setBindingRepo(e, v.id)
 		m := proto.CloneOf(read(t, v.env, v.id).Manifest)
 		m.Seq++
 		e.Seq, e.RepoId, e.StateSha384, e.ActorAccountId = m.GetSeq(), v.id, stateHash(t, m), firstVersionID
@@ -607,6 +658,11 @@ func TestVerifyRegisterCorrupt(t *testing.T) {
 		if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, want) {
 			t.Errorf("problems %v, want %q for %s", rep.Problems, want, d.GetKey())
 		}
+		if e == cancel {
+			if err := checkNoBinding(fmt.Sprint(rep.Problems), e.GetCancelMerge().GetMerge()); err != nil {
+				t.Error(err)
+			}
+		}
 	}
 }
 
@@ -615,12 +671,14 @@ func TestVerifyRegisterCorrupt(t *testing.T) {
 func TestVerifyReviewWithoutCreation(t *testing.T) {
 	pr, ver := registrations()
 	approve, withdraw := votes()
+	merge, cancel := merges()
 	enable := &margitv1.Entry{Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}}}
 	policy := &margitv1.Entry{}
 	setsPolicy(t, policy, nil, mainPolicy("01JF000000000000000000000P", 1))
-	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver, "approve": approve, "withdraw": withdraw, "set ref policy": policy} {
+	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver, "approve": approve, "withdraw": withdraw, "merge": merge, "cancel": cancel, "set ref policy": policy} {
 		t.Run(name, func(t *testing.T) {
 			v := newVerifyEnv(t)
+			setBindingRepo(e, v.id)
 			m := proto.CloneOf(read(t, v.env, v.id).Manifest)
 			m.Seq, m.Checkpoint = 1, nil
 			e.Seq, e.RepoId, e.StateSha384 = 1, v.id, stateHash(t, m)

@@ -2654,7 +2654,7 @@ No route accepts the credential and `margit-forge` can't send it yet, so no depl
 ```
 
 - `id` is 1 to 64 characters of `a-z`, `0-9` and `-`.
-  Never change it, because records in storage will name it.
+  Never change it or give it to another forge, because records in storage will name it.
 - `secret_sha384` holds the digest of the client's secret, and a second one while it rotates.
 - `repositories` holds [repository IDs](recovery.md#find-the-repository-id), not names.
   Patterns aren't accepted, and the pod doesn't check that the repositories exist.

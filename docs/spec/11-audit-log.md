@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-24
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -37,13 +37,14 @@ Every record names its actor with the same three fields, in WAL entries ([Spec 4
 | `actor_token_id` | The ID of the access token the actor authenticated with, or empty when no token was used. |
 | `request_id` | The ULID of the HTTP request that caused the action, or empty when no request did. |
 
-`actor` takes one of three forms.
+`actor` takes one of four forms.
 
 | Form | Used for |
 | --- | --- |
 | A principal's subject, such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>` ([Spec 9, Authentication and authorization](09-auth.md)) | An action an authenticated principal requested. |
 | `operator` | An action taken by an operator command, which the object store credentials authorize rather than a principal. |
 | `pod:<hostname>` | An action a pod takes on its own, such as publishing its signing keys at startup. |
+| `forge:<client-id>` | The cancellation of a merge, which a forge requests with its own credential and without a principal ([Spec 4, Data formats](04-formats.md), section 4.11). No other WAL entry and no audit event has this form, and nothing writes a cancellation yet. |
 
 `actor_token_id` lets an operator who revokes a leaked token find everything that token did.
 A pod generates `request_id` for each HTTP request, returns it in the `X-Request-Id` response header, and logs it, so a record can be matched with the log lines of its request.

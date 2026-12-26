@@ -27,8 +27,8 @@ message Entry {
   // Pod clock.
   google.protobuf.Timestamp time = 2;
   string repo_id = 3;
-  // The subject of the principal that caused the entry. Empty in entries
-  // written before margit recorded it.
+  // The subject of the principal that caused the entry, or forge:<client-id> in
+  // a CancelMerge. Empty in entries written before margit recorded it.
   string actor = 4;
   // The ID of the token the actor authenticated with, or empty.
   string actor_token_id = 5;
@@ -57,7 +57,7 @@ message Entry {
     RegisterVersion register_version = 22;
     Approve approve = 23;
     Withdraw withdraw = 24;
-    // ADR 0089 assigns 25 to CancelMerge.
+    CancelMerge cancel_merge = 25;
     SetRefPolicy set_ref_policy = 26;
   }
 }
@@ -66,6 +66,10 @@ message Push {
   repeated RefUpdate updates = 1;
   // Unset when the push adds no objects.
   Pack pack = 2;
+  // Set only for the merge of a pull request, whose one update moves the target
+  // branch from target_oid to source_oid. The entry's actor merges. No release
+  // writes it yet. See docs/adr/0087-review-storage.md.
+  MergeBinding merge = 3;
 }
 
 message RefUpdate {
@@ -165,6 +169,16 @@ message Withdraw {
   // The account whose approval is withdrawn, a ULID.
   string reviewer_account_id = 5;
   ReviewWithdrawal withdrawal = 6;
+}
+
+// CancelMerge records that a forge client cancelled its own merge before it
+// committed. The entry's actor is forge:<client-id>, with the client in the
+// binding. It has a request ID, but no token ID or account ID, because no person
+// made the request. No release writes it yet. See
+// docs/adr/0101-forge-cancellation-actor.md.
+message CancelMerge {
+  // The binding of the merge that is cancelled. Required.
+  MergeBinding merge = 1;
 }
 
 // SetRefPolicy replaces the ref policy of the repository. Nothing writes one

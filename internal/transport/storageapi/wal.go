@@ -132,6 +132,7 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 	}
 	switch b := e.GetBody().(type) {
 	case *margitv1.Entry_Push:
+		// A merge shows its ref update like any push, and never its binding.
 		p := &storageapiv1.WALPush{Updates: make([]storageapiv1.WALRefUpdate, 0, len(b.Push.GetUpdates()))}
 		for _, u := range b.Push.GetUpdates() {
 			p.Updates = append(p.Updates, storageapiv1.WALRefUpdate{
@@ -159,6 +160,10 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 		// No API may show a pending registration, and storage can't tell whether
 		// the forge published one. Approvals and withdrawals name a registered
 		// version too. See docs/adr/0090-browser-review-actions.md.
+	case *margitv1.Entry_CancelMerge:
+		// The signed actor holds the forge's client ID. See
+		// docs/adr/0101-forge-cancellation-actor.md.
+		out.Actor = "forge"
 	}
 	return out
 }
