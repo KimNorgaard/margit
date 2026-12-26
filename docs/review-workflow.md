@@ -28,6 +28,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   A merged part of an item leaves the box open.
 - It also updates [State](#state) and [Next steps](#next-steps) if they changed.
 - An item can start when every item it needs is checked and it has no "Blocked" line.
+  Where "Needs" names only a part of an item, that part has to be merged, and the item itself can still be open.
 - A "Blocked" line names the open decision, pull request or release that stops the work, and links the rule that requires it.
   Work that nobody has started isn't blocked.
   Remove the line in the change that resolves it.
@@ -47,6 +48,7 @@ These items can proceed at the same time.
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
+B9 can start when the server API of D1 is merged, before D1 is checked.
 C3 waits for C4, P2 and S14.
 Release M (R8) waits for C3, and C2 and C5 wait for release M.
 
@@ -271,7 +273,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `margit-forge` doesn't call the route until B9.
 - [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and remaining routes of ADR 0095.
   [#53], [#721], ADR [0095].
-    - Needs B8, B11 and D1.
+    - Needs B8, B11 and the server API of D1.
+      That part is merged when production code serves the reviewer routes of the Forge API with the consent and intent values that D1's gate requires.
+      The start doesn't wait for D1's tests that need a client of the API or a restore rehearsal.
+      Check D1 before this item, so that B7 and R6 still wait for all of D1.
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
