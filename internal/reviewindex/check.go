@@ -72,6 +72,13 @@ func DecodeCheckResult(r Record) (*margitv1.ReviewCheckResult, error) {
 	return c, nil
 }
 
+// CheckStoredState refuses a state in the encoded result b that decoding would
+// cut to its low 32 bits, because the rest could read as success. It checks every
+// occurrence of the state and nothing else about the result.
+func CheckStoredState(b []byte) error {
+	return checkVarints(b, (&margitv1.ReviewCheckResult{}).ProtoReflect().Descriptor())
+}
+
 func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 	switch {
 	case !validContext(c.GetContext()):
@@ -80,8 +87,9 @@ func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 		return errors.New("invalid state")
 	case !ulid.Valid(c.GetId()):
 		return errors.New("invalid ID")
-	case c.GetAfter() >= seq:
-		return errors.New("replaced result isn't from an earlier commit")
+	case c.GetAfter() == 1 || c.GetAfter() >= seq:
+		// Sequence 1 always creates the repository.
+		return errors.New("replaced result isn't from an earlier report")
 	case len(c.GetDescription()) > maxDescriptionSize:
 		return fmt.Errorf("description over the limit of %d bytes", maxDescriptionSize)
 	case !validTargetURL(c.GetTargetUrl()):
@@ -116,6 +124,36 @@ func validTargetURL(s string) bool {
 	if len(s) > maxTargetURLSize || strings.ContainsFunc(s, unicode.IsControl) {
 		return false
 	}
+
+	// Userinfo can hold a password, and WAL entries never hold a credential.
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && !hasCredentialParam(s)
+}
+
+// hasCredentialParam reports whether the query or fragment of the URL s has a
+// parameter whose name says that its value is a credential. A secret under any
+// other name, in a value or in the path goes unnoticed.
+func hasCredentialParam(s string) bool {
+	i := strings.IndexAny(s, "?#")
+	if i < 0 {
+		return false
+	}
+
+	// Some servers split at a semicolon too, and a fragment can hold a route with
+	// a query of its own.
+	for _, param := range strings.FieldsFunc(s[i:], func(r rune) bool { return strings.ContainsRune("?#&;", r) }) {
+		name, _, ok := strings.Cut(param, "=")
+		if !ok {
+			continue
+		}
+
+		// A name with a broken escape decodes to "", which isn't in the list.
+		name, _ = url.QueryUnescape(name)
+		switch strings.ToLower(name) {
+		case "access_token", "refresh_token", "id_token", "private_token", "job_token", "token",
+			"client_secret", "password", "api_key", "apikey", "x-amz-signature", "x-goog-signature":
+			return true
+		}
+	}
+	return false
 }

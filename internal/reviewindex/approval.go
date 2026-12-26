@@ -64,6 +64,14 @@ func DecodeWithdrawal(r Record) (*margitv1.ReviewWithdrawal, error) {
 	return w, nil
 }
 
+// CheckStoredIssueTime refuses nanos in the credential issue time of the encoded
+// approval b that decoding would cut to their low 32 bits, because the rest could
+// be the right ones. It checks every occurrence of the nanos and nothing else
+// about the approval.
+func CheckStoredIssueTime(b []byte) error {
+	return checkVarints(b, (&margitv1.ReviewApproval{}).ProtoReflect().Descriptor())
+}
+
 func checkApproval(a *margitv1.ReviewApproval) error {
 	if err := checkSubject(a.GetReviewerSubject()); err != nil {
 		return err

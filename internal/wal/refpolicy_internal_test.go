@@ -73,10 +73,12 @@ func withPolicy(t *testing.T, m *margitv1.Manifest, review bool, approvals uint6
 // own manifest, and the guard must accept that manifest and no other policy.
 func TestAttemptSignsRefPolicy(t *testing.T) {
 	const (
-		id          = "01ARYZ6S41TSV4RRFFQ69G5FA1"
-		fixtureULID = "01ARYZ6S41TSV4RRFFQ69G5FA4"
+		id                   = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+		fixtureULID          = "01ARYZ6S41TSV4RRFFQ69G5FA4"
+		reporterCredentialID = "01ARYZ6S41TSV4RRFFQ69G5FA2"
 	)
 	actor := Actor{Subject: authn.HumanSubject("https://issuer.example", "alice"), AccountID: "01ARYZ6S41TSV4RRFFQ69G5FA0", TokenID: fixtureULID}
+	reporter := Actor{Subject: "serviceaccount:ci", TokenID: reporterCredentialID}
 	version := &margitv1.ReviewVersion{
 		AuthorAccountId: actor.AccountID, AuthorSubject: actor.Subject,
 		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
@@ -120,6 +122,13 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 			OperationId: id, RequestDigest: bytes.Repeat([]byte{2}, 48), PullRequestId: id, VersionId: id, ReviewerAccountId: actor.AccountID,
 			Withdrawal: &margitv1.ReviewWithdrawal{WithdrawerAccountId: actor.AccountID, WithdrawerSubject: actor.Subject},
 		}}},
+		"report check": {Body: &margitv1.Entry_ReportCheck{ReportCheck: &margitv1.ReportCheck{
+			Commit: strings.Repeat("a", 40),
+			Result: &margitv1.ReviewCheckResult{
+				Context: "ci/build", State: margitv1.CheckState_CHECK_STATE_SUCCESS, Id: id,
+				ReporterSubject: reporter.Subject, TokenId: reporter.TokenID,
+			},
+		}}},
 	}
 
 	// SetRefPolicy can't be reused, because it fits only the manifest with the
@@ -133,10 +142,14 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 		t.Errorf("%d body types tested, want all %d but SetRefPolicy", len(types), n)
 	}
 	for body, e := range bodies {
-		// A cancellation names the forge client and no person or token.
+		// A cancellation names the forge client and no person or token, and a report
+		// names a service account.
 		actor := actor
-		if e.GetCancelMerge() != nil {
+		switch {
+		case e.GetCancelMerge() != nil:
 			actor = Actor{Subject: "forge:forge-1", RequestID: id}
+		case e.GetReportCheck() != nil:
+			actor = reporter
 		}
 		for name, review := range map[string]bool{"without review": false, "with review": true} {
 			t.Run(body+"/"+name, func(t *testing.T) {

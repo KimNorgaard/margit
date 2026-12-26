@@ -36,6 +36,7 @@ func TestReplayUndo(t *testing.T) {
 	merge := push(10, "refs/heads/main", a, b)
 	merge.GetPush().Merge = &margitv1.MergeBinding{}
 	approve := &margitv1.Entry{Seq: 7, Body: &margitv1.Entry_Approve{}}
+	check := &margitv1.Entry{Seq: 7, Body: &margitv1.Entry_ReportCheck{}}
 	const priv, pub = margitv1.Visibility_VISIBILITY_PRIVATE, margitv1.Visibility_VISIBILITY_PUBLIC
 	start := &margitv1.Manifest{
 		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: b}},
@@ -69,6 +70,9 @@ func TestReplayUndo(t *testing.T) {
 		}},
 		"reviews, no hash": {entries: []*margitv1.Entry{
 			merge, cancel, withdraw, approve, register, version, enable(4), push(3, "refs/heads/main", "", a), vis(2, priv, pub), create("refs/heads/main"),
+		}},
+		"check report, no hash": {entries: []*margitv1.Entry{
+			check, register, version, enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
 		}},
 		"enable review signs another state": {entries: []*margitv1.Entry{hashed(enable(4), &margitv1.Manifest{})}, problem: "the state differs"},
 		"ref elsewhere":                     {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", a)}, problem: `"refs/heads/main" is at ` + b},
@@ -149,7 +153,8 @@ func TestReplayCreationSeq(t *testing.T) {
 		"ref policy at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_SetRefPolicy{
 			SetRefPolicy: &margitv1.SetRefPolicy{New: &margitv1.RefPolicy{Revision: "01JF000000000000000000000P"}},
 		}}}, problem: notCreation},
-		"creation at 2": {start: empty, entries: []*margitv1.Entry{create(2)}, problem: notFirst + " 2"},
+		"check report at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_ReportCheck{}}}, problem: notCreation},
+		"creation at 2":     {start: empty, entries: []*margitv1.Entry{create(2)}, problem: notFirst + " 2"},
 		// An unknown type at 1 may come from a newer pod.
 		"unknown at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1}}, stoppedAt: 1},
 		// The replay stops at entry 2, so it says nothing about entry 1.

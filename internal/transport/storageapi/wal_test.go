@@ -405,6 +405,62 @@ func TestWALCancelMergeCorrupt(t *testing.T) {
 	}
 }
 
+// A reader sees who reported a check and when, but not the commit or the result.
+func TestWALReportCheck(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	m.Seq++
+	e := checkReport()
+	e.Seq, e.StateSha384, e.RequestId = m.GetSeq(), stateHash(t, m), "request-1"
+	m.Entries = append(m.GetEntries(), v.putEntry(t, e))
+	v.putManifest(t, m)
+
+	path := "/-/api/v1/repos/acme/app/wal"
+	var list struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	v.do("GET", path+"?limit=1", "appreader", "").decode(t, http.StatusOK, &list)
+	if len(list.Entries) != 1 {
+		t.Fatalf("%d entries, want 1", len(list.Entries))
+	}
+	var one map[string]any
+	v.do("GET", fmt.Sprintf("%s/%d", path, m.GetSeq()), "appreader", "").decode(t, http.StatusOK, &one)
+	for route, got := range map[string]map[string]any{"list": list.Entries[0], "single": one} {
+		if got["seq"] != float64(m.GetSeq()) || got["actor"] != e.GetActor() || got["actor_token_id"] != e.GetActorTokenId() || got["request_id"] != "request-1" {
+			t.Errorf("%s: entry = %v, want its metadata", route, got)
+		}
+
+		// An exact set of fields, so a new one can't carry the report.
+		if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+			t.Errorf("%s: entry has fields %v, want no body", route, keys)
+		}
+	}
+	if rep := v.report(t); len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
+		t.Errorf("verify = %v, stopped at %v, want no problem and a whole replay", rep.Problems, rep.ReplayStoppedAt)
+	}
+}
+
+// A reader sees who changed the ref policy, but not the policy. The entry above
+// it has no policy, because production code refuses a manifest with one.
+func TestWALSetRefPolicy(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	policy := &margitv1.Entry{Actor: "serviceaccount:admin"}
+	setsPolicy(t, policy, nil, mainPolicy("01JF000000000000000000000P", 1))
+	for _, e := range []*margitv1.Entry{policy, checkReport()} {
+		m.Seq++
+		e.Seq, e.StateSha384 = m.GetSeq(), stateHash(t, m)
+		m.Entries = append(m.GetEntries(), v.putEntry(t, e))
+	}
+	v.putManifest(t, m)
+
+	var got map[string]any
+	v.do("GET", fmt.Sprintf("/-/api/v1/repos/acme/app/wal/%d", policy.GetSeq()), "appreader", "").decode(t, http.StatusOK, &got)
+	if keys := slices.Sorted(maps.Keys(got)); got["actor"] != policy.GetActor() || !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+		t.Errorf("entry = %v, want its metadata and no body", got)
+	}
+}
+
 // An entry whose body is a case no release defines is listed with none of
 // the body fields set, and the entries below it still list.
 func TestListWALUnknownBody(t *testing.T) {

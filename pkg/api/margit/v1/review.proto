@@ -182,7 +182,7 @@ message ReviewCheckResult {
   uint64 after = 4;
   // Optional, at most 255 bytes.
   string description = 5;
-  // Optional, an http or https URL of at most 1,024 bytes.
+  // Optional, an http or https URL of at most 1,024 bytes without userinfo.
   string target_url = 6;
   // The service account that reported it, serviceaccount:<name>.
   string reporter_subject = 7;

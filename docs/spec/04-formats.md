@@ -896,6 +896,7 @@ Two reporters that use the same name for a check therefore have separate records
 
 `ReviewCheckResult` is the `value` of a check result record.
 The `seq` of that record is the commit that recorded the report.
+The entry of that commit holds the same message (Section 4.12).
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -927,10 +928,25 @@ Every field is required except `description` and `target_url`, and an `after` of
 - `state` is `1` to `5`.
 - `id` and `token_id` are ULIDs as Section 3.5.1 spells them.
 - `after` is less than the `seq` of the record, because the result it names was recorded by an earlier commit.
+  It is never `1`, because `seq` `1` is always `CreateRepository` (Section 4.4) and records no result.
 - `description` is at most 255 bytes.
 - `target_url` is at most 1,024 bytes, and it is an absolute URL with a host and the scheme `http` or `https`.
   It has no raw control characters, as defined for the context in Section 3.5.1, in any part, including the fragment.
   Another scheme, such as `javascript`, could run code in the browser of whoever follows the link.
+  It also has no userinfo, not even an empty one.
+  A URL such as `https://ci:password@ci.example/run/42` would put a password in a signed entry that is never rewritten (Section 4.2).
+  For the same reason, its query and fragment have no parameter with a name from the list below, not even with an empty value.
+
+These parameter names are refused in `target_url`:
+
+- `access_token`, `refresh_token`, `id_token`, `private_token`, `job_token` and `token`
+- `client_secret`, `password`, `api_key` and `apikey`
+- `x-amz-signature` and `x-goog-signature`, which make a presigned link work for anyone who has it
+
+A parameter is a name followed by `=`.
+Parameters start after the first `?` or `#` of the URL, and each later `?`, `#`, `&` or `;` starts another one.
+The name is percent-decoded once, with `+` as a space, and compared without regard to case.
+Other parameters are allowed, so links such as `https://ci.example/run?id=1#log` stay valid.
 
 A writer that encodes each field once, with the shortest varint for every tag and length, produces at most 1,668 bytes for a value.
 As in Section 3.5.8, this size is not a limit for a reader.
@@ -945,6 +961,11 @@ The rule of Section 3.5.8 for a key of another kind applies here too.
 
 A valid record shows only that its fields are well formed and agree with the key.
 It doesn't show that the repository has the commit, that the reporter was allowed to report or that `after` names the result that was replaced.
+It also doesn't show that the text is free of secrets.
+A secret in the path of the link, in the value of an allowed parameter, under a name that isn't listed, or in `context` or `description` passes these rules.
+
+- A reporter MUST NOT put a credential in `context`, `description` or `target_url`, because storage can't recognize every credential in text that the caller chose.
+
 A refused record is not an absent one.
 How storage accepts, orders and limits reports, and how a rule requires a check, are not specified yet, and no commit writes these records yet.
 
@@ -1059,6 +1080,7 @@ flowchart LR
     withdraw["Withdraw"]
     cancel["CancelMerge"]
     pol["SetRefPolicy"]
+    check["ReportCheck"]
 
     se --> raw
     se --> sigs
@@ -1075,6 +1097,7 @@ flowchart LR
     entry --> withdraw
     entry --> cancel
     entry --> pol
+    entry --> check
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -1131,6 +1154,7 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 24 | `withdraw` | `Withdraw` | `oneof body` case for withdrawing an approval. |
 | 25 | `cancel_merge` | `CancelMerge` | `oneof body` case for cancelling a merge that didn't commit. |
 | 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
+| 27 | `report_check` | `ReportCheck` | `oneof body` case for the reported result of a check. |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1148,6 +1172,7 @@ The one exception is a merge cancellation, which a forge requests without a prin
 The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
 Entries written before these fields existed leave them empty, and a reader MUST NOT treat an empty `actor` as an error.
 An entry MUST NOT hold a token, a secret, or any other credential.
+For text that a caller chose, storage can refuse only the forms it recognizes (Section 3.5.12).
 
 A subject names a login, and `actor_account_id` names the person's account behind it ([ADR 0086](../adr/0086-approval-attestations.md)).
 The account check that accepts the credential finds the account ([Spec 9, Authentication and authorization](09-auth.md), section 6.3), and the pod signs that ID into the entry of the push, repository creation or settings change that the request makes.
@@ -1221,7 +1246,7 @@ A pod refuses a manifest unless both match ([Spec 5, The write-ahead log and com
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
 The one exception is an entry with the `actor` of a merge cancellation, which a reader rejects (Section 4.11).
-Additional entry body types, such as one for the result of a required check, are not specified yet.
+Additional entry body types are not specified yet.
 
 An entry, or a message in it, can hold unknown fields from a newer release, and a writer that encodes it again keeps them (Section 6.1).
 As in a manifest (Section 3), a field that this specification defines could replace a value that the writer checked if it were among them.
@@ -1404,6 +1429,9 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 - A writer MUST NOT sign an entry with an invalid approval or withdrawal.
 - A reader MUST reject an entry with an invalid approval or withdrawal as corrupt.
   A withdrawal that a reader skipped would let the approval count again.
+- A reader MUST reject an entry as corrupt if any `nanos` in the `credential_issued_at` of its stored `approve` fields is outside the range of an `int32`, even if a later field replaces it.
+  The reason is that of Section 3.5.9.
+  The reader also rejects the entry if `approve` or `approval` has another wire type than in the tables.
 
 These rules look at one entry.
 They don't show that the version is registered with these refs and commits, that `latest_withdrawal_seq` names a withdrawal, that the digest is that of the request, or that the person may approve or withdraw.
@@ -1502,6 +1530,39 @@ They don't show that the version is registered or approved, that the marker is t
 A `Push` without `merge` follows none of them, except that its `actor` can't start with `forge:`.
 No server writes `merge` or `CancelMerge` yet.
 The commits that do are not specified yet.
+
+### 4.12. ReportCheck
+
+`ReportCheck` records the result that a service account reported for one commit ([ADR 0098](../adr/0098-required-status-checks.md)).
+The review index holds only the current result of each check, so the log is the only place that shows the earlier ones.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `commit` | `string` | OID of the commit that was checked. |
+| 2 | `result` | `ReviewCheckResult` | The value of the check result record. |
+
+A `ReportCheck` is valid if it follows these rules.
+
+- `commit` is an OID (Section 1), and `result` follows the rules of Section 3.5.12, which allow no unknown field.
+  The `seq` of the record is that of the entry, so `after` is below it and is not `1`.
+- `reporter_subject` equals the entry's `actor`, and `token_id` equals its `actor_token_id`.
+  A rule trusts one reporter, so an entry that names another one could pass a check for it.
+- The entry's `actor_account_id` is empty, because a service account has no human account (Section 4.2).
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+
+Refs, default branch, visibility and ref policy stay as they are.
+`state_sha384` therefore equals that of the entry below if that entry has one, and `ref_policy_sha384` always equals that of the entry below.
+
+- A reader MUST reject an entry with an invalid `ReportCheck` as corrupt.
+- A reader MUST reject an entry as corrupt if any `state` in its stored `report_check` fields is outside the range of an `int32`, even if a later field replaces it.
+  The reason is that of Section 3.5.12.
+  The reader also rejects the entry if `report_check` or `result` has another wire type than in the tables.
+- A writer MUST NOT sign an entry with a `ReportCheck` that a reader rejects.
+
+These rules look at one entry.
+They don't show that the repository has the commit, that the reporter was allowed to report or that `after` names the result that was replaced.
+No server writes this entry yet.
+The commit that does is not specified yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -2118,6 +2179,7 @@ message Entry {
     Withdraw withdraw = 24;
     CancelMerge cancel_merge = 25;
     SetRefPolicy set_ref_policy = 26;
+    ReportCheck report_check = 27;
   }
 }
 
@@ -2248,6 +2310,18 @@ message SetRefPolicy {
   RefPolicy old = 1;
   // Never unset, and its revision differs from the one of old.
   RefPolicy new = 2;
+}
+
+// ReportCheck records the result of a check for one commit. The entry's actor
+// is the reporter. No release writes it yet. Readers refuse an entry whose
+// result breaks the rules of its record. See
+// docs/adr/0098-required-status-checks.md.
+message ReportCheck {
+  // The full OID of the commit.
+  string commit = 1;
+  // The value of the check result record. Its reporter_subject and token_id are
+  // the entry's actor and actor_token_id.
+  ReviewCheckResult result = 2;
 }
 ```
 
@@ -2927,7 +3001,7 @@ message ReviewCheckResult {
   uint64 after = 4;
   // Optional, at most 255 bytes.
   string description = 5;
-  // Optional, an http or https URL of at most 1,024 bytes.
+  // Optional, an http or https URL of at most 1,024 bytes without userinfo.
   string target_url = 6;
   // The service account that reported it, serviceaccount:<name>.
   string reporter_subject = 7;

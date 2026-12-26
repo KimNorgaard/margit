@@ -988,7 +988,7 @@ type ReviewCheckResult struct {
 	After uint64 `protobuf:"varint,4,opt,name=after,proto3" json:"after,omitempty"`
 	// Optional, at most 255 bytes.
 	Description string `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
-	// Optional, an http or https URL of at most 1,024 bytes.
+	// Optional, an http or https URL of at most 1,024 bytes without userinfo.
 	TargetUrl string `protobuf:"bytes,6,opt,name=target_url,json=targetUrl,proto3" json:"target_url,omitempty"`
 	// The service account that reported it, serviceaccount:<name>.
 	ReporterSubject string `protobuf:"bytes,7,opt,name=reporter_subject,json=reporterSubject,proto3" json:"reporter_subject,omitempty"`
