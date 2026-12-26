@@ -2562,7 +2562,8 @@ Webhooks that match the same repository write its cursor one after another, so e
 `-review-markers-file` names a JSON file that gives repositories a marker ([ADR 0087](adr/0087-review-storage.md#marker)).
 Pull request reviews will use the marker to detect that a repository was restored from an older copy.
 The flag is optional, and it doesn't enable review.
-No release can enable review yet, so the markers change nothing today and no deployment needs the file.
+No release can enable review yet, so no deployment needs the file.
+With an `initial-` marker, hourly [GC](#maintenance) already checks the repository for review index nodes that an abandoned enable left.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -2704,7 +2705,8 @@ Every pod runs maintenance, and the holder of `maintenance/lease` does the work 
   Up to `-max-compactions` compactions take repositories from the queue in order, so a long one delays no other.
 - Once an hour it runs GC, which deletes replaced packs, orphan uploads, probe objects and expired browser sessions older than 7 days.
   It deletes nothing in a repository whose manifest an older release wrote, until the next write to it.
-  It can also delete replaced nodes of a [review index](adr/0094-review-node-retention.md), the observations it judged them by, and nodes that an abandoned enable left, but `serve` doesn't turn that on yet and no flag does.
+  In a repository with an `initial-` [review marker](#review-markers), it also deletes nodes of a [review index](adr/0094-review-node-retention.md) older than 7 days that an abandoned enable left.
+  No release can enable review yet, so there are none to delete.
 - History is kept forever.
   Compaction never drops an object.
 

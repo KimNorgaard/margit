@@ -114,7 +114,8 @@ Retention is 3 ticks, a backup takes 2, and the commit bound, the delivery delay
 These margins are tight.
 One tick less retention, or one more of any other, violates a property, and `broken.txt` has a variant for each.
 
-The Go GC can write observations and delete both nodes and used observations ([Spec 3, section 7.2](../docs/spec/03-bucket-layout.md#72-unreferenced-review-nodes) and the two sections after it), but `serve` doesn't turn that on yet.
+The Go GC can write observations and delete both nodes and used observations ([Spec 3, section 7.2](../docs/spec/03-bucket-layout.md#72-unreferenced-review-nodes) and the two sections after it), and `serve` turns that on for the repositories in its marker file.
+It refuses manifests with review state so far, so only the deletes of an abandoned enable can happen there.
 `just conformance` covers neither the observations nor these deletes.
 
 The model allows more than the ADR does, which needs fewer states.

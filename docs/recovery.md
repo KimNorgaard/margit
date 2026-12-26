@@ -159,7 +159,8 @@ Packs, indexes, WAL entries, checkpoints and review index nodes are written once
 It names only the first bad node of a review index, so run it again after each restored node.
 If it reports a missing review index node, run it again before you restore anything.
 GC deletes a node at the earliest about 7 days after a commit replaced it, so a run that takes longer than that can miss one.
-`serve` doesn't turn this on yet, so for now GC deletes no node.
+No release can enable review yet, so for now GC deletes only nodes that an abandoned enable left, which no manifest names.
+It does so once they are older than 7 days, in a repository with an `initial-` [marker](deployment.md#review-markers).
 The new run checks the index that the manifest names now.
 If it reports a missing node too, that is the one to restore.
 Never dismiss a missing node without a new run that finishes and reports no problem with the review index.
