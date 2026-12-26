@@ -264,14 +264,25 @@ func TestNoReviewNoGit(t *testing.T) {
 	}
 }
 
-// A push to a stored version 3 manifest records its account for the commits that
-// Git finds, also when it lost the CAS to a push of another ref.
+// A push to a stored version 3 or 4 manifest records its account for the commits
+// that Git finds, also when it lost the CAS to a push of another ref. A ref policy
+// that protects the pushed branch stays as it was.
 func TestReviewRecordsPush(t *testing.T) {
+	for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) { checkPushAttributionForVersion(t, version) })
+	}
+}
+
+func checkPushAttributionForVersion(t *testing.T, version uint32) {
+	t.Helper()
 	const account = "01ARYZ6S41TSV4RRFFQ69G5FA1"
 	e := newEnv(t)
 	c1 := e.commit()
 	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
 	snap := waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, reviewMarker)
+	if version == manifest.RefPolicySchemaVersion {
+		snap = e.protect(0, "refs/heads/main")
+	}
 	c2 := e.commit()
 	c3 := e.commit()
 
@@ -292,8 +303,11 @@ func TestReviewRecordsPush(t *testing.T) {
 	}
 	m := got.Manifest
 	r := m.GetReview()
-	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || m.GetSeq() != snap.Manifest.GetSeq()+2 || r.GetThroughSeq() != m.GetSeq() {
-		t.Fatalf("manifest %v, want version 3 with a complete index two commits later", m)
+	if m.GetSchemaVersion() != version || m.GetSeq() != snap.Manifest.GetSeq()+2 || r.GetThroughSeq() != m.GetSeq() {
+		t.Fatalf("manifest %v, want version %d with a complete index two commits later", m, version)
+	}
+	if !proto.Equal(m.GetRefPolicy(), snap.Manifest.GetRefPolicy()) {
+		t.Errorf("ref policy %v, want %v", m.GetRefPolicy(), snap.Manifest.GetRefPolicy())
 	}
 	e.checkIntroducers(m, []introducer{
 		{c1, account, 0},
@@ -333,54 +347,64 @@ func TestReintroducedLimit(t *testing.T) {
 		alice = "01ARYZ6S41TSV4RRFFQ69G5FA1"
 		bob   = "01ARYZ6S41TSV4RRFFQ69G5FA2"
 	)
-	e := newEnv(t)
-	base := e.commit()
-	e.mustPush(line(zero, base, "refs/heads/main"), []string{base})
-	snap := waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, reviewMarker)
-	shared := e.chain(base, 1700000000)[0]
-	others := e.chain(shared, days(1700000001, 1000)...)
+	for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			e := newEnv(t)
+			base := e.commit()
+			e.mustPush(line(zero, base, "refs/heads/main"), []string{base})
+			snap := waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, reviewMarker)
+			if version == manifest.RefPolicySchemaVersion {
+				snap = e.protect(1, "refs/heads/main")
+			}
+			shared := e.chain(base, 1700000000)[0]
+			others := e.chain(shared, days(1700000001, 1000)...)
 
-	e.account = alice
-	if err := e.pushOn(snap, line(zero, shared, "refs/heads/alice"), []string{shared, "^" + base}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.pushOn(e.manifest(), line(shared, zero, "refs/heads/alice"), noQuarantine); err != nil {
-		t.Fatal(err)
-	}
+			e.account = alice
+			if err := e.pushOn(snap, line(zero, shared, "refs/heads/alice"), []string{shared, "^" + base}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.pushOn(e.manifest(), line(shared, zero, "refs/heads/alice"), noQuarantine); err != nil {
+				t.Fatal(err)
+			}
 
-	// No ref shows Bob's client that the repository has the shared commit, so the
-	// pack holds it again.
-	e.account = bob
-	pushBob := func(tip string) error {
-		return e.pushOn(e.manifest(), line(zero, tip, "refs/heads/bob"), []string{tip, "^" + base})
-	}
-	before, objects := e.manifest(), e.keys()
-	if err := pushBob(others[999]); !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "more than 1000 commits") {
-		t.Errorf("the shared commit and 1,000 others: %v, want a refusal", err)
-	}
-	if after := e.manifest(); after.Version != before.Version || !proto.Equal(after.Manifest, before.Manifest) {
-		t.Errorf("manifest %v, want it unchanged at %v", after.Manifest, before.Manifest)
-	}
+			// No ref shows Bob's client that the repository has the shared commit, so the
+			// pack holds it again.
+			e.account = bob
+			pushBob := func(tip string) error {
+				return e.pushOn(e.manifest(), line(zero, tip, "refs/heads/bob"), []string{tip, "^" + base})
+			}
+			before, objects := e.manifest(), e.keys()
+			if err := pushBob(others[999]); !errors.Is(err, push.ErrRefused) || !strings.Contains(err.Error(), "more than 1000 commits") {
+				t.Errorf("the shared commit and 1,000 others: %v, want a refusal", err)
+			}
+			if after := e.manifest(); after.Version != before.Version || !proto.Equal(after.Manifest, before.Manifest) {
+				t.Errorf("manifest %v, want it unchanged at %v", after.Manifest, before.Manifest)
+			}
 
-	// A push uploads its entry before the CAS, so no new object means no CAS.
-	if got := e.keys(); !slices.Equal(got, objects) {
-		t.Errorf("%d objects after the refusal, want the same %d", len(got), len(objects))
-	}
+			// A push uploads its entry before the CAS, so no new object means no CAS.
+			if got := e.keys(); !slices.Equal(got, objects) {
+				t.Errorf("%d objects after the refusal, want the same %d", len(got), len(objects))
+			}
 
-	if err := pushBob(others[998]); err != nil {
-		t.Fatalf("the shared commit and 999 others: %v", err)
-	}
-	got, err := wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), e.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, seq := got.Manifest, snap.Manifest.GetSeq()
-	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || m.GetSeq() != seq+3 || m.GetReview().GetThroughSeq() != seq+3 {
-		t.Fatalf("manifest %v, want version 3 with a complete index at seq %d", m, seq+3)
-	}
-	e.checkIntroducers(m, []introducer{{shared, alice, seq + 1}, {shared, bob, seq + 3}, {shared, reviewindex.Unattributed, 0}})
-	for _, c := range others[:999] {
-		e.checkIntroducers(m, []introducer{{c, bob, seq + 3}})
+			if err := pushBob(others[998]); err != nil {
+				t.Fatalf("the shared commit and 999 others: %v", err)
+			}
+			got, err := wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), e.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, seq := got.Manifest, snap.Manifest.GetSeq()
+			if m.GetSchemaVersion() != version || m.GetSeq() != seq+3 || m.GetReview().GetThroughSeq() != seq+3 {
+				t.Fatalf("manifest %v, want version %d with a complete index at seq %d", m, version, seq+3)
+			}
+			if !proto.Equal(m.GetRefPolicy(), snap.Manifest.GetRefPolicy()) {
+				t.Errorf("ref policy %v, want %v", m.GetRefPolicy(), snap.Manifest.GetRefPolicy())
+			}
+			e.checkIntroducers(m, []introducer{{shared, alice, seq + 1}, {shared, bob, seq + 3}, {shared, reviewindex.Unattributed, 0}})
+			for _, c := range others[:999] {
+				e.checkIntroducers(m, []introducer{{c, bob, seq + 3}})
+			}
+		})
 	}
 }
 

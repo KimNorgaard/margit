@@ -273,21 +273,34 @@ func TestGuardRead(t *testing.T) {
 }
 
 // A pod that starts now refuses a manifest that lost its review state in a
-// downgrade, because its head entry still signs that state. Version 1 has no
-// checksum that could show the change.
+// downgrade, because its head entry still signs that state. A version 4 manifest
+// can lose it alone or together with its ref policy. Version 1 has no checksum
+// that could show the change.
 func TestGuardRefusesDowngrade(t *testing.T) {
-	for _, version := range []uint32{1, manifest.SchemaVersion} {
-		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+	for _, tc := range []struct{ from, to uint32 }{
+		{manifest.ReviewSchemaVersion, 1},
+		{manifest.ReviewSchemaVersion, manifest.SchemaVersion},
+		{manifest.RefPolicySchemaVersion, 1},
+		{manifest.RefPolicySchemaVersion, manifest.SchemaVersion},
+		{manifest.RefPolicySchemaVersion, manifest.RefPolicySchemaVersion},
+	} {
+		t.Run(fmt.Sprintf("version %d to %d", tc.from, tc.to), func(t *testing.T) {
 			s, _ := seeded(t)
 			snap := waltest.EnableReview(t, s, signingtest.Signer(), repo, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+			if tc.from == manifest.RefPolicySchemaVersion {
+				snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, threeRules())
+			}
 			if _, err := guard(t, s).Read(t.Context(), repo); err != nil {
 				t.Fatalf("before the downgrade: %v", err)
 			}
 
 			m := proto.CloneOf(snap.Manifest)
-			m.SchemaVersion, m.Review = version, nil
+			m.SchemaVersion, m.Review = tc.to, nil
+			if tc.to != manifest.RefPolicySchemaVersion {
+				m.RefPolicy = nil
+			}
 			b, err := proto.Marshal(m)
-			if version != 1 {
+			if tc.to != 1 {
 				b, err = manifest.Encode(repo, m)
 			}
 			if err != nil {
@@ -297,11 +310,11 @@ func TestGuardRefusesDowngrade(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The manifest decodes, and only its review state differs from what the
-			// head entry signs.
+			// The manifest decodes, and its state is still the one that the head
+			// entry signs.
 			stored := read(t, s).Manifest
-			if stored.GetSchemaVersion() != version || stored.GetReview() != nil {
-				t.Fatalf("stored manifest %v, want version %d without review state", stored, version)
+			if stored.GetSchemaVersion() != tc.to || stored.GetReview() != nil || !proto.Equal(stored.GetRefPolicy(), m.GetRefPolicy()) {
+				t.Fatalf("stored manifest %v, want version %d without review state and with ref policy %v", stored, tc.to, m.GetRefPolicy())
 			}
 			head := stored.GetEntries()[len(stored.GetEntries())-1]
 			_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, head)
@@ -314,6 +327,9 @@ func TestGuardRefusesDowngrade(t *testing.T) {
 			}
 			if len(e.GetReviewSha384()) == 0 || !bytes.Equal(e.GetStateSha384(), state) {
 				t.Fatalf("head entry %v, want one that signs review state and the manifest's state", e)
+			}
+			if signs := len(e.GetRefPolicySha384()) > 0; signs != (tc.from == manifest.RefPolicySchemaVersion) {
+				t.Fatalf("head entry signs a ref policy: %t, want it only from version 4", signs)
 			}
 
 			g, refusals := newGuard(t, s)

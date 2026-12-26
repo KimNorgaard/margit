@@ -422,7 +422,8 @@ func (b *beforeGet) Get(ctx context.Context, key string, v objectstore.Version) 
 
 // The read-back returns the manifest it read, even when another push has
 // committed on top, with the version that manifest was read at. With review
-// state, that manifest has the newer root, which records both introducers.
+// state, that manifest has the newer root, which records both introducers. A ref
+// policy stays as it was.
 func TestPushReadBackSnapshot(t *testing.T) {
 	const (
 		marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
@@ -435,14 +436,18 @@ func TestPushReadBackSnapshot(t *testing.T) {
 	}{
 		// The ref is back at its old value, so only the entry's key shows that
 		// the first push committed.
-		"version 2, ref restored": {manifest.SchemaVersion, oidA},
-		"version 3":               {manifest.ReviewSchemaVersion, oidC},
+		"version 2, ref restored":   {manifest.SchemaVersion, oidA},
+		"version 3":                 {manifest.ReviewSchemaVersion, oidC},
+		"version 4, review enabled": {manifest.RefPolicySchemaVersion, oidC},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
 			snap := setup(t, s)
-			if tt.version == manifest.ReviewSchemaVersion {
+			if tt.version >= manifest.ReviewSchemaVersion {
 				snap = waltest.EnableReview(t, s, signingtest.Signer(), repo, marker)
+			}
+			if tt.version == manifest.RefPolicySchemaVersion {
+				snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, threeRules())
 			}
 			push := func(s writerStore, account string, snap manifest.Snapshot, old, next string) (manifest.Snapshot, error) {
 				w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).WithReviewMarkers(map[string]string{repo: marker})
@@ -479,7 +484,10 @@ func TestPushReadBackSnapshot(t *testing.T) {
 			if got.Version != stored.Version || got.Version != second.Version || !proto.Equal(got.Manifest, m) {
 				t.Fatalf("returned %v at %q, store has %v at %q", got.Manifest, got.Version, m, stored.Version)
 			}
-			if tt.version != manifest.ReviewSchemaVersion {
+			if !proto.Equal(m.GetRefPolicy(), snap.Manifest.GetRefPolicy()) {
+				t.Errorf("ref policy %v, want %v", m.GetRefPolicy(), snap.Manifest.GetRefPolicy())
+			}
+			if tt.version < manifest.ReviewSchemaVersion {
 				return
 			}
 

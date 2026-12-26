@@ -69,6 +69,10 @@ type crashSeed struct {
 	// nodes that the manifest doesn't name. Both are empty without review state.
 	markers  string
 	replaced []string
+
+	// policy is the ref policy of the repository, or nil. Only a seed with review
+	// state has one.
+	policy *margitv1.RefPolicy
 }
 
 // reviewed reports whether the manifest has review state.
@@ -76,6 +80,9 @@ func (s *crashSeed) reviewed() bool { return s.markers != "" }
 
 // name returns the name of a test that runs on more than one seed.
 func (s *crashSeed) name(test string) string {
+	if s.policy != nil {
+		return "policy " + test
+	}
 	if s.reviewed() {
 		return "review " + test
 	}
@@ -205,6 +212,25 @@ func (s *crashSeed) review(t *testing.T) *crashSeed {
 	}
 	slices.Sort(r.replaced)
 	return &r
+}
+
+// withPolicy returns the seed, which has review state, with a ref policy on top.
+// The policy allows the fast-forwards of main that the tests push, and refuses
+// every push to release.
+func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
+	t.Helper()
+	p := *s
+	p.policy = &margitv1.RefPolicy{Revision: "01JF000000000000000000000P", Rules: []*margitv1.RefPolicyRule{
+		{Ref: []byte("refs/heads/main")},
+		{
+			Ref: []byte("refs/heads/release"), RequiredApprovals: 1,
+			RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}},
+		},
+	}}
+	_, store := s.store(t)
+	waltest.SetRefPolicy(t, store, s.signer, s.repoID, p.policy)
+	p.load(t, store)
+	return &p
 }
 
 func (s *crashSeed) url(addr string) string {
@@ -659,6 +685,7 @@ func (e *crashEnv) verify(want string) {
 		}
 		log[i] = entry
 	}
+	e.checkPolicy(m, log)
 	e.checkIndex(m, log)
 	for _, p := range m.GetPacks() {
 		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
@@ -670,9 +697,34 @@ func (e *crashEnv) verify(want string) {
 	}
 }
 
-// checkIndex checks that m has version 3 and a review index that is complete and
-// holds the records that the entries of the log imply, and no others. Without
-// review state in the seed, m must have version 2 and none.
+// checkPolicy checks that m has the ref policy of the seed with its revision, and
+// that the entry that set it and every later one sign its hash. Without a policy in
+// the seed, m must have none and no entry may sign one.
+func (e *crashEnv) checkPolicy(m *margitv1.Manifest, log []*margitv1.Entry) {
+	e.Helper()
+	if !proto.Equal(m.GetRefPolicy(), e.seed.policy) {
+		e.Fatalf("the manifest has ref policy %v, want %v", m.GetRefPolicy(), e.seed.policy)
+	}
+	var want []byte
+	for _, entry := range log {
+		if set := entry.GetSetRefPolicy(); set != nil {
+			var err error
+			if want, err = wal.RefPolicyHash(e.seed.policy); err != nil {
+				e.Fatal(err)
+			}
+		}
+		if got := entry.GetRefPolicySha384(); !bytes.Equal(got, want) {
+			e.Fatalf("entry %d signs ref policy hash %x, want %x", entry.GetSeq(), got, want)
+		}
+	}
+	if (want != nil) != (e.seed.policy != nil) {
+		e.Fatalf("the log sets a ref policy: %t, want %t", want != nil, e.seed.policy != nil)
+	}
+}
+
+// checkIndex checks that m has version 3, or 4 with a ref policy, and a review
+// index that is complete and holds the records that the entries of the log imply,
+// and no others. Without review state in the seed, m must have version 2 and none.
 func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	e.Helper()
 	r := m.GetReview()
@@ -682,8 +734,12 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 		}
 		return
 	}
-	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || r.GetMarker() != crashMarker || r.GetThroughSeq() != m.GetSeq() {
-		e.Fatalf("the manifest has version %d and review state %v at seq %d, want version %d and a complete index", m.GetSchemaVersion(), r, m.GetSeq(), manifest.ReviewSchemaVersion)
+	version := uint32(manifest.ReviewSchemaVersion)
+	if e.seed.policy != nil {
+		version = manifest.RefPolicySchemaVersion
+	}
+	if m.GetSchemaVersion() != version || r.GetMarker() != crashMarker || r.GetThroughSeq() != m.GetSeq() {
+		e.Fatalf("the manifest has version %d and review state %v at seq %d, want version %d and a complete index", m.GetSchemaVersion(), r, m.GetSeq(), version)
 	}
 	key := func(k []byte, err error) string {
 		e.Helper()
@@ -773,10 +829,21 @@ func (e *crashEnv) recover(want string) {
 	e.resume(want)
 }
 
-// resume checks that the restarted pod serves main at want, and pushes to it.
+// resume checks that the restarted pod serves main at want and enforces the ref
+// policy, if any, and pushes to it.
 func (e *crashEnv) resume(want string) {
 	e.Helper()
 	e.clone(e.addr, want)
+	if e.seed.policy != nil {
+		before := e.manifest().Version
+		out, err := git(e.T, e.seed.work, "push", e.seed.url(e.addr), e.seed.base+":refs/heads/release")
+		if err == nil || !strings.Contains(string(out), "moves only through a merge") {
+			e.Fatalf("push to a branch that needs a merge: %v, want a refusal by the ref policy\n%s", err, redact(string(out)))
+		}
+		if e.manifest().Version != before {
+			e.Fatal("the push that the ref policy refused changed the manifest")
+		}
+	}
 	mustGit(e.T, e.seed.work, "push", "-q", e.seed.url(e.addr), e.seed.last+":refs/heads/main")
 	e.verify(e.seed.last)
 	e.clone(e.second, e.seed.last)
@@ -888,15 +955,17 @@ func TestCrash(t *testing.T) {
 	crashAbandoned(t, seed)
 
 	reviewed := seed.review(t)
-	crashPush(t, reviewed)
-	crashLostReply(t, reviewed)
-	crashSettings(t, reviewed)
-	crashCompact(t, reviewed)
-	crashCompactLostReply(t, reviewed)
-	crashObserve(t, reviewed)
-	crashReviewNodes(t, reviewed)
-	crashRetire(t, reviewed)
-	crashReviewRestore(t, reviewed)
+	for _, s := range []*crashSeed{reviewed, reviewed.withPolicy(t)} {
+		crashPush(t, s)
+		crashLostReply(t, s)
+		crashSettings(t, s)
+		crashCompact(t, s)
+		crashCompactLostReply(t, s)
+		crashObserve(t, s)
+		crashReviewNodes(t, s)
+		crashRetire(t, s)
+		crashReviewRestore(t, s)
+	}
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
@@ -1796,7 +1865,7 @@ func crashReviewNodes(t *testing.T, seed *crashSeed) {
 		points["after "+name+" delete"] = point{rule: del, applied: true, deleted: n + 1}
 	}
 	for name, p := range points {
-		t.Run("gc review "+name, func(t *testing.T) {
+		t.Run(seed.name("gc review "+name), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
 			before := e.keys()
@@ -1849,7 +1918,7 @@ func crashRetire(t *testing.T, seed *crashSeed) {
 		"before last delete":  {skip(del, 1), false, 1},
 		"after last delete":   {skip(del, 1), true, 0},
 	} {
-		t.Run("gc retire "+name, func(t *testing.T) {
+		t.Run(seed.name("gc retire "+name), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
 			e.command("crash-observe", seed.repoID, "0s")
@@ -1947,7 +2016,7 @@ func crashAbandoned(t *testing.T, seed *crashSeed) {
 func crashReviewRestore(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	for name, drained := range map[string]bool{"drained": true, "undrained": false} {
-		t.Run("gc review restore "+name, func(t *testing.T) {
+		t.Run(seed.name("gc review restore "+name), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
 			key := seed.replaced[0]
@@ -2014,7 +2083,7 @@ func crashReviewRestore(t *testing.T, seed *crashSeed) {
 func crashObserve(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	for name, applied := range map[string]bool{"before": false, "after": true} {
-		t.Run("gc "+name+" observation", func(t *testing.T) {
+		t.Run(seed.name("gc "+name+" observation"), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
 			before := e.manifest()

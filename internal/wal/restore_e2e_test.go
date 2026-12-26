@@ -5,6 +5,7 @@ package wal_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"io"
 	"slices"
 	"testing"
@@ -12,11 +13,13 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/faultproxy"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -95,18 +98,45 @@ func restoreObject(t *testing.T, s *s3.Store, key string, b []byte, cond objects
 	}
 }
 
+// headPolicyHash returns the ref policy hash that the entry at m's seq signs, in
+// hex, or "" if it signs none. After a compaction, the last checkpoint names that
+// entry.
+func headPolicyHash(t *testing.T, s *s3.Store, m *margitv1.Manifest) string {
+	t.Helper()
+	entries := m.GetEntries()
+	if len(entries) == 0 {
+		c, err := checkpoint.Read(t.Context(), s, repo, m.GetCheckpoint())
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = c.GetEntries()
+	}
+	_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, entries[len(entries)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.GetSeq() != m.GetSeq() {
+		t.Fatalf("last entry has seq %d, want %d", e.GetSeq(), m.GetSeq())
+	}
+	return hex.EncodeToString(e.GetRefPolicySha384())
+}
+
 // TestRestoreGapS3 restores a manifest or the bucket and commits each kind of
 // write first, with its CAS reply lost. The review state must then stay as it
-// was in the backup, also once the operator puts the old marker back. See
-// docs/adr/0087-review-storage.md.
+// was in the backup, also once the operator puts the old marker back. So must the
+// ref policy of a version 4 manifest, with its revision and signed hash. See
+// docs/adr/0087-review-storage.md and docs/adr/0093-ref-policy.md.
 func TestRestoreGapS3(t *testing.T) {
 	for _, restore := range []struct {
-		name            string
-		enabled, bucket bool
+		name                    string
+		enabled, bucket, policy bool
 	}{
 		{name: "manifest from before enabling"},
 		{name: "manifest", enabled: true},
 		{name: "bucket", enabled: true, bucket: true},
+		{name: "version 4 manifest from before enabling", policy: true},
+		{name: "version 4 manifest", enabled: true, policy: true},
+		{name: "version 4 bucket", enabled: true, bucket: true, policy: true},
 	} {
 		for _, first := range restoreWrites {
 			t.Run(restore.name+"/"+first.name, func(t *testing.T) {
@@ -116,6 +146,12 @@ func TestRestoreGapS3(t *testing.T) {
 				if _, err := restorePod(t, s, marker).Push(t.Context(), wal.Actor{}, repo, snap,
 					[]*margitv1.RefUpdate{{Ref: []byte(otherBranch), NewOid: oidA}}, nil, nil); err != nil {
 					t.Fatal(err)
+				}
+				var wantPolicy *margitv1.RefPolicy
+				var wantHash string
+				if restore.policy {
+					wantPolicy, wantHash = checkedRules(), checkedRulesHash
+					waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, wantPolicy)
 				}
 				backup := objects(t, s)
 				snap = waltest.EnableReview(t, s, signingtest.Signer(), repo, marker)
@@ -131,6 +167,10 @@ func TestRestoreGapS3(t *testing.T) {
 				})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if restore.policy {
+					// It also loses this change, which drops every rule.
+					lost = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, &margitv1.RefPolicy{Revision: nextRevision})
 				}
 				if m := lost.Manifest; m.GetReview().GetThroughSeq() != m.GetSeq() {
 					t.Fatalf("index ends at seq %d before the restore, want %d", m.GetReview().GetThroughSeq(), m.GetSeq())
@@ -148,6 +188,9 @@ func TestRestoreGapS3(t *testing.T) {
 				if got := old.GetReview() != nil; got != restore.enabled {
 					t.Fatalf("restored review state %v, want some: %t", old.GetReview(), restore.enabled)
 				}
+				if restore.policy && old.GetSchemaVersion() != manifest.RefPolicySchemaVersion {
+					t.Fatalf("restored version %d, want %d", old.GetSchemaVersion(), manifest.RefPolicySchemaVersion)
+				}
 				seq := old.GetSeq()
 
 				// check reads the manifest as a pod that starts now.
@@ -161,6 +204,9 @@ func TestRestoreGapS3(t *testing.T) {
 					if m.GetSeq() != seq || m.GetSchemaVersion() != old.GetSchemaVersion() || !proto.Equal(m.GetReview(), r) {
 						t.Fatalf("%s: version %d at seq %d with review state %v, want version %d at seq %d with %v",
 							step, m.GetSchemaVersion(), m.GetSeq(), m.GetReview(), old.GetSchemaVersion(), seq, r)
+					}
+					if hash := headPolicyHash(t, s, m); !proto.Equal(m.GetRefPolicy(), wantPolicy) || hash != wantHash {
+						t.Fatalf("%s: ref policy %v with signed hash %q, want %v with %q", step, m.GetRefPolicy(), hash, wantPolicy, wantHash)
 					}
 					if r != nil {
 						if err := reviewindex.Walk(t.Context(), s, repo, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {

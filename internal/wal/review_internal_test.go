@@ -476,7 +476,8 @@ const (
 )
 
 // storeReview replaces the stored manifest with m, whose only entry becomes a new
-// one that signs m's state and review state. It returns the snapshot.
+// one that signs m's state, review state and any ref policy. It returns the
+// snapshot.
 func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Snapshot {
 	t.Helper()
 	m = proto.CloneOf(m)
@@ -495,8 +496,14 @@ func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Sna
 	if err != nil {
 		t.Fatal(err)
 	}
+	var policy []byte
+	if m.GetRefPolicy() != nil {
+		if policy, err = RefPolicyHash(m.GetRefPolicy()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	eb, err := Encode(&margitv1.Entry{
-		Seq: m.GetSeq(), RepoId: reviewRepo, StateSha384: state, ReviewSha384: review,
+		Seq: m.GetSeq(), RepoId: reviewRepo, StateSha384: state, ReviewSha384: review, RefPolicySha384: policy,
 		Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: m.GetReview().GetMarker()}},
 	}, signingtest.Signer())
 	if err != nil {
@@ -523,16 +530,20 @@ func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Sna
 	return manifest.Snapshot{Manifest: m, Version: v}
 }
 
-// checkStoredManifest checks that the stored manifest is that of snap in version 3, and
-// that a pod that starts now accepts it.
+// checkStoredManifest checks that the stored manifest is that of snap in version 3, or 4
+// with a ref policy, and that a pod that starts now accepts it.
 func checkStoredManifest(t *testing.T, s objectstore.Getter, snap manifest.Snapshot) {
 	t.Helper()
 	got, err := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), reviewRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != snap.Version || !proto.Equal(got.Manifest, snap.Manifest) || got.Manifest.GetSchemaVersion() != manifest.ReviewSchemaVersion {
-		t.Errorf("stored manifest %s = %v, want %s = %v in version 3", got.Version, got.Manifest, snap.Version, snap.Manifest)
+	version := uint32(manifest.ReviewSchemaVersion)
+	if snap.Manifest.GetRefPolicy() != nil {
+		version = manifest.RefPolicySchemaVersion
+	}
+	if got.Version != snap.Version || !proto.Equal(got.Manifest, snap.Manifest) || got.Manifest.GetSchemaVersion() != version {
+		t.Errorf("stored manifest %s = %v, want %s = %v in version %d", got.Version, got.Manifest, snap.Version, snap.Manifest, version)
 	}
 }
 
@@ -906,7 +917,8 @@ func TestAttemptAttributesRetry(t *testing.T) {
 
 // A settings change has no records. It keeps the root and reads and writes no
 // node, but it advances the seq of a complete index, or the next push would find
-// a gap. It follows the same marker rules as a push.
+// a gap. It follows the same marker rules as a push, and keeps the version and any
+// ref policy.
 func TestSettingsAdvanceReview(t *testing.T) {
 	const restored = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
 	settings := map[string]func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error){
@@ -932,48 +944,59 @@ func TestSettingsAdvanceReview(t *testing.T) {
 		"malformed restored marker": {"restored-", 2, 0},
 	} {
 		for setting, commit := range settings {
-			t.Run(name+"/"+setting, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					s, w, snap := indexedSnapshot(t)
-					w = w.WithReviewMarkers(podMarkers(tc.marker))
-					gets := &countedGets{Getter: s, gets: map[string]int{}}
-					w.guard.g = gets
-					snap.Manifest.Seq = tc.seq
-					snap = storeReview(t, s.Store, snap.Manifest)
-					before := proto.CloneOf(snap.Manifest)
-
-					got, err := commit(t.Context(), w, snap)
-					if !proto.Equal(snap.Manifest, before) {
-						t.Error("the commit changed the snapshot")
-					}
-					if read := gets.take(); len(read) != 0 {
-						t.Errorf("read %v, want nothing", read)
-					}
-					if tc.want == 0 {
-						if !errors.Is(err, errReviewBatch) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnknownOutcome) {
-							t.Errorf("commit = %v, want errReviewBatch and a definite error", err)
+			for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+				t.Run(fmt.Sprintf("%s/%s/version %d", name, setting, version), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						s, w, snap := indexedSnapshot(t)
+						w = w.WithReviewMarkers(podMarkers(tc.marker))
+						gets := &countedGets{Getter: s, gets: map[string]int{}}
+						w.guard.g = gets
+						snap.Manifest.Seq = tc.seq
+						if version == manifest.RefPolicySchemaVersion {
+							snap.Manifest.SchemaVersion = version
+							snap.Manifest.RefPolicy = &margitv1.RefPolicy{
+								Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: refName(1), RequiredApprovals: 1}},
+							}
 						}
-						if len(s.puts) != 0 {
-							t.Errorf("sent %v, want nothing", s.puts)
-						}
-						checkStoredManifest(t, s, snap)
-						return
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
+						snap = storeReview(t, s.Store, snap.Manifest)
+						before := proto.CloneOf(snap.Manifest)
 
-					want := proto.CloneOf(before.GetReview())
-					want.ThroughSeq = tc.want
-					if !proto.Equal(got.Manifest.GetReview(), want) {
-						t.Errorf("review state = %v, want %v", got.Manifest.GetReview(), want)
-					}
-					if len(s.puts) != 2 || s.puts[got.Manifest.GetEntries()[1].GetKey()] != 1 || s.puts[manifest.Key(reviewRepo)] != 1 {
-						t.Errorf("sent %v, want only the entry and the manifest", s.puts)
-					}
-					checkStoredManifest(t, s, got)
+						got, err := commit(t.Context(), w, snap)
+						if !proto.Equal(snap.Manifest, before) {
+							t.Error("the commit changed the snapshot")
+						}
+						if read := gets.take(); len(read) != 0 {
+							t.Errorf("read %v, want nothing", read)
+						}
+						if tc.want == 0 {
+							if !errors.Is(err, errReviewBatch) || errors.Is(err, ErrConflict) || errors.Is(err, ErrUnknownOutcome) {
+								t.Errorf("commit = %v, want errReviewBatch and a definite error", err)
+							}
+							if len(s.puts) != 0 {
+								t.Errorf("sent %v, want nothing", s.puts)
+							}
+							checkStoredManifest(t, s, snap)
+							return
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						want := proto.CloneOf(before.GetReview())
+						want.ThroughSeq = tc.want
+						if !proto.Equal(got.Manifest.GetReview(), want) {
+							t.Errorf("review state = %v, want %v", got.Manifest.GetReview(), want)
+						}
+						if got.Manifest.GetSchemaVersion() != version || !proto.Equal(got.Manifest.GetRefPolicy(), before.GetRefPolicy()) {
+							t.Errorf("version %d with ref policy %v, want %d with %v", got.Manifest.GetSchemaVersion(), got.Manifest.GetRefPolicy(), version, before.GetRefPolicy())
+						}
+						if len(s.puts) != 2 || s.puts[got.Manifest.GetEntries()[1].GetKey()] != 1 || s.puts[manifest.Key(reviewRepo)] != 1 {
+							t.Errorf("sent %v, want only the entry and the manifest", s.puts)
+						}
+						checkStoredManifest(t, s, got)
+					})
 				})
-			})
+			}
 		}
 	}
 }
