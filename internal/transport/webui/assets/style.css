@@ -68,6 +68,10 @@ button:hover{background:var(--soft)}
 .files th{font-size:12px;font-weight:500;color:var(--muted)}
 .files th:nth-child(2){width:128px}
 .files th:last-child{width:112px}
+.files th.last{width:45%}
+.files th.age{width:128px}
+.files td.last{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.files td.last a{color:inherit}
 .files :is(th,td):last-child{text-align:right;font-variant-numeric:tabular-nums}
 .files td:not(:first-child){color:var(--muted)}
 .files td svg{margin-right:8px;color:var(--muted)}
@@ -179,4 +183,6 @@ main>.summary{max-width:none}
   .tabs{padding-inline:6px}
   .files th:nth-child(2){width:96px}
   .files th:last-child{width:84px}
+  .files .last{display:none}
+  .files th.age{width:116px}
 }

@@ -38,16 +38,9 @@ func (h *handler) getTree(w http.ResponseWriter, r *http.Request, c *call) {
 		if err != nil {
 			return err
 		}
-		oid := commit + "^{tree}"
-		if p != "" {
-			e, err := g.entry(ctx, commit, p)
-			if err != nil {
-				return err
-			}
-			if e == nil || e.Type != "tree" {
-				return notFound("tree not found")
-			}
-			oid = e.Oid
+		oid, err := g.tree(ctx, commit, p)
+		if err != nil {
+			return err
 		}
 		var es entries
 		cmd := g.command(ctx, "ls-tree", "-z", "-l", "--end-of-options", oid)
@@ -56,13 +49,6 @@ func (h *handler) getTree(w http.ResponseWriter, r *http.Request, c *call) {
 			return err
 		}
 		tree = &storageapiv1.Tree{Oid: oid, Truncated: es.truncated, Entries: make([]storageapiv1.TreeEntry, 0, es.n)}
-		if p == "" {
-			out, err := g.output(ctx, "rev-parse", "--verify", "--end-of-options", oid)
-			if err != nil {
-				return err
-			}
-			tree.Oid = strings.TrimSpace(string(out))
-		}
 		for rec := range bytes.SplitSeq(es.buf, []byte{0}) {
 			if len(rec) == 0 {
 				continue
@@ -189,6 +175,23 @@ func (h *handler) checkBrowse(w http.ResponseWriter, r *http.Request, rev, p str
 		return true
 	}
 	return false
+}
+
+// tree returns the ID of the tree at path in commit, or of its root tree when
+// path is empty.
+func (g *git) tree(ctx context.Context, commit, path string) (string, error) {
+	if path == "" {
+		out, err := g.output(ctx, "rev-parse", "--verify", "--end-of-options", commit+"^{tree}")
+		return strings.TrimSpace(string(out)), err
+	}
+	e, err := g.entry(ctx, commit, path)
+	if err != nil {
+		return "", err
+	}
+	if e == nil || e.Type != "tree" {
+		return "", notFound("tree not found")
+	}
+	return e.Oid, nil
 }
 
 // entry returns the entry at path in commit, or nil if there is none. With

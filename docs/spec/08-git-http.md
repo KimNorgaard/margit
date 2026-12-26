@@ -22,6 +22,7 @@ Custom pack parsers exhausted more than 21 GiB of memory on large repositories, 
 Delegating pack work to Git avoids that class of bugs at the cost of one child process per HTTP request and a `git` dependency on each pod.
 
 Pods need Git 2.18 or later so protocol v2 is available, though the server does not check the version.
+With Git older than 2.54, the last commits of a directory take one git process per entry, and large directories get only some of them ([Spec 13, Storage API](13-storage-api.md), section 8.3.1).
 Clients need nothing beyond a stock Git binary capable of Smart HTTP.
 This specification builds on the storage model and invariants in [Spec 1, Overview and terminology](01-overview.md) and connects HTTP push requests to the commit protocol in [Spec 5, The write-ahead log and commit protocol](05-wal.md).
 

@@ -252,6 +252,7 @@ func acceptsText(r *http.Request) bool {
 // capture runs git with args and keeps at most limit bytes of its output. git
 // is stopped once the output passes limit, so it holds the cache lock no
 // longer than it must, and the output is then marked over without an error.
+// With an error it returns the output before it.
 func (g *git) capture(ctx context.Context, limit int, args ...string) (*capped, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -259,7 +260,7 @@ func (g *git) capture(ctx context.Context, limit int, args ...string) (*capped, 
 	cmd := g.command(ctx, args...)
 	cmd.Stdout = out
 	if err := gitexec.Run(cmd); err != nil && !out.over {
-		return nil, err
+		return out, err
 	}
 	return out, nil
 }

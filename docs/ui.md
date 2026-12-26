@@ -13,6 +13,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - After sign-in the user lands on the home page.
 - Every page of a repository except an error page has the same tabs: Files, History, Branches, Tags and, with the pull request API on, Pull requests.
   They keep the branch, tag or commit of the page, and open the default branch from a pull request page.
+- A directory shows the subject and age of the last commit that changed each entry.
+  Narrow screens show only the age.
 - The root directory of a repository shows its README below the files, as plain text.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.

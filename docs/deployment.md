@@ -1806,7 +1806,7 @@ Releases don't include it, so build it with `just build`.
   It never forwards the browser's cookies or headers.
   Only the pull request API forwards a caller's own access token.
 - Set request rate and connection limits per address at its ingress.
-  A repository, directory, file, history, branch or tag page makes two Storage API calls.
+  A file, history, branch or tag page makes two Storage API calls, and a repository or directory page makes three.
   The root directory of a repository makes one more if it has a README.
   A commit page makes two, or one for an initial commit.
   An organization page makes one for every 30 repositories.

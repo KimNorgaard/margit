@@ -87,6 +87,11 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		h.Log.WarnContext(r.Context(), "storage api: git timed out", "route", r.Pattern, "repo", c.repoID, "error", err)
 		h.error(w, r, http.StatusServiceUnavailable, "the repository took too long to read, try again")
+	case r.Context().Err() != nil:
+		// The web UI gives up on slow reads. A client that closed only its
+		// sending side still reads the answer.
+		h.Log.InfoContext(r.Context(), "storage api: client left during a read", "route", r.Pattern, "repo", c.repoID)
+		h.error(w, r, http.StatusServiceUnavailable, "the read was interrupted, try again")
 	default:
 		h.fail(w, r, err)
 	}

@@ -1216,8 +1216,11 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
 - Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
-  A repository's root directory also shows its README as escaped text, with the limits of a file page, so the largest page is about 10 MiB of HTML.
+  A repository's root directory also shows its README as escaped text, with the limits of a file page, so the largest page is about 11 MiB of HTML.
   If the README can't be read within 5 seconds, the page says so and still lists the files.
+- A directory page shows the last commit that changed each entry.
+  Storage finds them with `git last-modified` on each request, and `git log` where that fails, without an index ([Spec 13](spec/13-storage-api.md#831-last-commits)).
+  If they can't be read within 3 seconds, or a push changed the directory in between, the page lists the files without them.
 - A file page shows UTF-8 text of at most 1 MiB with line numbers, and only the size of any other file.
   The preview replaces bidirectional control characters with U+FFFD and warns the reader.
   The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.

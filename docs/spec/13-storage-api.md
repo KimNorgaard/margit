@@ -398,6 +398,8 @@ A name that isn't a ref of the current manifest is 404.
 | --- | --- | --- |
 | `GET /-/api/v1/repos/{org}/{repo}/tree` | `Read` on the repository | 200 and a `Tree` |
 | `GET /-/api/v1/repos/{org}/{repo}/tree/{path}` | `Read` on the repository | 200 and a `Tree` |
+| `GET /-/api/v1/repos/{org}/{repo}/last-commits` | `Read` on the repository | 200 and a `LastCommits` |
+| `GET /-/api/v1/repos/{org}/{repo}/last-commits/{path}` | `Read` on the repository | 200 and a `LastCommits` |
 | `GET /-/api/v1/repos/{org}/{repo}/blob/{path}` | `Read` on the repository | 200 and the file's bytes |
 | `GET /-/api/v1/repos/{org}/{repo}/commits` | `Read` on the repository | 200 and a `CommitList` |
 | `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
@@ -444,6 +446,34 @@ Entries are in the order git stores them.
 A response holds at most 10,000 entries and at most 8 MiB of them, as `git ls-tree -l -z` prints them, and `truncated` is true when the tree has more.
 The count alone doesn't bound the response, because a name can be 4,096 bytes long.
 A tree path that names anything but a tree is 404.
+
+#### 8.3.1. Last commits
+
+A file browser shows the commit that last changed each file.
+git stores no such thing, so the server walks the history to find it.
+That can take seconds in a long history, so it is a request of its own and the tree doesn't wait for it.
+
+`LastCommits` has `oid`, `entries`, `commits` and `truncated`.
+`oid` is the tree's object ID.
+A ref can move between the request for the tree and this one, and a client that shows them together compares the two IDs.
+Each `LastCommitEntry` has `name` and `name_raw`, as in a `TreeEntry`, and `commit_oid`.
+`commits` holds each commit that an entry names once, as in section 8.5.
+
+The last commit of an entry is the first one that `git log` lists for its path from the revision.
+A merge is the last commit only when its entry differs from the entry in every parent.
+A rename counts as a change, and the history under the old name isn't followed.
+For a directory, a change to anything below it counts.
+
+margit runs `git last-modified`, which finds all entries in one walk.
+Git calls the command experimental, and 2.56.1 aborts on some merges when commit dates aren't strictly increasing.
+margit then runs `git log` for each entry that is missing, which gives the same answer more slowly.
+It starts no more of them after 2 seconds, and entries that are still missing then make `truncated` true.
+It does the same with a git older than 2.54, which lacks the options.
+
+The order of `entries` isn't specified.
+A response holds at most 10,000 entries, read from at most 8 MiB of git's output, and at most 8 MiB of commits.
+Past any of these, `truncated` is true and the remaining entries are missing.
+A path that names anything but a tree is 404.
 
 ### 8.4. Files
 

@@ -1,8 +1,13 @@
 package storageapi_test
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,4 +58,61 @@ func TestNewWithoutReadSlots(t *testing.T) {
 		}
 	}()
 	storageapi.New(storageapi.Config{})
+}
+
+// A client that leaves while its read runs is no failure of the server.
+func TestBrowseClientLeft(t *testing.T) {
+	reads := make(chan struct{}, 1)
+	var log lockedBuffer
+	b := newBrowseEnvWith(t, func(c *storageapi.Config) {
+		c.ReadSlots = reads
+		c.Log = slog.New(slog.NewTextHandler(&log, nil))
+	})
+	reads <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.srv.URL+"/-/api/v1/repos/acme/app/last-commits", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer appreader")
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		_ = res.Body.Close()
+		t.Fatalf("status %d while every slot was held", res.StatusCode)
+	}
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(log.String(), "client left"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("no log line for the client that left: %s", log.String())
+		}
+	}
+	if strings.Contains(log.String(), "level=ERROR") {
+		t.Errorf("logged as an error: %s", log.String())
+	}
+
+	// A client that closes only its sending side gets an error, not an empty
+	// success.
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", b.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("GET /-/api/v1/repos/acme/app/blob/README.md HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer appreader\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	half, ok := conn.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("connection is a %T", conn)
+	}
+	if err := half.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("half-closed: status %d, want 503", res.StatusCode)
+	}
 }
