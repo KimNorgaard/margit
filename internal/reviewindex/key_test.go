@@ -27,6 +27,7 @@ func made(key []byte, err error) result { return result{key, err} }
 
 func TestKeys(t *testing.T) {
 	ref := sha512.Sum384([]byte("refs/heads/main"))
+	check := sha512.Sum384([]byte("ci/build\x00serviceaccount:ci"))
 	client := strings.Repeat("z", 64)
 	for name, tt := range map[string]struct {
 		got  result
@@ -42,6 +43,7 @@ func TestKeys(t *testing.T) {
 		"account operation": {made(reviewindex.AccountOperationKey(idA, idB)), "\x07" + idA + idB},
 		"forge operation":   {made(reviewindex.ForgeOperationKey("forge-1", idA)), "\x08forge-1\x00" + idA},
 		"shortest client":   {made(reviewindex.ForgeOperationKey("-", idA)), "\x08-\x00" + idA},
+		"check result":      {made(reviewindex.CheckResultKey(oid, "ci/build", "serviceaccount:ci")), "\x09" + oid + string(check[:])},
 		"longest client":    {made(reviewindex.ForgeOperationKey(client, idA)), "\x08" + client + "\x00" + idA},
 	} {
 		if tt.got.err != nil || string(tt.got.key) != tt.want {
@@ -97,6 +99,12 @@ func TestInvalidParts(t *testing.T) {
 		"zero byte in client": made(reviewindex.ForgeOperationKey("a\x00b", idA)),
 		"non-ASCII client":    made(reviewindex.ForgeOperationKey("forgé", idA)),
 		"bad forge operation": made(reviewindex.ForgeOperationKey("forge", idA[:25])),
+		"zero check OID":      made(reviewindex.CheckResultKey(strings.Repeat("0", 40), "ci", "serviceaccount:ci")),
+		"empty context":       made(reviewindex.CheckResultKey(oid, "", "serviceaccount:ci")),
+		"zero byte in check":  made(reviewindex.CheckResultKey(oid, "ci\x00", "serviceaccount:ci")),
+		"context isn't UTF-8": made(reviewindex.CheckResultKey(oid, "\xff", "serviceaccount:ci")),
+		"human reporter":      made(reviewindex.CheckResultKey(oid, "ci", subject("alice"))),
+		"empty reporter":      made(reviewindex.CheckResultKey(oid, "ci", "")),
 	} {
 		if got.key != nil || !errors.Is(got.err, reviewindex.ErrKey) {
 			t.Errorf("%s: got %q, %v, want ErrKey", name, got.key, got.err)
@@ -119,7 +127,7 @@ func TestCheckKeyInvalid(t *testing.T) {
 	for name, key := range map[string]string{
 		"empty":                    "",
 		"kind 0":                   "\x00" + idA,
-		"kind 9":                   "\x09" + idA,
+		"kind 10":                  "\x0a" + idA,
 		"ASCII kind":               "3" + idA,
 		"introducer without parts": "\x01",
 		"introducer without ID":    "\x01" + oid,
@@ -147,6 +155,11 @@ func TestCheckKeyInvalid(t *testing.T) {
 		"uppercase client":         "\x08Forge\x00" + idA,
 		"no operation":             "\x08forge\x00",
 		"operation and more":       "\x08forge\x00" + idA + "\x00",
+		"check without digest":     "\x09" + oid,
+		"short check digest":       "\x09" + oid + strings.Repeat("a", 47),
+		"long check digest":        "\x09" + oid + strings.Repeat("a", 49),
+		"check with a zero OID":    "\x09" + strings.Repeat("0", 40) + strings.Repeat("a", 48),
+		"check, uppercase OID":     "\x09" + strings.ToUpper(oid) + strings.Repeat("a", 48),
 	} {
 		if err := reviewindex.CheckKey([]byte(key)); !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: CheckKey(%q) = %v, want ErrKey", name, key, err)
@@ -166,10 +179,12 @@ func TestErrorsOmitInput(t *testing.T) {
 		"pull request":     made(reviewindex.PullRequestKey(long)).err,
 		"reviewer":         made(reviewindex.ApprovalKey(idA, idB, long)).err,
 		"client":           made(reviewindex.ForgeOperationKey(long, idA)).err,
+		"check context":    made(reviewindex.CheckResultKey(oid, long, "serviceaccount:ci")).err,
+		"check reporter":   made(reviewindex.CheckResultKey(oid, "ci", long)).err,
 		"operation":        made(reviewindex.ForgeOperationKey("forge", long)).err,
 		"oversized key":    reviewindex.CheckKey([]byte("\x05" + long)),
 		"malformed key":    reviewindex.CheckKey([]byte("\x05" + idA + idB + secret)),
-		"unknown key kind": reviewindex.CheckKey([]byte("\x09" + secret)),
+		"unknown key kind": reviewindex.CheckKey([]byte("\x0a" + secret)),
 	} {
 		if !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: got %v, want ErrKey", name, err)
@@ -204,7 +219,7 @@ func TestRefKeyLongName(t *testing.T) {
 	}
 }
 
-// rebuild splits a valid key other than a ref key at the offsets in Spec 4 and
+// rebuild splits a valid key without a digest at the offsets in Spec 4 and
 // passes the parts to the constructor of its kind.
 func rebuild(key []byte) result {
 	s := string(key[1:])
@@ -239,7 +254,8 @@ func FuzzCheckKey(f *testing.F) {
 		"\x06" + idA + idB + idC,
 		"\x07" + idA + idB,
 		"\x08forge-1\x00" + idA,
-		"\x09" + idA,
+		"\x09" + oid + strings.Repeat("\x00", 48),
+		"\x0a" + idA,
 	} {
 		f.Add([]byte(key))
 	}
@@ -253,7 +269,7 @@ func FuzzCheckKey(f *testing.F) {
 		if len(key) > 92 {
 			t.Fatalf("CheckKey accepted %d bytes", len(key))
 		}
-		if key[0] == 2 {
+		if key[0] == 2 || key[0] == 9 {
 			return
 		}
 		if got := rebuild(key); got.err != nil || !bytes.Equal(got.key, key) {

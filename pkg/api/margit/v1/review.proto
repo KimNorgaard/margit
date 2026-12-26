@@ -116,6 +116,38 @@ message MergeBinding {
   string actor_subject = 14;
 }
 
+// ReviewCheckResult is the value of a check result record, whose key names the
+// commit and holds a digest of the context and the reporter. Readers refuse
+// unknown fields. See docs/adr/0098-required-status-checks.md.
+message ReviewCheckResult {
+  // The name of the check, 1 to 255 bytes without control characters.
+  string context = 1;
+  CheckState state = 2;
+  // Made by the client for this report, a ULID.
+  string id = 3;
+  // The sequence of the result that this one replaced, or 0 for none.
+  uint64 after = 4;
+  // Optional, at most 255 bytes.
+  string description = 5;
+  // Optional, an http or https URL of at most 1,024 bytes.
+  string target_url = 6;
+  // The service account that reported it, serviceaccount:<name>.
+  string reporter_subject = 7;
+  // The ID of the token that authenticated the report, a ULID.
+  string token_id = 8;
+}
+
+// CheckState is what a reporter said about a check. Only success passes a
+// required check.
+enum CheckState {
+  CHECK_STATE_UNSPECIFIED = 0;
+  CHECK_STATE_PENDING = 1;
+  CHECK_STATE_SUCCESS = 2;
+  CHECK_STATE_FAILURE = 3;
+  CHECK_STATE_ERROR = 4;
+  CHECK_STATE_SKIPPED = 5;
+}
+
 // ReviewChild names a node one level below the branch that holds it.
 message ReviewChild {
   // The first key in the child.

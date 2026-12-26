@@ -139,7 +139,9 @@ Storing and enforcing a policy are not built yet.
 - An admin reads and replaces the policy through the Storage API, and no role bypasses it.
 - Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
 
-[ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks, which is not built yet either.
+[ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks.
+[architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index.
+Reporting, reading and requiring checks are not built yet.
 
 - A rule names each required check and the service account that reports it.
 - A branch with required checks moves only through a merge, which needs `success` from that account for the exact source commit.
