@@ -523,6 +523,7 @@ Its log names the kind of failure without the text of the store's error.
 - `serve` reads the client secret from `-reviewer-secret-file`, and a second one from `-previous-reviewer-secret-file` while it rotates.
   Both flags need `-account-pin-file`.
   Without a secret the pod starts as usual and the route refuses every request.
+  The same secret opens the [session route](#authentication) for active accounts.
 - A pod refuses to start if a reviewer secret equals a session secret or the OIDC client secret, so none of those opens this route.
 
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
@@ -568,6 +569,11 @@ Its log names the kind of failure without the text of the store's error.
   With accounts off, or when a check can't decide, the answer is 503.
   A missing repository is 404 with the message `repository not found`.
   `pkg/client` takes any other 404 from this route for a pod of an older version, which the forge reports as 503 ([Spec 13](spec/13-storage-api.md#141-write-access)).
+- `POST /-/sessions/active-accounts` tells which of up to 100 account IDs are active, for a session whose person may write to the repository ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
+  It needs the reviewer secret besides the session secret, and checks both before it reads the body.
+  It then makes every check of the write access route, and asks the pod's one `accounts.CredentialChecker`.
+  Without a decision about the accounts the answer is 503, and never a shorter list ([Spec 13](spec/13-storage-api.md#142-active-accounts)).
+  `margit-forge` doesn't call it yet.
 - An exchange that starts after a confirmed logout fails on every pod.
   A read token issued before the logout works until it expires, at most 5 minutes later.
   Its ID is the session's, so revoking the ID or the subject ends the session and its tokens.
@@ -683,12 +689,12 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 |---|---|
 | Smart HTTP | Clone, fetch, push |
 | Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, WAL read, audit log, tokens, verify, usage |
-| Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions and checking their write access, for the forge only and off by default |
+| Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.
 The optional forge serves an API of its own for [pull requests](#forge-pull-requests).
 Smart HTTP and the Storage API use the same access tokens and the same authorizer.
-The session routes accept only the forge's client secret, which gives no access to repositories.
+The session routes accept only the forge's client secret, which gives no access to repositories, and the one for active accounts also needs the reviewer secret.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
 Compare returns the two commits it resolved from one manifest, so a client can pin a later request to them ([Spec 13](spec/13-storage-api.md#86-compare)).
 A client can also get the patch of one changed file, at most 1 MiB, between two commit IDs.

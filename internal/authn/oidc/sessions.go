@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,12 @@ const (
 	// secretLen is the size of the forge's client secret and of a SHA-256
 	// digest.
 	secretLen = 32
+
+	// reviewerClientHeader carries the forge's reviewer secret.
+	reviewerClientHeader = "Margit-Reviewer-Client"
+
+	// maxAccountIDs bounds the account IDs in one request.
+	maxAccountIDs = 100
 )
 
 var (
@@ -39,9 +46,9 @@ var (
 )
 
 // SessionsConfig configures the browser session endpoints. An error from
-// Create, Exchange, End or WriteAccess that wraps ErrInvalid refuses the
-// request, and any other error means the outcome is unknown, except those that
-// WriteAccess names.
+// Create, Exchange, End, WriteAccess or ActiveAccounts that wraps ErrInvalid
+// refuses the request, and any other error means the outcome is unknown, except
+// those that WriteAccess names.
 type SessionsConfig struct {
 	Provider *Provider
 	// ClientID is the forge's OIDC client, the only audience accepted here.
@@ -49,6 +56,9 @@ type SessionsConfig struct {
 	// Secrets are the forge's client secrets, from ParseSessionSecret. There
 	// are two while the secret rotates.
 	Secrets [][]byte
+	// ReviewerSecrets are the forge's reviewer secrets, which the active accounts
+	// route needs besides one of Secrets. Without any, it refuses every request.
+	ReviewerSecrets [][]byte
 	// Create starts a session bound to the digest of its secret. It gets the
 	// scopes of the scope map and must reduce them to read. With write, it
 	// records which of them could write.
@@ -61,7 +71,11 @@ type SessionsConfig struct {
 	// write to it. The names are valid. It refuses with ErrWriteDenied or
 	// ErrNoRepository.
 	WriteAccess func(ctx context.Context, id string, digest []byte, org, repo string) (repoID string, err error)
-	Log         *slog.Logger
+	// ActiveAccounts makes every check of WriteAccess, with the same errors, and
+	// then returns those of accountIDs that are active accounts. The IDs are valid
+	// and distinct, and at most 100.
+	ActiveAccounts func(ctx context.Context, id string, digest []byte, org, repo string, accountIDs []string) (repoID string, active []string, err error)
+	Log            *slog.Logger
 }
 
 type sessions struct{ SessionsConfig }
@@ -108,6 +122,8 @@ func (s *sessions) serve(w http.ResponseWriter, r *http.Request) {
 		route, r.Pattern = s.end, sessionsPath+"/end"
 	case sessionsPath + "/write-access":
 		route, r.Pattern = s.writeAccess, sessionsPath+"/write-access"
+	case sessionsPath + "/active-accounts":
+		route, r.Pattern = s.activeAccounts, sessionsPath+"/active-accounts"
 	default:
 		s.refuse(w, r, http.StatusNotFound, "not found", errors.New("unknown path"))
 		return
@@ -125,19 +141,25 @@ func (s *sessions) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // authenticated reports whether r carries one of the forge's secrets, in one
-// Authorization header. It compares against every secret in constant time.
+// Authorization header.
 func (s *sessions) authenticated(r *http.Request) bool {
 	h := r.Header.Values("Authorization")
 	if len(h) != 1 {
 		return false
 	}
 	scheme, cred, _ := strings.Cut(h[0], " ")
+	return strings.EqualFold(scheme, "Bearer") && accepted(cred, s.Secrets)
+}
+
+// accepted reports whether cred encodes one of secrets. It compares against
+// every secret in constant time.
+func accepted(cred string, secrets [][]byte) bool {
 	got, ok := decode32(cred)
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
+	if !ok {
 		return false
 	}
 	match := 0
-	for _, want := range s.Secrets {
+	for _, want := range secrets {
 		match |= subtle.ConstantTimeCompare(got, want)
 	}
 	return match == 1
@@ -255,6 +277,67 @@ func (s *sessions) writeAccess(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"repository_id": repoID})
 }
 
+// activeAccounts answers which of the given accounts are active, for a session
+// that may write to the repository. It checks the reviewer secret before it
+// reads the query or the body. See docs/adr/0095-browser-reviewer-assignment.md.
+func (s *sessions) activeAccounts(w http.ResponseWriter, r *http.Request) {
+	if h := r.Header.Values(reviewerClientHeader); len(h) != 1 || !accepted(h[0], s.ReviewerSecrets) {
+		s.refuseCode(w, r, "invalid_reviewer_client", "invalid client credentials", errors.New("reviewer secret"))
+		return
+	}
+	b, err := readRequest(w, r)
+	if err != nil {
+		s.malformed(w, r, err)
+		return
+	}
+	req, err := parseActiveAccounts(b)
+	if err != nil {
+		s.malformed(w, r, err)
+		return
+	}
+	repoID, active, err := s.ActiveAccounts(r.Context(), req.id, req.digest, req.org, req.repo, slices.Clone(req.accountIDs))
+	if err != nil {
+		s.fail(w, r, "invalid session", err)
+		return
+	}
+	ids := slices.DeleteFunc(req.accountIDs, func(id string) bool { return !slices.Contains(active, id) })
+	writeJSON(w, http.StatusOK, map[string]any{"repository_id": repoID, "account_ids": ids})
+}
+
+type activeAccountsRequest struct {
+	writeAccessRequest
+	accountIDs []string
+}
+
+// parseActiveAccounts parses the body of the active accounts route.
+func parseActiveAccounts(b []byte) (activeAccountsRequest, error) {
+	var req struct {
+		ID         string   `json:"id"`
+		Digest     string   `json:"digest"`
+		Org        string   `json:"org"`
+		Repo       string   `json:"repo"`
+		AccountIDs []string `json:"account_ids"`
+	}
+	if err := decodeRequest(b, &req); err != nil {
+		return activeAccountsRequest{}, err
+	}
+	access, err := checkWriteAccess(req.ID, req.Digest, req.Org, req.Repo)
+	if err != nil {
+		return activeAccountsRequest{}, err
+	}
+
+	// A nil list means that the member is missing or null.
+	if req.AccountIDs == nil || len(req.AccountIDs) > maxAccountIDs {
+		return activeAccountsRequest{}, errors.New("account_ids isn't a list of 0 to 100 account IDs")
+	}
+	for i, id := range req.AccountIDs {
+		if !ulid.Valid(id) || slices.Contains(req.AccountIDs[:i], id) {
+			return activeAccountsRequest{}, errors.New("invalid or repeated account ID")
+		}
+	}
+	return activeAccountsRequest{access, req.AccountIDs}, nil
+}
+
 type writeAccessRequest struct {
 	id        string
 	digest    []byte
@@ -272,11 +355,16 @@ func parseWriteAccess(b []byte) (writeAccessRequest, error) {
 	if err := decodeRequest(b, &req); err != nil {
 		return writeAccessRequest{}, err
 	}
-	digest, ok := decode32(req.Digest)
-	if !ok || !ulid.Valid(req.ID) || names.CheckOrg(req.Org) != nil || names.CheckRepo(req.Repo) != nil {
+	return checkWriteAccess(req.ID, req.Digest, req.Org, req.Repo)
+}
+
+// checkWriteAccess checks the members that name a session and a repository.
+func checkWriteAccess(id, digest, org, repo string) (writeAccessRequest, error) {
+	d, ok := decode32(digest)
+	if !ok || !ulid.Valid(id) || names.CheckOrg(org) != nil || names.CheckRepo(repo) != nil {
 		return writeAccessRequest{}, errors.New("invalid session ID, digest or repository name")
 	}
-	return writeAccessRequest{req.ID, digest, req.Org, req.Repo}, nil
+	return writeAccessRequest{id, d, org, repo}, nil
 }
 
 // readSession reads the body of the token and end routes. It answers the
@@ -338,9 +426,7 @@ func (s *sessions) fail(w http.ResponseWriter, r *http.Request, msg string, err 
 		return
 	}
 	if errors.Is(err, ErrWriteDenied) {
-		// The code tells this 403 from that of a wrong secret.
-		s.logRefusal(r, http.StatusForbidden, err)
-		writeJSON(w, http.StatusForbidden, map[string]string{"code": "write_denied", "message": "write denied", "request_id": requestid.FromContext(r.Context())})
+		s.refuseCode(w, r, "write_denied", "write denied", err)
 		return
 	}
 	if errors.Is(err, ErrNoRepository) {
@@ -360,6 +446,13 @@ func (s *sessions) fail(w http.ResponseWriter, r *http.Request, msg string, err 
 func (s *sessions) refuse(w http.ResponseWriter, r *http.Request, status int, msg string, reason error) {
 	s.logRefusal(r, status, reason)
 	s.error(w, r, status, msg)
+}
+
+// refuseCode is refuse with 403 and a code, which tells it from the 403 of a
+// wrong session secret.
+func (s *sessions) refuseCode(w http.ResponseWriter, r *http.Request, code, msg string, reason error) {
+	s.logRefusal(r, http.StatusForbidden, reason)
+	writeJSON(w, http.StatusForbidden, map[string]string{"code": code, "message": msg, "request_id": requestid.FromContext(r.Context())})
 }
 
 func (s *sessions) logRefusal(r *http.Request, status int, reason error) {

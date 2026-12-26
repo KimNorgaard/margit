@@ -306,6 +306,48 @@ func FuzzSessionWriteAccessRequest(f *testing.F) {
 	})
 }
 
+// FuzzSessionActiveAccountsRequest checks every active accounts request that
+// parses against the members of its body.
+func FuzzSessionActiveAccountsRequest(f *testing.F) {
+	good := activeBody(accountULID, sessionULID)
+	for _, s := range []string{
+		good,
+		activeBody(),
+		activeBody(accountULID, accountULID),
+		activeBody("x"),
+		activeBody(accountULIDs(maxAccountIDs + 1)...),
+		`{"account_ids":null,` + writeAccessBody(sessionULID, b64(9), "acme", "app")[1:],
+		`{"account_ids":[null],` + writeAccessBody(sessionULID, b64(9), "acme", "app")[1:],
+		`{"account_ids":[],` + good[1:],
+		writeAccessBody(sessionULID, b64(9), "acme", "app"),
+		`null`,
+		``,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := parseActiveAccounts(b)
+		if err != nil {
+			if !reflect.DeepEqual(req, activeAccountsRequest{}) {
+				t.Fatalf("%+v with error %v", req, err)
+			}
+			return
+		}
+		ids, seen := []any{}, map[string]bool{}
+		for _, id := range req.accountIDs {
+			if !ulid.Valid(id) || seen[id] {
+				t.Fatalf("%q parsed with account %q", b, id)
+			}
+			ids, seen[id] = append(ids, id), true
+		}
+		want := map[string]any{"id": req.id, "digest": base64.RawURLEncoding.EncodeToString(req.digest), "org": req.org, "repo": req.repo, "account_ids": ids}
+		if !reflect.DeepEqual(members(t, b), want) || len(ids) > maxAccountIDs || !ulid.Valid(req.id) || len(req.digest) != secretLen ||
+			names.CheckOrg(req.org) != nil || names.CheckRepo(req.repo) != nil {
+			t.Fatalf("%q parsed as %+v", b, req)
+		}
+	})
+}
+
 func members(t *testing.T, b []byte) map[string]any {
 	t.Helper()
 	var m map[string]any

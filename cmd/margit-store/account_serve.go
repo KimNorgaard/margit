@@ -30,7 +30,7 @@ type accountServeConfig struct {
 	mode    accounts.Mode
 	archive archiveConfig
 
-	// The active accounts route refuses every request without reviewerSecretFile.
+	// The active accounts routes refuse every request without reviewerSecretFile.
 	reviewerSecretFile     string
 	prevReviewerSecretFile string
 }
@@ -39,7 +39,7 @@ func addAccountServeFlags(fs *flag.FlagSet, c *accountServeConfig) {
 	fs.StringVar(&c.pinFile, "account-pin-file", "", "`file` with the unchanged pin that account recover printed; enables accounts")
 	fs.StringVar((*string)(&c.mode), "account-provisioning", string(accounts.DefaultMode), "who may bind a person without an account, `mode` restricted, automatic or disabled")
 	addArchiveFlags(fs, &c.archive, "required with -account-pin-file")
-	fs.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the secret the forge sends to the active accounts route, 32 random bytes in unpadded URL-safe base64; needs -account-pin-file")
+	fs.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the secret the forge sends to the active accounts routes, 32 random bytes in unpadded URL-safe base64; needs -account-pin-file")
 	fs.StringVar(&c.prevReviewerSecretFile, "previous-reviewer-secret-file", "", "`file` with a second accepted secret, for rotating -reviewer-secret-file")
 }
 
@@ -78,8 +78,8 @@ func (c accountServeConfig) check(fs *flag.FlagSet, liveBucket, issuer string) s
 
 var errReviewerSecretReused = errors.New("the reviewer secrets must differ from the session secrets and the OIDC client secret")
 
-// readReviewerSecrets reads the secrets that the active accounts route accepts.
-// It needs the other secrets in f, because none of them may open this route too.
+// readReviewerSecrets reads the secrets that the active accounts routes accept.
+// It needs the other secrets in f, because none of them may open these routes too.
 func (f *authSetup) readReviewerSecrets(c accountServeConfig) error {
 	secrets, err := readForgeSecrets("reviewer secret", c.reviewerSecretFile, c.prevReviewerSecretFile)
 	if err != nil {

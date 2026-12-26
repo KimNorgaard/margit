@@ -469,7 +469,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts route](#active-accounts-route) takes the reviewer secret besides an access token. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -1283,12 +1283,16 @@ Both commands work in every provisioning mode, once every pod has accounts on.
 ### Active accounts route
 
 `POST /-/api/v1/repos/<org>/<repo>/active-accounts` tells the forge which of the account IDs it sends are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
-It is closed by default, and no other feature needs it.
-`margit-forge` has no setting for it yet.
+It is closed by default, and the [pull request API](#pull-request-api) of `margit-forge` needs it to check write access.
+Without the secret on storage, every attempt to open, refresh or close a pull request or to comment through that API is 503.
+Set the same secret in `-reviewer-secret-file` of `margit-forge serve`, which turns that API on.
+
+The same secret opens `POST /-/sessions/active-accounts`, which takes a browser session in place of the access token ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
+That route also needs the [sign-in](#sign-in) flags of storage, and `margit-forge` doesn't call it yet.
 
 | Flag of `margit-store serve` | Default | Meaning |
 |---|---|---|
-| `-reviewer-secret-file` | empty | File with the reviewer secret, which opens the route. Needs `-account-pin-file` |
+| `-reviewer-secret-file` | empty | File with the reviewer secret, which opens both routes. Needs `-account-pin-file` |
 | `-previous-reviewer-secret-file` | empty | File with a second accepted reviewer secret, only while it rotates |
 
 The secret is 32 random bytes in unpadded URL-safe base64:
@@ -1302,7 +1306,7 @@ openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > reviewer-secret
   The pod refuses to start if it equals a session secret or the secret in `-oidc-client-secret-file`.
 - The pod also refuses to start if a file is missing or malformed, or if either flag is given without `-account-pin-file`.
 - The secret alone gives no access.
-  Each request also needs the access token of a person with an account and write access to the repository.
+  Each request also needs the access token, or the session secret and a browser session, of a person with an account and write access to the repository.
 - The pod reads the files only at startup, so a changed Secret needs a rollout.
 - Upgrade every storage pod before you add the flags, because an older pod exits on them.
 - Remove both flags when you remove `-account-pin-file`.
