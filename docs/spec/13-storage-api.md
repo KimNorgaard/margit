@@ -611,10 +611,11 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 | `set_visibility` | `old` and `new`, each `public` or `private` |
 | `enable_review` | `marker`, the review marker of the repository ([Spec 4, Data formats](04-formats.md), section 4.7) |
 
-Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in three cases where none is.
+Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in four cases where none is.
 The first is an entry body this server doesn't know.
 The second is a registration, `RegisterPullRequest` or `RegisterVersion` ([Spec 4, Data formats](04-formats.md), section 4.8).
 The third is a `SetRefPolicy` entry, because `WALEntry` has no field for one yet.
+The fourth is a `ReportCheck` entry ([Spec 4, Data formats](04-formats.md), section 4.10).
 `ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
 `WALEntry` leaves out the `actor_account_id` of the stored entry.
@@ -627,6 +628,11 @@ Storage can't tell the two cases apart, so the log hides the content of every re
 
 The entry still appears with its other fields, because leaving it out would be a silent hole.
 A reader therefore learns that the `actor` changed something at that `time`, and can guess that it was a registration.
+
+A check result counts only while the review markers match and the review index is complete ([ADR 0098](../adr/0098-required-status-checks.md#reporter-and-report)).
+WAL read checks neither, so a result in the log could look current after a restore.
+
+- A server MUST NOT return the commit of a `ReportCheck` or any value of its result in a `WALEntry`, apart from the entry's own `actor`, `actor_token_id` and `seq`.
 
 ## 10. Audit log
 
@@ -775,7 +781,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
-   `EnableReview`, `RegisterPullRequest` and `RegisterVersion` change neither these three nor the policy, so there is nothing to undo.
+   `EnableReview`, `RegisterPullRequest`, `RegisterVersion` and `ReportCheck` change neither these three nor the policy, so there is nothing to undo.
    `SetRefPolicy` requires the policy to be `new`, which its own `ref_policy_sha384` covers, and sets it to `old`.
    Every entry requires the policy to match its `ref_policy_sha384`, where an empty one means no policy.
    The replay takes the policy to start from out of the first entry, because the walk has compared that entry with the manifest.

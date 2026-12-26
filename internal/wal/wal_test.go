@@ -119,7 +119,7 @@ func TestEnableReviewRefused(t *testing.T) {
 // Sequence 1 is always the CreateRepository entry.
 func TestReviewSequence(t *testing.T) {
 	for name, e := range map[string]*margitv1.Entry{
-		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(), "set ref policy": setPolicy(t),
+		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(), "set ref policy": setPolicy(t), "report check": reportCheck(),
 	} {
 		for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
 			e.Seq = seq
@@ -476,7 +476,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), setPolicy(f)} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), setPolicy(f), reportCheck()} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)

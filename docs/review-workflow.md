@@ -17,7 +17,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   Accepted ADRs cover the API and the browser, but neither is finished.
   The code for opting in and withdrawing checks the consent value of ADR [0097], but production code doesn't serve its routes.
 - The Forge API refuses to open, refresh, comment or close without the intent value of ADR [0099], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
-- Required checks have an accepted ADR, [0098], but only the format of a result in the review index is built, and nothing writes one.
+- Required checks have an accepted ADR, [0098], but only the format of a result in the review index and its WAL entry are built, and nothing writes them.
 
 ## How to update
 
@@ -201,6 +201,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **C4. Check formats.** The entry body `ReportCheck`, record kind 9 in the review index and `required_checks` in a rule.
     - Needs C1 and P1.
     - Merged so far: record kind 9 in the review index, with a fuzz target for its decoder (`FuzzDecodeCheckResult`).
+      The entry body `ReportCheck`, which WAL read shows without its content and `verify` handles.
+      `required_checks` and its hash are missing.
     - Done when `ref_policy_sha384` covers the checks and a rule without any keeps its byte form, the limits on pairs hold, the record decoder has a fuzz target, and WAL read and `verify` handle the body.
 - [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
     - Needs C4, P2 and S14.

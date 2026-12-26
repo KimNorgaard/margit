@@ -579,14 +579,47 @@ func TestVerifyRegisterCorrupt(t *testing.T) {
 	}
 }
 
-// A log that starts with a signed review or ref policy entry has no creation. The
+// checkReport returns an entry without a sequence that reports a check.
+func checkReport() *margitv1.Entry {
+	const subject, tokenID = "serviceaccount:ci", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+	return &margitv1.Entry{Actor: subject, ActorTokenId: tokenID, Body: &margitv1.Entry_ReportCheck{ReportCheck: &margitv1.ReportCheck{
+		Commit: strings.Repeat("d", 40),
+		Result: &margitv1.ReviewCheckResult{
+			Context: "ci/build", State: margitv1.CheckState_CHECK_STATE_SUCCESS, Id: "01ARYZ6S41TSV4RRFFQ69G5FA6",
+			Description: "passed", TargetUrl: "https://ci.example/1", ReporterSubject: subject, TokenId: tokenID,
+		},
+	}}}
+}
+
+// A signed report that names another reporter than the entry's actor is damage
+// in its own entry.
+func TestVerifyReportCheckCorrupt(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	m.Seq++
+	e := checkReport()
+	e.Seq, e.RepoId, e.StateSha384, e.Actor = m.GetSeq(), v.id, stateHash(t, m), "serviceaccount:other"
+	raw, err := proto.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := v.putSigned(t, m.GetSeq(), raw)
+	m.Entries = append(m.GetEntries(), d)
+	v.putManifest(t, m)
+	rep := v.report(t)
+	if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, "the reporter isn't the entry's actor") {
+		t.Errorf("problems %v, want the reporter of %s", rep.Problems, d.GetKey())
+	}
+}
+
+// A log that starts with a signed review, ref policy or check entry has no creation. The
 // entry is valid apart from its sequence, and its state hash matches the manifest.
 func TestVerifyReviewWithoutCreation(t *testing.T) {
 	pr, ver := registrations()
 	enable := &margitv1.Entry{Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}}}
 	policy := &margitv1.Entry{}
 	setsPolicy(t, policy, nil, mainPolicy("01JF000000000000000000000P", 1))
-	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver, "set ref policy": policy} {
+	for name, e := range map[string]*margitv1.Entry{"enable review": enable, "pull request": pr, "version": ver, "set ref policy": policy, "report check": checkReport()} {
 		t.Run(name, func(t *testing.T) {
 			v := newVerifyEnv(t)
 			m := proto.CloneOf(read(t, v.env, v.id).Manifest)

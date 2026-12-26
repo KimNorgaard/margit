@@ -65,7 +65,7 @@ func DecodeCheckResult(r Record) (*margitv1.ReviewCheckResult, error) {
 	if err := decodeValue(r, kindCheckResult, c); err != nil {
 		return nil, err
 	}
-	if err := checkStoredState(r.UncheckedValue); err != nil {
+	if err := CheckStoredState(r.UncheckedValue); err != nil {
 		return nil, fmt.Errorf("%w: check result: %w", ErrRecord, err)
 	}
 	if err := checkCheckResult(r.Seq, c); err != nil {
@@ -78,10 +78,10 @@ func DecodeCheckResult(r Record) (*margitv1.ReviewCheckResult, error) {
 	return c, nil
 }
 
-// checkStoredState refuses a state in the encoded result b that decoding would
-// cut to its low 32 bits, because the rest could read as success. b has been
-// decoded before.
-func checkStoredState(b []byte) error {
+// CheckStoredState refuses a state in the encoded result b that decoding would
+// cut to its low 32 bits, because the rest could read as success. It checks every
+// occurrence of the state and nothing else about the result.
+func CheckStoredState(b []byte) error {
 	const stateField = 2
 
 	for len(b) > 0 {

@@ -812,6 +812,7 @@ Two reporters that use the same name for a check therefore have separate records
 
 `ReviewCheckResult` is the `value` of a check result record.
 The `seq` of that record is the commit that recorded the report.
+The entry of that commit holds the same message (Section 4.10).
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -971,6 +972,7 @@ flowchart LR
     regpr["RegisterPullRequest"]
     regver["RegisterVersion"]
     pol["SetRefPolicy"]
+    check["ReportCheck"]
 
     se --> raw
     se --> sigs
@@ -984,6 +986,7 @@ flowchart LR
     entry --> regpr
     entry --> regver
     entry --> pol
+    entry --> check
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -1037,6 +1040,7 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 21 | `register_pull_request` | `RegisterPullRequest` | `oneof body` case for registering a pull request with its first version. |
 | 22 | `register_version` | `RegisterVersion` | `oneof body` case for registering a later version of a pull request. |
 | 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
+| 27 | `report_check` | `ReportCheck` | `oneof body` case for the reported result of a check. |
 
 Fields 23 to 25 are taken by the other review entries of [ADR 0089](../adr/0089-review-index.md#commits), which are not specified yet.
 
@@ -1281,6 +1285,39 @@ An entry that breaks a rule can't say which policy applied, so nothing may use t
 - A reader MUST reject an entry as corrupt if `old` or `new` takes more than 61,440 stored bytes, before it decodes the entry.
   The size is counted as in Section 3.6, for `old` and `new` separately, and all occurrences of each count together here too.
 - A writer MUST NOT sign an entry that a reader rejects under these rules.
+
+### 4.10. ReportCheck
+
+`ReportCheck` records the result that a service account reported for one commit ([ADR 0098](../adr/0098-required-status-checks.md)).
+The review index holds only the current result of each check, so the log is the only place that shows the earlier ones.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `commit` | `string` | OID of the commit that was checked. |
+| 2 | `result` | `ReviewCheckResult` | The value of the check result record. |
+
+A `ReportCheck` is valid if it follows these rules.
+
+- `commit` is an OID (Section 1), and `result` follows the rules of Section 3.5.12, which allow no unknown field.
+  The `seq` of the record is that of the entry, so `after` is below it.
+- `reporter_subject` equals the entry's `actor`, and `token_id` equals its `actor_token_id`.
+  A rule trusts one reporter, so an entry that names another one could pass a check for it.
+- The entry's `actor_account_id` is empty, because a service account has no human account (Section 4.2).
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+
+Refs, default branch, visibility and ref policy stay as they are.
+`state_sha384` therefore equals that of the entry below if that entry has one, and `ref_policy_sha384` always equals that of the entry below.
+
+- A reader MUST reject an entry with an invalid `ReportCheck` as corrupt.
+- A reader MUST reject an entry as corrupt if any `state` in its stored `report_check` fields is outside the range of an `int32`, even if a later field replaces it.
+  The reason is that of Section 3.5.12.
+  The reader also rejects the entry if `report_check` or `result` has another wire type than in the tables.
+- A writer MUST NOT sign an entry with a `ReportCheck` that a reader rejects.
+
+These rules look at one entry.
+They don't show that the repository has the commit, that the reporter was allowed to report or that `after` names the result that was replaced.
+No server writes this entry yet.
+The commit that does is not specified yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -1894,6 +1931,7 @@ message Entry {
     RegisterVersion register_version = 22;
     // ADR 0089 assigns 23 to 25 to more review entries.
     SetRefPolicy set_ref_policy = 26;
+    ReportCheck report_check = 27;
   }
 }
 
@@ -1967,6 +2005,18 @@ message SetRefPolicy {
   RefPolicy old = 1;
   // Never unset, and its revision differs from the one of old.
   RefPolicy new = 2;
+}
+
+// ReportCheck records the result of a check for one commit. The entry's actor
+// is the reporter. No release writes it yet. Readers refuse an entry whose
+// result breaks the rules of its record. See
+// docs/adr/0098-required-status-checks.md.
+message ReportCheck {
+  // The full OID of the commit.
+  string commit = 1;
+  // The value of the check result record. Its reporter_subject and token_id are
+  // the entry's actor and actor_token_id.
+  ReviewCheckResult result = 2;
 }
 ```
 
