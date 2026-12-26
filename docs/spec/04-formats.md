@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -508,6 +508,9 @@ With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and l
 A registration MAY keep the nodes of its own lookups for its commit in the same way and under the same limit.
 Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
 The commit changes at most two of these paths, and 1 MiB has room for at least seven.
+An approval and a withdrawal keep the nodes of their lookups in the same way.
+An approval can read 1,000 paths to introducer records, so the writer first looks up the operation record and the approval record.
+Their paths are the ones that the commit changes, so an attempt reads each node on them once, even if the 16 MiB are full.
 Nodes past both limits aren't kept, and the commit reads those it needs from the store again.
 A lookup that fails drops every node that was kept, because the error can come from damaged bytes.
 
@@ -538,7 +541,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest` and `RegisterVersion` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest`, `RegisterVersion`, `Approve` and `Withdraw` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -552,6 +555,11 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - A writer MUST refuse to commit either entry if it may not raise `through_seq` under the rules above.
   A push commits without its records in such a repository, because Git access goes on after a restore.
   A registration without its records would be in the log and in no index, and nobody could approve it.
+- A writer that raises `through_seq` for an `Approve` or a `Withdraw` entry MUST write the approval or withdrawal record and the operation record in the same commit.
+  The operation record is the receipt (Section 3.5.11), and a decision without one would run again when its client retries.
+  These entries move no ref and introduce no commit, so they have no other records.
+- A writer MUST refuse to commit an `Approve` or a `Withdraw` entry if it may not raise `through_seq` under the rules above.
+  A withdrawal in the log and in no index would leave the approval counting.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
 A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
@@ -634,7 +642,7 @@ A root that names a missing node would make every later change on that path fail
 
 The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
 Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
-Only pushes and registrations can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
+Only pushes, registrations, approvals and withdrawals can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
 
 #### 3.5.7. Observations
 
@@ -775,7 +783,8 @@ An approval and a withdrawal have keys of the same form, so without that rule on
 A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
 Section 3.5.13 has the rules that the index decides when a reviewer approves.
-The checks for withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that writes either record, but no server takes a request for one yet.
+The checks for counting approvals are not specified yet.
 
 #### 3.5.10. Merge bindings
 
@@ -908,7 +917,8 @@ The rule of Section 3.5.8 for a key of another kind applies here too.
 A valid record shows only that its fields are well formed and agree with each other.
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
-How storage answers a retry is not specified yet, and no commit writes these records yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, but no server takes a request for one yet.
+How storage does this for a merge or a cancellation is not specified yet, and no commit writes their records yet.
 
 #### 3.5.12. Check result records
 
@@ -1024,7 +1034,8 @@ The person who registered a later version may approve it if they neither opened 
 A reviewer may approve the same version again, and the new record replaces the old one.
 
 These rules don't cover the caller's account and access, the marker, whether the index is current, or a retry of an earlier request.
-How storage takes an approval or a withdrawal, and how a merge counts approvals, are not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says when the writer checks the marker, the index and a retry.
+Who may send an approval or a withdrawal, and how a merge counts approvals, are not specified yet.
 
 ### 3.6. Ref policy
 
@@ -1529,7 +1540,7 @@ These rules look at one entry.
 They don't show that the version is registered with these refs and commits, that `latest_withdrawal_seq` names a withdrawal, that the digest is that of the request, or that the person may approve or withdraw.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines how the digest is computed.
 No server writes these entries yet.
-The commit that does is not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that does.
 
 ### 4.10. SetRefPolicy
 

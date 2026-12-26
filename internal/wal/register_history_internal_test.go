@@ -348,22 +348,47 @@ func (s *podStore) Get(ctx context.Context, key string, v objectstore.Version) (
 	return s.slowStore.Get(ctx, key, v)
 }
 
-// regHistory records calls on a clock that counts them, so calls that take no time
+// callHistory records calls on a clock that counts them, so calls that take no time
 // in a synctest bubble still have an order.
-type regHistory struct {
+type callHistory struct {
 	clock atomic.Int64
 	mu    sync.Mutex
 	ops   []porcupine.Operation
 }
 
-func (h *regHistory) add(client int, in regIn, out regOut, call int64) {
+// record adds a call that began at call and ends now, or never if its outcome is
+// unknown.
+func (h *callHistory) record(client int, in, out any, unknown bool, call int64) {
 	ret := h.clock.Add(1)
-	if out.result == regUnknown {
+	if unknown {
 		ret = math.MaxInt64
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.ops = append(h.ops, porcupine.Operation{ClientId: client, Input: in, Output: out, Call: call, Return: ret})
+}
+
+// check fails the test unless the calls are linearizable under m.
+func (h *callHistory) check(t *testing.T, m porcupine.Model) {
+	t.Helper()
+	res, info := porcupine.CheckOperationsVerbose(m, h.ops, time.Minute)
+	if res == porcupine.Ok {
+		return
+	}
+
+	// Kept with go test -artifacts.
+	path := t.ArtifactDir() + "/history.html"
+	if err := porcupine.VisualizePath(m, info, path); err == nil {
+		t.Logf("history written to %s", path)
+	}
+	t.Fatalf("history is %s", res)
+}
+
+// regHistory is the history of registrations.
+type regHistory struct{ callHistory }
+
+func (h *regHistory) add(client int, in regIn, out regOut, call int64) {
+	h.record(client, in, out, out.result == regUnknown, call)
 }
 
 // results returns the results of o, in order.
@@ -524,15 +549,8 @@ func raceRegistrations(t *testing.T, contested regOp, crash *podCrash, faults ..
 		t.FailNow()
 	}
 
-	res, info := porcupine.CheckOperationsVerbose(registerModel(initial), h.ops, time.Minute)
-	if res != porcupine.Ok {
-		// Kept with go test -artifacts.
-		path := t.ArtifactDir() + "/history.html"
-		if err := porcupine.VisualizePath(registerModel(initial), info, path); err == nil {
-			t.Logf("history written to %s", path)
-		}
-		t.Fatalf("history is %s, final log %v", res, final)
-	}
+	t.Logf("final log %v", final)
+	h.check(t, registerModel(initial))
 
 	// Two pull requests with their first versions, the contested later version and
 	// one version of each client.
