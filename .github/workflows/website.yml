@@ -1,0 +1,40 @@
+---
+# Publishes website/ to GitHub Pages at https://margit.cloud.
+name: website
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - website/**
+      - docs/brand/**
+      - justfile
+      - .github/workflows/website.yml
+  workflow_dispatch:
+permissions: {}
+
+# A deployment that has started runs to the end.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-just
+      - run: just website
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist/website
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
