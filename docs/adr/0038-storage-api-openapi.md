@@ -1,6 +1,6 @@
 # 0038. Storage API described by OpenAPI
 
-- Status: accepted
+- Status: accepted, the decoder's error text in a 400 for a malformed body, only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#266](https://github.com/KimNorgaard/margit/issues/266)
 

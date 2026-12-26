@@ -1,6 +1,6 @@
 # 0026. Audit log
 
-- Status: accepted, operators issuing and revoking tokens in a storage pod superseded by [0040](0040-cli-commands-and-client.md)
+- Status: accepted, operators issuing and revoking tokens in a storage pod superseded by [0040](0040-cli-commands-and-client.md), the values of `actor` in "Who acted", only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md)
 - Date: 2026-12-12
 - Feature: Audit log (phase 1), [#23](https://github.com/KimNorgaard/margit/issues/23)
 - Supersedes: the `margit-store token issue` and `token revoke` flags in [0022](0022-access-tokens.md)
