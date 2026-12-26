@@ -595,6 +595,10 @@ The code that registers works as follows.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
 
+`reviewindex.CheckEligible` decides from the index whether an account may approve a registered version ([Spec 4](spec/04-formats.md#3513-checking-an-approval), [ADR 0086](adr/0086-approval-attestations.md)).
+It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
+Nothing calls it yet, and no route takes an approval.
+
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
 - The request names the exact subject of the person's access tokens, and a reactivation also the event ID of the suspension it lifts.
