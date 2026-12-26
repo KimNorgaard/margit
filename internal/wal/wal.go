@@ -135,6 +135,9 @@ func unmarshalEntry(b []byte) (*margitv1.Entry, error) {
 	if err := checkStoredPolicies(b); err != nil {
 		return nil, err
 	}
+	if err := checkStoredReport(b); err != nil {
+		return nil, fmt.Errorf("report check: %w", err)
+	}
 	e := &margitv1.Entry{}
 	if err := proto.Unmarshal(b, e); err != nil {
 		return nil, err
@@ -150,14 +153,15 @@ func unmarshalEntry(b []byte) (*margitv1.Entry, error) {
 // there.
 func needsCreation(e *margitv1.Entry) bool {
 	switch e.GetBody().(type) {
-	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion, *margitv1.Entry_SetRefPolicy:
+	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion, *margitv1.Entry_SetRefPolicy, *margitv1.Entry_ReportCheck:
 		return true
 	}
 	return false
 }
 
-// checkBody returns an error if e has a review body with invalid values, sets a
-// ref policy that checkSetRefPolicy refuses, or has either body below sequence 2.
+// checkBody returns an error if e has a review or check body with invalid values,
+// sets a ref policy that checkSetRefPolicy refuses, or has one of these bodies
+// below sequence 2.
 // It accepts every other body, unknown ones included.
 func checkBody(e *margitv1.Entry) error {
 	if needsCreation(e) && e.GetSeq() < 2 {
@@ -189,6 +193,13 @@ func checkBody(e *margitv1.Entry) error {
 		}
 	case *margitv1.Entry_SetRefPolicy:
 		return checkSetRefPolicy(e)
+	case *margitv1.Entry_ReportCheck:
+		if b == nil {
+			return errors.New("report check: nil body")
+		}
+		if err := checkReportCheck(e, b.ReportCheck); err != nil {
+			return fmt.Errorf("report check: %w", err)
+		}
 	}
 	return nil
 }

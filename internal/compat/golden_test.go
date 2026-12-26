@@ -246,6 +246,9 @@ func (g *golden) checkSeen() {
 		// No release writes them before the registration routes exist.
 		"margit.v1.RegisterPullRequest": true,
 		"margit.v1.RegisterVersion":     true,
+
+		// No release writes it before the route that reports checks exists.
+		"margit.v1.ReportCheck": true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()

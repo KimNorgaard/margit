@@ -81,8 +81,12 @@ func removePolicy(m *margitv1.Manifest) {
 // retries. Each stored entry must sign the ref policy and the review state of its
 // own manifest, and the guard must accept that manifest and no other policy.
 func TestAttemptSignsRefPolicy(t *testing.T) {
-	const id = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+	const (
+		id                   = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+		reporterCredentialID = "01ARYZ6S41TSV4RRFFQ69G5FA2"
+	)
 	actor := Actor{Subject: authn.HumanSubject("https://issuer.example", "alice"), AccountID: "01ARYZ6S41TSV4RRFFQ69G5FA0"}
+	reporter := Actor{Subject: "serviceaccount:ci", TokenID: reporterCredentialID}
 	version := &margitv1.ReviewVersion{
 		AuthorAccountId: actor.AccountID, AuthorSubject: actor.Subject,
 		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
@@ -102,7 +106,18 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 			FirstVersion: version,
 		}}},
 		"register version": {Body: &margitv1.Entry_RegisterVersion{RegisterVersion: &margitv1.RegisterVersion{PullRequestId: id, VersionId: id, Version: version}}},
+		"report check": {Body: &margitv1.Entry_ReportCheck{ReportCheck: &margitv1.ReportCheck{
+			Commit: strings.Repeat("a", 40),
+			Result: &margitv1.ReviewCheckResult{
+				Context: "ci/build", State: margitv1.CheckState_CHECK_STATE_SUCCESS, Id: id,
+				ReporterSubject: reporter.Subject, TokenId: reporter.TokenID,
+			},
+		}}},
 	} {
+		actor := actor
+		if e.GetReportCheck() != nil {
+			actor = reporter
+		}
 		for name, review := range map[string]bool{"without review": false, "with review": true} {
 			t.Run(body+"/"+name, func(t *testing.T) {
 				s, w, snap := reviewSnapshot(t)

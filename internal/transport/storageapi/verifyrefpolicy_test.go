@@ -51,6 +51,12 @@ func keepsState(e *margitv1.Entry, hash []byte) {
 	e.RefPolicySha384 = hash
 }
 
+// reportsCheck makes e an entry that reports a check and signs the policy hash.
+func reportsCheck(e *margitv1.Entry, hash []byte) {
+	r := checkReport()
+	e.Actor, e.ActorTokenId, e.ActorAccountId, e.Body, e.RefPolicySha384 = r.GetActor(), r.GetActorTokenId(), "", r.GetBody(), hash
+}
+
 // add appends an entry that keeps the state of m, after edit.
 func (v *reviewVerify) add(t *testing.T, edit func(e *margitv1.Entry)) {
 	t.Helper()
@@ -121,6 +127,14 @@ func TestVerifyRefPolicyHash(t *testing.T) {
 			t.Helper()
 			v.resign(t, 1, func(e *margitv1.Entry) { setsPolicy(t, e, nil, mainPolicy(revision, 0)) })
 		}, []problem{{1, replayed}}},
+		"check report": {func(t *testing.T, v *reviewVerify, hash []byte) {
+			t.Helper()
+			v.resign(t, 0, func(e *margitv1.Entry) { reportsCheck(e, hash) })
+		}, nil},
+		"check report without the policy": {func(t *testing.T, v *reviewVerify, _ []byte) {
+			t.Helper()
+			v.resign(t, 0, func(e *margitv1.Entry) { reportsCheck(e, nil) })
+		}, []problem{{0, added}, {1, replayed}}},
 		"never set": {func(t *testing.T, v *reviewVerify, hash []byte) {
 			t.Helper()
 			v.resign(t, 1, func(e *margitv1.Entry) { keepsState(e, hash) })

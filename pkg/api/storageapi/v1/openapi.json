@@ -2438,7 +2438,7 @@
       },
       "WALEntry": {
         "type": "object",
-        "description": "One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, or for a body this server doesn't know.",
+        "description": "One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, for a check report, or for a body this server doesn't know.",
         "properties": {
           "seq": {
             "type": "integer",

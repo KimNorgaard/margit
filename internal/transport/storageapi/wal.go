@@ -157,6 +157,9 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 	case *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion:
 		// No API may show a pending registration, and storage can't tell whether
 		// the forge published one. See docs/adr/0090-browser-review-actions.md.
+	case *margitv1.Entry_ReportCheck:
+		// The log doesn't compare markers, so a result from before a restore would
+		// look current. See docs/adr/0098-required-status-checks.md.
 	}
 	return out
 }
