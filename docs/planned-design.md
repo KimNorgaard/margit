@@ -173,7 +173,7 @@ That is a later ADR.
 
 | What | Proves | Mechanism |
 |---|---|---|
-| Commit signature | Who authored the commit | SSH first. GPG, x509 and gitsign later |
+| Commit signature | Who holds the key that signed the commit, which can be someone else than the author it names | SSH first ([ADR 0104](adr/0104-ssh-commit-signatures.md)). The [keys](architecture.md#signer-keys) exist, and checking signatures is not built yet. GPG, x509 and gitsign later |
 | Ref-update record | Who moved the ref, from which OID to which | Push certificate (`git push --signed`) verified in `pre-receive`. The WAL entry records the signer, or the authenticated principal for unsigned pushes |
 | Approval | A reviewer approved a head commit for a target ref | Typed WAL entry |
 | Status check | A CI system reported a result for a commit | Typed WAL entry, posted through the Storage API |

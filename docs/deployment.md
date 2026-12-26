@@ -269,16 +269,22 @@ Rotate signing keys in two rollouts ([Spec 7 §8](spec/07-signatures.md#8-rotati
 
 1. Add the new key IDs to `-trusted-key-ids` and roll out, with the old private keys still mounted.
 1. Replace the private keys in the Secret and roll out again.
+1. If you use [signer keys](#signer-keys), run `margit-store signer-keys sign` in a new pod.
 
 One rollout that does both lets a new pod sign entries that old pods don't trust yet, and the old pods reject those entries until they restart.
 
 A compromised key is revoked, not retired ([ADR 0031](adr/0031-signing-key-revocation.md), [Spec 7 §9](spec/07-signatures.md#9-revocation)):
 
 1. Rotate to new keys as above, so no pod signs with the compromised pair.
+   Don't run `margit-store signer-keys sign` yet, because it would sign a forged object with the new keys.
 1. In a pod, run `margit-store key revoke -key-ids <ml-dsa-id>,<ecdsa-id> -before <RFC 3339 time>` with the pod's store and key flags, and without `-write`.
    It reports what the pair signed before and after `-before`.
 1. Choose `-before` from the report and run it again with `-write`.
    It writes an audit event and the endorsements of the messages signed before that time.
+1. If you use [signer keys](#signer-keys), decide whether to trust the live object.
+   If the holder of the compromised keys could write to the bucket, [restore the signer keys](recovery.md#restore-the-signer-keys) in the next rollout.
+   Otherwise run `margit-store signer-keys sign` in a new pod now.
+   Without either, pods refuse the object after the next step.
 1. Move both IDs from `-trusted-key-ids` to `-revoked-key-ids` on every pod and roll out.
 
 After the rollout, pods refuse a repository whose newest WAL entry the revoked pair signed without an endorsement, because they can't tell it from a forgery ([ADR 0052](adr/0052-signed-state-hash.md)).
@@ -1280,6 +1286,56 @@ Both commands work in every provisioning mode, once every pod has accounts on.
   Use a service-account token or the command in a pod for that, because a human administrator's token needs the account directory too.
   Do the same for a person without an account, whose tokens from before accounts were on work until they expire.
 
+### Signer keys
+
+People can register the SSH keys that they sign commits and tags with ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
+Accounts must be on.
+margit doesn't show who signed a commit yet, so nothing changes for readers.
+
+Set it up once for a deployment:
+
+1. Upgrade every storage pod to a build with this feature.
+   An older pod answers 404 on the routes.
+1. Run this [in a pod](#commands-in-a-pod), with the pod's store flags, trusted key IDs and account pin:
+
+   ```sh
+   margit-store signer-keys init \
+     -store=s3 -bucket=margit -s3-endpoint=https://s3.example.com -s3-path-style \
+     -signing-key-dir=/etc/margit/signing -trusted-key-ids=<ml-dsa-id>,<ecdsa-id> \
+     -pin-file=/etc/margit/accounts/pin.json -confirm-fresh-install
+   ```
+
+   It writes `auth/signer-keys` and never replaces it.
+   If the command says that the object exists, someone has run it before.
+   Never run it to repair a lost object, because then anyone could register a key that its owner removed.
+   [Restore the object](recovery.md#restore-the-signer-keys) instead.
+1. Include `auth/signer-keys` in the backup, and record its SHA-256 digest outside the bucket with each copy.
+   A copy without a trusted digest can't be restored.
+
+People then manage their keys with the CLI.
+They need a token with a `write` or `admin` scope on some repository, such as the one from `margit auth login`.
+
+| Command | Effect |
+|---|---|
+| `margit signer-key add ~/.ssh/id_ed25519` | Adds the key. `ssh-keygen` from OpenSSH 8.1 or later signs a proof, and asks for the passphrase or a touch |
+| `margit signer-key list` | Lists the person's keys, with removed ones |
+| `margit signer-key remove <fingerprint>` | Removes the key. With `host:admin`, it removes anyone's |
+
+- `add` proves the key for the URL that the CLI connects to, which must be the server's `-public-url`.
+- To change keys, a person adds the new one and keeps the old one.
+  Commits signed with a removed key no longer count, not even old ones.
+- An account can have 50 keys, and 200 with those its owner removed.
+- An administrator who removes a key needs an account, because the routes refuse service accounts.
+
+Whoever steals a token with a `write` scope can add their own key for its owner, and the key outlives the token.
+When you revoke a person's tokens or suspend their account because of a leak, also check their keys.
+
+1. Read the [audit log](#storage-api-routes) for `signer_key_added` events with the person's account ID, from the time of the leak on.
+1. Ask the person which of the fingerprints are theirs.
+1. Remove the others with `margit signer-key remove <fingerprint>` and a person's `host:admin` token.
+   Do that also for keys that are already removed.
+   A thief can use up the owner's 200 by adding and removing keys, and those that an administrator removed don't count.
+
 ### Active accounts route
 
 `POST /-/api/v1/repos/<org>/<repo>/active-accounts` tells the forge which of the account IDs it sends are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
@@ -1411,6 +1467,7 @@ Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS
 | `margit repo create <org>/<repo> [--default-branch <ref>]` | `<org>/*:admin` |
 | `margit repo list <org>`, `repo view <org>/<repo>` | Read on the repositories shown |
 | `margit repo edit <org>/<repo> [--visibility public\|private] [--default-branch <ref>]` | Admin on the repository |
+| `margit signer-key list`, `signer-key add <key file> [--title <title>]`, `signer-key remove <fingerprint>` | A person's token with `write` or `admin` on some repository. `remove` also takes `host:admin`, for anyone else's key |
 | `margit admin token issue --name <name> --scope <scope>... --ttl <duration>` | `host:admin` |
 | `margit admin token revoke --id <token ID> \| --subject <subject>` | `host:admin` |
 | `margit admin account suspend --subject <subject>` | `host:admin` |
@@ -1693,6 +1750,7 @@ kubectl exec deploy/margit -- margit-store token issue \
 | `token issue` | `-key-id`, `-name`, `-ttl` up to `8784h`, and `-scope`, repeatable |
 | `token revoke` | `-id <token ID>`, or `-subject <subject>` to revoke every token of the subject issued until now |
 | `key revoke` | See [Signing keys](#signing-keys) |
+| `signer-keys init`, `sign`, `restore` | See [Signer keys](#signer-keys) and [Restore the signer keys](recovery.md#restore-the-signer-keys) |
 
 Pass the same store flags as the pod's `serve`.
 `token issue` prints the token once.
@@ -1709,6 +1767,7 @@ Clients that don't use the CLI call the Storage API directly, with a `host:admin
 | Revoke a token or a subject | `POST /-/api/v1/revocations` |
 | [Suspend an account](#suspend-an-account) | `POST /-/api/v1/accounts/suspend` |
 | [Reactivate an account](#suspend-an-account) | `POST /-/api/v1/accounts/reactivate` |
+| [Remove a signer key](#signer-keys), with a person's token | `DELETE /-/api/v1/signer-keys/<fingerprint>` |
 | Read the audit log | `GET /-/api/v1/audit` |
 | Verify a repository's signatures and packs | `POST /-/api/v1/repos/<org>/<repo>/verify` |
 | Read a repository's storage use | `GET /-/api/v1/repos/<org>/<repo>/usage` |

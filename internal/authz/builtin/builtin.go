@@ -27,8 +27,9 @@ func New() *Authorizer {
 }
 
 // Check allows a read of a public repository, a named principal's read of its
-// own identity, and an action that one of its scopes grants. It denies
-// everything else and never returns an error.
+// own identity, a change of a human's own account with a token that may write to
+// a repository, and an action that one of its scopes grants. It denies everything
+// else and never returns an error.
 func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 	if !applies(act, res) {
 		return false, nil
@@ -42,6 +43,9 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	if act == authz.ReadSelf {
 		return true, nil
 	}
+	if act == authz.WriteSelf {
+		return authn.IsHuman(p.Subject) && slices.ContainsFunc(p.Scopes, writes), nil
+	}
 	if act == authz.HostAdmin {
 		return slices.Contains(p.Scopes, hostAdmin), nil
 	}
@@ -53,12 +57,12 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	return false, nil
 }
 
-// applies reports whether act can be granted on res at all: HostAdmin and
-// ReadSelf only on the host, Admin on an organization or a repository, and Read
-// and Write only on a repository.
+// applies reports whether act can be granted on res at all: HostAdmin, ReadSelf
+// and WriteSelf only on the host, Admin on an organization or a repository, and
+// Read and Write only on a repository.
 func applies(act authz.Action, res authz.Resource) bool {
 	switch act {
-	case authz.HostAdmin, authz.ReadSelf:
+	case authz.HostAdmin, authz.ReadSelf, authz.WriteSelf:
 		return res == authz.Resource{}
 	case authz.Admin:
 		return names.CheckOrg(res.Org) == nil && (res.Repo == "" || names.CheckRepo(res.Repo) == nil)
@@ -67,6 +71,11 @@ func applies(act authz.Action, res authz.Resource) bool {
 	default:
 		return false
 	}
+}
+
+// writes reports whether s grants write or admin on a repository.
+func writes(s string) bool {
+	return CheckScope(s) == nil && s != hostAdmin && !strings.HasSuffix(s, ":read")
 }
 
 // grants reports whether scope s, <org>/<repo>:<action> with <repo> a name or

@@ -25,6 +25,9 @@ const (
 	// caller route of the Storage API may ask for it. See
 	// docs/adr/0081-caller-identity.md.
 	ReadSelf
+	// WriteSelf changes what belongs to the caller's own account, on the zero
+	// Resource. See docs/adr/0104-ssh-commit-signatures.md.
+	WriteSelf
 )
 
 // Resource is a repository. An empty Repo makes it an organization, and the

@@ -155,6 +155,8 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 		out.SigningKeyRevoked = &storageapiv1.AuditSigningKeyRevoked{
 			KeyIds: b.SigningKeyRevoked.GetKeyIds(), Before: timestamp(b.SigningKeyRevoked.GetBefore()),
 		}
+	default:
+		signerKeyEvent(out, e)
 	}
 	return out
 }

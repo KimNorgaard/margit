@@ -23,6 +23,7 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | A name claim is damaged | [Repair the claim](#repair-a-name-claim) |
 | The bucket is lost | [Restore the bucket](#restore-a-bucket) |
 | The account directory must move to a new epoch or to version 2 | [Recover the account directory](#recover-the-account-directory), which needs an intact live directory |
+| `auth/signer-keys` is lost, damaged, or may have been written with a stolen signing key | [Restore the signer keys](#restore-the-signer-keys) |
 
 ## Prepare
 
@@ -87,6 +88,14 @@ aws s3 sync s3://margit s3://margit-backup/objects \
   --exclude 'names/*' --exclude 'repos/*/manifest' \
   --exclude 'events/*' --exclude 'maintenance/*' --exclude 'probe/*' --exclude 'sessions/*' \
   --exclude 'repos/*/review-observations/*'
+```
+
+If you use [signer keys](deployment.md#signer-keys), also keep a copy for each backup, and store its digest outside both buckets:
+
+```sh
+aws s3 cp s3://margit/auth/signer-keys signer-keys
+sha256sum signer-keys
+aws s3 cp signer-keys "s3://margit-backup/$at/auth/signer-keys"
 ```
 
 - In the other order, a push during the copy leaves a manifest that names a missing pack.
@@ -341,7 +350,7 @@ Use the account steps below even if you intend to restore both buckets to the sa
    ```sh
    at=20261217T120000Z
    aws s3 sync s3://margit-backup/objects s3://margit-restored \
-     --exclude 'sessions/*' --exclude 'repos/*/review-observations/*'
+     --exclude 'sessions/*' --exclude 'repos/*/review-observations/*' --exclude 'auth/signer-keys'
    aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
    aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names/
    ```
@@ -363,6 +372,9 @@ Use the account steps below even if you intend to restore both buckets to the sa
       Once the command confirms the first archive record, save the new evidence outside both buckets.
       Restart every pod with the new pin and wait for every pod to confirm the new generation before reopening traffic or provisioning.
 
+1. If you use [signer keys](deployment.md#signer-keys), [restore them](#restore-the-signer-keys) from the same backup.
+   Until then pods treat every signer key as unavailable, and nothing else depends on them.
+   The step above leaves the object out, because a plain copy brings back every key that was removed since the backup.
 1. Verify every repository, as in [Check the bucket](#check-the-bucket).
 1. Set up [versioning](#versioning), where the store allows it, and the backup for the new bucket.
 
@@ -598,6 +610,41 @@ A generation that landed under the first pin can be completed only with that pin
 
 The audit log records each attempt that got as far as its intent, with the actor `operator`.
 It doesn't name the person, so record who ran the command elsewhere.
+
+## Restore the signer keys
+
+`margit-store signer-keys restore` replaces `auth/signer-keys` by a copy from a backup ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
+Use it when pods log `signer keys unavailable` because the object is missing or damaged, or when someone with a stolen signing key may have changed it.
+Never use `signer-keys init` for this, because it forgets which keys were removed.
+
+You need a copy of the object, and its SHA-256 digest from a record that you kept outside the bucket.
+The digest is what makes the copy trusted.
+Its signature isn't enough, because a stolen key could have made it.
+
+1. Read the [audit log](deployment.md#storage-api-routes) for `signer_key_removed` events since the copy was made, and note the fingerprints.
+   Leave out a key that its owner added again afterwards.
+   An event doesn't prove that the removal took effect, but include the key all the same, because its owner can add it again.
+   In a restored bucket the audit log ends at the backup, so removals after it are missing unless you can still read the old bucket.
+1. Stop every storage pod.
+   A running pod remembers a higher generation and would refuse the restored object.
+1. Run the command in a pod that doesn't serve, with the store and key flags as for [`signer-keys init`](deployment.md#signer-keys):
+
+   ```sh
+   margit-store signer-keys restore <store flags> \
+     -signing-key-dir=/etc/margit/signing -trusted-key-ids=<ml-dsa-id>,<ecdsa-id> \
+     -pin-file=/etc/margit/accounts/pin.json \
+     -copy-file=signer-keys -copy-sha256=<digest> \
+     -removed-fingerprints=SHA256:<fingerprint>,SHA256:<fingerprint> \
+     -confirm-stopped-pods
+   ```
+
+   If no key was removed since the copy, use `-confirm-none-removed` in place of `-removed-fingerprints`.
+1. The command prints each fingerprint that the copy doesn't have.
+   Such a key was added and removed after the copy, and nothing keeps anyone who holds it from registering it now.
+1. Start the pods again, and ask people who added a key since the copy to add it again.
+   If the audit log was incomplete, also ask everyone to check `margit signer-key list` and to remove their old keys again.
+
+If the command fails, run it again with the same flags.
 
 ## Forge database
 
