@@ -74,5 +74,5 @@ The rest stay covered until someone verifies them or mutation testing ([#72](htt
 A change that adds, removes or rewrites a MUST line in `docs/spec/` or a claim in the storage invariants updates its row in the same change.
 The `spec` skill and the review checklist say so.
 `just trace` checks it in CI.
-It fails when a MUST line or an invariant sentence has no row, or a row quotes a line that no longer exists.
+It fails when a MUST line or an invariant sentence has no row, a row quotes a line that no longer exists, or two rows share an ID.
 An invariant sentence that explains instead of stating a rule goes under "Not mapped" in `invariants.md`.

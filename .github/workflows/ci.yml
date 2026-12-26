@@ -56,6 +56,7 @@ jobs:
           docker run --rm -v "$PWD:/workdir" "$image" '**/*.md'
       - uses: ./.github/actions/setup-just
       - run: just trace
+      - run: .github/scripts/trace_test.sh
   lint:
     needs: changes
     # Skipped jobs pass required checks, so run unless changes positively said docs-only.
