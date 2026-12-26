@@ -12,7 +12,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S8 is done it can delete only the nodes of an abandoned enable.
-- The ref policy format without required checks is merged, but production code also refuses every manifest with a policy, and no push or route uses one yet.
+- Pushes check the ref policy, without required checks, but production code also refuses every manifest with a policy, and no route sets one yet.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.

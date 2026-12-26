@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -312,6 +313,16 @@ func TestProbeSandbox(t *testing.T) {
 	err = probeSandbox(t.Context(), &gitexec.Runner{Exe: failing, MaxCPU: time.Minute, MaxMemory: 1 << 30})
 	if err == nil || !strings.Contains(err.Error(), "landlock: unavailable") {
 		t.Fatalf("probe = %v, want the failing step", err)
+	}
+}
+
+// The subcommand's own failure must not exit with a status that git uses for an
+// answer, such as 1 from git merge-base --is-ancestor.
+func TestGitSandboxExitStatus(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "git-sandbox", "-max-cpu", "60", "-max-memory", "1073741824", "--", filepath.Join(t.TempDir(), "missing"))
+	out, err := cmd.CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != gitexec.SandboxFailed || !strings.HasPrefix(string(out), "git-sandbox: ") {
+		t.Fatalf("git-sandbox = %v: %s, want status %d", err, out, gitexec.SandboxFailed)
 	}
 }
 

@@ -38,7 +38,7 @@ These can be added without giving up margit's goals, and most have a planned fea
 | Removing pushed data, such as a leaked secret or personal data | History is kept. Compaction copies every object into the pack that replaces the old ones, so a pushed object stays in the repository ([ADR 0029](adr/0029-compaction-and-gc.md)). | Purge ([#147](https://github.com/KimNorgaard/margit/issues/147)). Rotate leaked secrets first ([SECURITY.md](../SECURITY.md)). |
 | Deleting a repository | No command or endpoint deletes one. | Delete, restore and archive, under [Later](features.md#later). |
 | Teams and relationship-based authorization | The built-in authorizer knows visibility and token scopes. | OpenFGA, teams and members ([#31](https://github.com/KimNorgaard/margit/issues/31), [#32](https://github.com/KimNorgaard/margit/issues/32)). |
-| Ref policy: protected branches, required approvals and status checks, CODEOWNERS, signed commits | Not enforced. | Reviewed changes, Relationship-based access and policy, and Git compatibility ([features.md](features.md)). |
+| Ref policy: protected branches, required approvals and status checks, CODEOWNERS, signed commits | Not enforced. Pushes check the rules of a ref policy, but no release can set one yet. | Reviewed changes, Relationship-based access and policy, and Git compatibility ([features.md](features.md)). |
 | SSH | Smart HTTP only. | Git compatibility ([#45](https://github.com/KimNorgaard/margit/issues/45)). |
 | Git LFS | Not supported. | Git compatibility ([#48](https://github.com/KimNorgaard/margit/issues/48)). |
 | SHA-256 repositories | SHA-1 only. | Not planned yet. |

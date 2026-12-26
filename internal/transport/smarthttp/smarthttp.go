@@ -85,6 +85,7 @@ type Config struct {
 	Authn    authn.Authenticator
 	Authz    authz.Authorizer
 	Admit    admission.Admitter
+	Refs     admission.RefChecker
 	Log      *slog.Logger
 
 	// MaxPushes is the number of pushes that may run at once.
@@ -520,7 +521,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
 			return h.commit(r, push.Request{
 				Git: h.Git,
-				WAL: h.WAL, Admit: h.Admit, Principal: p, AccountID: accountID,
+				WAL: h.WAL, Admit: h.Admit, Refs: h.Refs, Principal: p, AccountID: accountID,
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
 				Atomic: atomic, Retried: func() { h.Retries.Inc() },

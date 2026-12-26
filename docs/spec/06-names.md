@@ -1,7 +1,7 @@
 # 6. Names and repository creation
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -253,9 +253,9 @@ To change the default branch of `<org>/<repo>`, a server MUST execute the steps 
 
 Step 3 runs before step 4 so setting the default branch to its current value writes nothing even when that branch has no commits yet.
 
-A Git push MAY delete the branch currently named by `Manifest.default_branch`.
+A Git push MAY delete the branch currently named by `Manifest.default_branch`, unless a rule of the repository's ref policy names that branch ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
+Being the default branch protects nothing by itself.
 Because the server runs `git receive-pack` with `receive.denyDeleteCurrent=ignore` ([Spec 8, Git over HTTP](08-git-http.md)), deleting the default branch leaves `Manifest.default_branch` unchanged and causes `HEAD` in every cache to name an unborn branch, matching standard Git behavior.
-Ref policy rules that forbid deleting the default branch are not specified yet.
 
 ## 8. Not specified yet
 

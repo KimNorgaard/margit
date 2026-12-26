@@ -30,7 +30,7 @@ Five trust boundaries separate the participants in this protocol.
   Pods contact the IdP over HTTPS with a 10-second timeout and follow no redirects.
 
 This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, browser sessions, visibility and scope-based authorization, push admission, and HTTP status behavior.
-Capabilities not yet built, including organization membership, ref policy rules, and an OpenFGA authorizer, are listed in Section 12.
+Capabilities not yet built, including organization membership, merges under a ref policy, and an OpenFGA authorizer, are listed in Section 12.
 
 ## 2. Requirements language
 
@@ -1165,6 +1165,43 @@ Admission has three outcomes, and any error that is not an explicit denial MUST 
 
 Because admission runs before any bucket upload, both denied and no-decision outcomes leave the bucket unchanged.
 
+### 9.1. Ref policy on a push
+
+Write access alone lets a caller force-push or delete any branch.
+A ref policy ([Spec 4, Data formats](04-formats.md), section 3.6) takes that away for the branches it names, from every caller.
+The check has no input that says who pushes, so not even an administrator passes a rule.
+An administrator has to change the policy, and that leaves an entry in the log.
+
+- The pod MUST check every ref update of a push against the `ref_policy` of the manifest that the push replaces, after Git's object checks and before it uploads anything ([Spec 8, Git over HTTP](08-git-http.md), section 6.2).
+  Updates include deletes of refs that don't exist.
+- A rule applies to the ref whose name equals its `ref` byte for byte, and a ref without a rule needs no check.
+
+| Update of a branch with a rule | `required_approvals` is `0` | `1` or more |
+| --- | --- | --- |
+| Fast-forward | Allowed | Refused |
+| Create | Allowed | Refused |
+| Not a fast-forward | Refused | Refused |
+| Delete, also of a branch that doesn't exist | Refused | Refused |
+
+An update is a fast-forward when the old commit is the new one or an ancestor of it.
+Git decides that, with `git merge-base --is-ancestor`.
+Exit status 0 means yes and 1 means no, and any other result means that Git couldn't tell.
+A sandbox that fails to start Git exits with a status other than 0 and 1, because a Git that never ran has given no answer.
+
+- The pod MUST refuse the whole push if the policy refuses one of its updates.
+  A push is one entry and one compare-and-swap, so the allowed updates can't land without the refused one.
+- The pod MUST refuse the push if the policy is invalid or if Git can't decide whether an update is a fast-forward.
+  Otherwise a damaged policy, or a rule from a newer release, would leave its branch open.
+
+A refusal by a rule is a denial, and its text reaches the client.
+An invalid policy or an undecided ancestry is no decision, so the client sees only `margit: the push failed`.
+
+A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
+
+No reader accepts a manifest with a `ref_policy` yet, so no push meets a rule today.
+The check comes first, so that the release that accepts such a manifest also enforces it.
+The check on a merge is not specified yet.
+
 ## 10. HTTP status behavior
 
 Plain-text error responses on Smart HTTP endpoints carry `Content-Type: text/plain; charset=utf-8`, `X-Content-Type-Options: nosniff`, and the status text followed by a newline.
@@ -1251,8 +1288,8 @@ The items below are left for later specifications.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
-- Ref policy and additional admission steps are not specified yet.
-  Host baseline checks, ref rules, commit signatures and approvals, and admission webhooks will run after repository write authorization.
+- Additional admission steps and the ref policy check on a merge are not specified yet.
+  Host baseline checks, commit signatures and approvals, and admission webhooks will run after repository write authorization.
 
 ## References
 
@@ -1280,5 +1317,6 @@ This document relies on the specifications and companion documents below.
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
+- [ADR 0093](../adr/0093-ref-policy.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
 - [ADR 0083](../adr/0083-account-suspension.md).

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -43,6 +44,8 @@ type Request struct {
 	Git   *gitexec.Runner
 	WAL   *wal.Writer
 	Admit admission.Admitter
+	// Refs checks the ref policy. Commit refuses every push without it.
+	Refs admission.RefChecker
 	// Principal sent the push.
 	Principal authn.Principal
 	// AccountID is the account ID that authentication returned with Principal,
@@ -89,6 +92,12 @@ func Commit(ctx context.Context, req Request) error {
 		return err
 	}
 
+	// This runs before the no-op deletes are dropped, because a rule also
+	// refuses to delete a missing branch.
+	if err := checkPolicy(ctx, req, env, updates); err != nil {
+		return err
+	}
+
 	// A delete of a ref that doesn't exist changes nothing, and git only
 	// warns about it. If another push created the ref meanwhile, wal refuses
 	// the line as stale, because git would delete the ref from the cache.
@@ -127,16 +136,20 @@ func review(req Request) wal.Review {
 // recheck refuses a retry on a newer manifest that the checks above could
 // judge differently. Admission isn't run again, because its input holds no
 // part of the manifest but the visibility. The objects aren't checked again,
-// because a newer manifest keeps every object. See
-// docs/adr/0043-disjoint-cas-retry.md.
+// because a newer manifest keeps every object. The ref policy isn't either,
+// because every policy write changes the revision, and the retry needs the same
+// one. See docs/adr/0043-disjoint-cas-retry.md and docs/adr/0093-ref-policy.md.
 func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
-	visibility := req.Snapshot.Manifest.GetVisibility()
+	visibility, policy := req.Snapshot.Manifest.GetVisibility(), req.Snapshot.Manifest.GetRefPolicy()
 	return func(_, newer *margitv1.Manifest) error {
 		if req.Retried != nil {
 			req.Retried()
 		}
 		if newer.GetVisibility() != visibility {
 			return errors.New("visibility changed")
+		}
+		if p := newer.GetRefPolicy(); (p == nil) != (policy == nil) || p.GetRevision() != policy.GetRevision() {
+			return errors.New("ref policy changed")
 		}
 		if err := checkNames(newer, updates, req.Atomic); err != nil {
 			return err
@@ -388,6 +401,29 @@ func checkConnected(ctx context.Context, git *gitexec.Runner, gitDir string, env
 			return err
 		}
 		return refused("the pushed objects are incomplete, which a push from a shallow clone causes")
+	}
+	return nil
+}
+
+// checkPolicy refuses updates that the ref policy of the manifest that the push
+// replaces doesn't allow.
+func checkPolicy(ctx context.Context, req Request, env []string, updates []*margitv1.RefUpdate) error {
+	if req.Refs == nil {
+		return errors.New("push: no ref checker")
+	}
+	isAncestor := func(ctx context.Context, old, next string) (bool, error) {
+		cmd := req.Git.Command(ctx, req.GitDir, gitexec.Read, env, "--git-dir="+req.GitDir, "merge-base", "--is-ancestor", old, next)
+		err := gitexec.Run(cmd)
+
+		// Status 1 means no, and any other failure means git couldn't tell or
+		// the sandbox couldn't start it.
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	if err := req.Refs.CheckRefs(ctx, req.Snapshot.Manifest.GetRefPolicy(), updates, isAncestor); err != nil {
+		return fmt.Errorf("push: %w", err)
 	}
 	return nil
 }
