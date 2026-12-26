@@ -513,7 +513,6 @@ The page therefore names each of these causes and doesn't say which one applies.
 
 A writer can agree to be found as a reviewer by the other writers of a repository ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md)).
 The listing belongs to the repository and to no pull request, and it ends 30 days after the person agreed or renewed it.
-margit doesn't serve these routes yet, and answers them like any unknown path.
 
 | Method and path | Success |
 | --- | --- |
@@ -565,7 +564,6 @@ In both cases the client starts again with a GET if the person still wants the c
 
 A writer finds the people who listed themselves in a repository (section 6.11) by the start of their handle.
 Nobody else can be found, because a search over all profiles would show every user to anyone with a repository ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md)).
-margit doesn't serve this route yet, and answers it like any unknown path.
 
 `GET /-/forge/v1/repos/{org}/{repo}/reviewers` needs an account and write access, with the checks of section 4.
 
@@ -609,7 +607,6 @@ When storage or the database fails during the search, the answer is the error, w
 
 A writer can see who is assigned to a pull request as a reviewer ([ADR 0095](../adr/0095-browser-reviewer-assignment.md#reading-assignments)).
 Readers can't, because an assignment is visible only to the writers of the repository, also when the repository is public.
-margit doesn't serve this route yet, and answers it like any unknown path.
 
 `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers` needs an account and write access, with the checks of section 4.
 It changes nothing, and it answers for an open and for a closed pull request.
@@ -636,7 +633,6 @@ The list therefore holds everyone who is assigned, and a handle in it doesn't me
 A writer can ask a listed person (section 6.11) to review a pull request ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md#assignment)).
 The assignment grants no access and proves nothing to storage.
 It belongs to the pull request and stays when the pull request gets a new version.
-margit doesn't serve these routes yet, and answers them like any unknown path.
 
 | Method and path | Success |
 | --- | --- |
@@ -698,7 +694,7 @@ Both are 503, because only the operator can repair them.
 - A server MUST answer 503 when storage or the database can't answer, and MUST NOT continue with anonymous access or an empty result.
 - A server MUST NOT log a token, the reviewer secret, a subject or an account ID, or show text from storage or the database in a response.
 - A server MUST bound the requests that run at once, because each one can hold a comparison of 16 MiB.
-  margit runs 16 per pod and answers 503 to more.
+  margit runs 16 requests of sections 6.11 to 6.14 and 16 others per pod, and answers 503 to more.
 
 ## 8. Security considerations
 

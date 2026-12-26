@@ -92,14 +92,24 @@ func pullRequest(pr pulls.PullRequest) webui.PullRequest {
 	}
 }
 
-// withAPI sends the paths of the Forge API to api and all others to ui. An
-// outer ServeMux would redirect some paths before ui sets its headers.
-func withAPI(api, ui http.Handler) http.Handler {
+// withAPI sends the paths of the Forge API to reviewerAPI or pullAPI, and all
+// others to ui. Each API handler answers the routes of the other with 404.
+func withAPI(pullAPI, reviewerAPI, ui http.Handler) http.Handler {
+	// The mux only looks up the pattern. Serving from it would redirect some paths
+	// before a handler sets its headers, and a client could send its token along.
+	reviewerPaths := http.NewServeMux()
+	for _, path := range []string{"reviewers", "reviewers/", "pulls/{id}/reviewers", "pulls/{id}/reviewers/"} {
+		reviewerPaths.Handle(pulls.PathPrefix+"repos/{org}/{repo}/"+path, reviewerAPI)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, pulls.PathPrefix) {
-			api.ServeHTTP(w, r)
+		if !strings.HasPrefix(r.URL.Path, pulls.PathPrefix) {
+			ui.ServeHTTP(w, r)
 			return
 		}
-		ui.ServeHTTP(w, r)
+		if _, pattern := reviewerPaths.Handler(r); pattern != "" {
+			reviewerAPI.ServeHTTP(w, r)
+			return
+		}
+		pullAPI.ServeHTTP(w, r)
 	})
 }

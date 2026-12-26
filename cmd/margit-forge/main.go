@@ -1,8 +1,10 @@
 // Command margit-forge is the margit forge server. It serves the web UI and the
-// pull request API, and manages the schema of the collaboration database.
+// pull request API with its reviewer routes, and manages the schema of the
+// collaboration database.
 // See docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
 // docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md,
-// docs/adr/0082-forge-profiles.md and docs/adr/0090-browser-review-actions.md.
+// docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md
+// and docs/adr/0090-browser-review-actions.md.
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -142,7 +145,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	anonymous := client.New(*storage, nil, nil)
 	handler := webui.New(anonymous, auth, log)
 	if reviewerSecret != "" {
-		handler = withAPI(pulls.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log), handler)
+		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
+		reviewerAPI := reviewers.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
+		handler = withAPI(pullAPI, reviewerAPI, handler)
 	}
 	return serveHTTP(ctx, ln, handler)
 }

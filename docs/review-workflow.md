@@ -12,10 +12,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
-- Nobody can search for or assign a reviewer.
-  Accepted ADRs cover the API and the browser, but neither is finished.
-  The code for opting in and withdrawing checks the consent value of ADR [0097], but production code doesn't serve its routes.
-- The Forge API refuses to open, refresh, comment or close without the intent value of ADR [0099], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
+- Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API, but not in the browser.
+- The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks have an accepted ADR, [0098], but nothing of it is built.
 
 ## How to update
@@ -260,8 +258,13 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
     - Needs B10, only for the two assignment routes.
-    - Merged so far: storage's active accounts route (PRs 790 and 807), the tables (PRs 906 and 921), listings with the consent value (PRs 908, 917 and 923), search (PR 919) and the code that stores an assignment (PR 925).
-      Production code serves none of the reviewer routes of the Forge API.
+    - Merged so far: storage's active accounts route (PRs 790 and 807), the tables (PRs 906 and 921), listings with the consent value (PRs 908, 917 and 923), search (PR 919), storing, removing and reading assignments (PRs 925, 930 and 934), and the handlers that assign and remove with the intent value (PR 936).
+      The pull request from branch `feat/serve-reviewers` serves all seven routes with the pull request API, and gives the database role its grants and [recovery.md](recovery.md#restore-with-the-pull-request-api) the restore steps.
+    - Evidence so far: `TestServeReviewers`, `TestServeReviewersWithoutDatabase` and `TestWithAPI` in `cmd/margit-forge`, and in `internal/forge/reviewers` `TestListingAfterRestore`, `TestAssignmentAfterRestore`, `TestReplayAfterReplacement`, `TestSearchPagesPastSuspended`, `TestSearchPrefix`, `TestHandlerAssignRefused`, `TestHandlerAssignRefusedAlike`, `TestHandlerAssignmentAccess`, `TestHandlerAssignmentIntent`, `TestHandlerSelfConsent`, `TestAssignAfterWait`, `TestAssignLostReply` and `TestLostReply`.
+    - Left: two tests of ADR 0097, and D1 stays open until both pass.
+      One is what a client reports and sends after a stale value or a delayed GET.
+      margit has no client of these routes, so it waits for the client in D10.
+      The other is the rehearsal of a database-only restore that stops without the provider's confirmation, which waits for the drill in R4.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
       It also serves neither assignment route without the [intent value of ADR 0099](adr/0099-forge-writes-after-restore.md#api), because a delayed request can assign a reviewer who was removed.
@@ -319,8 +322,9 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       Every entry type signs both hashes where they apply, and a policy PUT races a merge.
       Other items own the restore of a single review node (R4), the forge's pending operations after a restore (B5) and reconciliation (D7).
 - [ ] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
-  [#36], [#39], ADRs [0086], [0087], [0093] and [0094].
+  [#36], [#39], ADRs [0086], [0087], [0093], [0094] and [0097].
     - Needs S9, S14 and P3.
+    - Also runs the rehearsal that D1 waits for, a database-only restore without the provider's confirmation (ADR [0097]).
     - Done when a rehearsal stops without the provider's confirmation, gives every affected repository a `restored-` marker, sets each policy again and shows that review stays refused.
       ADR 0087 marks as unverified whether S3 and GCS give that confirmation, so the runbook must say what was found.
       [Restore a write-once object](recovery.md#restore-a-write-once-object) must also give review nodes the [procedure of ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups).
@@ -357,7 +361,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 
 [features.md](features.md) names protected refs, approvals and CI checks as what the first review workflow needs.
 This checklist also includes reviewer search and assignment (D1, B8, B9 and B11).
-The work below isn't needed for either, and stays in its milestone.
+The work below isn't needed for either, except the client tests of ADR [0097] in D10, which D1 waits for, and stays in its milestone.
 
 | ID | Work | Milestone | State |
 |---|---|---|---|
@@ -369,7 +373,7 @@ The work below isn't needed for either, and stays in its milestone.
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API. Owns the tests of ADR [0099] that need a client |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API. Owns the tests of ADRs [0097] and [0099] that need a client, and D1 waits for those of ADR 0097 |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31

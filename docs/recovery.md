@@ -605,11 +605,11 @@ The database holds the migration ledger, from schema version 2 the `profiles` ta
 From version 5, `pull_requests` also has columns for who closed a pull request.
 They are null on pull requests closed by hand, and no other data can fill them in.
 From version 6, `pull_request_comments` also has a column for the comment that a reply answers.
-From version 7, there are also the `reviewer_listings` and `reviewer_assignments` tables, which nothing writes to yet.
+From version 7, there are also the `reviewer_listings` and `reviewer_assignments` tables.
 From version 8, `idempotency_keys` can also hold the result and the acting subject of a request to list or withdraw a reviewer.
-From version 9, it can also hold those of a request to assign or remove a reviewer, which nothing writes yet.
-[ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions and comments.
-The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and pull requests and comments only with the [pull request API](deployment.md#pull-request-api) on.
+From version 9, it can also hold those of a request to assign or remove a reviewer.
+[ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
+The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and everything else only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
 
 The commands use three [libpq services](https://www.postgresql.org/docs/17/libpq-pgservice.html) that you manage outside margit:
@@ -661,7 +661,7 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
     - `migrator` owns the database and its tables.
     - `forge_serve` is the role of `margit-forge serve`, which the [grants](#set-the-grants-of-serve) below name.
       You need it only if you use [profiles](deployment.md#database-role) or the [pull request API](deployment.md#pull-request-api) was ever on.
-      It must be a role of its own, without superuser or other administrative attributes, ownership or membership in `migrator`.
+      It must be a role of its own, without superuser or other administrative attributes, ownership or membership in any other role.
       If yours has another name, use that name here and in the grants.
 
    In a drill, nothing connects as `forge_serve`, so create it without login or password, as a role with `CREATEROLE`:
@@ -848,7 +848,7 @@ Do it after a failover even if no migration was needed, because the standby has 
 1. Connect as the owner of the tables, which is the role that ran the migrations.
    Compare the output of `\conninfo` with the server you restored to or promoted before you run anything else.
 1. If you use [profiles](deployment.md#database-role), run the SQL block there.
-1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, the `REVOKE` included, and then the query below it, which must return `f`.
+1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, both `REVOKE` statements included, and then the query below it, which must return no rows.
 
 ### Reconcile with storage
 
@@ -864,6 +864,7 @@ A comment names an account and a version of a pull request.
 A restored database lacks the pull requests, versions and comments made after the dump, and their idempotency keys.
 Only a new CSRF key makes the forge refuse a delayed request with such a key.
 A pull request that was closed after the dump is open again, and one that was refreshed has its earlier version as the current one.
+A reviewer who was removed after the dump is assigned again, and one who was assigned after it isn't.
 A restored bucket can lack the commits or the account that these records name.
 margit has no tool that compares them, so keep the API off until you have checked those records against storage.
 
@@ -885,8 +886,8 @@ A failover to a standby that lacks commits counts as a restore of the database.
 Follow them even if the API is off now.
 Otherwise a delayed request from when it was on can take effect once you turn it on again with the same CSRF key.
 
-A request to open, refresh, comment or close from before the restore can still arrive after it.
-The forge refuses such a request only if its CSRF key was replaced, because the intent value in the request depends on that key.
+A request to open, refresh, comment, close, or assign or remove a reviewer from before the restore can still arrive after it, and so can one in which a person lists themselves as a reviewer or withdraws.
+The forge refuses such a request only if its CSRF key was replaced, because the intent value or the consent value in the request depends on that key.
 The forge can't detect a restore or an old CSRF key, so don't skip a step.
 
 1. Remove `-reviewer-secret-file`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
@@ -927,12 +928,13 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
 1. Finish [Reconcile with storage](#reconcile-with-storage).
 1. Check that every forge pod runs a build that requires the header `Margit-Write-Intent`.
    An older build ignores the header, and the new CSRF key then stops nothing.
+   Every build that serves the [reviewer routes](deployment.md#reviewers) checks both values.
 1. Set `-reviewer-secret-file` and `-browser-pull-requests` again, if you want the API and the forms on.
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
 
-A delayed API request then gets 409 with `intent value is stale`, and a delayed form gets 403.
+A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.
 Neither changes anything, whether or not the database holds its idempotency key.
-Clients get a new value and follow the [retry rules of Spec 14](spec/14-forge-api.md#51-the-intent-value).
+Clients get a new value and follow the retry rules of Spec 14 for the [intent value](spec/14-forge-api.md#51-the-intent-value) or the [consent value](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer).
 The new CSRF key applies to every repository, also after a restore of one manifest.
 
 ### Delete reviewer listings
@@ -990,12 +992,12 @@ Keep the block as it is and don't type the statements into an interactive `psql`
 Interactive `psql` reconnects by itself when it loses the connection, possibly to another server, but with its input from the block it exits.
 If the server, database or role defaults `synchronous_commit` to `off`, a crash soon after the commit could bring the listings back, so the block sets it to `on`.
 After you type `delete`, `psql` must print `BEGIN`, `SET`, `DELETE` with the number of deleted rows, and `COMMIT`.
-The number is 0 while no build writes listings.
+The number is 0 if nobody was listed.
 If `COMMIT` is missing, run the block again, with the same comparison, before you continue.
 People list themselves again afterwards, with a new idempotency key.
-A retry with a key that the backup holds returns the old result and lists nobody.
+They can't reuse a key that the backup holds, because the forge answers 409 to it with any other consent value than the recorded one.
 A key used after the backup is lost, so a delayed request with it could run again and list somebody who has withdrawn since.
-The forge refuses such a request once it has a new CSRF key, as in [Restore with the pull request API](#restore-with-the-pull-request-api).
+Once the forge has a new CSRF key, as in [Restore with the pull request API](#restore-with-the-pull-request-api), it answers 409 to every request with an old consent value, whether or not the backup holds the key.
 Keep the rows in `reviewer_assignments`, which don't depend on a listing.
 
 ### Restore missing handles
@@ -1052,6 +1054,10 @@ The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
 `TestIntentAfterRestore` in `internal/forge/pulls` delivers API requests from before a restore, of a copied database and of only the bucket.
 It shows that they are refused with a new CSRF key and take effect with the old one.
+`TestListingAfterRestore` and `TestAssignmentAfterRestore` in `internal/forge/reviewers` do the same for the reviewer routes, with copies of the database from before, between and after the requests.
+`TestServeReviewers` in `cmd/margit-forge` runs the forge with only the documented grants, turns the API off, deletes the listings and idempotency keys, and starts the forge with a new CSRF key.
 The steps in [Restore with the pull request API](#restore-with-the-pull-request-api) were not rehearsed as a whole.
 
-The drill of the database used schema version 1, so the inserts into `profiles` and the pull request, comment, key and reviewer tables were not part of it.
+That drill used schema version 1.
+A later one with schema version 9 on PostgreSQL 17.12, again on one test server, covered the dump, the restore, the ledger, the inserts into every table, the grants and the deletion of the listings.
+It ran `psql`, `pg_dump` and `pg_restore` with connection options in place of the libpq services, and had no storage pods.

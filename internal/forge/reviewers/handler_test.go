@@ -234,6 +234,116 @@ func TestHandlerSelfConsent(t *testing.T) {
 	wantCounts(t, db, "withdrawn with a new value", 0, 2)
 }
 
+// Requests from before a restore arrive after it. The first one lists bob, and
+// the second withdraws.
+func TestListingAfterRestore(t *testing.T) {
+	for name, tt := range map[string]struct {
+		restored bool
+		recorded int // how many of the two requests the database holds afterwards
+	}{
+		"database from before the listing":    {true, 0},
+		"database from before the withdrawal": {true, 1},
+		"database from after the withdrawal":  {true, 2},
+
+		// The database stays, and neither request reached the forge before.
+		"bucket or manifest": {false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, cfg := newDatabase(t)
+			a := newSelfAPI(t, db)
+			consent := a.consent("mgt_bob")
+			list := func() *http.Request { return a.request(http.MethodPost, "mgt_bob", "list-1", consent) }
+			withdraw := func() *http.Request { return a.request(http.MethodDelete, "mgt_bob", "withdraw-1", consent) }
+			use := func(db *sql.DB, key [32]byte) {
+				a.db = db
+				a.useKey(key)
+			}
+			if tt.restored {
+				deliver := []func(){
+					func() { a.want(list(), http.StatusOK) },
+					func() { a.want(withdraw(), http.StatusNoContent) },
+				}
+				for _, send := range deliver[:tt.recorded] {
+					send()
+				}
+				_ = db.Close()
+				backup := backUp(t, cfg)
+				use(connect(t, cfg), csrfKey)
+				for _, send := range deliver[tt.recorded:] {
+					send()
+				}
+				wantCounts(t, a.db, "before the restore", 0, 2)
+				_ = a.db.Close()
+				db = connect(t, backup)
+			}
+
+			// The operator deletes the listings and replaces the CSRF key.
+			exec(t, db, `DELETE FROM margit_collaboration.reviewer_listings`)
+			use(db, newKey)
+			for range 2 {
+				a.wantConflict(list(), staleConsent)
+			}
+			wantCounts(t, db, "delayed listing", 0, tt.recorded)
+
+			again := a.want(a.request(http.MethodPost, "mgt_bob", "again", a.consent("mgt_bob")), http.StatusOK)["expires_at"]
+			expires, err := time.Parse(time.RFC3339Nano, again)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				a.wantConflict(withdraw(), staleConsent)
+			}
+			wantListing(t, db, repo, issuer+"bob\x00\\000", expires)
+			wantCounts(t, db, "delayed withdrawal", 1, tt.recorded+1)
+
+			// The old CSRF key lets through what the database has no key for, so the
+			// restore needs a new one.
+			use(db, csrfKey)
+			left, listed := 0, 1
+			if tt.recorded == 2 {
+				left = 1
+			}
+			if tt.recorded >= 1 {
+				listed = 0
+			}
+			a.want(withdraw(), http.StatusNoContent)
+			if got := count(t, db, "reviewer_listings"); got != left {
+				t.Errorf("withdrawal with the old key: %d listings, want %d", got, left)
+			}
+			exec(t, db, `DELETE FROM margit_collaboration.reviewer_listings`)
+			a.want(list(), http.StatusOK)
+			if got := count(t, db, "reviewer_listings"); got != listed {
+				t.Errorf("listing with the old key: %d listings, want %d", got, listed)
+			}
+		})
+	}
+}
+
+// The repository is deleted and another one gets its name. A replay changes
+// nothing in either, also with values for the new one.
+func TestReplayAfterReplacement(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newSelfAPI(t, db)
+	pr := newAssignable(t, db)
+	list := a.request(http.MethodPost, "mgt_bob", "list-1", a.consent("mgt_bob"))
+	a.want(list, http.StatusOK)
+	assign := func() *http.Request { return a.assign("mgt_alice", pr.ID, "assign", "bob") }
+	remove := func() *http.Request { return a.remove("mgt_alice", pr.ID, "remove", "bob") }
+	a.wantAssigned(assign(), http.StatusCreated)
+	listings, keys := count(t, db, "reviewer_listings"), count(t, db, "idempotency_keys")
+
+	a.repos["app"] = otherRepo
+	a.wantConflict(list, staleConsent)
+	a.wantConflict(assign(), staleIntent)
+	a.wantConflict(remove(), staleIntent)
+	for _, r := range []*http.Request{assign(), remove()} {
+		r.Header.Set("Margit-Write-Intent", pulls.WriteIntent(csrfKey, alice, otherRepo))
+		a.want(r, http.StatusNotFound)
+	}
+	wantCounts(t, db, "replayed", listings, keys)
+	wantAssignmentCounts(t, db, "replayed", 1, 1)
+}
+
 func TestHandlerSelfAccess(t *testing.T) {
 	db, _ := newDatabase(t)
 	a := newSelfAPI(t, db)
