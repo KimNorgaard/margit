@@ -202,6 +202,76 @@ func TestUpdateKeepsFirstIntroducer(t *testing.T) {
 	}
 }
 
+// A registration never changes, not even to the same values. A batch that would
+// replace one changes nothing, whatever else it holds.
+func TestUpdateRegistered(t *testing.T) {
+	s := fake.New(nil)
+	register := func(versionID string, seq uint64, v *margitv1.ReviewVersion) reviewindex.Record {
+		t.Helper()
+		r, err := reviewindex.VersionRecord(idC, versionID, seq, v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	open := func(p *margitv1.ReviewPullRequest) reviewindex.Record {
+		t.Helper()
+		r, err := reviewindex.PullRequestRecord(idC, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	update := func(root *margitv1.ObjectRef, through uint64, records ...reviewindex.Record) *margitv1.ObjectRef {
+		t.Helper()
+		root, nodes, err := reviewindex.Update(t.Context(), s, idA, root, through, records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upload(t, s, nodes)
+		return root
+	}
+	pr, first := open(pullRequest()), register(idB, newSeq, version())
+	root := update(putTree(t, s)[0], treeThrough, pr, first)
+
+	otherPR, otherVersion := pullRequest(), version()
+	otherPR.OpenerAccountId = idB
+	otherVersion.SourceOid = oid3
+	for name, r := range map[string]reviewindex.Record{
+		"same pull request":  pr,
+		"other pull request": open(otherPR),
+		"same version":       register(idB, newSeq+1, version()),
+		"other version":      register(idB, newSeq+1, otherVersion),
+	} {
+		for _, records := range [][]reviewindex.Record{
+			{r},
+			{{Key: numberedKey(2), Seq: newSeq + 1}, register(idA, newSeq+1, version()), r},
+		} {
+			got, nodes, err := reviewindex.Update(t.Context(), s, idA, root, newSeq, records)
+			if got != nil || nodes != nil || !errors.Is(err, reviewindex.ErrRegistered) {
+				t.Errorf("%s in a batch of %d: got %v, %d nodes, %v, want ErrRegistered", name, len(records), got, len(nodes), err)
+			}
+		}
+	}
+
+	// A later version and a moved ref leave the registration as it is.
+	second := register(idA, newSeq+1, otherVersion)
+	ref := reviewindex.Record{Key: numberedKey(2), Seq: newSeq + 1}
+	root = update(root, newSeq, second, ref)
+	for name, want := range map[string]reviewindex.Record{
+		"pull request":   pr,
+		"first version":  first,
+		"second version": second,
+		"moved ref":      ref,
+		"other ref":      {Key: numberedKey(4), Seq: 4},
+	} {
+		r, found, err := reviewindex.Lookup(t.Context(), s, idA, root, newSeq+1, want.Key)
+		if err != nil || !found || r.Seq != want.Seq || !bytes.Equal(r.UncheckedValue, want.UncheckedValue) {
+			t.Errorf("%s: got %+v, %t, %v, want %+v", name, r, found, err, want)
+		}
+	}
+}
+
 func TestUpdateNothing(t *testing.T) {
 	l := &keyLog{Getter: fake.New(nil)}
 	root := &margitv1.ObjectRef{Key: nodePrefix + idB}
