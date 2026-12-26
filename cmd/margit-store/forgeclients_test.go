@@ -9,8 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // clientsJSON is a client file whose one client has the secret s.
@@ -85,6 +93,68 @@ func TestForgeClientSecretReused(t *testing.T) {
 		}
 		if _, _, _, _, err = loadLocal(c); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+// The route for registrations takes real access tokens and the clients of a parsed
+// file, and needs both.
+func TestForgeClientRegistration(t *testing.T) {
+	const (
+		marker      = "initial-" + markerULID
+		pullRequest = "01ARYZ6S41TSV4RRFFQ69G5FA1"
+		version     = "01ARYZ6S41TSV4RRFFQ69G5FA2"
+		account     = "01ARYZ6S41TSV4RRFFQ69G5FA0"
+	)
+	idp := newForgeIdP(t)
+	st := newSessionStore(t)
+	repo := createApp(t, st)
+	snap := waltest.EnableReview(t, st, signingtest.Signer(), repo, marker)
+	alice := authn.HumanSubject(idp.URL, "alice")
+	guard := wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil)))
+	w := wal.NewWriter(st, guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{repo: marker})
+	oid := strings.Repeat("a", 40)
+	if _, err := w.RegisterPullRequest(t.Context(), wal.Actor{Subject: alice, AccountID: account}, repo, snap, &margitv1.RegisterPullRequest{
+		PullRequestId: pullRequest,
+		PullRequest:   &margitv1.ReviewPullRequest{OpenerAccountId: account, OpenerSubject: alice, SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), FirstVersionId: version},
+		FirstVersion:  &margitv1.ReviewVersion{AuthorAccountId: account, AuthorSubject: alice, SourceOid: oid, TargetOid: oid, MergeBase: oid},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	file := strings.Replace(clientsJSON(strings.Repeat("\x07", 32)), markerRepo, repo, 1)
+	clients, err := loadForgeClients(writeFile(t, "clients", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := storagePod(t, idp, st, func(c *storageapi.Config) { c.WAL, c.ForgeClients = w, clients })
+
+	reader, _ := accountToken(t, alice, time.Now(), "acme/app:read")
+	other, _ := accountToken(t, alice, time.Now(), "acme/other:admin")
+	expired, _ := accountToken(t, alice, time.Now().Add(-time.Hour), "acme/app:read")
+	forge := "forge:" + forgeSecret(7)
+	for name, tc := range map[string]struct {
+		token, forge string
+		want         int
+		body         string
+	}{
+		"both credentials":       {reader, forge, http.StatusOK, `"version_id":"` + version + `"`},
+		"no forge credential":    {reader, "", http.StatusForbidden, "invalid_forge_client"},
+		"session secret":         {reader, "forge:" + forgeSecret(1), http.StatusForbidden, "invalid_forge_client"},
+		"no token":               {"", forge, http.StatusUnauthorized, "unauthorized"},
+		"token without access":   {other, forge, http.StatusForbidden, "forbidden"},
+		"expired token":          {expired, forge, http.StatusUnauthorized, "unauthorized"},
+		"forge secret as bearer": {forgeSecret(7), forge, http.StatusUnauthorized, "unauthorized"},
+	} {
+		req := newRequest(t, http.MethodGet, srv.URL+"/-/api/v1/repos/acme/app/review/pull-requests/"+pullRequest+"/versions/"+version+"?repository_id="+repo+"&marker="+marker, nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.forge != "" {
+			req.Header.Set(forgeclient.Header, tc.forge)
+		}
+		if r := send(t, srv, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
+			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.body)
 		}
 	}
 }

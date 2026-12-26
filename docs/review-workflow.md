@@ -11,12 +11,14 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no approval, check or merge.
   Storage has the code to register a pull request and its versions, but no route calls it.
+  One route reads a registration, for a forge with its client credential.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
-- Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
+- Storage can load forge clients and verify their credential.
+  Only the route that reads a registration accepts it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
@@ -179,7 +181,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
   ADR [0087].
     - Evidence: PR 922.
       `TestAuthenticate`, `TestRotation`, `TestNotAnAccessToken` and `TestParseRefused` in `internal/authn/forgeclient`, and `TestForgeClientsFlag` and `TestForgeClientSecretReused` in `cmd/margit-store`.
-      No route accepts the credential until S12.
+      The first route that accepts it is the one of S12 that reads a registration.
 - [ ] **S12. Registration.** Register a pull request, register a version and get a registration.
   ADRs [0076] and [0087].
     - Needs S8, S10 and S11.
@@ -193,7 +195,11 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Manifest cap: `TestManifestCap`, `TestManifestCapLostCAS`, `TestManifestCapOverlap` and `TestManifestCapLostReply`.
         - Bounded work: `TestReadsNodesOnce`, `TestLongRefs`, `TestGitDeadline` and `TestCommitDeadline`, and `TestProposedMissingCommit`, `TestProposedMergeBaseAnswer` and `TestProposedCanceled` in `internal/usecases/push`.
 
-      The routes with the forge credential, the access check and the read slots, their part of Spec 13, and crash tests of a pod against a real store are missing.
+      The Storage API route that reads a registration needs the forge credential and `Read`, and tells an absent registration from an index that can't answer ([Spec 13](spec/13-storage-api.md#45-registrations)).
+        - Answers: `TestGetRegistration`, `TestGetRegistrationAbsent`, `TestGetRegistrationUnavailable`, `TestGetRegistrationUnverifiedManifest`, `TestGetRegistrationDamagedIndex`, `TestGetRegistrationQuery`, `TestGetRegistrationBody` and `FuzzRegistrationID` in `internal/transport/storageapi`.
+        - Access: `TestGetRegistrationPermissions`, `TestGetRegistrationNeedsBearer`, `TestGetRegistrationTurnedPrivate` and `TestGetRegistrationNoLeaks` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+
+      The two routes that register, with the forge credential, the access check and the read slots, their part of Spec 13, and crash tests of a pod against a real store are missing.
     - Done when storage takes the opener or author from the caller, checks both tips and the merge base on every CAS attempt, and refuses a version of an unregistered pull request.
 - [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].

@@ -121,7 +121,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	addAccountServeFlags(fs, &c.accounts)
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	fs.StringVar(&reviewMarkers, "review-markers-file", "", "JSON `file` that maps repository IDs to review markers; doesn't enable review")
-	fs.StringVar(&forgeClients, "forge-clients-file", "", "JSON `file` with the ID, secret digests and repository IDs of each forge client; no route uses it yet")
+	fs.StringVar(&forgeClients, "forge-clients-file", "", "JSON `file` with the ID, secret digests and repository IDs of each forge client")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
 	}
@@ -350,7 +350,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
 	})
 	ready.Store(true)
-	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, RunDir: run})
+	api := storageapi.New(storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, ForgeClients: c.forgeClients, AccountAdmin: setup.admin, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, RunDir: run})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withSessions(withAuth(h, auth), sessions), api)), writeIdle))
 }
 

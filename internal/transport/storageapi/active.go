@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/authn"
-	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -46,15 +45,13 @@ type accountStates interface {
 // the caller is settled before the body is read. See
 // docs/adr/0084-reviewer-search-and-assignment.md.
 func (h *handler) getActiveAccounts(w http.ResponseWriter, r *http.Request, c *call) {
-	// A browser can attach Basic credentials to a request on its own.
-	if scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " "); !strings.EqualFold(scheme, "Bearer") {
+	if !bearer(r) {
 		h.unauthorized(w, r)
 		return
 	}
 	if !h.reviewerClient(r) {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, errReviewerClient)
-		code := invalidReviewerClient
-		h.write(w, r, http.StatusForbidden, &storageapiv1.Error{Code: &code, Message: "invalid client credentials", RequestId: requestid.FromContext(r.Context())})
+		h.errorCode(w, r, http.StatusForbidden, invalidReviewerClient, "invalid client credentials")
 		return
 	}
 	if !h.hasAccount(w, r, c) {
@@ -81,6 +78,14 @@ func (h *handler) getActiveAccounts(w http.ResponseWriter, r *http.Request, c *c
 		ids = slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(active, id) })
 	}
 	h.write(w, r, http.StatusOK, &storageapiv1.ActiveAccounts{RepositoryId: c.repoID, AccountIds: ids})
+}
+
+// bearer reports whether r has its access token as a Bearer token. The routes that
+// also take a credential of the forge refuse Basic credentials, because a browser
+// can attach them to a request on its own.
+func bearer(r *http.Request) bool {
+	scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	return strings.EqualFold(scheme, "Bearer")
 }
 
 // reviewerClient reports whether r carries one of the configured secrets in

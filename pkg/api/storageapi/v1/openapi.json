@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1505,6 +1505,136 @@
         }
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}": {
+      "get": {
+        "operationId": "getRegistration",
+        "summary": "Get a registered pull request version by its exact IDs. Needs Read, a signed-in caller and the forge's client credential.",
+        "description": "Only the forge calls this route, with the caller's bearer token and its own credential. After a lost reply to a registration, the forge compares every value of the answer with those it sent. A 404 with the code not_registered covers only the manifest that the request read, because a registration whose outcome is unknown can still appear. The route needs no body, and refuses one that has any field.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the pull request."
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the version."
+          },
+          {
+            "name": "repository_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          {
+            "name": "marker",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The review marker that the client expects the repository to have."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The registration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Registration"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied. With the code invalid_forge_client, the Margit-Forge-Client header is missing or invalid, or the client may not act on the repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such route or repository, for a caller who may know. With the code not_registered, the pull request has no registered version with these IDs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository has another ID, or takes no review request with this marker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/tree": {
       "get": {
         "operationId": "getRootTree",
@@ -2603,6 +2733,96 @@
           "truncated"
         ]
       },
+      "Registration": {
+        "type": "object",
+        "description": "A registered version and its pull request.",
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker of the repository."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version."
+          },
+          "opener_account_id": {
+            "type": "string",
+            "description": "The ULID of the account that registered the pull request."
+          },
+          "opener_subject": {
+            "type": "string",
+            "description": "The subject which that account acted as."
+          },
+          "source_ref": {
+            "type": "string",
+            "description": "The full name of the source branch, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "source_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "target_ref": {
+            "type": "string",
+            "description": "The full name of the target branch, as source_ref."
+          },
+          "target_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "first_version_id": {
+            "type": "string",
+            "description": "The ULID of the version registered with the pull request."
+          },
+          "author_account_id": {
+            "type": "string",
+            "description": "The ULID of the account that registered the version."
+          },
+          "author_subject": {
+            "type": "string",
+            "description": "The subject which that account acted as."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The tip of the source branch in the version. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The tip of the target branch in the version. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both tips. Lowercase hex."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "pull_request_id",
+          "version_id",
+          "opener_account_id",
+          "opener_subject",
+          "source_ref",
+          "source_ref_raw",
+          "target_ref",
+          "target_ref_raw",
+          "first_version_id",
+          "author_account_id",
+          "author_subject",
+          "source_oid",
+          "target_oid",
+          "merge_base"
+        ]
+      },
       "WALEntry": {
         "type": "object",
         "description": "One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, for an approval or its withdrawal, for the cancellation of a merge, for a change of the ref policy, for a check report, or for a body this server doesn't know.",
@@ -3552,6 +3772,12 @@
         "in": "header",
         "name": "Margit-Reviewer-Client",
         "description": "The forge's own credential, 32 random bytes as 43 characters of unpadded URL-safe base64, in exactly one header."
+      },
+      "forgeClient": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Margit-Forge-Client",
+        "description": "The forge's own credential, its client ID, a colon and its secret, 32 random bytes as 43 characters of unpadded URL-safe base64, in exactly one header."
       }
     }
   }

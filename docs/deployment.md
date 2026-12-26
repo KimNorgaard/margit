@@ -469,7 +469,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The route that reads a registration takes a [forge client](#forge-clients) credential besides an access token. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -2661,7 +2661,9 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-No route accepts the credential and `margit-forge` can't send it yet, so no deployment needs the file today.
+Only the route that reads a registration takes the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
+That route checks the caller's access token and access to the repository first, and answers 401 or 403 without a code if either fails.
+After that it answers 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
 
 | Flag | Default | Meaning |
 |---|---|---|

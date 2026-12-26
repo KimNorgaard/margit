@@ -234,7 +234,8 @@ The commit makes one attempt.
 The retry of Section 6.1 is only for pushes, because a registration depends on the tips of two branches and another write can have moved either.
 An attempt that loses its compare-and-swap therefore ends in a conflict, and the next one starts again with the checks below (Section 3.4.2).
 
-The API routes for registrations, and who may send them, are not specified yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.5, specifies the route that reads a registration.
+The routes that write one, and who may send them, are not specified yet.
 
 #### 3.4.1. Checking a request
 

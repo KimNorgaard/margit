@@ -447,6 +447,57 @@ type RefList struct {
 	Refs []Ref `json:"refs"`
 }
 
+// Registration A registered version and its pull request.
+type Registration struct {
+	// AuthorAccountId The ULID of the account that registered the version.
+	AuthorAccountId string `json:"author_account_id"`
+
+	// AuthorSubject The subject which that account acted as.
+	AuthorSubject string `json:"author_subject"`
+
+	// FirstVersionId The ULID of the version registered with the pull request.
+	FirstVersionId string `json:"first_version_id"`
+
+	// Marker The review marker of the repository.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both tips. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// OpenerAccountId The ULID of the account that registered the pull request.
+	OpenerAccountId string `json:"opener_account_id"`
+
+	// OpenerSubject The subject which that account acted as.
+	OpenerSubject string `json:"opener_subject"`
+
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// RepositoryId The ULID of the repository.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceOid The tip of the source branch in the version. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// SourceRef The full name of the source branch, with each run of bytes that aren't UTF-8 replaced by one U+FFFD.
+	SourceRef string `json:"source_ref"`
+
+	// SourceRefRaw The exact name. Standard base64.
+	SourceRefRaw []byte `json:"source_ref_raw"`
+
+	// TargetOid The tip of the target branch in the version. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// TargetRef The full name of the target branch, as source_ref.
+	TargetRef string `json:"target_ref"`
+
+	// TargetRefRaw The exact name. Standard base64.
+	TargetRefRaw []byte `json:"target_ref_raw"`
+
+	// VersionId The ULID of the version.
+	VersionId string `json:"version_id"`
+}
+
 // Repository A repository.
 type Repository struct {
 	// DefaultBranch The full ref name, such as refs/heads/main.
@@ -833,6 +884,15 @@ type ListRefsParams struct {
 
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetRegistrationParams defines parameters for GetRegistration.
+type GetRegistrationParams struct {
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `form:"repository_id" json:"repository_id"`
+
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `form:"marker" json:"marker"`
 }
 
 // GetRootTreeParams defines parameters for GetRootTree.

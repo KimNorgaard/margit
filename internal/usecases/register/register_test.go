@@ -286,10 +286,10 @@ func TestRegister(t *testing.T) {
 		if got, err := other.Version(t.Context(), caller(bob), repoID, id(pr1, v2), next); err != nil || !equal(got, later) {
 			t.Errorf("Version again = %v, %v, want %v", got, err, later)
 		}
-		if got, err := other.Get(t.Context(), repoID, id(pr1, v1)); err != nil || !equal(got, want) {
+		if got, err := other.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1)); err != nil || !equal(got, want) {
 			t.Errorf("Get = %v, %v, want %v", got, err, want)
 		}
-		if got, err := other.Get(t.Context(), repoID, id(pr1, v2)); err != nil || !equal(got, later) {
+		if got, err := other.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v2)); err != nil || !equal(got, later) {
 			t.Errorf("Get of the later version = %v, %v, want %v", got, err, later)
 		}
 	})
@@ -422,7 +422,7 @@ func TestRefused(t *testing.T) {
 		"other marker":                  {otherMarker, wal.ErrReviewUnavailable},
 		"other repository, same marker": {otherRepo, register.ErrRefused},
 	} {
-		if _, err := r.Get(t.Context(), repoID, tc.id); !errors.Is(err, tc.want) {
+		if _, err := r.Get(t.Context(), repoID, e.snapshot().Manifest, tc.id); !errors.Is(err, tc.want) {
 			t.Errorf("%s: Get = %v, want %v", name, err, tc.want)
 		}
 	}
@@ -441,7 +441,7 @@ func TestAfterRestore(t *testing.T) {
 			_, replay := open(t, r, alice, id(pr1, v1), c)
 			_, first := open(t, r, alice, id(pr2, v1), c)
 			_, later := r.Version(t.Context(), caller(alice), repoID, id(pr1, v2), c)
-			_, get := r.Get(t.Context(), repoID, id(pr1, v1))
+			_, get := r.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1))
 			for op, err := range map[string]error{"replay": replay, "first": first, "later": later, "get": get} {
 				if !errors.Is(err, wal.ErrReviewUnavailable) {
 					t.Errorf("%s, %s: %v, want ErrReviewUnavailable", name, op, err)
@@ -541,7 +541,7 @@ func TestVersionLostCAS(t *testing.T) {
 	if _, err := r.Version(t.Context(), caller(bob), repoID, id(pr1, v2), c); !errors.Is(err, wal.ErrConflict) || calls != 6 {
 		t.Errorf("a write before every CAS: Version = %v after %d attempts, want ErrConflict after 6", err, calls)
 	}
-	if _, err := r.Get(t.Context(), repoID, id(pr1, v2)); !errors.Is(err, register.ErrNotRegistered) {
+	if _, err := r.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v2)); !errors.Is(err, register.ErrNotRegistered) {
 		t.Errorf("Get = %v, want ErrNotRegistered", err)
 	}
 }
@@ -560,7 +560,7 @@ func TestConcurrentOpeners(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	stored, err := e.pod(marker, nil).Get(t.Context(), repoID, id(pr1, v1))
+	stored, err := e.pod(marker, nil).Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +733,7 @@ func TestManifestCapOverlap(t *testing.T) {
 	if _, err := r.PullRequest(t.Context(), by, repoID, id(pr1, v1), []byte(devRef), []byte(mainRef), c); !errors.Is(err, wal.ErrManifestTooLarge) {
 		t.Errorf("PullRequest = %v, want ErrManifestTooLarge", err)
 	}
-	if got, err := r.Get(t.Context(), repoID, id(pr1, v1)); err != nil || !equal(got, registration(alice, alice, c)) {
+	if got, err := r.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1)); err != nil || !equal(got, registration(alice, alice, c)) {
 		t.Errorf("Get = %v, %v, want the other send's registration", got, err)
 	}
 }
@@ -820,7 +820,7 @@ func TestUnreadableIndex(t *testing.T) {
 		errs := map[string]error{}
 		e.unchanged(name, func() {
 			e.s.Add(fake.Rule{Op: fake.OpGet, Key: root, Times: 3, Fault: tc.fault})
-			_, errs["get"] = r.Get(t.Context(), repoID, id(pr1, v1))
+			_, errs["get"] = r.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1))
 			_, errs["first"] = open(t, r, alice, id(pr2, v1), c)
 			_, errs["later"] = r.Version(t.Context(), caller(alice), repoID, id(pr1, v2), c)
 		})
@@ -882,7 +882,7 @@ func TestReauthorized(t *testing.T) {
 			if !errors.Is(err, tc.want) || got.PullRequest != nil || got.Version != nil || calls != tc.call || cas != tc.cas {
 				t.Errorf("PullRequest = %v, %v after %d calls and %d CASes, want %v after %d and %d", got, err, calls, cas, tc.want, tc.call, tc.cas)
 			}
-			if _, err := r.Get(t.Context(), repoID, id(pr1, v1)); !errors.Is(err, register.ErrNotRegistered) {
+			if _, err := r.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1)); !errors.Is(err, register.ErrNotRegistered) {
 				t.Errorf("Get = %v, want ErrNotRegistered", err)
 			}
 		})
@@ -964,7 +964,7 @@ func TestRefsCopied(t *testing.T) {
 			if got, err := r.PullRequest(t.Context(), by, repoID, id(pr1, v1), source, target, c); err != nil || !equal(got, want) || calls != 4 {
 				t.Errorf("PullRequest = %v, %v after %d calls, want %v after 4", got, err, calls, want)
 			}
-			if got, err := r.Get(t.Context(), repoID, id(pr1, v1)); err != nil || !equal(got, want) {
+			if got, err := r.Get(t.Context(), repoID, e.snapshot().Manifest, id(pr1, v1)); err != nil || !equal(got, want) {
 				t.Errorf("Get = %v, %v, want %v", got, err, want)
 			}
 		})
