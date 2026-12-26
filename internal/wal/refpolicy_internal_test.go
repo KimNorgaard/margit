@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -248,6 +249,63 @@ func TestAttemptInvalidRefPolicy(t *testing.T) {
 				if n := countObjects(t, s); n != 1 {
 					t.Errorf("%d objects stored, want only the manifest", n)
 				}
+			})
+		}
+	}
+}
+
+// An entry that sets a policy signs the policy and the review state of its
+// manifest, and advances a complete review index. One whose manifest holds
+// another policy, or none, stops before the first upload.
+func TestCommitSetRefPolicy(t *testing.T) {
+	policy := func(revision string, approvals uint64) *margitv1.RefPolicy {
+		return &margitv1.RefPolicy{Revision: revision, Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: approvals}}}
+	}
+	const oldRevision, newRevision = "01ARYZ6S41TSV4RRFFQ69G5FAV", "01ARYZ6S41TSV4RRFFQ69G5FAW"
+	for name, tc := range map[string]struct {
+		old, stored *margitv1.RefPolicy
+		want        error
+	}{
+		// The manifest encoder refuses versions 3 and 4, so a commit that isn't
+		// refused earlier ends there.
+		"first policy":    {nil, policy(newRevision, 1), manifest.ErrSchemaVersion},
+		"replaced policy": {policy(oldRevision, 2), policy(newRevision, 1), manifest.ErrSchemaVersion},
+		"other rules":     {nil, policy(newRevision, 0), manifest.ErrRefPolicy},
+		"old policy kept": {policy(oldRevision, 2), policy(oldRevision, 2), manifest.ErrRefPolicy},
+		"no policy":       {nil, nil, manifest.ErrRefPolicy},
+	} {
+		for with, review := range map[string]bool{"without review": false, "with review": true} {
+			t.Run(name+"/"+with, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s, w, snap := indexedSnapshot(t)
+					if !review {
+						snap.Manifest.Review = nil
+					}
+					snap.Manifest.RefPolicy = tc.old
+					next, err := nextManifest(snap.Manifest)
+					if err != nil {
+						t.Fatal(err)
+					}
+					next.SchemaVersion, next.RefPolicy = 4, tc.stored
+
+					e := &margitv1.Entry{Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: tc.old, New: policy(newRevision, 1)}}}
+					if _, err := w.commitValid(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e); !errors.Is(err, tc.want) {
+						t.Fatalf("commit = %v, want %v", err, tc.want)
+					}
+					if errors.Is(tc.want, manifest.ErrRefPolicy) {
+						if len(s.puts) != 0 {
+							t.Errorf("sent %v, want nothing", s.puts)
+						}
+						return
+					}
+					g := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+					if err := g.check(t.Context(), reviewRepo, next); err != nil {
+						t.Errorf("the guard refuses the manifest: %v", err)
+					}
+					if review && next.GetReview().GetThroughSeq() != next.GetSeq() {
+						t.Errorf("the index ends at %d, want %d", next.GetReview().GetThroughSeq(), next.GetSeq())
+					}
+				})
 			})
 		}
 	}

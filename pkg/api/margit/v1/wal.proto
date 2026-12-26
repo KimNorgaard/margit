@@ -55,6 +55,8 @@ message Entry {
     EnableReview enable_review = 20;
     RegisterPullRequest register_pull_request = 21;
     RegisterVersion register_version = 22;
+    // ADR 0089 assigns 23 to 25 to more review entries.
+    SetRefPolicy set_ref_policy = 26;
   }
 }
 
@@ -118,4 +120,14 @@ message RegisterVersion {
   string pull_request_id = 1;
   string version_id = 2;
   ReviewVersion version = 3;
+}
+
+// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
+// yet. Readers refuse unknown fields anywhere in it, and an entry whose
+// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+message SetRefPolicy {
+  // Unset if the repository had no policy.
+  RefPolicy old = 1;
+  // Never unset, and its revision differs from the one of old.
+  RefPolicy new = 2;
 }

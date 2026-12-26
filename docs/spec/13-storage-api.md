@@ -611,9 +611,10 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 | `set_visibility` | `old` and `new`, each `public` or `private` |
 | `enable_review` | `marker`, the review marker of the repository ([Spec 4, Data formats](04-formats.md), section 4.7) |
 
-Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in two cases where none is.
+Exactly one of `push`, `create_repository`, `set_default_branch`, `set_visibility` and `enable_review` is set, except in three cases where none is.
 The first is an entry body this server doesn't know.
 The second is a registration, `RegisterPullRequest` or `RegisterVersion` ([Spec 4, Data formats](04-formats.md), section 4.8).
+The third is a `SetRefPolicy` entry, because `WALEntry` has no field for one yet.
 `ref` and `ref_raw` work as `name` and `name_raw` of a ref (section 7).
 `old_oid` is empty for a new ref and `new_oid` for a deleted one.
 `WALEntry` leaves out the `actor_account_id` of the stored entry.
@@ -752,7 +753,8 @@ The server sets no time bound on it, and the client sets its own timeout.
    A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `ref_policy`, or its absence, doesn't match that entry's `ref_policy_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
    The replay below goes on after either problem.
    Verify doesn't compare `review_sha384` in older entries, and it can't tell when the entry at the manifest's `seq` was replaced by a signed one with the same state and no `review_sha384`.
-   Both limits apply to `ref_policy_sha384` too.
+   The replay below compares `ref_policy_sha384` in every entry it reaches.
+   It still can't tell when the entry that set the current policy, at the manifest's `seq`, was replaced by a signed one with the same state and no `ref_policy_sha384`, if the manifest lost its `ref_policy` too and had none before.
 1. As soon as the walk has checked the entry at the manifest's `seq`, verify checks the review index.
    A push reads only the nodes on the paths to its own records, so damage elsewhere in the index can go unnoticed until a lookup needs it.
    A server MUST read every node of the review index when the manifest's `review` matches the entry at its `seq`, and MUST report a node that is missing or breaks a rule as a problem keyed by that node ([Spec 4, Data formats](04-formats.md), section 3.5.5).
@@ -773,12 +775,15 @@ The server sets no time bound on it, and the client sets its own timeout.
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
-   `EnableReview`, `RegisterPullRequest` and `RegisterVersion` change none of the three, so there is nothing to undo.
-   `CreateRepository` requires no refs, its default branch and private visibility.
+   `EnableReview`, `RegisterPullRequest` and `RegisterVersion` change neither these three nor the policy, so there is nothing to undo.
+   `SetRefPolicy` requires the policy to be `new`, which its own `ref_policy_sha384` covers, and sets it to `old`.
+   Every entry requires the policy to match its `ref_policy_sha384`, where an empty one means no policy.
+   The replay takes the policy to start from out of the first entry, because the walk has compared that entry with the manifest.
+   `CreateRepository` requires no refs, its default branch, private visibility and no policy.
    A server MUST report a `CreateRepository` entry above `seq` 1, and an entry of any other type it knows at `seq` 1, as a problem when the replay reaches it, because a repository's log starts with its creation ([Spec 4, Data formats](04-formats.md), section 4.4).
    A failed requirement is a problem keyed by the entry, and the replay stops.
    The replay also stops at the first sequence break and at an entry it can't read, which the walk reports.
-   An entry of a type the server doesn't know counts as no change when it and the entry below it carry equal hashes.
+   An entry of a type the server doesn't know counts as no change when it and the entry below it carry equal `state_sha384` and equal `ref_policy_sha384`, and the first isn't empty.
    Otherwise the replay stops at it without a problem, because a newer server may have written it, and the report names its `seq` in `replay_stopped_at`.
    The replay holds one state, so its memory grows with the refs and not with the history.
 1. It reads each pack's data and index and compares the size and SHA-384 with the manifest.

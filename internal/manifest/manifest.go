@@ -151,10 +151,10 @@ func open(b []byte, checked uint32) (*margitv1.Manifest, error) {
 	switch {
 	case h.hasPolicy && h.version != refPolicyVersion:
 		return nil, fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, h.version)
-	case h.rules > maxRefPolicyRules:
-		return nil, fmt.Errorf("%w: %w: more than %d rules", ErrCorrupt, ErrRefPolicy, maxRefPolicyRules)
-	case h.policyBytes > maxRefPolicyJSON:
-		return nil, fmt.Errorf("%w: %w: over %d stored bytes", ErrCorrupt, ErrRefPolicy, maxRefPolicyJSON)
+	case h.rules > MaxRefPolicyRules:
+		return nil, fmt.Errorf("%w: %w: more than %d rules", ErrCorrupt, ErrRefPolicy, MaxRefPolicyRules)
+	case h.policyBytes > MaxRefPolicyJSON:
+		return nil, fmt.Errorf("%w: %w: over %d stored bytes", ErrCorrupt, ErrRefPolicy, MaxRefPolicyJSON)
 	}
 
 	m := &margitv1.Manifest{}
