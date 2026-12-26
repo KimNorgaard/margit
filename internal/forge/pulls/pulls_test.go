@@ -143,7 +143,7 @@ func TestOpenAndGet(t *testing.T) {
 		t.Errorf("created at %v and %v, want one time", got.CreatedAt, got.Version.CreatedAt)
 	}
 	want := pulls.PullRequest{
-		RepositoryID: r.RepositoryID, ID: got.ID, Opener: r.Opener, Title: r.Title, State: "open", CreatedAt: got.CreatedAt,
+		RepositoryID: r.RepositoryID, ID: got.ID, Opener: r.Opener, Title: r.Title, State: "open", CreatedAt: got.CreatedAt, DescriptionRevision: 1,
 		Version: pulls.Version{
 			ID: got.Version.ID, Author: r.Opener, SourceRef: r.SourceRef, TargetRef: r.TargetRef,
 			SourceOID: r.SourceOID, TargetOID: r.TargetOID, MergeBaseOID: r.MergeBaseOID, CreatedAt: got.Version.CreatedAt,

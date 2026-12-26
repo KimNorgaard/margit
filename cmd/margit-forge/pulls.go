@@ -59,8 +59,12 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 			PullRequest: pullRequest(got.PullRequest),
 			VersionID:   v.ID,
 			SourceOID:   v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
-			Outdated: got.Outdated,
-			Comments: make([]webui.PullComment, len(got.Comments)),
+			Outdated:            got.Outdated,
+			Description:         got.PullRequest.Description,
+			DescriptionRevision: got.PullRequest.DescriptionRevision,
+			DescriptionEditedAt: got.PullRequest.DescriptionEditedAt.Time,
+			OpenedBy:            func(accountID string) bool { return accountID == got.PullRequest.Opener.AccountID },
+			Comments:            make([]webui.PullComment, len(got.Comments)),
 		}
 		for i, c := range got.Comments {
 			pr.Comments[i] = webui.PullComment{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt}
@@ -79,7 +83,7 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 	}
 }
 
-// allowForms turns on the web UI's forms to comment on and close a pull request,
+// allowForms turns on the web UI's forms to comment on, close and describe a pull request,
 // to list oneself as a reviewer or withdraw, and to assign and remove the
 // reviewers of a pull request on their page, which write to db. reviewerSecret is
 // for client.Sessions.ActiveAccounts.
@@ -89,6 +93,9 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret string) {
 	}
 	auth.ClosePull = func(ctx context.Context, c *client.Client, p webui.ClosePost) error {
 		return pulls.PostClose(ctx, db, c, pulls.ClosePost(p))
+	}
+	auth.EditDescription = func(ctx context.Context, c *client.Client, p webui.DescriptionPost) error {
+		return pulls.PostDescription(ctx, db, c, pulls.DescriptionPost(p))
 	}
 	auth.ListReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
 		return reviewers.PostListing(ctx, db, c, reviewers.ListingPost(p))

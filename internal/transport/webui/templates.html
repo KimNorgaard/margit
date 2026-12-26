@@ -206,7 +206,23 @@
   <a href="{{.Pull.Reviewers}}">Reviewers</a>
   {{- end}}
 </p>
-{{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice">A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
+{{template "bidi" .}}{{with .Pull}}{{if .Description}}<section class="description" aria-label="Description">
+<div class="message" dir="auto">{{.Description}}</div>
+{{if .Edited}}<p class="muted">Description edited {{.Edited}}</p>
+{{end}}</section>
+{{else if .Edited}}<p class="muted">Description removed {{.Edited}}</p>
+{{end}}{{with .EditForm}}<details class="edit"><summary>{{if .Text}}Edit description{{else}}Add a description{{end}}</summary>
+<form class="describe" action="{{.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="idempotency_key" value="{{.Key}}">
+  <input type="hidden" name="context" value="{{.Context}}">
+  <input type="hidden" name="description_revision" value="{{.Version}}">
+  {{- /* The parser drops one line break after the tag, so the text keeps its own. */}}
+  <textarea name="description" rows="10" aria-label="Description">
+{{.Text}}</textarea>
+  <button type="submit">Save description</button>
+</form></details>
+{{end}}{{end}}{{if .Pull.Outdated}}<p class="notice">A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
 {{end}}<div class="review">
 <div>
 {{if .Pull.Commits}}<ol class="commits select" tabindex="0" aria-label="Commits to show, newest first">

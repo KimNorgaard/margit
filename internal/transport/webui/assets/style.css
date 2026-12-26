@@ -50,9 +50,9 @@ input,button{height:32px;padding:0 12px;font:inherit;color:inherit;background:va
 input{width:min(100%,280px)}
 button{cursor:pointer}
 button:hover{background:var(--soft)}
-:is(.home,.comment,.reply,.listing) button{font-weight:500;color:var(--bg);background:var(--text);border-color:var(--text)}
-:is(.home,.comment,.reply,.listing) button:hover{opacity:.85}
-:is(.home,.comment,.reply,.listing) button:focus-visible{outline-offset:2px}
+:is(.home,.comment,.reply,.describe,.listing) button{font-weight:500;color:var(--bg);background:var(--text);border-color:var(--text)}
+:is(.home,.comment,.reply,.describe,.listing) button:hover{opacity:.85}
+:is(.home,.comment,.reply,.describe,.listing) button:focus-visible{outline-offset:2px}
 .error{margin-top:8px;color:var(--error)}
 .notice{margin-bottom:12px;overflow-wrap:anywhere}
 
@@ -117,6 +117,8 @@ textarea{width:100%;padding:8px 12px;font:inherit;color:inherit;background:var(-
 .patch .hunk{color:var(--link);background:var(--soft)}
 
 .message+dl{margin-top:16px}
+.description{margin:12px 0}
+.edit{margin-bottom:12px}
 .tools{justify-content:flex-start;padding-bottom:4px}
 .choice{margin-left:auto}
 .choice :is(a,strong)+:is(a,strong){margin-left:8px}

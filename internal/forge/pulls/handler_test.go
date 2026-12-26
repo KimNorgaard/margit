@@ -332,6 +332,7 @@ func TestHandlerOpenAndGet(t *testing.T) {
 	}
 	want := map[string]any{
 		"id": pr.ID, "repository_id": repo, "title": "Add search", "state": "open", "created_at": created,
+		"description": "", "description_revision": 1.0,
 		"independent_review_eligible": false, "version": version,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -546,6 +547,7 @@ func TestHandlerList(t *testing.T) {
 	want := map[string]any{}
 	for _, key := range []string{"key-1", "key-2", "key-3"} {
 		body, id, _ := a.open(pullsPath, key)
+		delete(body, "description")
 		want[id] = body
 	}
 	a.open("/-/forge/v1/repos/acme/other/pulls", "key-1")
@@ -933,17 +935,28 @@ func TestHandlerPostLosesAccess(t *testing.T) {
 		return a.close("mgt_alice", key, id, version)
 	}
 
+	// Each key edits a pull request of its own, as in closing.
+	editing := func(tok string, revision int) func(a *api, key string) *http.Request {
+		return func(a *api, key string) *http.Request {
+			_, id, _ := setup.open(pullsPath, key+"/setup")
+			return a.edit(tok, key, id, "Why", revision)
+		}
+	}
+
 	for name, tt := range lostAccess {
 		for route, post := range map[string]struct {
 			request func(a *api, key string) *http.Request
 			before  func(a *api, key string)
 		}{
-			"open":          {open, nil},
-			"open retry":    {open, func(_ *api, key string) { setup.want(open(setup, key), http.StatusCreated) }},
-			"comment":       {comment, nil},
-			"comment retry": {comment, func(_ *api, key string) { setup.want(comment(setup, key), http.StatusCreated) }},
-			"close":         {closing, nil},
-			"close retry":   {closing, func(_ *api, key string) { setup.want(closing(setup, key), http.StatusOK) }},
+			"edit":                  {editing("mgt_alice", 1), nil},
+			"edit retry":            {editing("mgt_alice", 1), func(_ *api, key string) { setup.want(editing("mgt_alice", 1)(setup, key), http.StatusOK) }},
+			"conflict, description": {editing("mgt_alice", 2), nil},
+			"open":                  {open, nil},
+			"open retry":            {open, func(_ *api, key string) { setup.want(open(setup, key), http.StatusCreated) }},
+			"comment":               {comment, nil},
+			"comment retry":         {comment, func(_ *api, key string) { setup.want(comment(setup, key), http.StatusCreated) }},
+			"close":                 {closing, nil},
+			"close retry":           {closing, func(_ *api, key string) { setup.want(closing(setup, key), http.StatusOK) }},
 			"conflict, closed": {closing, func(_ *api, key string) {
 				first := closing(setup, key)
 				first.Header.Set("Idempotency-Key", key+"/first")
@@ -1001,7 +1014,7 @@ WHERE idempotency_key = $1`, key).Scan(&recorded); err != nil {
 					t.Fatal(err)
 				}
 				success := http.StatusCreated
-				if strings.HasPrefix(route, "close") {
+				if strings.HasPrefix(route, "close") || strings.HasPrefix(route, "edit") {
 					success = http.StatusOK
 				}
 				if got := setup.want(post.request(setup, key), success); got["id"] != recorded {

@@ -42,6 +42,9 @@ func newWrites(a *api) requests {
 		"refresh": func(a *api, key, pull, version string) *http.Request {
 			return a.refresh("mgt_alice", key, pull, version)
 		},
+		"description": func(a *api, key, pull, _ string) *http.Request {
+			return a.edit("mgt_alice", key, pull, "Why", 1)
+		},
 	} {
 		_, id, diff := a.open(pullsPath, name+"/setup")
 		_, version := commentsOf(diff)
@@ -56,7 +59,7 @@ func newWrites(a *api) requests {
 
 // success is the status of the first and of every later answer to a request.
 func success(name string) int {
-	if name == "close" {
+	if name == "close" || name == "description" {
 		return http.StatusOK
 	}
 	return http.StatusCreated
@@ -81,8 +84,8 @@ func (a *api) wantStale(r *http.Request) {
 	}
 }
 
-// records counts what the four routes can change.
-type records struct{ pulls, versions, comments, keys, closed int }
+// records counts what the routes can change.
+type records struct{ pulls, versions, comments, keys, closed, edited int }
 
 func countRecords(t *testing.T, db *sql.DB) (n records) {
 	t.Helper()
@@ -91,16 +94,17 @@ SELECT (SELECT count(*) FROM margit_collaboration.pull_requests),
 	(SELECT count(*) FROM margit_collaboration.pull_request_versions),
 	(SELECT count(*) FROM margit_collaboration.pull_request_comments),
 	(SELECT count(*) FROM margit_collaboration.idempotency_keys),
-	(SELECT count(*) FROM margit_collaboration.pull_requests WHERE state = 'closed')`).
-		Scan(&n.pulls, &n.versions, &n.comments, &n.keys, &n.closed); err != nil {
+	(SELECT count(*) FROM margit_collaboration.pull_requests WHERE state = 'closed'),
+	(SELECT count(*) FROM margit_collaboration.pull_requests WHERE description_revision > 1)`).
+		Scan(&n.pulls, &n.versions, &n.comments, &n.keys, &n.closed, &n.edited); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
-// plusWrites returns n after each of the four requests took effect once.
+// plusWrites returns n after each of the requests took effect once.
 func (n records) plusWrites() records {
-	return records{n.pulls + 1, n.versions + 2, n.comments + 1, n.keys + 4, n.closed + 1}
+	return records{n.pulls + 1, n.versions + 2, n.comments + 1, n.keys + 5, n.closed + 1, n.edited + 1}
 }
 
 // backUp copies the database of cfg, which nothing may have open, and returns
