@@ -38,7 +38,7 @@ func TestWriteGolden(t *testing.T) {
 	if host, err := os.Hostname(); err != nil || host != "golden" {
 		t.Fatalf("the hostname %q would end up in the golden files (%v), use just golden", host, err)
 	}
-	bin := installPrevious(t)
+	bin := install(t, previousRelease)
 	setStoreEnv(t)
 	e := newEnv(t)
 	pod := e.serve(bin)

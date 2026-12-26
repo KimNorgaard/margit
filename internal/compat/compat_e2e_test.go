@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/eventbridge"
 	"github.com/KimNorgaard/margit/internal/maintenance"
+	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
@@ -41,9 +42,8 @@ func TestAdjacentReleases(t *testing.T) {
 	if previousRelease == "" {
 		t.Skip("no previous release to test against")
 	}
-	previous := installPrevious(t)
-	current := filepath.Join(t.TempDir(), "current", "margit-store")
-	build(t, "", "build", "-race", "-o", current, storePkg)
+	previous := install(t, previousRelease)
+	current := buildCurrent(t)
 	setStoreEnv(t)
 	t.Run("previous maintains", func(t *testing.T) {
 		t.Parallel()
@@ -55,17 +55,25 @@ func TestAdjacentReleases(t *testing.T) {
 	})
 }
 
-// installPrevious builds the previous release and returns its margit-store.
-func installPrevious(t *testing.T) string {
+// install builds a release and returns its margit-store.
+func install(t *testing.T, release string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "previous", "margit-store")
 
 	// The module proxy serves the release's source, and the checksum database
 	// verifies it. With -race, the build shares the test's build cache.
-	build(t, "GOBIN="+filepath.Dir(bin), "install", "-race", storePkg+"@"+previousRelease)
-	if out := output(t, bin, "version"); out != "margit-store "+previousRelease {
-		t.Fatalf("the previous release reports %q", out)
+	build(t, "GOBIN="+filepath.Dir(bin), "install", "-race", storePkg+"@"+release)
+	if out := output(t, bin, "version"); out != "margit-store "+release {
+		t.Fatalf("release %s reports %q", release, out)
 	}
+	return bin
+}
+
+// buildCurrent builds the current code and returns its margit-store.
+func buildCurrent(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "current", "margit-store")
+	build(t, "", "build", "-race", "-o", bin, storePkg)
 	return bin
 }
 
@@ -178,6 +186,7 @@ func share(t *testing.T, firstBin, secondBin string) {
 type env struct {
 	*testing.T
 	s3       *awss3.Client
+	store    *s3.Store
 	endpoint string
 	bucket   string
 	webhooks string
@@ -207,10 +216,12 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.s3 = awss3.NewFromConfig(cfg, func(o *awss3.Options) { o.BaseEndpoint, o.UsePathStyle = &e.endpoint, true })
+	opts := func(o *awss3.Options) { o.BaseEndpoint, o.UsePathStyle = &e.endpoint, true }
+	e.s3 = awss3.NewFromConfig(cfg, opts)
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	e.bucket = "compat-" + hex.EncodeToString(b)
+	e.store = s3.New(cfg, e.bucket, opts)
 	if _, err := e.s3.CreateBucket(t.Context(), &awss3.CreateBucketInput{Bucket: &e.bucket}); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -351,12 +362,15 @@ func (e *env) call(p *pod, method, path string, body, into any) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err = io.ReadAll(resp.Body)
+
+	// Bodies can hold a token, so failures report only their size.
 	if err != nil || resp.StatusCode/100 != 2 {
-		e.Fatalf("%s %s on %s = %d, %v: %s", method, path, p.bin, resp.StatusCode, err, b)
+		e.Fatalf("%s %s on %s = %d, %v (%d byte body omitted)", method, path, p.bin, resp.StatusCode, err, len(b))
 	}
 	if into != nil {
 		if err := json.Unmarshal(b, into); err != nil {
-			e.Fatalf("%s %s on %s: %v: %s", method, path, p.bin, err, b)
+			// The text of a json error can quote a value from the body.
+			e.Fatalf("%s %s on %s = %d, decode into %T: %T (%d byte body omitted)", method, path, p.bin, resp.StatusCode, into, err, len(b))
 		}
 	}
 }
