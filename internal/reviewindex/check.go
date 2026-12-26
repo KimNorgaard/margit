@@ -41,7 +41,7 @@ func CheckResultKey(oid, checkContext, reporter string) ([]byte, error) {
 
 // CheckResultRecord returns the record of the result c for the commit oid,
 // reported in the commit seq. It gives ErrKey for an invalid oid and ErrRecord
-// for a seq of 0 or an invalid c. It checks only the form of the values, not
+// for a seq below 2 or an invalid c. It checks only the form of the values, not
 // that the repository has the commit, that the reporter may report or that
 // c.After names the result that this one replaces.
 func CheckResultRecord(oid string, seq uint64, c *margitv1.ReviewCheckResult) (Record, error) {
@@ -81,6 +81,9 @@ func CheckStoredState(b []byte) error {
 
 func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 	switch {
+	case seq < 2:
+		// Sequence 1 always creates the repository.
+		return errors.New("sequence below 2")
 	case !validContext(c.GetContext()):
 		return errors.New("invalid context")
 	case c.GetState() < margitv1.CheckState_CHECK_STATE_PENDING || c.GetState() > margitv1.CheckState_CHECK_STATE_SKIPPED:
@@ -88,7 +91,6 @@ func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 	case !ulid.Valid(c.GetId()):
 		return errors.New("invalid ID")
 	case c.GetAfter() == 1 || c.GetAfter() >= seq:
-		// Sequence 1 always creates the repository.
 		return errors.New("replaced result isn't from an earlier report")
 	case len(c.GetDescription()) > maxDescriptionSize:
 		return fmt.Errorf("description over the limit of %d bytes", maxDescriptionSize)

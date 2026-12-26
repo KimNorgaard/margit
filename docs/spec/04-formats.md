@@ -938,8 +938,9 @@ Every field is required except `description` and `target_url`, and an `after` of
 - `context` and `reporter_subject` follow the rules of Section 3.5.1, and the digest in the key is the one of these two values.
 - `state` is `1` to `5`.
 - `id` and `token_id` are ULIDs as Section 3.5.1 spells them.
+- The `seq` of the record is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4) and records no result.
 - `after` is less than the `seq` of the record, because the result it names was recorded by an earlier commit.
-  It is never `1`, because `seq` `1` is always `CreateRepository` (Section 4.4) and records no result.
+  It is never `1`, for the same reason that the `seq` is not.
 - `description` is at most 255 bytes.
 - `target_url` is at most 1,024 bytes, and it is an absolute URL with a host and the scheme `http` or `https`.
   It has no raw control characters, as defined for the context in Section 3.5.1, in any part, including the fragment.

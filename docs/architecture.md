@@ -723,7 +723,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 - The key holds the commit and a digest of the name and the reporter, and the value holds both in full.
   Readers refuse a value that doesn't match its key, because one result could otherwise pass for another.
 - The value also holds the state, the ID of the report, the `seq` of the result it replaced, the token ID, and an optional description and link.
-  The `seq` of the replaced result is never 1, which is the creation of the repository.
+  Neither the `seq` of a result nor that of the one it replaced is ever 1, which is the creation of the repository.
   Readers and writers refuse a link with userinfo or with a query or fragment parameter that is named like a credential, such as `access_token`.
   They can't recognize a secret elsewhere in the link, the name or the description, so the reporter has to leave it out.
 - Readers refuse the whole record if a value is invalid, a field is unknown or the stored state doesn't fit in 32 bits.

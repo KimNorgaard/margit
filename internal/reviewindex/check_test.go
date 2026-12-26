@@ -3,6 +3,7 @@ package reviewindex_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -283,10 +284,20 @@ func TestCheckResultRefused(t *testing.T) {
 	}
 	r, err := reviewindex.CheckResultRecord(oid, 7, nil)
 	checkBuilt(t, "nil result", r, err, false)
+
+	// Sequence 1 creates the repository, so 2 is the first that can hold a report.
 	first := checkResult()
 	first.After = 0
-	r, err = reviewindex.CheckResultRecord(oid, 0, first)
-	checkBuilt(t, "without a sequence", r, err, false)
+	for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
+		r, err := reviewindex.CheckResultRecord(oid, seq, first)
+		checkBuilt(t, fmt.Sprintf("built at sequence %d", seq), r, err, ok)
+		stored := checkResultRecord(t, marshal(t, first))
+		stored.Seq = seq
+		c, err := reviewindex.DecodeCheckResult(stored)
+		if ok != (err == nil) || ok != proto.Equal(c, first) || err != nil && !errors.Is(err, reviewindex.ErrRecord) {
+			t.Errorf("decoded at sequence %d: %v, %v, want success %t", seq, c, err, ok)
+		}
+	}
 
 	key := func(checkContext, reporter string) []byte {
 		k, err := reviewindex.CheckResultKey(oid, checkContext, reporter)

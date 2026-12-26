@@ -106,3 +106,66 @@ func TestSetRefPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A report keeps the index complete, with and without a ref policy.
+func TestReportCheck(t *testing.T) {
+	const (
+		repoID, commit    = "01JF0000000000000000000000", "1111111111111111111111111111111111111111"
+		subject, tokenID  = "serviceaccount:ci", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+		checkName, marker = "ci/build", "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	)
+	s := fake.New(time.Now)
+	guard := wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+	w := wal.NewWriter(s, guard, signingtest.Signer(), time.Now)
+	snap, err := w.Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Push(t.Context(), wal.Actor{}, repoID, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: commit}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waltest.EnableReview(t, s, signingtest.Signer(), repoID, marker)
+	key, err := reviewindex.CheckResultKey(commit, checkName, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var after uint64
+	for _, tc := range []struct {
+		version uint32
+		id      string
+	}{
+		{manifest.ReviewSchemaVersion, "01ARYZ6S41TSV4RRFFQ69G5FA6"},
+		{manifest.RefPolicySchemaVersion, "01ARYZ6S41TSV4RRFFQ69G5FA7"},
+	} {
+		version := tc.version
+		if version == manifest.RefPolicySchemaVersion {
+			waltest.SetRefPolicy(t, s, signingtest.Signer(), repoID, &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"})
+		}
+		result := &margitv1.ReviewCheckResult{
+			Context: checkName, State: margitv1.CheckState_CHECK_STATE_SUCCESS, Id: tc.id,
+			After: after, ReporterSubject: subject, TokenId: tokenID,
+		}
+		want := waltest.ReportCheck(t, s, signingtest.Signer(), repoID, &margitv1.Entry{
+			Actor: subject, ActorTokenId: tokenID,
+			Body: &margitv1.Entry_ReportCheck{ReportCheck: &margitv1.ReportCheck{Commit: commit, Result: result}},
+		}).Manifest
+		got, err := guard.Read(t.Context(), repoID)
+		if err != nil {
+			t.Fatalf("version %d: %v", version, err)
+		}
+		m := got.Manifest
+		r := m.GetReview()
+		if !proto.Equal(m, want) || m.GetSchemaVersion() != version || r.GetMarker() != marker || r.GetThroughSeq() != m.GetSeq() {
+			t.Errorf("version %d: manifest = %v, want %v with a complete index", version, m, want)
+		}
+		rec, found, err := reviewindex.Lookup(t.Context(), s, repoID, r.GetRoot(), r.GetThroughSeq(), key)
+		if err != nil || !found || rec.Seq != m.GetSeq() {
+			t.Fatalf("version %d: record = %v, %t, %v, want seq %d", version, rec, found, err, m.GetSeq())
+		}
+		if c, err := reviewindex.DecodeCheckResult(rec); err != nil || !proto.Equal(c, result) {
+			t.Errorf("version %d: result = %v, %v, want %v", version, c, err, result)
+		}
+		after = m.GetSeq()
+	}
+}

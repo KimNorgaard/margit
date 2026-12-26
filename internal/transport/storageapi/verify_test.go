@@ -30,6 +30,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -676,6 +677,19 @@ func checkReport() *margitv1.Entry {
 			Description: "passed", TargetUrl: "https://ci.example/1", ReporterSubject: subject, TokenId: tokenID,
 		},
 	}}}
+}
+
+// reportCheck enables review, sets a ref policy if policy is true, and commits e
+// for a commit that the repository has. It returns the stored manifest.
+func (v *verifyEnv) reportCheck(t *testing.T, e *margitv1.Entry, policy bool) *margitv1.Manifest {
+	t.Helper()
+	m := waltest.EnableReview(t, v.s, signingtest.Signer(), v.id, "initial-01JF000000000000000000000M").Manifest
+	if policy {
+		waltest.SetRefPolicy(t, v.s, signingtest.Signer(), v.id, mainPolicy("01JF000000000000000000000P", 1))
+	}
+	i := slices.IndexFunc(m.GetRefs(), func(r *margitv1.Ref) bool { return string(r.GetName()) == "refs/heads/p1" })
+	e.GetReportCheck().Commit = m.GetRefs()[i].GetOid()
+	return waltest.ReportCheck(t, v.s, signingtest.Signer(), v.id, e).Manifest
 }
 
 // A signed report that names another reporter than the entry's actor is damage
