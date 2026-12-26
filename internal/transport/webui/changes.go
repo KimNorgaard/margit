@@ -80,7 +80,7 @@ func (h *handler) changes(ctx context.Context, r *http.Request) (*view, error) {
 		URL:        changesURL(repo, req.ID, req.Version),
 		Discussion: pullURL(repo, req.ID),
 	}
-	v := &view{Template: "changes", Title: "Changes · " + req.Org + "/" + req.Repo, Org: req.Org, Repo: req.Repo, Changes: c}
+	v := &view{Template: "changes", Title: "Changes · " + req.Org + "/" + req.Repo, Org: req.Org, Repo: req.Repo, Changes: c, DiffOptions: readDiffOptions(r)}
 	if req.Path != "" {
 		return v, h.filePatch(ctx, v, req)
 	}
@@ -151,7 +151,7 @@ func (h *handler) diffRequest(r *http.Request) (DiffRequest, error) {
 	if err != nil {
 		return DiffRequest{}, errNotFound
 	}
-	for _, key := range []string{"path", "old_path"} {
+	for _, key := range fileParams {
 		if len(q[key]) > 1 || q.Has(key) && q.Get(key) == "" {
 			return DiffRequest{}, errNotFound
 		}

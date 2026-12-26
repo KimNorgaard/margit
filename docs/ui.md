@@ -21,13 +21,20 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 
 Next, add review screens alongside the pull request workflow.
 
+## Diffs
+
+Commit pages and the Changes pages show diffs the same way.
+
+- Each file can be collapsed, and a diff of several files has a list of them on the left.
+- Diffs are unified by default, with links to show them side by side and to wrap long lines.
+
 ## Pull request pages
 
 Signed-in users can list pull requests, read the comments on the current version and open its changes ([how they work](deployment.md#pull-request-pages)).
 
 - The Changes page belongs to one recorded version, whose ID is in its URL, so a push or refresh doesn't change what it compares.
 - It lists the changed files with their line counts, and links back to the current discussion.
-- Each text file links to a page with its unified diff, unless a path is over 4,096 bytes or the link would be over 8 KiB.
+- Each text file links to a page with its diff, unless a path is over 4,096 bytes or the link would be over 8 KiB.
   Nothing loads a diff in the background, and the conversation page reads none.
 - The Changes page shows a diff itself only when the list is complete and holds a single text file with at most 500 changed lines, and the diff is at most 100 KiB.
   It doesn't for a lock file or generated file, judged by the old or new name.
@@ -160,8 +167,3 @@ The core content is in the initial HTML response, so it is server-rendered.
   Tangled's version model shows this directly: an approval belongs to a version.
 - Comments attach to a whole pull request version ([Spec 14](spec/14-forge-api.md#66-comments)), so a later push doesn't move them to other commits.
   Line comments are future work ([Spec 14](spec/14-forge-api.md#9-not-specified-yet)).
-
-## Open questions
-
-- Diff layout of the review screens: unified, split, or both.
-  Commit diffs and the diffs of the Changes pages are unified.

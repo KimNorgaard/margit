@@ -27,7 +27,7 @@
 
 {{define "tabs"}}{{if and .Repo (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
   <a href="{{if .Files}}{{.Files}}{{else}}/{{.Org}}/{{.Repo}}{{end}}"{{if eq .Template "repo" "file"}} aria-current="page"{{end}}>Files</a>
-  <a href="{{if .History}}{{.History}}{{else}}/{{.Org}}/{{.Repo}}/commits/{{end}}"{{if eq .Template "history" "commit" "diff"}} aria-current="page"{{end}}>History</a>
+  <a href="{{if .History}}{{.History}}{{else}}/{{.Org}}/{{.Repo}}/commits/{{end}}"{{if eq .Template "history" "commit"}} aria-current="page"{{end}}>History</a>
   <a href="{{if .Branches}}{{.Branches}}{{else}}/{{.Org}}/{{.Repo}}/branches/{{end}}"{{if eq .Heading "Branches"}} aria-current="page"{{end}}>Branches</a>
   <a href="{{if .Tags}}{{.Tags}}{{else}}/{{.Org}}/{{.Repo}}/tags/{{end}}"{{if eq .Heading "Tags"}} aria-current="page"{{end}}>Tags</a>
 {{- if .PullsLink}}
@@ -122,36 +122,59 @@
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "commit"}}{{template "head" .}}
-<div class="bar">
-  <h1>Commit <code>{{.Commit.OID}}</code></h1>
-  <a href="{{.Commit.URL}}/diff">Diff</a>
-</div>
-{{template "bidi" .}}<dl>
+<div class="bar"><h1><bdi>{{.Commit.Subject}}</bdi></h1></div>
+{{template "bidi" .}}{{if .Truncated}}<p class="notice">This message is too large to show in full. Only the first 1 MiB is shown.</p>
+{{end}}{{if .Text}}<pre class="message"><code>{{.Text}}</code></pre>
+{{end}}<dl>
   <dt>Author</dt><dd><bdi>{{.Commit.Author.Name}}</bdi> · {{.Commit.Author.Date}}</dd>
   <dt>Committer</dt><dd><bdi>{{.Commit.Committer.Name}}</bdi> · {{.Commit.Committer.Date}}</dd>
+  <dt>Commit</dt><dd><code>{{.Commit.OID}}</code></dd>
   <dt>Parents</dt><dd>{{range .Commit.Parents}}<a href="{{.URL}}"><code>{{.Name}}</code></a> {{else}}None{{end}}{{if .Commit.MoreParents}}and {{.Commit.MoreParents}} more{{end}}</dd>
 </dl>
-{{if .Truncated}}<p class="notice">This message is too large to show in full. Only the first 1 MiB is shown.</p>
-{{end}}{{if .Text}}<pre class="message"><code>{{.Text}}</code></pre>
-{{else}}<p>This commit has no message.</p>
-{{end}}{{template "foot" .}}{{end}}
+{{if gt (len .Commit.Parents) 1}}<p class="notice"><strong>Merge commit.</strong> The diff compares it with its first parent only.</p>
+{{else if not .Commit.Parents}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
+{{end}}{{template "patch" .}}{{template "foot" .}}{{end}}
 
-{{define "diff"}}{{template "head" .}}
-<div class="bar">
-  <h1>Diff of commit <code>{{.Commit.OID}}</code></h1>
-  <a href="{{.Commit.URL}}">Commit details</a>
-</div>
-{{range .Commit.Parents}}<p class="notice">{{if $.Commit.MoreParents}}<strong>Merge commit.</strong> Compared with its first parent <a href="{{.URL}}"><code>{{.Name}}</code></a> only. Other parents not compared: {{$.Commit.MoreParents}}.{{else}}Compared with its parent <a href="{{.URL}}"><code>{{.Name}}</code></a>.{{end}}</p>
-{{else}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
-{{end}}{{template "bidi" .}}{{template "patch" .}}{{template "foot" .}}{{end}}
+{{define "counts"}}{{if .Additions}} <span class="plus">+{{.Additions}}</span>{{end}}{{if .Deletions}} <span class="minus">−{{.Deletions}}</span>{{end}}{{end}}
 
 {{define "patch"}}{{if .Message}}<p>{{.Message}}</p>
-{{else if .Patch}}{{if .UnusualBreaks}}<p class="notice">This diff shows line breaks other than LF as symbols. Different separators can look identical.</p>
+{{else if or .Diff .Patch}}{{if .UnusualBreaks}}<p class="notice">This diff shows line breaks other than LF as symbols. Different separators can look identical.</p>
+{{end}}{{if .Diff}}{{template "diff" .}}{{else}}{{if .LargeDiff}}<p class="notice">This diff has too many lines or files to show file by file. It is shown in full.</p>
 {{end}}{{if .Uncolored}}<p class="notice">This diff has too many separate changes to color. It is shown in full.</p>
 {{end}}<pre class="patch" tabindex="0" role="region" aria-label="Unified diff"><code>
 {{- range .Patch}}{{if eq .Kind "add"}}<ins>{{.Text}}</ins>{{else if eq .Kind "del"}}<del>{{.Text}}</del>{{else if .Kind}}<span class="{{.Kind}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end -}}
 </code></pre>
-{{end}}{{end}}
+{{end}}{{end}}{{end}}
+
+{{define "diff"}}<div class="bar tools">
+  <span>{{len .Diff.Files}} changed file{{if ne (len .Diff.Files) 1}}s{{end}}{{template "counts" .Diff}}</span>
+  <span class="choice">{{if .DiffOptions.Split}}<a href="{{.DiffOptions.SplitURL}}">Unified</a> <strong>Split</strong>{{else}}<strong>Unified</strong> <a href="{{.DiffOptions.SplitURL}}">Split</a>{{end}}</span>
+  {{- if not .DiffOptions.Split}}
+  <a href="{{.DiffOptions.WrapURL}}">{{if .DiffOptions.Wrap}}Don't wrap lines{{else}}Wrap lines{{end}}</a>
+  {{- end}}
+</div>
+<div class="diff{{if .DiffOptions.Wrap}} wrap{{end}}">
+{{if gt (len .Diff.Files) 1}}<nav class="tree" aria-label="Changed files">
+{{range .Diff.Dirs}}{{if .Name.Name}}<p>{{template "branch" .Name}}</p>
+{{end}}<ul>
+{{range .Files}}<li><a href="#file-{{.ID}}">{{template "branch" .Name}}</a></li>
+{{end}}</ul>
+{{end}}</nav>
+{{end}}<div>
+{{range .Diff.Files}}<details class="file" id="file-{{.ID}}"{{if not .Closed}} open{{end}}><summary><span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{template "counts" .}}{{if ne .Status "Modified"}} <span class="tag">{{.Status}}</span>{{end}}{{if .URL}} <a href="{{.URL}}">View file</a>{{end}}</summary>
+{{range .Notes}}<p class="muted">{{.}}</p>
+{{end}}{{if .Rows}}<div class="scroll" tabindex="0" role="region" aria-label="Diff of {{.Name.Name}}"><table class="unified"><tbody>
+{{range .Rows}}<tr{{if .Kind}} class="{{.Kind}}"{{end}}><td>{{if .Old}}{{.Old}}{{end}}</td><td>{{if .New}}{{.New}}{{end}}</td><td>{{.Text}}</td></tr>
+{{end}}</tbody></table></div>
+{{else if .Pairs}}<table class="split"><colgroup><col><col><col><col></colgroup><tbody>
+{{range .Pairs}}{{if .Hunk}}<tr class="hunk"><td colspan="4">{{.Hunk}}</td></tr>{{else}}<tr>{{template "side" .Left}}{{template "side" .Right}}</tr>{{end}}
+{{end}}</tbody></table>
+{{end}}</details>
+{{end}}</div>
+</div>
+{{end}}
+
+{{define "side"}}<td>{{if .Number}}{{.Number}}{{end}}</td><td{{if .Kind}} class="{{.Kind}}"{{end}}>{{.Text}}</td>{{end}}
 
 {{define "branch"}}<bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}{{end}}
 

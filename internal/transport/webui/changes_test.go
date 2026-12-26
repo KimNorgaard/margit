@@ -135,7 +135,7 @@ func TestChangesReads(t *testing.T) {
 			t.Errorf("%s: status %d, read %+v, want %+v", label, w.Code, s.patches, want)
 		}
 		s.wantReads(t, 0, 1)
-		if got := shownPatch(t, page); got != smallPatch {
+		if got := shownRows(page); !slices.Equal(got, []string{"hunk|||@@ -1 +1 @@", "del|1||-old", "add||1|+new"}) {
 			t.Errorf("%s: the page shows %q", label, got)
 		}
 		if got := href(t, page, "All changes"); got != changesPath {
@@ -183,7 +183,7 @@ func TestChangesOnePatch(t *testing.T) {
 			tt.store.patch, tt.store.fileErr = tt.patch, tt.err
 			_, pod, b := changesPod(t, tt.store)
 			w, body := b.get(t, pod, changesPath)
-			if w.Code != http.StatusOK || strings.Contains(body, "<pre") != tt.shown {
+			if w.Code != http.StatusOK || showsPatch(body) != tt.shown {
 				t.Errorf("status %d, want a patch: %v", w.Code, tt.shown)
 			}
 			contains(t, body, tt.message)
