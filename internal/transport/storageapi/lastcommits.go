@@ -64,7 +64,7 @@ func (g *git) lastCommits(ctx context.Context, commit, tree, path string) (*stor
 	// The bound can cut the last record short.
 	buf := out.buf[:bytes.LastIndexByte(out.buf, 0)+1]
 
-	// git 2.56 and 2.98 abort before the last entries for some merges, when
+	// git 2.56 and 2.98 abort for some merges, with part of the output or none, when
 	// commit dates aren't strictly increasing, and git before 2.54 lacks the options.
 	missing := false
 	if err != nil {
