@@ -2455,6 +2455,7 @@ Every pod runs maintenance, and the holder of `maintenance/lease` does the work 
   Up to `-max-compactions` compactions take repositories from the queue in order, so a long one delays no other.
 - Once an hour it runs GC, which deletes replaced packs, orphan uploads, probe objects and expired browser sessions older than 7 days.
   It deletes nothing in a repository whose manifest an older release wrote, until the next write to it.
+  It can also delete replaced nodes of a [review index](adr/0094-review-node-retention.md), but `serve` doesn't turn that on yet and no flag does.
 - History is kept forever.
   Compaction never drops an object.
 

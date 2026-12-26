@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -33,9 +35,9 @@ func (r nodeRange) has(node string) bool {
 	return node >= r.first && (r.end == "" || node < r.end)
 }
 
-// reviewNodes logs the review nodes of the named repository id that neither the
-// current tree nor the newest observation older than the window names. It
-// deletes nothing.
+// reviewNodes deletes the review nodes of the named repository id that neither
+// the current tree nor the newest observation older than the window names. After
+// an error it starts no other batch, and what it deleted before stays deleted.
 func (g *GC) reviewNodes(ctx context.Context, id string) error {
 	marker, ok := g.reviewMarker(id)
 	if !ok {
@@ -58,14 +60,15 @@ func (g *GC) reviewNodes(ctx context.Context, id string) error {
 	start := g.firstRange(len(ranges))
 	for i := range ranges {
 		r := ranges[(start+i)%len(ranges)]
+		deleted := 0
 		dead, err := g.unreferenced(ctx, id, seen, r)
+		if err == nil {
+			deleted, err = g.deleteNodes(ctx, id, seen, dead)
+		}
 		if err != nil {
 			return fmt.Errorf("gc: review nodes of %s: %w", id, err)
 		}
-		for node := range dead {
-			g.log.DebugContext(ctx, "gc: review node is unreferenced", "key", nodePrefix(id)+string(node[:]))
-		}
-		g.log.InfoContext(ctx, "gc: checked review nodes", "repo", id, "observation", seen.id, "first", r.first, "unreferenced", len(dead))
+		g.log.InfoContext(ctx, "gc: finished batch of review nodes", "repo", id, "observation", seen.id, "first", r.first, "deleted", deleted)
 	}
 	return nil
 }
@@ -80,9 +83,9 @@ func (g *GC) oldObservation(ctx context.Context, id, marker string) (*observatio
 	// aren't collected first. List is in key order, so the last valid one is the
 	// newest.
 	// ponytail: one GET per old observation in each run, until GC deletes them.
-	for e, err := range g.s.List(ctx, prefix, "") {
+	for e, err := range g.listDated(ctx, prefix) {
 		if err != nil {
-			return nil, fmt.Errorf("gc: list %s: %w", prefix, err)
+			return nil, err
 		}
 		name := strings.TrimPrefix(e.Key, prefix)
 		if !ulid.Valid(name) || !g.old(e.LastModified) || e.Size > maxObservation {
@@ -117,7 +120,8 @@ func (g *GC) nodeRanges(ctx context.Context, id string, seen *observation) ([]no
 }
 
 // unreferenced returns the candidates in r that neither the current nor the
-// observed tree names. After an error, none of them may be deleted.
+// observed tree names, each with the value false. After an error, none of them
+// may be deleted.
 func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r nodeRange) (map[[26]byte]bool, error) {
 	// The manifest comes before the listing, so a node that a newer manifest
 	// names was in this tree or is too young to be a candidate.
@@ -135,7 +139,7 @@ func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r n
 	dead := map[[26]byte]bool{}
 	err = g.nodeCandidates(ctx, id, seen, func(node string) {
 		if r.has(node) {
-			dead[[26]byte([]byte(node))] = true
+			dead[[26]byte([]byte(node))] = false
 		}
 	})
 	if err != nil {
@@ -154,19 +158,81 @@ func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r n
 	return dead, nil
 }
 
+// deleteNodes lists the review nodes again, deletes those in dead that are still
+// candidates and returns how many it deleted. An operator may have restored one
+// since the first listing. If the listing fails, it deletes nothing, and the pass
+// ends even if dead is empty. It sets the value of each node it finds to true.
+func (g *GC) deleteNodes(ctx context.Context, id string, seen *observation, dead map[[26]byte]bool) (int, error) {
+	err := g.nodeCandidates(ctx, id, seen, func(node string) {
+		n := [26]byte([]byte(node))
+		if _, ok := dead[n]; ok {
+			dead[n] = true
+		}
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	// A batch can have a million failures, so the log has each one and the error
+	// only the first.
+	var first, stopped error
+	deleted, failed := 0, 0
+	for n, listed := range dead {
+		if !listed {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			stopped = fmt.Errorf("delete: %w", err)
+			break
+		}
+		if err := g.delete(ctx, nodePrefix(id)+string(n[:])); err != nil {
+			g.log.ErrorContext(ctx, "gc: review node not deleted", "repo", id, "error", err)
+			if first == nil {
+				first = err
+			}
+			failed++
+			continue
+		}
+		deleted++
+	}
+	if first != nil {
+		first = fmt.Errorf("%d deletes failed, one with: %w", failed, first)
+	}
+	return deleted, errors.Join(first, stopped)
+}
+
 // nodeCandidates lists the review nodes of repository id and calls visit with
 // the ID of each that is old enough to judge by seen.
 func (g *GC) nodeCandidates(ctx context.Context, id string, seen *observation, visit func(node string)) error {
 	prefix := nodePrefix(id)
-	for e, err := range g.s.List(ctx, prefix, "") {
+	for e, err := range g.listDated(ctx, prefix) {
 		if err != nil {
-			return fmt.Errorf("gc: list %s: %w", prefix, err)
+			return err
 		}
 		if node := strings.TrimPrefix(e.Key, prefix); ulid.Valid(node) && e.LastModified.Before(seen.before()) {
 			visit(node)
 		}
 	}
 	return nil
+}
+
+// listDated lists prefix. It fails at an object without a LastModified, which
+// would otherwise pass for an old one.
+func (g *GC) listDated(ctx context.Context, prefix string) iter.Seq2[objectstore.Entry, error] {
+	return func(yield func(objectstore.Entry, error) bool) {
+		for e, err := range g.s.List(ctx, prefix, "") {
+			if err == nil && e.LastModified.IsZero() {
+				err = fmt.Errorf("%s has no LastModified", e.Key)
+			}
+			if err != nil {
+				yield(objectstore.Entry{}, fmt.Errorf("gc: list %s: %w", prefix, err))
+				return
+			}
+			if !yield(e, nil) {
+				return
+			}
+		}
+	}
 }
 
 func nodePrefix(id string) string { return "repos/" + id + "/review/" }

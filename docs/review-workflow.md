@@ -113,11 +113,14 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
 - [ ] **S7. GC of review nodes.** Write daily observations and delete only the nodes that ADR 0094 allows.
   ADRs [0089] and [0094].
     - Needs S6.
-    - Merged so far: the observations that GC can write (PR 905), `WalkParallel` in `internal/reviewindex`, which reads a tree with up to 32 reads at a time (PR 916), and the search for unreferenced nodes in batches, which only logs them (PR 918).
+    - Merged so far: the observations that GC can write (PR 905), `WalkParallel` in `internal/reviewindex`, which reads a tree with up to 32 reads at a time (PR 916), and the search for unreferenced nodes in batches, which only logged them (PR 918).
       `serve` doesn't turn any of this on yet.
-      The pull request from branch `feat/parallel-review-gc` reads the current and the observed tree with `WalkParallel`.
+      PR 929 reads the current and the observed tree with `WalkParallel`.
       `TestReviewNodesParallelReads` checks the limit of 32, and `TestReviewNodesFails` checks that a batch has no result if either walk fails.
-      Deletion is left, with a second listing before it, and so is the cleanup of used observations and of an abandoned enable.
+      The pull request from branch `feat/review-node-deletion` deletes the unreferenced nodes of each batch after a second listing, and none in a repository whose manifest, listing or checkpoint chain it can't read.
+      `TestReviewNodesFails`, `TestReviewNodesUnreadableRepository`, `TestReviewNodesUncheckedManifest`, `TestReviewNodesIndependent`, `TestReviewNodesNothingDead`, `TestReviewNodesRestored`, `TestReviewNodesDeleteFails`, `TestReviewNodesStoppedAfterFailure`, `TestReviewNodesBackup`, `TestReviewNodesConcurrent` and `TestLinearizableCompact` cover it.
+      `TestCrash` kills a run around the first, a middle and the last delete.
+      The cleanup of used observations and of an abandoned enable is left.
     - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
       `verify` still reports the first node it finds missing from the index it started with, even if GC deleted that node during the walk ([Spec 13, section 12](spec/13-storage-api.md#12-verify)).
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
@@ -311,6 +314,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       It stops every pod and other writer, gets the confirmation that no earlier request can still land, restores the node and starts the pods.
       A test restores a node this way and expects it to stay.
       Another holds a GC `DELETE` in the fault proxy across a restore without the drain, and expects the node to be lost.
+      `TestReviewNodesRestoredWhileStopped` and the `gc review restore` cases of `TestCrash` cover both for unreferenced nodes, and the rehearsal is left.
 - [ ] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
   [#36], [#39], ADRs [0087] and [0093].
     - Needs R1, R2, R3, R4, S9, S14 and P3.

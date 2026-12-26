@@ -157,7 +157,8 @@ Packs, indexes, WAL entries, checkpoints and review index nodes are written once
 `verify` prints the key.
 It names only the first bad node of a review index, so run it again after each restored node.
 If it reports a missing review index node, run it again before you restore anything.
-Nothing deletes these nodes yet, but once GC does, a run that takes more than about 7 days can miss a node that a commit replaced in the meantime.
+GC deletes a node at the earliest about 7 days after a commit replaced it, so a run that takes longer than that can miss one.
+`serve` doesn't turn this on yet, so for now GC deletes no node.
 The new run checks the index that the manifest names now.
 If it reports a missing node too, that is the one to restore.
 Never dismiss a missing node without a new run that finishes and reports no problem with the review index.

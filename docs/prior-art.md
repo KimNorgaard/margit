@@ -357,6 +357,7 @@ margit rules:
   A writer that stalls past that time can't make an old orphan live again.
 - A pack that compaction replaced was live until the replacing manifest landed, so its clock starts at that compaction, not at the pack's own upload.
   Compaction records the replaced packs in an object it uploads, and GC judges them by that object's `LastModified`.
+- A review index node was live until the commit that replaced it landed, so its clock starts at the first observation whose tree doesn't name it ([ADR 0094](adr/0094-review-node-retention.md)).
 
 ### Compaction keeps every object
 

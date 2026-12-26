@@ -108,7 +108,7 @@ func (g *GC) Run(ctx context.Context) error {
 			break
 		}
 		if _, ok := named[id]; ok {
-			errs = append(errs, g.observe(ctx, id), g.reviewNodes(ctx, id), g.repo(ctx, id))
+			errs = append(errs, g.observe(ctx, id), g.repo(ctx, id))
 		} else if allNamed {
 			errs = append(errs, g.unnamed(ctx, id))
 		}
@@ -246,7 +246,8 @@ type candidates struct {
 
 // repo deletes the old unreferenced objects of the named repository id. It
 // reads the manifest before listing, so anything a newer manifest references
-// was already live, or is younger than the listing.
+// was already live, or is younger than the listing. Review nodes go last, and
+// like every other object only after the whole checkpoint chain was read.
 func (g *GC) repo(ctx context.Context, id string) error {
 	snap, err := manifest.Read(ctx, g.s, id)
 	if err == nil && !manifest.Checked(snap.Manifest) {
@@ -269,7 +270,7 @@ func (g *GC) repo(ctx context.Context, id string) error {
 		return g.skip(ctx, id, err)
 	}
 	g.chains[id] = next
-	return g.deleteDead(ctx, id, next, c)
+	return errors.Join(g.deleteDead(ctx, id, next, c), g.reviewNodes(ctx, id))
 }
 
 // skip logs that GC leaves repository id alone because of err. It returns an

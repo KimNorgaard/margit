@@ -53,7 +53,14 @@ type hidden struct {
 	hide map[string]bool
 
 	// cut is a prefix whose listing fails after its first entry.
-	cut    string
+	cut string
+
+	// cutEnd is a prefix whose listing fails after its last entry.
+	cutEnd string
+
+	// undated are keys that List returns without a LastModified.
+	undated map[string]bool
+
 	onList func(prefix string)
 	onGet  func(key string)
 	onPut  func(key string)
@@ -92,6 +99,9 @@ func (h *hidden) List(ctx context.Context, prefix, delimiter string) iter.Seq2[o
 			if h.hide[e.Key] {
 				continue
 			}
+			if h.undated[e.Key] {
+				e.LastModified = time.Time{}
+			}
 			if !yield(e, err) {
 				return
 			}
@@ -99,6 +109,9 @@ func (h *hidden) List(ctx context.Context, prefix, delimiter string) iter.Seq2[o
 				yield(objectstore.Entry{}, errors.New("boom"))
 				return
 			}
+		}
+		if prefix == h.cutEnd {
+			yield(objectstore.Entry{}, errors.New("boom"))
 		}
 	}
 }
@@ -112,7 +125,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	c := &clock{t: time.Now()}
-	return &env{t: t, clock: c, s: &hidden{Store: fake.New(c.now), hide: map[string]bool{}}}
+	return &env{t: t, clock: c, s: &hidden{Store: fake.New(c.now), hide: map[string]bool{}, undated: map[string]bool{}}}
 }
 
 // put writes b at key and returns its ObjectRef.

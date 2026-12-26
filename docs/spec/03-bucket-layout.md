@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-25
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -47,6 +47,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/packs/<ulid>.pack` | Git packfile data | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/packs/<ulid>.idx` | Git packfile index | Create-only | Immutable | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
 | `repos/<id>/checkpoints/<ulid>` | `Checkpoint` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
+| `repos/<id>/review/<ulid>` | `ReviewNode` protobuf | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
 | `repos/<id>/review-observations/<ulid>` | `SignedToken` with a `ReviewObservation` | Create-only | Immutable (never deleted) | [Section 7.1](#71-observations-of-review-state) |
 | `auth/accounts` | `SignedAccountDirectory` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Section 4.4](#44-account-directory) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
@@ -121,7 +122,7 @@ Separating write-once payloads from small conditional pointers is what lets marg
 
 ### 4.1. Immutable objects
 
-Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), observations (`repos/<id>/review-observations/<ulid>`), audit events (`audit/<ulid>`), endorsements (`auth/endorsements/<key-id>/<scope>`), session records (`sessions/<id>/record`), and logout markers (`sessions/<id>/ended`) are immutable.
+Packs (`repos/<id>/packs/<ulid>.pack`), pack indexes (`repos/<id>/packs/<ulid>.idx`), signed WAL entries (`repos/<id>/wal/<seq>-<ulid>`), checkpoints (`repos/<id>/checkpoints/<ulid>`), review index nodes (`repos/<id>/review/<ulid>`), observations (`repos/<id>/review-observations/<ulid>`), audit events (`audit/<ulid>`), endorsements (`auth/endorsements/<key-id>/<scope>`), session records (`sessions/<id>/record`), and logout markers (`sessions/<id>/ended`) are immutable.
 Except for endorsements and logout markers, a writer MUST assign a fresh ULID to every new upload, MUST upload it with a create-only write, and MUST NOT overwrite or reuse an existing key.
 
 Reusing a key breaks integrity in two ways.
@@ -790,6 +791,7 @@ Correctness does not depend on the lease, because two runs at once delete only w
 | `repos/<id>/checkpoints/<ulid>`, not on the chain | The object is older than the window |
 | `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
 | `probe/<hex>` | The object is older than the window |
+| `repos/<id>/review/<ulid>`, in a named repository | An observation older than the window shows it as unreferenced, and the current tree doesn't name it either (Section 7.2) |
 | `sessions/<id>/ended` | The session has expired and the object is older than the window |
 | `sessions/<id>/record` | The session has expired, the object is older than the window, and `sessions/<id>/ended` is gone |
 
@@ -799,6 +801,10 @@ A pack is always uploaded before the checkpoint that replaces it, so its own age
 A pod that read the previous manifest just before the compaction may still download it.
 The checkpoint is uploaded up to 60 seconds before the compare-and-swap that retires the pack is sent, and the store may apply that write later still.
 A replaced pack therefore stays readable for 7 days less those 60 seconds, the delivery delay and the clock difference.
+
+Nodes of a review index have further rules in Section 7.2.
+No checkpoint names a node, but the rule below that skips a repository covers nodes too.
+In a repository whose manifest or checkpoint chain it can't read, garbage collection deletes nothing ([ADR 0072](../adr/0072-gc-memory.md)).
 
 Garbage collection MUST follow these rules:
 
@@ -872,6 +878,7 @@ Its own age says nothing about that, because a node can be live for months and b
 Garbage collection therefore judges nodes by an observation that is itself older than the retention window.
 A node that the observed tree doesn't name was unreferenced when the observation was made, or a commit had not named it yet.
 The second case is ruled out by age, because a commit names only nodes of the tree it replaces and nodes uploaded at most 1 day before.
+So a node that is old enough, and that neither the observed tree nor the current one names, never becomes live again.
 
 - Garbage collection MUST judge nodes by the newest valid observation whose `LastModified` is older than the window, and MUST NOT judge any without one.
   The newest is the one with the highest ULID.
@@ -890,10 +897,30 @@ The second case is ruled out by age, because a commit names only nodes of the tr
 - It MUST NOT treat a node as unreferenced if the current tree or the observed tree names it.
   It reads and checks every node of both trees, because a damaged branch hides the nodes below it.
   It reads one tree after the other and sends at most 32 requests at a time.
-- If a listing or a read fails, or a node of either tree is damaged, it MUST end the pass without a result for that batch.
+- It MUST list `repos/<id>/review/` again after it read both trees, and MUST NOT delete a node unless that listing ends without an error and still shows the node as a candidate.
+  Reading the trees can take long, and an operator may have restored a node in the meantime.
+  It lists them also when the two trees name every candidate of the batch, so a listing that fails always ends the pass.
+  Entries that arrive before a listing fails don't count, so no delete starts before the listing has ended.
+- It MUST treat a listing of observations or nodes as failed if an object in it has no `LastModified`.
+  Such an object would otherwise look older than every limit.
+- If a listing or a read fails, or a node of either tree is damaged, it MUST end the pass and MUST NOT delete a node of that batch.
+  Deletes from earlier batches stand, because each batch was checked on its own.
+- A failed delete doesn't stop the others in its batch, but the pass ends after them.
+  The next run judges a node that is still there again.
+- It MUST NOT delete a node in a run that skips the repository under the rules of Section 7, or whose listing of `repos/<id>/` fails.
+  This holds also when nothing else in the repository is up for deletion.
+  The reverse doesn't hold, so a pass that fails or has no valid observation doesn't stop the deletes of other objects.
+- It MUST NOT delete a node or an observation of an unnamed repository.
 
-Garbage collection only reports what it finds.
-Deleting review nodes and observations is not specified yet, so it keeps all of them, also in an unnamed repository.
+The second listing doesn't protect a node that is restored after it, because a `DELETE` has no condition.
+An operator therefore restores a node only while no pod runs and no earlier request can still land ([ADR 0094](../adr/0094-review-node-retention.md#repairs-and-backups)).
+
+Two runs at once can judge by different observations.
+The one with the newer observation can delete nodes that only the older one names, and the other run then fails to read its observed tree and ends its pass.
+
+Deleting observations is not specified yet, so garbage collection keeps all of them.
+The same holds for nodes in a repository whose manifest has no `review`, which a failed attempt to add it can leave behind.
+No manifest that this specification recognizes has `review`, so it deletes no node yet either.
 
 ## References
 
