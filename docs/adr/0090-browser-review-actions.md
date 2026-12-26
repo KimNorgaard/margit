@@ -1,6 +1,6 @@
 # 0090. Pull request forms in the browser
 
-- Status: accepted, the rule in "Forms" that repository pages use only public APIs, only for the reviewer listing page and its forms, and the return of the retry handle with a stale form token, only for `list`, superseded by [0095](0095-browser-reviewer-assignment.md)
+- Status: accepted, the rule in "Forms" that repository pages use only public APIs, only for the reviewer listing page and its forms, and the return of the retry handle with a stale form token, only for `list`, superseded by [0095](0095-browser-reviewer-assignment.md), the list of forms, the contents of a retry handle and the form on an error page, only for the form that edits a description, and the result that a retry returns, only for the description fields, superseded by [0105](0105-pull-request-description.md)
 - Date: 2026-12-24
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39), [Forge API #50](https://github.com/KimNorgaard/margit/issues/50), [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the forms below: the read-only limit in [0074](0074-web-ui-architecture.md), [0076](0076-pull-request-versions.md) and [0077](0077-storage-accounts.md), the three routes and the session contents in [0075](0075-browser-sessions.md), and the path and caller's token for registering a first or later version in [0087](0087-review-storage.md#operations)

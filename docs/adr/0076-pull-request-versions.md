@@ -1,6 +1,6 @@
 # 0076. Pull request versions and fast-forward merges
 
-- Status: accepted, the read-only browser limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the forge's pending approval operation for browser approval superseded by [0091](0091-browser-approval.md), the read-only browser limit for browser merge reservations and the caller's token and forge credential on the merge request for browser merges superseded by [0092](0092-browser-merge.md), the read-only browser limit for browser reviewer assignment superseded by [0095](0095-browser-reviewer-assignment.md)
+- Status: accepted, the read-only browser limit for browser pull request forms superseded by [0090](0090-browser-review-actions.md), the forge's pending approval operation for browser approval superseded by [0091](0091-browser-approval.md), the read-only browser limit for browser merge reservations and the caller's token and forge credential on the merge request for browser merges superseded by [0092](0092-browser-merge.md), the read-only browser limit for browser reviewer assignment superseded by [0095](0095-browser-reviewer-assignment.md), the read-only limit for the browser form that edits a description, and the result that a retry returns, only for the description fields and the state of an edited pull request, superseded by [0105](0105-pull-request-description.md)
 - Date: 2026-12-22
 - Feature: [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
