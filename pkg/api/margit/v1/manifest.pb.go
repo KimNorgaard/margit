@@ -278,6 +278,119 @@ func (x *ReviewState) GetRoot() *ObjectRef {
 	return nil
 }
 
+// RefPolicy is the ref policy of one repository. Nothing stores one yet. Readers
+// refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
+type RefPolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// A ULID, new on every policy write.
+	Revision string `protobuf:"bytes,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	// At most 100, sorted by ref, no duplicates. Empty in an emptied policy.
+	Rules         []*RefPolicyRule `protobuf:"bytes,2,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefPolicy) Reset() {
+	*x = RefPolicy{}
+	mi := &file_margit_v1_manifest_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefPolicy) ProtoMessage() {}
+
+func (x *RefPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_manifest_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefPolicy.ProtoReflect.Descriptor instead.
+func (*RefPolicy) Descriptor() ([]byte, []int) {
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RefPolicy) GetRevision() string {
+	if x != nil {
+		return x.Revision
+	}
+	return ""
+}
+
+func (x *RefPolicy) GetRules() []*RefPolicyRule {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+// RefPolicyRule protects one branch.
+type RefPolicyRule struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Full ref name under refs/heads/, matched byte for byte.
+	Ref []byte `protobuf:"bytes,1,opt,name=ref,proto3" json:"ref,omitempty"`
+	// 0 to 100. Above 0, only a merge with that many approvals moves the branch.
+	// It is uint64 because decoders truncate a larger varint to fit a uint32,
+	// which could turn it into 0.
+	RequiredApprovals uint64 `protobuf:"varint,2,opt,name=required_approvals,json=requiredApprovals,proto3" json:"required_approvals,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *RefPolicyRule) Reset() {
+	*x = RefPolicyRule{}
+	mi := &file_margit_v1_manifest_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefPolicyRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefPolicyRule) ProtoMessage() {}
+
+func (x *RefPolicyRule) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_manifest_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefPolicyRule.ProtoReflect.Descriptor instead.
+func (*RefPolicyRule) Descriptor() ([]byte, []int) {
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RefPolicyRule) GetRef() []byte {
+	if x != nil {
+		return x.Ref
+	}
+	return nil
+}
+
+func (x *RefPolicyRule) GetRequiredApprovals() uint64 {
+	if x != nil {
+		return x.RequiredApprovals
+	}
+	return 0
+}
+
 type Ref struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Git allows ref names that aren't UTF-8.
@@ -290,7 +403,7 @@ type Ref struct {
 
 func (x *Ref) Reset() {
 	*x = Ref{}
-	mi := &file_margit_v1_manifest_proto_msgTypes[2]
+	mi := &file_margit_v1_manifest_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -302,7 +415,7 @@ func (x *Ref) String() string {
 func (*Ref) ProtoMessage() {}
 
 func (x *Ref) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_manifest_proto_msgTypes[2]
+	mi := &file_margit_v1_manifest_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -315,7 +428,7 @@ func (x *Ref) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ref.ProtoReflect.Descriptor instead.
 func (*Ref) Descriptor() ([]byte, []int) {
-	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{2}
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Ref) GetName() []byte {
@@ -344,7 +457,7 @@ type ObjectRef struct {
 
 func (x *ObjectRef) Reset() {
 	*x = ObjectRef{}
-	mi := &file_margit_v1_manifest_proto_msgTypes[3]
+	mi := &file_margit_v1_manifest_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -356,7 +469,7 @@ func (x *ObjectRef) String() string {
 func (*ObjectRef) ProtoMessage() {}
 
 func (x *ObjectRef) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_manifest_proto_msgTypes[3]
+	mi := &file_margit_v1_manifest_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -369,7 +482,7 @@ func (x *ObjectRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObjectRef.ProtoReflect.Descriptor instead.
 func (*ObjectRef) Descriptor() ([]byte, []int) {
-	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{3}
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ObjectRef) GetKey() string {
@@ -403,7 +516,7 @@ type Pack struct {
 
 func (x *Pack) Reset() {
 	*x = Pack{}
-	mi := &file_margit_v1_manifest_proto_msgTypes[4]
+	mi := &file_margit_v1_manifest_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -415,7 +528,7 @@ func (x *Pack) String() string {
 func (*Pack) ProtoMessage() {}
 
 func (x *Pack) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_manifest_proto_msgTypes[4]
+	mi := &file_margit_v1_manifest_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -428,7 +541,7 @@ func (x *Pack) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pack.ProtoReflect.Descriptor instead.
 func (*Pack) Descriptor() ([]byte, []int) {
-	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{4}
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Pack) GetData() *ObjectRef {
@@ -471,7 +584,13 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\x06marker\x18\x01 \x01(\tR\x06marker\x12\x1f\n" +
 	"\vthrough_seq\x18\x02 \x01(\x04R\n" +
 	"throughSeq\x12(\n" +
-	"\x04root\x18\x03 \x01(\v2\x14.margit.v1.ObjectRefR\x04root\"+\n" +
+	"\x04root\x18\x03 \x01(\v2\x14.margit.v1.ObjectRefR\x04root\"W\n" +
+	"\tRefPolicy\x12\x1a\n" +
+	"\brevision\x18\x01 \x01(\tR\brevision\x12.\n" +
+	"\x05rules\x18\x02 \x03(\v2\x18.margit.v1.RefPolicyRuleR\x05rules\"P\n" +
+	"\rRefPolicyRule\x12\x10\n" +
+	"\x03ref\x18\x01 \x01(\fR\x03ref\x12-\n" +
+	"\x12required_approvals\x18\x02 \x01(\x04R\x11requiredApprovals\"+\n" +
 	"\x03Ref\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\fR\x04name\x12\x10\n" +
 	"\x03oid\x18\x02 \x01(\tR\x03oid\"I\n" +
@@ -501,30 +620,33 @@ func file_margit_v1_manifest_proto_rawDescGZIP() []byte {
 }
 
 var file_margit_v1_manifest_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_margit_v1_manifest_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_margit_v1_manifest_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_margit_v1_manifest_proto_goTypes = []any{
-	(Visibility)(0),     // 0: margit.v1.Visibility
-	(*Manifest)(nil),    // 1: margit.v1.Manifest
-	(*ReviewState)(nil), // 2: margit.v1.ReviewState
-	(*Ref)(nil),         // 3: margit.v1.Ref
-	(*ObjectRef)(nil),   // 4: margit.v1.ObjectRef
-	(*Pack)(nil),        // 5: margit.v1.Pack
+	(Visibility)(0),       // 0: margit.v1.Visibility
+	(*Manifest)(nil),      // 1: margit.v1.Manifest
+	(*ReviewState)(nil),   // 2: margit.v1.ReviewState
+	(*RefPolicy)(nil),     // 3: margit.v1.RefPolicy
+	(*RefPolicyRule)(nil), // 4: margit.v1.RefPolicyRule
+	(*Ref)(nil),           // 5: margit.v1.Ref
+	(*ObjectRef)(nil),     // 6: margit.v1.ObjectRef
+	(*Pack)(nil),          // 7: margit.v1.Pack
 }
 var file_margit_v1_manifest_proto_depIdxs = []int32{
-	3, // 0: margit.v1.Manifest.refs:type_name -> margit.v1.Ref
-	5, // 1: margit.v1.Manifest.packs:type_name -> margit.v1.Pack
-	4, // 2: margit.v1.Manifest.entries:type_name -> margit.v1.ObjectRef
-	0, // 3: margit.v1.Manifest.visibility:type_name -> margit.v1.Visibility
-	4, // 4: margit.v1.Manifest.checkpoint:type_name -> margit.v1.ObjectRef
-	2, // 5: margit.v1.Manifest.review:type_name -> margit.v1.ReviewState
-	4, // 6: margit.v1.ReviewState.root:type_name -> margit.v1.ObjectRef
-	4, // 7: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
-	4, // 8: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
-	9, // [9:9] is the sub-list for method output_type
-	9, // [9:9] is the sub-list for method input_type
-	9, // [9:9] is the sub-list for extension type_name
-	9, // [9:9] is the sub-list for extension extendee
-	0, // [0:9] is the sub-list for field type_name
+	5,  // 0: margit.v1.Manifest.refs:type_name -> margit.v1.Ref
+	7,  // 1: margit.v1.Manifest.packs:type_name -> margit.v1.Pack
+	6,  // 2: margit.v1.Manifest.entries:type_name -> margit.v1.ObjectRef
+	0,  // 3: margit.v1.Manifest.visibility:type_name -> margit.v1.Visibility
+	6,  // 4: margit.v1.Manifest.checkpoint:type_name -> margit.v1.ObjectRef
+	2,  // 5: margit.v1.Manifest.review:type_name -> margit.v1.ReviewState
+	6,  // 6: margit.v1.ReviewState.root:type_name -> margit.v1.ObjectRef
+	4,  // 7: margit.v1.RefPolicy.rules:type_name -> margit.v1.RefPolicyRule
+	6,  // 8: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
+	6,  // 9: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_manifest_proto_init() }
@@ -538,7 +660,7 @@ func file_margit_v1_manifest_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_manifest_proto_rawDesc), len(file_margit_v1_manifest_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

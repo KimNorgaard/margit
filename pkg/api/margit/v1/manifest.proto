@@ -45,6 +45,25 @@ message ReviewState {
   ObjectRef root = 3;
 }
 
+// RefPolicy is the ref policy of one repository. Nothing stores one yet. Readers
+// refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
+message RefPolicy {
+  // A ULID, new on every policy write.
+  string revision = 1;
+  // At most 100, sorted by ref, no duplicates. Empty in an emptied policy.
+  repeated RefPolicyRule rules = 2;
+}
+
+// RefPolicyRule protects one branch.
+message RefPolicyRule {
+  // Full ref name under refs/heads/, matched byte for byte.
+  bytes ref = 1;
+  // 0 to 100. Above 0, only a merge with that many approvals moves the branch.
+  // It is uint64 because decoders truncate a larger varint to fit a uint32,
+  // which could turn it into 0.
+  uint64 required_approvals = 2;
+}
+
 // Visibility decides who may read a repository. Readers treat every value
 // other than VISIBILITY_PUBLIC as private, including values a later release
 // adds. See docs/adr/0021-visibility-and-builtin-authorizer.md.

@@ -728,6 +728,72 @@ A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
 The checks for approving, withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
 
+### 3.6. Ref policy
+
+A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-policy.md)).
+It is a list of rules, and each rule names one branch and how many approvals a merge to it needs.
+The format is fixed here before anything stores a policy, because every field it can hold is one that an entry will sign.
+
+`RefPolicy` is the whole policy.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `revision` | `string` | A ULID, new on every policy write. |
+| 2 | `rules` | `repeated RefPolicyRule` | The rules, in ascending byte order of `ref`. |
+
+`RefPolicyRule` is one rule.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `ref` | `bytes` | Full ref name under `refs/heads/`, matched byte for byte. |
+| 2 | `required_approvals` | `uint64` | Number of approvals that a merge needs, `0` to `100`. |
+
+`required_approvals` is a `uint64` because protobuf decoders cut a varint that is too large for a `uint32` down to its low 32 bits.
+The value 4,294,967,296 would then read as `0` and leave the branch open to direct pushes.
+An absent `required_approvals` is `0`, because `proto3` decodes both to the same value.
+
+A policy is valid if it follows these rules.
+
+- It has no unknown field, including in a rule.
+  A newer release can add a condition in such a field, and a reader that ignored it would allow an update that the policy forbids.
+- `revision` is a ULID as Section 3.5.1 spells it.
+- `rules` has at most 100 rules.
+  A policy without rules is valid, and it differs from no policy because it has a `revision`.
+- Each `ref` starts with `refs/heads/` and passes Git's ref-name rules (`git check-ref-format` without `--branch`).
+  Those rules exclude `*`, `?` and `[`, so no `ref` can look like a pattern.
+  Names that `--branch` refuses, such as `refs/heads/-x`, are valid, because a push can create them.
+- Each `ref` is greater than the one before it, so no branch has two rules and equal lists of rules have one form.
+- Each `required_approvals` is at most `100`.
+- `rules` takes at most 61,440 bytes (60 KiB) in the JSON form below.
+
+A request to the Storage API holds at most 64 KiB ([Spec 13, Storage API](13-storage-api.md), section 3.1).
+The size limit leaves 4 KiB of that for the rest of a request, so an admin can send every stored policy back, as [restoring a repository](../adr/0093-ref-policy.md#restore) requires ([ADR 0098](../adr/0098-required-status-checks.md)).
+A reader applies the limit too, so a policy that no request could send back is never in force.
+
+The JSON form exists only to measure the size, and nothing stores it.
+It is an array with one object per rule, in order and without whitespace, such as `[{"ref":"refs/heads/main","ref_raw":"cmVmcy9oZWFkcy9tYWlu","required_approvals":1}]`.
+
+- `ref` is the name with each run of bytes that aren't valid UTF-8 replaced by one U+FFFD, and `ref_raw` is the exact name in standard base64 with padding.
+- In `ref`, `"` is written as `\"`, U+2028 as `\u2028` and U+2029 as `\u2029`.
+  Every other character is written as its UTF-8 bytes.
+- `required_approvals` is a decimal number and is present when it is `0`.
+
+Skipping one invalid rule would unprotect its branch without a sign that anything is wrong.
+
+- A reader MUST refuse a `RefPolicy` that breaks any of these rules as a whole, and MUST NOT apply the rules in it that are valid.
+- A writer MUST NOT store a `RefPolicy` that a reader refuses, and MUST NOT sign a hash for it.
+
+The hash of a policy is SHA-384 over these bytes, in order:
+
+1. The 19 ASCII bytes `margit.v1.RefPolicy`.
+1. One zero byte (`0x00`).
+1. `revision`, as a 4-byte big-endian length followed by its bytes.
+1. Each rule in order, as the 4-byte big-endian length of `ref`, its bytes, and `required_approvals` as 8 big-endian bytes.
+
+The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.
+
+The manifest field that holds a policy, the entry that sets one, the entry field that signs its hash and the checks on a push or merge are not specified yet.
+
 ## 4. Entries
 
 Every committed repository change writes one `SignedEntry` object at `repos/<id>/wal/<seq>-<ulid>`.
@@ -1392,7 +1458,9 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0013, Organizations, repository create and default branch](../adr/0013-orgs-and-repositories.md).
 - [ADR 0087, Review storage](../adr/0087-review-storage.md).
 - [ADR 0089, Review index format](../adr/0089-review-index.md).
+- [ADR 0093, Ref policy](../adr/0093-ref-policy.md).
 - [ADR 0094, Retention of review nodes](../adr/0094-review-node-retention.md).
+- [ADR 0098, Required status checks](../adr/0098-required-status-checks.md).
 
 ## Appendix A. Protobuf definitions
 
@@ -1447,6 +1515,25 @@ message ReviewState {
   uint64 through_seq = 2;
   // The root node of the index.
   ObjectRef root = 3;
+}
+
+// RefPolicy is the ref policy of one repository. Nothing stores one yet. Readers
+// refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
+message RefPolicy {
+  // A ULID, new on every policy write.
+  string revision = 1;
+  // At most 100, sorted by ref, no duplicates. Empty in an emptied policy.
+  repeated RefPolicyRule rules = 2;
+}
+
+// RefPolicyRule protects one branch.
+message RefPolicyRule {
+  // Full ref name under refs/heads/, matched byte for byte.
+  bytes ref = 1;
+  // 0 to 100. Above 0, only a merge with that many approvals moves the branch.
+  // It is uint64 because decoders truncate a larger varint to fit a uint32,
+  // which could turn it into 0.
+  uint64 required_approvals = 2;
 }
 
 // Visibility decides who may read a repository. Readers treat every value
