@@ -1,6 +1,7 @@
 package compact_test
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -119,40 +120,74 @@ func TestCompactKeepsReview(t *testing.T) {
 
 // TestReviewGapStays checks that the first commit after a restore leaves a gap
 // that no restart, compaction or later commit closes, even if the commit loses
-// the reply to its CAS and the operator puts the old marker back.
+// the reply to its CAS and the operator puts the old marker back. The pushes
+// don't say which commits they introduce, so one that used the index would fail.
 func TestReviewGapStays(t *testing.T) {
-	e := newEnv(t)
-	e.push()
-	before := waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker).Manifest
-	check := func(step string, seq uint64) {
-		t.Helper()
-		if m := e.accepted(); m.GetSeq() != seq || !proto.Equal(m.GetReview(), before.GetReview()) {
-			t.Fatalf("%s: review state %v at seq %d, want %v at %d", step, m.GetReview(), m.GetSeq(), before.GetReview(), seq)
-		}
+	writes := []struct {
+		name   string
+		commit func(e *env) error
+	}{
+		{"push", func(e *env) error { e.push(); return nil }},
+		{"default branch", func(e *env) error {
+			snap, branch := e.snap(), []byte("refs/heads/other")
+			if bytes.Equal(snap.Manifest.GetDefaultBranch(), branch) {
+				branch = []byte("refs/heads/main")
+			}
+			_, err := e.w.SetDefaultBranch(e.t.Context(), wal.Actor{}, repoID, snap, branch)
+			return err
+		}},
+		{"visibility", func(e *env) error {
+			snap, v := e.snap(), margitv1.Visibility_VISIBILITY_PUBLIC
+			if snap.Manifest.GetVisibility() == v {
+				v = margitv1.Visibility_VISIBILITY_PRIVATE
+			}
+			_, err := e.w.SetVisibility(e.t.Context(), wal.Actor{}, repoID, snap, v)
+			return err
+		}},
 	}
-	setVisibility := func(v margitv1.Visibility) {
-		t.Helper()
-		if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, repoID, e.snap(), v); err != nil {
-			t.Fatal(err)
-		}
-	}
+	for _, first := range writes {
+		t.Run(first.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.push()
+			e.write([]*margitv1.RefUpdate{{Ref: []byte("refs/heads/other"), NewOid: e.head}}, nil)
+			before := waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker).Manifest
+			seq := before.GetSeq()
+			check := func(step string) {
+				t.Helper()
+				if m := e.accepted(); m.GetSeq() != seq || !proto.Equal(m.GetReview(), before.GetReview()) {
+					t.Fatalf("%s: review state %v at seq %d, want %v at %d", step, m.GetReview(), m.GetSeq(), before.GetReview(), seq)
+				}
+			}
+			fold := func(step string) {
+				t.Helper()
+				if _, err := e.compactor().Compact(t.Context(), repoID, seq, false); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				if n := len(e.snap().Manifest.GetEntries()); n != 0 {
+					t.Fatalf("%s: %d entries left, want none", step, n)
+				}
+				check(step)
+			}
 
-	e.restart(restoredMarker)
-	e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.FailAfter(objectstore.ErrUnknownOutcome)})
-	setVisibility(margitv1.Visibility_VISIBILITY_PUBLIC)
-	check("settings change with a lost reply", before.GetSeq()+1)
+			e.restart(restoredMarker)
+			e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.FailAfter(objectstore.ErrUnknownOutcome)})
+			if err := first.commit(e); err != nil {
+				t.Fatal(err)
+			}
+			seq++
+			check("first commit with a lost reply")
 
-	e.restart(initialMarker)
-	if _, err := e.compactor().Compact(t.Context(), repoID, before.GetSeq()+1, false); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(e.snap().Manifest.GetEntries()); n != 0 {
-		t.Fatalf("%d entries left, want none", n)
-	}
-	check("compaction", before.GetSeq()+1)
+			e.restart(initialMarker)
+			fold("compaction")
 
-	setVisibility(margitv1.Visibility_VISIBILITY_PRIVATE)
-	check("settings change under the old marker", before.GetSeq()+2)
-	e.tag("late")
-	check("push under the old marker", before.GetSeq()+3)
+			for _, later := range writes {
+				if err := later.commit(e); err != nil {
+					t.Fatalf("%s under the old marker: %v", later.name, err)
+				}
+				seq++
+				check(later.name + " under the old marker")
+			}
+			fold("compaction of the later commits")
+		})
+	}
 }
