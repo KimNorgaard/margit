@@ -163,11 +163,10 @@ func TestAccountNotSent(t *testing.T) {
 		}
 	}
 
-	boom := errors.New("boom")
-	c.token = func(context.Context) (string, error) { return "", boom }
+	c.token = func(context.Context) (string, error) { return "", errors.New("boom") }
 	for name, call := range accountCalls {
-		if _, err := call(t.Context(), c); !errors.Is(err, boom) || errors.Is(err, ErrOutcomeUnknown) {
-			t.Errorf("%s: err %v, want only %v", name, err, boom)
+		if _, err := call(t.Context(), c); !errors.Is(err, errTokenSource) || errors.Is(err, ErrOutcomeUnknown) {
+			t.Errorf("%s: err %v, want only %v", name, err, errTokenSource)
 		}
 	}
 	if n.Load() != 0 {
@@ -578,7 +577,7 @@ func refuseHTTP2(t *testing.T, refusal []byte) (*Client, *atomic.Int32) {
 			go refuseStreams(conn, refusal, &n)
 		}
 	}()
-	return New("https://"+ln.Addr().String(), static("mgt_x"), srv.Client()), &n
+	return New("https://"+ln.Addr().String(), static("mgt_xQ"), srv.Client()), &n
 }
 
 // refuseStreams serves one connection of refuseHTTP2. A frame starts with 3

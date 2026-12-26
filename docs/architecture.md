@@ -604,6 +604,26 @@ The code that registers works as follows.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
 
+`pkg/client` has a method for each of the three routes, and the forge doesn't call them yet.
+
+- The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
+  Ref names are compared by their raw bytes.
+- `RegisterPullRequest` and `RegisterVersion` send their request once.
+  Only the codes in [Spec 13](spec/13-storage-api.md#451-registering) that prove a refusal, each with its own status and in a whole error body, count as one.
+  Every other answer and a lost reply are `ErrOutcomeUnknown`, also a 401, a 403 and a 409 without a code.
+- Values that storage would refuse for their form are refused before anything is sent, so the outcome is known.
+  `pkg/client` can't import storage's checks and repeats them, and `TestClientRegistrationForms` compares the two.
+- The values are checked before a ref is copied or an ID goes into a path, so an oversized one is refused without a copy.
+  The refs are copied before the token source runs, so a change to the caller's slices changes neither the request nor the expected answer.
+- Both credentials go only to an `https` origin and never to a redirect.
+  No error holds text from a response, the transport or the token source, which could echo them, but a cancellation or a deadline stays recognizable.
+- An access token that is over 4096 bytes or isn't `mgt_` and canonical unpadded base64url is refused before anything is sent.
+  Go refuses to send some of these, and storage answers 401 to the rest, and either would leave the registration pending.
+  This checks syntax only.
+  Storage alone parses the decoded token and verifies its MAC, claims and revocation, and a 401 from those checks is still `ErrOutcomeUnknown`.
+- The client reads at most 64 KiB of an answer.
+  It sets no deadline, so the caller's context or `http.Client` has to.
+
 `reviewindex.CheckEligible` decides from the index whether an account may approve a registered version ([Spec 4](spec/04-formats.md#3513-checking-an-approval), [ADR 0086](adr/0086-approval-attestations.md)).
 It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
 Nothing calls it yet, and no route takes an approval.
@@ -1377,6 +1397,7 @@ It calls the Storage API through `pkg/client` and links no server code.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo` and `margit admin` map to the Storage API.
 - `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.
+  A token that is over 4096 bytes or holds a control character is refused before that, so the outcome is known.
   They wait up to 2 minutes for the response headers, because storage can take 30 seconds to find a slot and 30 more for the change.
   The client checks the status and body together ([Spec 13](spec/13-storage-api.md#43-account-suspension)).
   A 429 from storage means the request changed nothing.

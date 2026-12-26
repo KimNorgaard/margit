@@ -87,9 +87,9 @@ var ErrWriteAccessUnavailable = errors.New("client: storage doesn't serve the se
 var ErrActiveAccountsUnavailable = errors.New("client: storage doesn't serve the session active accounts route")
 
 var (
-	errSession   = errors.New("client: session request failed")
-	ulidForm     = regexp.MustCompile("^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
-	sessionToken = regexp.MustCompile("^mgt_[A-Za-z0-9_-]+$")
+	errSession  = errors.New("client: session request failed")
+	ulidForm    = regexp.MustCompile("^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
+	accessToken = regexp.MustCompile("^mgt_[A-Za-z0-9_-]+$")
 )
 
 // Create exchanges a verified login for a session, binding it to the digest
@@ -128,7 +128,7 @@ func (s *Sessions) Token(ctx context.Context, id, digest string) (string, error)
 	if err := s.post(ctx, "/-/sessions/token", map[string]any{idField: id, digestField: digest}, &result); err != nil {
 		return "", err
 	}
-	if len(result.Token) > 4096 || !sessionToken.MatchString(result.Token) {
+	if !validToken(result.Token) {
 		return "", errSession
 	}
 	return result.Token, nil
