@@ -11,6 +11,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no approval, check or merge.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
+  They take the person's access token, or their browser session to register.
   They work only in a repository with review enabled, so none can use them yet.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
@@ -50,11 +51,11 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S13, S15, B1 | S14 after S13 | Policy, in `wal.proto` |
+| Review messages | S13, B1 | S14 after S13 | Policy, in `wal.proto` |
 | Ref policy | None until R1 or S14 | P3 after R1, C3 after S14 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
-B3 and B4 wait for S13 and B1, and B3 also waits for S15.
+B3 and B4 wait for S13 and B1.
 B9 can start when the server API of D1 is merged, before D1 is checked.
 C3 waits for S14.
 Release M (R8) waits for C3, and C2 and C5 wait for release M.
@@ -218,10 +219,14 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.
-- [ ] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
+- [x] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
   [#53], ADR [0090].
-    - Needs S12.
-    - Done when every CAS attempt repeats the session, account and `Write` checks, and no route returns a write token.
+    - Evidence: the pull request from branch `feat/session-registration`.
+        - Every attempt and every retry repeats the checks: `TestSessionRegistration` in `cmd/margit-store` logs out, suspends the account, removes `Write` and swaps the account before each check of two attempts, and again for a registration that exists.
+          `TestSessionRegistrationLateCheck` there loses the access while Git runs and while the index is read, so the second check has to come after both.
+          `TestSessionRegisterReauthorized` in `internal/transport/storageapi` covers errors that look like an outcome of the commit and a name that leads to another repository.
+        - No write token: `TestSessionRegisterFields` in `internal/transport/storageapi` and `TestSessionWriteAccess` in `cmd/margit-store`.
+        - Requests and refusals: `TestSessionRegister`, `TestSessionMalformed` and `FuzzSessionRegisterRequest` in `internal/authn/oidc`, and `TestSessionRegisterRefused` in `internal/transport/storageapi`.
 
 ### Protected branches
 
@@ -316,7 +321,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestCloseRetry`, `TestCloseRetryStaleToken`, `TestCloseStale`, `TestPostClose` and `TestServeComment`.
 - [ ] **B3. Open and refresh forms.** They register through the session routes.
   [#51], [#53], ADR [0090].
-    - Needs B1, B2, S13 and S15.
+    - Needs B1, B2 and S13.
       S13 is needed to approve a browser-opened pull request as another account and to refuse its opener.
     - Done when the tests of ADR 0090 pass, including retries on another pod, after a new sign-in and after a rotation of the CSRF key.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.

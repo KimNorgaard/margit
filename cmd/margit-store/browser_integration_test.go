@@ -114,8 +114,9 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	for _, f := range o.change {
 		f(&cfg)
 	}
-	auth, sessions := f.authHandler(p, aw, o.log), f.sessionsHandler(p, st, revs, aw, o.log)
-	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withSessions(withAuth(http.NotFoundHandler(), auth), sessions), storageapi.New(cfg))))
+	f.repos = repoAccess{cfg.Names, cfg.Guard, cfg.Authz}
+	api, sessions := f.apiHandlers(p, st, revs, cfg)
+	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withSessions(withAuth(http.NotFoundHandler(), f.authHandler(p, aw, o.log)), sessions), api)))
 	t.Cleanup(srv.Close)
 	return srv
 }

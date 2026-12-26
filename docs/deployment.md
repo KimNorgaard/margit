@@ -469,7 +469,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The routes for registrations take a [forge client](#forge-clients) credential besides an access token. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The routes for registrations take a [forge client](#forge-clients) credential besides an access token or the session secret. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -2662,7 +2662,7 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
 Only the routes that read and write registrations take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
-Those routes check the caller's access token and access to the repository first, and answer 401 or 403 without a code if either fails.
+Those routes check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
 After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
 
 | Flag | Default | Meaning |

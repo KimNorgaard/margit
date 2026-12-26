@@ -348,6 +348,77 @@ func FuzzSessionActiveAccountsRequest(f *testing.F) {
 	})
 }
 
+// FuzzSessionRegisterRequest checks every registration that parses against the
+// members of its body.
+func FuzzSessionRegisterRequest(f *testing.F) {
+	for _, s := range []string{
+		openBody,
+		versionBody,
+		`{"account_id":"` + accountULID + `",` + versionBody[1:],
+		`{"author_account_id":"` + accountULID + `",` + versionBody[1:],
+		strings.Replace(versionBody, accountULID, "x", 1),
+		strings.Replace(versionBody, `"s"`, "null", 1),
+		strings.Replace(openBody, "cmVmcy9oZWFkcy9kZXY=", "cmVmcy9oZWFkcy9kZXY", 1),
+		strings.Replace(openBody, `"cmVmcy9oZWFkcy9kZXY="`, "null", 1),
+		`null`,
+		``,
+	} {
+		f.Add([]byte(s), true)
+		f.Add([]byte(s), false)
+	}
+	f.Fuzz(func(t *testing.T, b []byte, later bool) {
+		parse := parseRegisterPullRequest
+		if later {
+			parse = parseRegisterVersion
+		}
+		req, err := parse(b)
+		if err != nil {
+			if !reflect.DeepEqual(req, SessionRegistration{}) {
+				t.Fatalf("%+v with error %v", req, err)
+			}
+			return
+		}
+		v := req.Values
+		want := map[string]any{
+			"id": req.ID, "digest": base64.RawURLEncoding.EncodeToString(req.Digest), "org": req.Org, "repo": req.Repo, "account_id": req.AccountID,
+			"repository_id": v.RepositoryId, "marker": v.Marker, "pull_request_id": v.PullRequestId, "version_id": v.VersionId,
+			"source_oid": v.SourceOid, "target_oid": v.TargetOid, "merge_base": v.MergeBase,
+		}
+		if !later {
+			want["source_ref_raw"], want["target_ref_raw"] = string(v.SourceRefRaw), string(v.TargetRefRaw)
+		}
+
+		// The registrar refuses an empty ref or commit, which a missing or null member
+		// leaves.
+		got := members(t, b)
+		for _, name := range []string{"source_ref_raw", "target_ref_raw", "source_oid", "target_oid", "merge_base"} {
+			if _, ok := want[name]; ok && got[name] == nil {
+				got[name] = ""
+			}
+		}
+
+		// Several spellings of base64 decode to the same bytes, and only the bytes count.
+		for _, name := range []string{"source_ref_raw", "target_ref_raw"} {
+			if raw, ok := got[name].(string); ok {
+				ref, err := base64.StdEncoding.DecodeString(raw)
+				if err != nil {
+					t.Fatalf("%q parsed with %s: %v", b, name, err)
+				}
+				got[name] = string(ref)
+			}
+		}
+		if !reflect.DeepEqual(got, want) || req.Later != later || v.Marker == "" || len(req.Digest) != secretLen ||
+			names.CheckOrg(req.Org) != nil || names.CheckRepo(req.Repo) != nil {
+			t.Fatalf("%q parsed as %+v", b, req)
+		}
+		for _, id := range []string{req.ID, req.AccountID, v.RepositoryId, v.PullRequestId, v.VersionId} {
+			if !ulid.Valid(id) {
+				t.Fatalf("%q parsed with ID %q", b, id)
+			}
+		}
+	})
+}
+
 func members(t *testing.T, b []byte) map[string]any {
 	t.Helper()
 	var m map[string]any

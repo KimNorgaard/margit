@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("{\"source_ref_raw\":\"cmVmcy9oZWFkcy9kZXZ=\",\"target_ref_raw\":\"cmVmcy9oZWFkcy9tYWlu\",\"account_id\":\"01JF0000000000000000000002\",\"repository_id\":\"01JF0000000000000000000001\",\"marker\":\"initial-01JF0000000000000000000001\",\"pull_request_id\":\"01JF0000000000000000000003\",\"version_id\":\"01JF0000000000000000000004\",\"source_oid\":\"s\",\"target_oid\":\"t\",\"merge_base\":\"b\",\"id\":\"01JF0000000000000000000000\",\"digest\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk\",\"org\":\"acme\",\"repo\":\"app\"}")
+bool(false)
