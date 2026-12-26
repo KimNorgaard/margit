@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -841,6 +842,19 @@ var (
 	manifestGet = faultproxy.Rule{Op: faultproxy.OpGet, Key: "repos/*/manifest"}
 )
 
+// checkpointPut is the store request of a compaction that no push sends.
+var checkpointPut = faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/checkpoints/*"}
+
+// nodePutAt returns nodePut for the nodes at level only, 0 for a leaf.
+func nodePutAt(level uint64) faultproxy.Rule {
+	r := nodePut
+	r.Body = func(b []byte) bool {
+		got, err := nodeLevel(b)
+		return err == nil && got == level
+	}
+	return r
+}
+
 // skip returns r without its first n matches.
 func skip(r faultproxy.Rule, n int) faultproxy.Rule {
 	r.Skip = n
@@ -878,6 +892,7 @@ func TestCrash(t *testing.T) {
 	crashLostReply(t, reviewed)
 	crashSettings(t, reviewed)
 	crashCompact(t, reviewed)
+	crashCompactLostReply(t, reviewed)
 	crashObserve(t, reviewed)
 	crashReviewNodes(t, reviewed)
 	crashRetire(t, reviewed)
@@ -886,8 +901,7 @@ func TestCrash(t *testing.T) {
 
 // crashPush kills a pod around every store request of a push, and at each step
 // between the commit and the end of the request. With review state, it leaves
-// out the pack uploads, which come before the first review node, and the steps
-// after the commit.
+// out the steps after the commit.
 func crashPush(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	type point struct {
@@ -911,11 +925,10 @@ func crashPush(t *testing.T, seed *crashSeed) {
 	// With review state, a push that loses its CAS to one with a pack isn't
 	// retried, because the pod's cache lacks that pack.
 	rivalAt := seed.last
-	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "entry": entryPut, "manifest": manifestCAS}
 	if seed.reviewed() {
 		rivalAt = seed.base
-		writes = map[string]faultproxy.Rule{"entry": entryPut, "manifest": manifestCAS}
 	}
+	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "entry": entryPut, "manifest": manifestCAS}
 	points := []point{
 		{name: "read-back", landed: true, rules: func(e *crashEnv) []faultproxy.Rule {
 			lost := manifestCAS
@@ -962,14 +975,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 				if !applied {
 					nodes = []uint64{1 - uint64(level)}
 				}
-				hold := func(e *crashEnv) faultproxy.Rule {
-					r := e.hold(nodePut, applied)
-					r.Body = func(b []byte) bool {
-						got, err := nodeLevel(b)
-						return err == nil && got == uint64(level)
-					}
-					return r
-				}
+				hold := func(e *crashEnv) faultproxy.Rule { return e.hold(nodePutAt(uint64(level)), applied) }
 
 				// The first attempt and the rival each stored a leaf and a root.
 				retried := slices.Sorted(slices.Values(append([]uint64{0, 0, 1, 1}, nodes...)))
@@ -1047,13 +1053,70 @@ func crashPush(t *testing.T, seed *crashSeed) {
 	}
 }
 
-// crashLostReply loses the reply to the first review node, the entry or the
-// manifest CAS of a push, and kills the pod once the push has ended. Only the
-// CAS is resolved by reading the manifest back. Any other lost reply refuses the
-// push.
+// lostReply returns the child's request whose reply the proxy lost, and the
+// requests after it. The child must not have sent any object twice, because a
+// resend can get a 412 from the write that landed, and must not have deleted any.
+func (e *crashEnv) lostReply() (faultproxy.Request, []faultproxy.Request) {
+	e.Helper()
+	log := e.proxy.Log()
+	lost := slices.IndexFunc(log, func(r faultproxy.Request) bool { return r.StoreStatus/100 == 2 && r.ClientStatus == 0 })
+	if lost < 0 {
+		e.Fatal("no reply was lost")
+	}
+	sent := map[string]bool{}
+	for _, r := range log {
+		if !strings.HasPrefix(r.Key, "repos/") {
+			continue
+		}
+		if r.Op == faultproxy.OpDelete {
+			e.Fatalf("the child deleted %s", r.Key)
+		}
+		if r.Op != faultproxy.OpPut {
+			continue
+		}
+		if sent[r.Key] {
+			e.Fatalf("the child sent %s twice", r.Key)
+		}
+		sent[r.Key] = true
+	}
+	return log[lost], log[lost+1:]
+}
+
+// checkLostReply checks what the pod did after a commit lost a reply. If the
+// commit landed, the pod read the manifest back. If not, it sent no later step.
+func (e *crashEnv) checkLostReply(landed bool) {
+	e.Helper()
+	lost, rest := e.lostReply()
+	if landed {
+		if !slices.ContainsFunc(rest, func(r faultproxy.Request) bool {
+			return r.Op == faultproxy.OpGet && r.Key == manifest.Key(e.seed.repoID)
+		}) {
+			e.Fatal("the pod didn't read the manifest back")
+		}
+		return
+	}
+	nodes := "repos/" + e.seed.repoID + "/review/"
+	for _, r := range rest {
+		// The nodes of an attempt are uploaded concurrently, so others can follow
+		// a lost one.
+		if strings.HasPrefix(lost.Key, nodes) && strings.HasPrefix(r.Key, nodes) {
+			continue
+		}
+		if r.Op == faultproxy.OpPut && strings.HasPrefix(r.Key, "repos/") {
+			e.Fatalf("the pod sent %s after the lost reply", r.Key)
+		}
+	}
+}
+
+// crashLostReply loses the reply to each upload or to the manifest CAS of a
+// push. Only the CAS is resolved by reading the manifest back. Any other lost
+// reply refuses the push. The same pod then takes the push again, before the test
+// kills it.
 func crashLostReply(t *testing.T, seed *crashSeed) {
 	t.Helper()
-	for name, r := range map[string]faultproxy.Rule{"node": nodePut, "entry": entryPut, "manifest": manifestCAS} {
+	for name, r := range map[string]faultproxy.Rule{
+		"pack": packPut, "index": idxPut, "leaf": nodePutAt(0), "root": nodePutAt(1), "entry": entryPut, "manifest": manifestCAS,
+	} {
 		t.Run(seed.name("push lost "+name+" reply"), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
@@ -1062,51 +1125,37 @@ func crashLostReply(t *testing.T, seed *crashSeed) {
 			r.Times, r.Fault = 1, faultproxy.DropResponse()
 			e.proxy.Add(r)
 			out, err := git(t, seed.work, "push", "-q", seed.url(e.addr), seed.next+":refs/heads/main")
-			log := e.proxy.Log()
-			lost := slices.IndexFunc(log, func(r faultproxy.Request) bool { return r.StoreStatus/100 == 2 && r.ClientStatus == 0 })
-			if lost < 0 {
-				t.Fatal("no reply was lost")
-			}
 
 			want, landed := seed.base, name == "manifest"
-
-			// A resend can get a 412 from the write that landed, and the push can
-			// still end as expected. The read-back finds the CAS, so nothing may be
-			// sent twice.
-			sent := map[string]bool{}
-			for _, r := range log {
-				if r.Op != faultproxy.OpPut || !strings.HasPrefix(r.Key, "repos/") {
-					continue
-				}
-				if sent[r.Key] {
-					t.Fatalf("the pod sent %s twice", r.Key)
-				}
-				sent[r.Key] = true
-			}
-			if landed && !slices.ContainsFunc(log[lost+1:], func(r faultproxy.Request) bool {
-				return r.Op == faultproxy.OpGet && r.Key == manifest.Key(seed.repoID)
-			}) {
-				t.Fatal("the pod didn't read the manifest back")
-			}
 			if landed {
 				want = seed.next
 			}
+			e.checkLostReply(landed)
 			if (err == nil) != landed {
 				t.Fatalf("push: %v, want success %t\n%s", err, landed, out)
 			}
 			if !landed && e.manifest().Version != before.Version {
 				t.Fatal("the refused push changed the manifest")
 			}
+			e.verify(want)
+			e.clone(e.addr, want)
+
+			// It changes nothing if the first push landed.
+			mustGit(t, seed.work, "push", "-q", seed.url(e.addr), seed.next+":refs/heads/main")
+			if got, want := e.manifest().Manifest.GetSeq(), before.Manifest.GetSeq()+1; got != want {
+				t.Fatalf("seq is %d after the second push, want %d", got, want)
+			}
 			e.child.kill(t)
-			e.checkCache(want)
-			e.recover(want)
+			e.checkCache(seed.next)
+			e.recover(seed.next)
 		})
 	}
 }
 
 // crashSettings kills a pod before and after the store applied the entry and the
-// manifest CAS of a settings change. The change uploads no review node and keeps
-// the root of the index.
+// manifest CAS of a settings change, or loses the reply to one of them and lets the
+// pod take the change again. The change uploads no review node and keeps the root
+// of the index.
 func crashSettings(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	settings := map[string]struct {
@@ -1137,7 +1186,10 @@ func crashSettings(t *testing.T, seed *crashSeed) {
 		rule    faultproxy.Rule
 		applied bool
 
-		// uploaded is how many entries the killed pod leaves, and landed says
+		// lost loses the reply instead of killing the pod at the request.
+		lost bool
+
+		// uploaded is how many entries the first change leaves, and landed says
 		// that the manifest names the last one.
 		uploaded int
 		landed   bool
@@ -1146,6 +1198,9 @@ func crashSettings(t *testing.T, seed *crashSeed) {
 		"after entry":     {rule: entryPut, applied: true, uploaded: 1},
 		"before manifest": {rule: manifestCAS, uploaded: 1},
 		"after manifest":  {rule: manifestCAS, applied: true, uploaded: 1, landed: true},
+
+		"lost entry reply":    {rule: entryPut, lost: true, uploaded: 1},
+		"lost manifest reply": {rule: manifestCAS, lost: true, uploaded: 1, landed: true},
 	}
 	for setting, change := range settings {
 		for name, p := range points {
@@ -1153,22 +1208,47 @@ func crashSettings(t *testing.T, seed *crashSeed) {
 				t.Parallel()
 				e := newCrashEnv(t, seed, "")
 				e.startFilled()
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://"+e.addr+"/-/api/v1/repos/acme/widgets", strings.NewReader(change.body))
-				if err != nil {
-					t.Fatal(err)
+				tok := storeToken(t, e.bucket, "admin", "acme/*:admin")
+				patch := func() (int, error) {
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://"+e.addr+"/-/api/v1/repos/acme/widgets", strings.NewReader(change.body))
+					if err != nil {
+						return 0, err
+					}
+					req.Header.Set("Authorization", "Bearer "+tok)
+					req.Header.Set("Content-Type", "application/json")
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						return 0, err
+					}
+					return resp.StatusCode, resp.Body.Close()
 				}
-				req.Header.Set("Authorization", "Bearer "+storeToken(t, e.bucket, "admin", "acme/*:admin"))
-				req.Header.Set("Content-Type", "application/json")
 				before, keys := e.manifest(), e.keys()
 
-				e.proxy.Add(e.hold(p.rule, p.applied))
-				e.crashDuring(func() {
-					// The pod answers only if it never reached the crash point.
-					if resp, err := http.DefaultClient.Do(req); err == nil {
-						_ = resp.Body.Close()
-						t.Errorf("the pod answered %s", resp.Status)
+				if p.lost {
+					r := p.rule
+					r.Times, r.Fault = 1, faultproxy.DropResponse()
+					e.proxy.Add(r)
+					status, err := patch()
+
+					// A 500 says that nothing changed, and a 503 that the outcome is
+					// unknown.
+					want := http.StatusInternalServerError
+					if p.landed {
+						want = http.StatusOK
 					}
-				})
+					if err != nil || status != want {
+						t.Fatalf("the change after a lost reply: %d, %v, want %d", status, err, want)
+					}
+					e.checkLostReply(p.landed)
+				} else {
+					e.proxy.Add(e.hold(p.rule, p.applied))
+					e.crashDuring(func() {
+						// The pod answers only if it never reached the crash point.
+						if status, err := patch(); err == nil {
+							t.Errorf("the pod answered %d", status)
+						}
+					})
+				}
 
 				after := e.manifest()
 				got, want := after.Manifest, proto.CloneOf(before.Manifest)
@@ -1177,7 +1257,7 @@ func crashSettings(t *testing.T, seed *crashSeed) {
 				}
 				uploaded := slices.DeleteFunc(slices.Sorted(maps.Keys(e.keys())), func(k string) bool { return keys[k] })
 				if len(uploaded) != p.uploaded || p.uploaded == 1 && !strings.HasPrefix(uploaded[0], "repos/"+seed.repoID+"/wal/") {
-					t.Fatalf("the killed pod uploaded %q, want %d entries and nothing else", uploaded, p.uploaded)
+					t.Fatalf("the pod uploaded %q, want %d entries and nothing else", uploaded, p.uploaded)
 				}
 				var ref *margitv1.ObjectRef
 				if p.uploaded == 1 {
@@ -1205,7 +1285,20 @@ func crashSettings(t *testing.T, seed *crashSeed) {
 					// Without the refs, which are too many to print.
 					sameRefs := slices.EqualFunc(got.GetRefs(), want.GetRefs(), func(a, b *margitv1.Ref) bool { return proto.Equal(a, b) })
 					got.Refs, want.Refs = nil, nil
-					t.Fatalf("the manifest after the crash is %v with the same refs %t, want %v", got, sameRefs, want)
+					t.Fatalf("the manifest after the fault is %v with the same refs %t, want %v", got, sameRefs, want)
+				}
+				if p.lost {
+					e.checkAnonymous(e.addr, manifest.Public(want.GetVisibility()))
+
+					// It changes nothing if the first change landed.
+					if status, err := patch(); err != nil || status != http.StatusOK {
+						t.Fatalf("the second change: %d, %v", status, err)
+					}
+					change.apply(want)
+					if got, want := e.manifest().Manifest.GetSeq(), before.Manifest.GetSeq()+1; got != want {
+						t.Fatalf("seq is %d after the second change, want %d", got, want)
+					}
+					e.child.kill(t)
 				}
 				e.checkCache(seed.base)
 				e.verify(seed.base)
@@ -1360,8 +1453,8 @@ func (e *crashEnv) command(name string, args ...string) {
 }
 
 // crashCompact kills a compaction around every store request. It merges every
-// pack and folds every entry. With review state, it leaves out the requests
-// before the CAS, which don't depend on it.
+// pack and folds every entry. With review state, it leaves out the reads, which
+// don't depend on it.
 func crashCompact(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	type point struct {
@@ -1369,7 +1462,6 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 		rules         func(e *crashEnv) []faultproxy.Rule
 		landed, rival bool
 	}
-	checkpointPut := faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/checkpoints/*"}
 	points := []point{{name: "read-back", landed: true, rules: func(e *crashEnv) []faultproxy.Rule {
 		lost := manifestCAS
 		lost.Times, lost.Fault = 1, faultproxy.DropResponse()
@@ -1384,7 +1476,7 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 	}
 	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "checkpoint": checkpointPut, "manifest": manifestCAS}
 	if seed.reviewed() {
-		reads, writes = nil, map[string]faultproxy.Rule{"manifest": manifestCAS}
+		reads = nil
 	}
 	for name, r := range reads {
 		points = append(points, point{name: name, rules: func(e *crashEnv) []faultproxy.Rule { return []faultproxy.Rule{e.hold(r, true)} }})
@@ -1457,6 +1549,75 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 			if left, err := filepath.Glob(filepath.Join(run, "compact-*")); err != nil || len(left) > 0 {
 				t.Fatalf("the pod left %v, %v", left, err)
 			}
+		})
+	}
+}
+
+// crashCompactLostReply loses the reply to each upload of a compaction, which
+// then fails. A lost pack or index leaves the packs unmerged but still folds the
+// entries, and a lost checkpoint changes nothing. The next compaction finishes.
+func crashCompactLostReply(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	for name, p := range map[string]struct {
+		rule   faultproxy.Rule
+		folded bool
+	}{
+		"pack":       {packPut, true},
+		"index":      {idxPut, true},
+		"checkpoint": {checkpointPut, false},
+	} {
+		t.Run(seed.name("compact lost "+name+" reply"), func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			before, run := e.manifest(), t.TempDir()
+			p.rule.Times, p.rule.Fault = 1, faultproxy.DropResponse()
+			e.proxy = e.newProxy("crash-compact")
+			e.proxy.Add(p.rule)
+			e.child = e.spawn("", "crash-compact", e.proxy.URL(), e.bucket, run, seed.repoID)
+			<-e.child.done
+			lost, _ := e.lostReply()
+
+			// TestMain exits with 1 when the command returns an error, and a panic
+			// exits with 2.
+			stderr, err := os.ReadFile(e.child.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var exit *exec.ExitError
+			if !errors.As(e.child.err, &exit) || exit.ExitCode() != 1 {
+				t.Fatalf("the compaction ended with %v, want exit status 1", e.child.err)
+			}
+			if want := "upload " + lost.Key + ": " + objectstore.ErrUnknownOutcome.Error(); !strings.Contains(string(stderr), want) {
+				t.Fatalf("the compaction didn't report %q", want)
+			}
+			if got := strings.Contains(string(stderr), compact.ErrRepack.Error()); got != p.folded {
+				t.Fatalf("the compaction reported a failed repack %t, want %t", got, p.folded)
+			}
+
+			after := e.manifest()
+			if !p.folded && after.Version != before.Version {
+				t.Fatal("the failed compaction changed the manifest")
+			}
+			if got := after.Manifest; p.folded && (got.GetCheckpoint() == nil || len(got.GetEntries()) != 0 || len(got.GetPacks()) != len(before.Manifest.GetPacks())) {
+				t.Fatalf("the manifest has checkpoint %v, %d entries and %d packs, want a fold that kept the packs", got.GetCheckpoint(), len(got.GetEntries()), len(got.GetPacks()))
+			}
+			if p.folded {
+				c, err := checkpoint.Read(t.Context(), e.store, seed.repoID, after.Manifest.GetCheckpoint())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n := len(c.GetReplaced()); n != 0 {
+					t.Fatalf("the checkpoint lists %d replaced packs after a failed repack, want none", n)
+				}
+			}
+			e.verify(seed.base)
+			e.clone(e.second, seed.base)
+
+			e.command("crash-compact", run, seed.repoID)
+			if got := e.manifest().Manifest; compact.Rollup(got.GetPacks()) != nil || got.GetCheckpoint() == nil {
+				t.Fatalf("the next compaction left %d packs and checkpoint %v", len(got.GetPacks()), got.GetCheckpoint())
+			}
+			e.recover(seed.base)
 		})
 	}
 }
