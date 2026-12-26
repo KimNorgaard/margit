@@ -25,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -425,6 +426,77 @@ func TestVerifyReplay(t *testing.T) {
 			}
 			if stopped != tc.stoppedAt {
 				t.Errorf("replay stopped at %d, want %d", stopped, tc.stoppedAt)
+			}
+		})
+	}
+}
+
+// TestVerifyCreationSeq has signed entries with matching states, but a push at
+// seq 1 or the creation above it. Verify reports the entry and reads the rest
+// of the log.
+func TestVerifyCreationSeq(t *testing.T) {
+	const oid = "2222222222222222222222222222222222222222"
+	main := []byte("refs/heads/main")
+	create := &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{Org: "acme", Name: "app", DefaultBranch: main}}
+	push := &margitv1.Entry_Push{Push: &margitv1.Push{Updates: []*margitv1.RefUpdate{{Ref: main, NewOid: oid}}}}
+	empty := &margitv1.Manifest{DefaultBranch: main}
+	withRef := &margitv1.Manifest{DefaultBranch: main, Refs: []*margitv1.Ref{{Name: main, Oid: oid}}}
+	for name, tc := range map[string]struct {
+		state   *margitv1.Manifest
+		entries []*margitv1.Entry // Oldest first.
+		bad     int               // The index of the entry with the problem.
+		message string
+	}{
+		"push at 1": {state: withRef, entries: []*margitv1.Entry{
+			{Seq: 1, StateSha384: stateHash(t, withRef), Body: push},
+		}, message: "replay: entry 1 isn't the creation of the repository"},
+		"creation at 2": {state: empty, bad: 1, entries: []*margitv1.Entry{
+			{Seq: 1, StateSha384: stateHash(t, empty), Body: create},
+			{Seq: 2, StateSha384: stateHash(t, empty), Body: create},
+		}, message: "replay: the repository is created at entry 2, not at entry 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVerifyEnv(t)
+			m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+			m.Seq, m.Checkpoint, m.Packs, m.Entries = uint64(len(tc.entries)), nil, nil, nil
+			m.Refs, m.DefaultBranch, m.Visibility = tc.state.GetRefs(), tc.state.GetDefaultBranch(), tc.state.GetVisibility()
+			for _, e := range tc.entries {
+				m.Entries = append(m.Entries, v.putEntry(t, e))
+			}
+			v.putManifest(t, m)
+			rep := v.report(t)
+			want := []storageapiv1.Problem{{Key: m.GetEntries()[tc.bad].GetKey(), Message: tc.message}}
+			if !slices.Equal(rep.Problems, want) || rep.Entries != m.GetSeq() || rep.ReplayStoppedAt != nil {
+				t.Errorf("report %v, want problems %v", rep, want)
+			}
+		})
+	}
+}
+
+// TestVerifyManifestSeqZero has a valid manifest at seq 0, which no commit
+// writes. The walk finds no gap in it, so verify reports the manifest itself.
+func TestVerifyManifestSeqZero(t *testing.T) {
+	for name, fold := range map[string]bool{"no entries": false, "empty checkpoint": true} {
+		t.Run(name, func(t *testing.T) {
+			v := newVerifyEnv(t)
+			m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, DefaultBranch: []byte("refs/heads/main")}
+			if fold {
+				b, err := checkpoint.Encode(&margitv1.Checkpoint{SchemaVersion: checkpoint.SchemaVersion, RepoId: v.id})
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := checkpoint.Key(v.id, ulid.New(time.UnixMilli(1)))
+				if _, err := v.s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+					t.Fatal(err)
+				}
+				sum := sha512.Sum384(b)
+				m.Checkpoint = &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+			}
+			v.putManifest(t, m)
+			rep := v.report(t)
+			want := []storageapiv1.Problem{{Key: manifest.Key(v.id), Message: "seq is 0, and a repository starts at entry 1"}}
+			if !slices.Equal(rep.Problems, want) || rep.Seq != 0 || rep.Entries != 0 || rep.ReplayStoppedAt != nil {
+				t.Errorf("report %v, want problems %v", rep, want)
 			}
 		})
 	}

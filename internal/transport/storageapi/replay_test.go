@@ -88,3 +88,78 @@ func TestReplayUndo(t *testing.T) {
 		})
 	}
 }
+
+// TestReplayCreationSeq checks that creation is the entry at seq 1 and no
+// other. In each case the state matches the entries, so only the sequence
+// number can give the problem away.
+func TestReplayCreationSeq(t *testing.T) {
+	const a = "1111111111111111111111111111111111111111"
+	const priv, pub = margitv1.Visibility_VISIBILITY_PRIVATE, margitv1.Visibility_VISIBILITY_PUBLIC
+	main := []byte("refs/heads/main")
+	empty := &margitv1.Manifest{DefaultBranch: main}
+	withRef := &margitv1.Manifest{DefaultBranch: main, Refs: []*margitv1.Ref{{Name: main, Oid: a}}}
+	create := func(seq uint64) *margitv1.Entry {
+		return &margitv1.Entry{Seq: seq, Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{DefaultBranch: main}}}
+	}
+	push := func(seq uint64) *margitv1.Entry {
+		return &margitv1.Entry{Seq: seq, Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: []*margitv1.RefUpdate{{Ref: main, NewOid: a}}}}}
+	}
+	const notCreation, notFirst = "entry 1 isn't the creation", "the repository is created at entry"
+	for name, tc := range map[string]struct {
+		start     *margitv1.Manifest
+		entries   []*margitv1.Entry
+		problem   string // The start of the only problem, which the last entry gets.
+		stoppedAt uint64
+	}{
+		"creation at 1": {start: withRef, entries: []*margitv1.Entry{push(2), create(1)}},
+		"push at 1":     {start: withRef, entries: []*margitv1.Entry{push(1)}, problem: notCreation},
+		"default branch at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_SetDefaultBranch{
+			SetDefaultBranch: &margitv1.SetDefaultBranch{Old: []byte("refs/heads/old"), New: main},
+		}}}, problem: notCreation},
+		"visibility at 1": {start: &margitv1.Manifest{DefaultBranch: main, Visibility: pub}, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_SetVisibility{
+			SetVisibility: &margitv1.SetVisibility{Old: priv, New: pub},
+		}}}, problem: notCreation},
+		"enable review at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_EnableReview{
+			EnableReview: &margitv1.EnableReview{},
+		}}}, problem: notCreation},
+		"creation at 2": {start: empty, entries: []*margitv1.Entry{create(2)}, problem: notFirst + " 2"},
+		// An unknown type at 1 may come from a newer pod.
+		"unknown at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1}}, stoppedAt: 1},
+		// The replay stops at entry 2, so it says nothing about entry 1.
+		"unknown above push at 1": {start: withRef, entries: []*margitv1.Entry{
+			{Seq: 2, StateSha384: replayHash(t, withRef)}, push(1),
+		}, stoppedAt: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReplay(tc.start)
+			for i, e := range tc.entries {
+				msg, want := r.undo(e), ""
+				if i == len(tc.entries)-1 {
+					want = tc.problem
+				}
+				if !strings.HasPrefix(msg, want) || want == "" && msg != "" {
+					t.Errorf("entry %d: problem %q, want %q", e.GetSeq(), msg, want)
+				}
+			}
+			// A replay that reported a problem ignores the entries below.
+			if tc.problem != "" {
+				if msg := r.undo(push(1)); msg != "" {
+					t.Errorf("problem %q after the replay stopped", msg)
+				}
+			}
+			r.end()
+			if r.stoppedAt != tc.stoppedAt {
+				t.Errorf("stopped at %d, want %d", r.stoppedAt, tc.stoppedAt)
+			}
+		})
+	}
+}
+
+func replayHash(t *testing.T, m *margitv1.Manifest) []byte {
+	t.Helper()
+	h, err := wal.StateHash(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
