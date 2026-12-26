@@ -186,6 +186,65 @@ func TestWriteTooLarge(t *testing.T) {
 	}
 }
 
+// Only merge cancellations in the WAL have a forge: actor, so nothing signs or
+// stores an event with one.
+func TestWriteForgeActor(t *testing.T) {
+	s := fake.New(nil)
+	known := event()
+	known.Actor = "forge:web"
+
+	// The actor is field 3, and a decoder uses the last value of a field.
+	actorField := func(actor string) []byte {
+		return protowire.AppendString(protowire.AppendTag(nil, 3, protowire.BytesType), actor)
+	}
+	unknown := event()
+	unknown.Actor = "operator"
+	unknown.ProtoReflect().SetUnknown(actorField("forge:web"))
+	hidden := event()
+	hidden.Actor = "forge:web"
+	hidden.ProtoReflect().SetUnknown(actorField("operator"))
+
+	for name, e := range map[string]*margitv1.AuditEvent{"known": known, "unknown": unknown, "hidden": hidden} {
+		if err := audit.NewWriter(s, failingSigner{}, clock).Write(t.Context(), e); !errors.Is(err, audit.ErrReservedActor) {
+			t.Errorf("%s: Write = %v, want ErrReservedActor", name, err)
+		}
+	}
+	if keys := list(t, s); len(keys) != 0 {
+		t.Errorf("wrote %v", keys)
+	}
+	for _, actor := range []string{"operator", "pod:forge", "serviceaccount:forge", "oidc-0123456789abcdef0123456789abcdef:forge:web"} {
+		e := event()
+		e.Actor = actor
+		if err := audit.NewWriter(s, signingtest.Signer(), clock).Write(t.Context(), e); err != nil {
+			t.Errorf("Write for %s: %v", actor, err)
+		}
+	}
+}
+
+// The rule binds writers only, so a signed event with such an actor still reads.
+func TestReadForgeActor(t *testing.T) {
+	const id = "01JF0000000000000000000009"
+	e := event()
+	e.Id, e.Actor = id, "forge:web"
+	eb, err := proto.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigs, err := signingtest.Signer().Sign(audit.Message(eb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := proto.Marshal(&margitv1.SignedAuditEvent{Event: eb, Signatures: sigs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fake.New(nil)
+	put(t, s, audit.Prefix+id, b)
+	if _, got, err := audit.Read(t.Context(), s, verifier(t), audit.Prefix+id); err != nil || got.GetActor() != e.GetActor() {
+		t.Errorf("Read = %v, %v, want actor %s", got, err, e.GetActor())
+	}
+}
+
 func TestReadWrongKey(t *testing.T) {
 	s := fake.New(nil)
 	b := get(t, s, write(t, s))

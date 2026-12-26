@@ -356,6 +356,8 @@ Users have no personal namespaces, and only a host admin creates organizations.
 
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
 A principal carries a subject, groups and token scopes.
+No subject starts with `forge:`, which is reserved for the actor of a merge cancellation ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
+Token and session code refuses to issue or accept one.
 The authorizer and admission get the same principal that authentication returned.
 For a human token that passed the account check below, authentication also returns the ID of the account that the check found, separate from the principal.
 The ID goes only into the signed [WAL entries](#audit) that the request causes, so it reaches no authorizer, admission request, log line, webhook or response.
@@ -710,6 +712,7 @@ The format, its validation, its hash, the manifest version that holds it and the
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
+  The audit writer refuses an actor that starts with `forge:`, which only a merge cancellation in the WAL may have.
 - An account directory intent identifies the proposed generation and writer token.
   A bind intent also names the issuer, subject and proposed account ID.
   An intent to suspend or reactivate an account names that account, and is refused without the administrator's token ID.

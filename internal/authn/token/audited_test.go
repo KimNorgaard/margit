@@ -112,6 +112,9 @@ func TestValidSubject(t *testing.T) {
 			t.Errorf("%q refused", s)
 		}
 	}
+	if token.ValidSubject("forge:web") {
+		t.Error("the actor of a merge cancellation is a valid subject")
+	}
 }
 
 func TestRevokeAudited(t *testing.T) {

@@ -77,8 +77,12 @@ Named subjects carry a namespace prefix so identities from distinct sources cann
 Earlier versions gave humans the subject `oidc:<sub>`, which does not name the issuer.
 Pods no longer issue tokens with that prefix and refuse any token that carries it (Section 4.3).
 
-A WAL entry that cancels a merge has an `actor` that starts with `forge:` ([Spec 11, Audit log](11-audit-log.md), section 2).
-That names a forge client and not a principal, so no token carries such a subject.
+The prefix `forge:` belongs to no principal.
+It is reserved for the `actor` of a WAL entry that cancels a merge, which a forge requests with its own credential and no caller's token ([Spec 4, Data formats](04-formats.md), section 4.11, and [Spec 11, Audit log](11-audit-log.md), section 2).
+If a principal could have such a subject, its actions would look like those of a forge in the log ([ADR 0101](../adr/0101-forge-cancellation-actor.md)).
+An issuer MUST NOT sign a token or create a browser session for a subject that starts with `forge:`.
+A verifier MUST reject a token or a session whose subject starts with `forge:`.
+The comparison is on exact bytes at the start of the subject, so `serviceaccount:forge` and a human whose `<sub>` starts with `forge:` are not affected.
 
 Groups grant no permissions in the built-in authorizer.
 They are carried on the principal and passed to admission for future authorization models.
@@ -189,8 +193,8 @@ Checking the MAC first stops untrusted or malformed protobuf bytes from reaching
    A missing `expires_at` decodes as the Unix epoch (1970-01-01T00:00:00Z) and is rejected as expired.
 1. Reject as invalid if the token's ULID issue time is strictly greater than the current time plus 1 minute.
 1. Reject as invalid if `expires_at` minus the token's ULID issue time exceeds 366 days (8784 hours).
-1. Reject as invalid if `subject` starts with `oidc:`.
-   Such a token came from a pod that did not put the issuer in human subjects, and its holder logs in again.
+1. Reject as invalid if `subject` starts with `forge:` (Section 3) or `oidc:`.
+   A token with an `oidc:` subject came from a pod that did not put the issuer in human subjects, and its holder logs in again.
 1. Check the token against the pod's revocation cache (Section 6).
    If the token is revoked, reject it as invalid.
    If the revocation list cannot be read or carries an unknown schema version, return an internal authentication error (HTTP 500) rather than HTTP 401.
@@ -836,7 +840,7 @@ Storage ends a session in this order.
 
 1. A session is over once 8 hours and 2 minutes have passed since the time in its ID, and ending it succeeds without a read.
    The 2 minutes cover pods whose clocks run up to 1 minute apart from the store's in either direction, because a slower pod may still exchange the session after its expiry.
-1. It reads the record and checks the MAC and the digest.
+1. It reads the record and checks the MAC, the digest and that the subject does not start with `forge:` (Section 3).
    A missing record is a success, and a failed check is a refusal.
 1. It reads the logout marker, and a marker that exists is a success.
 1. It writes the `SessionEndRequested` audit event.

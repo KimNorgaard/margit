@@ -46,6 +46,12 @@ Every record names its actor with the same three fields, in WAL entries ([Spec 4
 | `pod:<hostname>` | An action a pod takes on its own, such as publishing its signing keys at startup. |
 | `forge:<client-id>` | The cancellation of a merge, which a forge requests with its own credential and without a principal ([Spec 4, Data formats](04-formats.md), section 4.11). No other WAL entry and no audit event has this form, and nothing writes a cancellation yet. |
 
+The prefix `forge:` is reserved for the actor of a merge cancellation in the write-ahead log ([ADR 0101](../adr/0101-forge-cancellation-actor.md)).
+A cancellation changes a repository, so it never writes an audit event.
+A writer MUST NOT sign an audit event whose `actor` starts with `forge:`.
+The rule covers the actor that a reader decodes from the signed bytes, because an encoder can write a second `actor` from the unknown fields after the known one, and a decoder uses the last value.
+Reading has no such check, so an operator can still find an event that breaks the rule.
+
 `actor_token_id` lets an operator who revokes a leaked token find everything that token did.
 A pod generates `request_id` for each HTTP request, returns it in the `X-Request-Id` response header, and logs it, so a record can be matched with the log lines of its request.
 A pod MUST generate the request ID itself and MUST NOT take it from the client, because a client could otherwise make two requests look like one.
@@ -310,3 +316,4 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0026, Audit log](../adr/0026-audit-log.md).
 - [ADR 0075, Browser sessions for the web UI](../adr/0075-browser-sessions.md).
+- [ADR 0101, Actor of a merge cancellation](../adr/0101-forge-cancellation-actor.md).

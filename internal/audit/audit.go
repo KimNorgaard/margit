@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/createonly"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -43,6 +44,10 @@ var ErrCorrupt = errors.New("audit: object isn't the event its key names")
 
 // ErrTooLarge means Write refused an event that Read would refuse.
 var ErrTooLarge = errors.New("audit: event too large")
+
+// ErrReservedActor means Write refused an actor that only merge cancellations
+// in the WAL have.
+var ErrReservedActor = errors.New("audit: actor is reserved for merge cancellations")
 
 // Signer signs events. internal/signing implements it.
 type Signer interface {
@@ -89,6 +94,17 @@ func (w *Writer) Write(ctx context.Context, e *margitv1.AuditEvent) error {
 	if err != nil {
 		return fmt.Errorf("audit: encode event: %w", err)
 	}
+
+	// Unknown fields are encoded last, so one can replace the actor in e. The
+	// check covers the actor that a reader gets.
+	got := &margitv1.AuditEvent{}
+	if err := proto.Unmarshal(eb, got); err != nil {
+		return fmt.Errorf("audit: encode event: %w", err)
+	}
+	if authn.IsForgeActor(e.GetActor()) || authn.IsForgeActor(got.GetActor()) {
+		return ErrReservedActor
+	}
+
 	sigs, err := w.signer.Sign(Message(eb))
 	if err != nil {
 		return fmt.Errorf("audit: sign event: %w", err)

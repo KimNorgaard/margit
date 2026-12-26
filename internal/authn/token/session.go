@@ -254,9 +254,9 @@ func SessionExpiry(keys Keys, id string, record []byte) (time.Time, error) {
 	return sess.GetExpiresAt().AsTime(), nil
 }
 
-// load reads and checks the record of session id and compares its digest. It
-// doesn't check the expiry. A missing record fails with
-// objectstore.ErrNotFound.
+// load reads and checks the record of session id, compares its digest and
+// refuses a reserved subject. It doesn't check the expiry. A missing record
+// fails with objectstore.ErrNotFound.
 func (s *Sessions) load(ctx context.Context, id string, digest []byte) (*margitv1.BrowserSession, error) {
 	if !ulid.Valid(id) || len(digest) != sha256.Size {
 		return nil, fmt.Errorf("%w: session ID or digest", ErrInvalid)
@@ -276,6 +276,12 @@ func (s *Sessions) load(ctx context.Context, id string, digest []byte) (*margitv
 	}
 	if !hmac.Equal(sess.GetDigest(), digest) {
 		return nil, fmt.Errorf("%w: session digest", ErrInvalid)
+	}
+
+	// openSession accepts such a record, so garbage collection can still read its
+	// expiry and delete it.
+	if authn.IsForgeActor(sess.GetSubject()) {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, &authn.RefusedError{Subject: sess.GetSubject(), TokenID: id, Reason: "has a reserved subject"})
 	}
 	return sess, nil
 }
