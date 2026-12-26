@@ -38,6 +38,10 @@ func TestEnableReview(t *testing.T) {
 	if !proto.Equal(got.Manifest, want.Manifest) || got.Manifest.GetSchemaVersion() != manifest.ReviewSchemaVersion || r.GetMarker() != marker || r.GetThroughSeq() != 3 {
 		t.Errorf("manifest = %v, want %v with a complete index at seq 3", got.Manifest, want.Manifest)
 	}
+	if token := got.Manifest.GetWriterToken(); len(token) != 16 {
+		t.Errorf("writer token = %x, want 16 bytes", token)
+	}
+
 	key, err := reviewindex.RefKey(ref)
 	if err != nil {
 		t.Fatal(err)

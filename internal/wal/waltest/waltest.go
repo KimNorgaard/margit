@@ -4,6 +4,7 @@ package waltest
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha512"
 	"fmt"
 	"testing"
@@ -92,7 +93,9 @@ func EnableReview(tb testing.TB, s interface {
 	put(entry.GetKey(), b, objectstore.CreateOnly())
 	next.Entries = append(next.Entries, entry)
 
-	next.WriterToken = []byte(ulid.New(now))[:16]
+	next.WriterToken = make([]byte, 16)
+	// crypto/rand.Read never returns an error.
+	_, _ = rand.Read(next.GetWriterToken())
 	if b, err = manifest.Encode(repoID, next); err != nil {
 		tb.Fatal(err)
 	}
