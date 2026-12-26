@@ -127,7 +127,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Abandoned enables: `TestAbandonedEnable`, `TestAbandonedEnableKept`, `TestAbandonedEnableSigned` and `TestAbandonedEnableCommits` in `internal/gc`.
         - An unnamed repository keeps `review/` and `review-observations/`: `TestReviewObjectsKept` in `internal/gc`.
         - `verify` reports a node that is missing during its walk, even if a commit has replaced it: `TestVerifyReviewNode` in `internal/transport/storageapi`.
-        - Crashes and races: the `gc before observation`, `gc after observation`, `gc review`, `gc retire` and `gc abandoned` cases of `TestCrash` in `cmd/margit-store`, and `TestLinearizableCompact` in `internal/wal`.
+        - Crashes and races: the `review gc before observation`, `review gc after observation`, `review gc review`, `review gc retire` and `gc abandoned` cases of `TestCrash` in `cmd/margit-store`, and `TestLinearizableCompact` in `internal/wal`.
         - Formal model: `just model review/nodes review/two-gcs review/enable`.
 
       R4 owns the rehearsed restore of a single node.
@@ -139,15 +139,15 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           `TestGuardRefusesDowngrade` in `internal/wal` refuses a manifest that was rewritten to version 1 or 2 without its review state.
         - Commits: `TestReviewRecordsPush` and `TestReintroducedLimit` in `internal/usecases/push`, and `TestSettingsAdvanceReview` and `TestPushReadBackSnapshot` in `internal/wal`.
           The last one loses a push's CAS reply and commits a second push before the read-back.
-        - Compaction: `TestCompactKeepsReview` in `internal/compact` loses the CAS reply or the race to a push.
-          `TestApplyKeepsReview` applies a plan to a newer manifest with a gap, without storing it.
+        - Compaction: `TestCompactKeepsReview` in `internal/compact` loses the CAS reply or the race to a push, with a complete index and with a gap.
+          `TestApplyKeepsReview` applies a plan to a newer manifest, also with both, without storing it.
         - Verify: `TestVerifyStoredReview` in `internal/transport/storageapi`.
         - Maintenance of `serve`: `TestMaintainerReviewNodes` in `cmd/margit-store` writes an observation, deletes the replaced nodes and keeps the live one, against the fake store.
           `TestMaintainerAbandonedEnable` and `TestReviewObservationsKeys` cover its markers and token keys.
-        - Crashes, against a real store: the `review push`, `review settings`, `review compact`, `gc before observation`, `gc after observation`, `gc review` and `gc retire` cases of `TestCrash` in `cmd/margit-store`.
+        - Crashes, against a real store: the `review push`, `review settings`, `review compact`, `review gc before observation`, `review gc after observation`, `review gc review` and `review gc retire` cases of `TestCrash` in `cmd/margit-store`.
           They kill a pod, a compaction or a GC run around its writes, and check that the manifest still has version 3 and an index that matches the log.
           Then they start a pod on the same bucket and push to it.
-          The exception is `gc review restore undrained`, which restores a node while its delete is held, lets the GC run finish and checks that the node is gone.
+          The exception is `review gc review restore undrained`, which restores a node while its delete is held, lets the GC run finish and checks that the node is gone.
         - Lost replies, against a real store: the `lost` cases of the same test, for each upload of a push, a settings change and a compaction, and for the manifest CAS of a push and a settings change.
           The process that lost the reply may not send an object under `repos/` twice or delete one there.
           The tests don't check for deletes by other processes.
@@ -237,7 +237,8 @@ All items belong to [#36] and ADR [0093].
       `TestRetryRefPolicy` in `internal/usecases/push` loses the CAS to another policy, to equal rules under a new revision and to an emptied policy, and expects `ErrConflict` without a second CAS.
       It also commits on the retry when the revision is the same.
       `TestPushRefPolicy` in `internal/transport/smarthttp` pushes with a git client to a stored policy, also one with a required check.
-      `TestWriterKeepsRefPolicy` in `internal/wal`, `TestCompactKeepsReview` in `internal/compact`, `TestVerifyStoredReview` in `internal/transport/storageapi` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover stored, signed version 4 manifests with and without `review`.
+      `TestWriterKeepsRefPolicy` in `internal/wal`, `TestCompactKeepsReview` in `internal/compact`, `TestVerifyStoredReview` in `internal/transport/storageapi` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover stored version 4 manifests with and without `review`.
+      The signed head entry of each manifest holds the hash of its policy, and of its `review` if it has one.
       The crash, restart and restore drills on version 4 manifests stay with R1.
 - [ ] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
     - Needs P2 and R1.
@@ -377,8 +378,26 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Needs S6, S7, S8, S10, P1 and P2.
     - Done when the release is published, a release before N refuses a version 3 and a version 4 manifest, and [`previousRelease`](releasing.md#previous-release) names release N.
       The tests of S8 also pass on version 4 manifests with `review`.
+    - Built so far: these tests also cover version 4 manifests with `review`.
+      A manifest has a checksum but no signature ([ADR 0052](adr/0052-signed-state-hash.md)).
+      The tests that store one in a bucket also store its head entry, which signs the hashes of `review` and the policy.
+        - Version: `TestRefPolicyStoredBytes` and `TestRefPolicyAccepted` in `internal/manifest`, and `TestGuardRefusesDowngrade` in `internal/wal`.
+          The last one removes the review state alone or together with the policy.
+        - Commits: `TestReviewRecordsPush` and `TestReintroducedLimit` in `internal/usecases/push`, and `TestWriterKeepsRefPolicy`, `TestSettingsAdvanceReview` and `TestPushReadBackSnapshot` in `internal/wal`.
+          `TestSettingsAdvanceReview` expects a settings change on a complete index to be refused when the pod's marker is missing, malformed or another `initial-` marker.
+          With a valid `restored-` marker, or with a gap in the index, even without a marker, the change commits and leaves `review` as it is.
+        - Compaction, `verify` and maintenance: `TestCompactKeepsReview` in `internal/compact`, `TestVerifyStoredReview` in `internal/transport/storageapi` and `TestMaintainerReviewNodes` in `cmd/margit-store`.
+          `TestCompactKeepsReview` also loses the race to a push on a manifest with a gap.
+          `TestApplyKeepsReview` in `internal/compact` covers the same case without storing the manifest.
+        - Crashes and lost replies, against a real store: the `policy` cases of `TestCrash` in `cmd/margit-store` repeat every `review` case with a policy that has rules.
+          They check the version, the policy with its revision, the hash that every entry signs and the review index.
+          A restarted pod must also refuse a push that the policy refuses, without changing the manifest.
+        - Gap after a restore: `TestReviewGapStays` in `internal/compact`, and `TestRestoreGapS3` in `internal/wal` against a real store.
+          `TestRestoreGapS3` also loses a later policy change in the restore, and expects every write and compaction to keep the rules, revision and signed hash of the backup.
+          It restores a version 4 manifest from before enabling too, which has no `review`.
     - Done so far: `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
       It runs `v0.1.0-rc.1` on stored manifests of version 3, of version 4 and of version 4 with `review`, each with a valid checksum and a signed head entry.
+    - Release N still needs to be published and recorded in `previousRelease`.
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
     - Needs S7 and S14.
@@ -406,7 +425,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       It stops every pod and other writer, gets the confirmation that no earlier request can still land, restores the node and starts the pods.
       A test restores a node this way and expects it to stay.
       Another holds a GC `DELETE` in the fault proxy across a restore without the drain, and expects the node to be lost.
-      `TestReviewNodesRestoredWhileStopped` and the `gc review restore` cases of `TestCrash` cover both for unreferenced nodes, and the rehearsal is left.
+      `TestReviewNodesRestoredWhileStopped` and the `review gc review restore` cases of `TestCrash` cover both for unreferenced nodes, and the rehearsal is left.
 - [ ] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
   [#36], [#39], ADRs [0087] and [0093].
     - Needs R1, R2, R3, R4, S9, S14 and P3.

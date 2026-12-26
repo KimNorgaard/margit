@@ -3,6 +3,7 @@ package compact_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -65,7 +66,8 @@ func (e *env) accepted(version uint32) *margitv1.Manifest {
 
 // TestCompactKeepsReview checks that a compaction that folds the signed head
 // entry and repacks keeps the version, the review state and the ref policy of the
-// manifest it replaces, and that the next push still advances the index.
+// manifest it replaces. The next push advances a complete index and leaves one with
+// a gap as it is.
 func TestCompactKeepsReview(t *testing.T) {
 	for name, setup := range map[string]func(e *env){
 		"no fault": func(*env) {},
@@ -82,12 +84,14 @@ func TestCompactKeepsReview(t *testing.T) {
 		},
 	} {
 		for stored, tc := range map[string]struct {
-			review, policy bool
-			version        uint32
+			review, policy, gap bool
+			version             uint32
 		}{
 			"version 3":                 {review: true, version: 3},
 			"version 4":                 {policy: true, version: 4},
 			"version 4, review enabled": {review: true, policy: true, version: 4},
+			"version 3, gap":            {review: true, gap: true, version: 3},
+			"version 4, gap":            {review: true, policy: true, gap: true, version: 4},
 		} {
 			t.Run(name+"/"+stored, func(t *testing.T) {
 				e := newEnv(t)
@@ -101,6 +105,10 @@ func TestCompactKeepsReview(t *testing.T) {
 					waltest.SetRefPolicy(t, e.s, signingtest.Signer(), repoID, &margitv1.RefPolicy{
 						Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: 1}},
 					})
+				}
+				if tc.gap {
+					e.restart(restoredMarker)
+					e.tag("gap")
 				}
 				e.restart(initialMarker)
 				e.tag("before")
@@ -124,8 +132,11 @@ func TestCompactKeepsReview(t *testing.T) {
 				check := func(m *margitv1.Manifest, seq uint64) {
 					t.Helper()
 					r := m.GetReview()
-					if m.GetSeq() != seq || (r != nil) != tc.review || tc.review && (r.GetThroughSeq() != seq || r.GetMarker() != initialMarker) {
-						t.Errorf("review state %v at seq %d, want a complete index at %d: %t", r, m.GetSeq(), seq, tc.review)
+					if m.GetSeq() != seq || (r != nil) != tc.review || tc.review && (r.GetThroughSeq() == seq) == tc.gap || tc.review && r.GetMarker() != initialMarker {
+						t.Errorf("review state %v at seq %d, want seq %d with review: %t and a gap: %t", r, m.GetSeq(), seq, tc.review, tc.gap)
+					}
+					if tc.gap && !proto.Equal(r, before.GetReview()) {
+						t.Errorf("review state %v after a gap, want %v", r, before.GetReview())
 					}
 					if !proto.Equal(m.GetRefPolicy(), before.GetRefPolicy()) {
 						t.Errorf("ref policy %v, want %v", m.GetRefPolicy(), before.GetRefPolicy())
@@ -172,48 +183,59 @@ func TestReviewGapStays(t *testing.T) {
 		}},
 	}
 	for _, first := range writes {
-		t.Run(first.name, func(t *testing.T) {
-			e := newEnv(t)
-			e.push()
-			e.write([]*margitv1.RefUpdate{{Ref: []byte("refs/heads/other"), NewOid: e.head}}, nil)
-			before := waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker).Manifest
-			seq := before.GetSeq()
-			check := func(step string) {
-				t.Helper()
-				if m := e.accepted(manifest.ReviewSchemaVersion); m.GetSeq() != seq || !proto.Equal(m.GetReview(), before.GetReview()) {
-					t.Fatalf("%s: review state %v at seq %d, want %v at %d", step, m.GetReview(), m.GetSeq(), before.GetReview(), seq)
+		for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+			t.Run(fmt.Sprintf("%s/version %d", first.name, version), func(t *testing.T) {
+				e := newEnv(t)
+				e.push()
+				e.write([]*margitv1.RefUpdate{{Ref: []byte("refs/heads/other"), NewOid: e.head}}, nil)
+				before := waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker).Manifest
+				if version == manifest.RefPolicySchemaVersion {
+					before = waltest.SetRefPolicy(t, e.s, signingtest.Signer(), repoID, &margitv1.RefPolicy{
+						Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main")}},
+					}).Manifest
 				}
-			}
-			fold := func(step string) {
-				t.Helper()
-				if _, err := e.compactor().Compact(t.Context(), repoID, seq, false); err != nil {
-					t.Fatalf("%s: %v", step, err)
+				seq := before.GetSeq()
+				check := func(step string) {
+					t.Helper()
+					m := e.accepted(version)
+					if m.GetSeq() != seq || !proto.Equal(m.GetReview(), before.GetReview()) {
+						t.Fatalf("%s: review state %v at seq %d, want %v at %d", step, m.GetReview(), m.GetSeq(), before.GetReview(), seq)
+					}
+					if !proto.Equal(m.GetRefPolicy(), before.GetRefPolicy()) {
+						t.Fatalf("%s: ref policy %v, want %v", step, m.GetRefPolicy(), before.GetRefPolicy())
+					}
 				}
-				if n := len(e.snap().Manifest.GetEntries()); n != 0 {
-					t.Fatalf("%s: %d entries left, want none", step, n)
+				fold := func(step string) {
+					t.Helper()
+					if _, err := e.compactor().Compact(t.Context(), repoID, seq, false); err != nil {
+						t.Fatalf("%s: %v", step, err)
+					}
+					if n := len(e.snap().Manifest.GetEntries()); n != 0 {
+						t.Fatalf("%s: %d entries left, want none", step, n)
+					}
+					check(step)
 				}
-				check(step)
-			}
 
-			e.restart(restoredMarker)
-			e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.FailAfter(objectstore.ErrUnknownOutcome)})
-			if err := first.commit(e); err != nil {
-				t.Fatal(err)
-			}
-			seq++
-			check("first commit with a lost reply")
-
-			e.restart(initialMarker)
-			fold("compaction")
-
-			for _, later := range writes {
-				if err := later.commit(e); err != nil {
-					t.Fatalf("%s under the old marker: %v", later.name, err)
+				e.restart(restoredMarker)
+				e.s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.FailAfter(objectstore.ErrUnknownOutcome)})
+				if err := first.commit(e); err != nil {
+					t.Fatal(err)
 				}
 				seq++
-				check(later.name + " under the old marker")
-			}
-			fold("compaction of the later commits")
-		})
+				check("first commit with a lost reply")
+
+				e.restart(initialMarker)
+				fold("compaction")
+
+				for _, later := range writes {
+					if err := later.commit(e); err != nil {
+						t.Fatalf("%s under the old marker: %v", later.name, err)
+					}
+					seq++
+					check(later.name + " under the old marker")
+				}
+				fold("compaction of the later commits")
+			})
+		}
 	}
 }

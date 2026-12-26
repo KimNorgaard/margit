@@ -1045,6 +1045,7 @@ If the history has a gap, or you can't tell whether it has one, keep assignment 
 It also shows that margit refuses a backup in the wrong order and a manifest that is too old.
 `TestCorruptBucket` covers the repair of every kind of object, and `TestCrash` a pod that dies during a push.
 `TestRestoreGapS3` in `internal/wal` restores the manifest of a repository with review state, and its bucket, and shows that no later write or compaction closes the gap in the review index.
+It does the same with a ref policy, and shows that the restored rules and revision stay as they were in the backup.
 It replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
 
 The `TestAccountRecover` tests in `cmd/margit-store` run account recoveries from version 1 and version 2, with lost replies and failed exports, against in-memory buckets.

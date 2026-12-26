@@ -3,6 +3,7 @@ package compact
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,10 +135,10 @@ func TestPackMissingIndex(t *testing.T) {
 	}
 }
 
-// TestApplyKeepsReview checks that a plan keeps the review state and seq of the
-// manifest it is applied to, which after a lost CAS is newer than the one it was
-// built on. TestCompactKeepsReview compacts stored manifests, but none with a gap
-// that loses its CAS.
+// TestApplyKeepsReview checks that a plan keeps the version, review state, ref
+// policy and seq of the manifest it is applied to, which after a lost CAS is newer
+// than the one it was built on. TestCompactKeepsReview does the same with stored
+// manifests.
 func TestApplyKeepsReview(t *testing.T) {
 	const prefix = "repos/01JF8ZQ3V5X6Y7Z8A9B0C1D2E3/"
 	ref := func(key string) *margitv1.ObjectRef {
@@ -161,77 +162,85 @@ func TestApplyKeepsReview(t *testing.T) {
 		"repack, complete": {plan{pack: merged, replaced: []*margitv1.Pack{a, b}}, 0, nil, 3, 4},
 		"repack, gap":      {plan{pack: merged, replaced: []*margitv1.Pack{a, b}}, 0, nil, 1, 1},
 	} {
-		t.Run(name, func(t *testing.T) {
-			base := &margitv1.Manifest{
-				SchemaVersion: 3,
-				WriterToken:   bytes.Repeat([]byte{1}, 16),
-				Seq:           3,
-				Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: strings.Repeat("1", 40)}},
-				Packs:         []*margitv1.Pack{a, b},
-				Entries:       entries[:3],
-				DefaultBranch: []byte("refs/heads/main"),
-				Review: &margitv1.ReviewState{
-					Marker:     "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
-					ThroughSeq: tc.through,
-					Root:       ref("review/01ARYZ6S41TSV4RRFFQ69G5FAW"),
-				},
-			}
-
-			// The push that wins first. It leaves review alone after a gap.
-			newer := proto.CloneOf(base)
-			newer.WriterToken = bytes.Repeat([]byte{2}, 16)
-			newer.Seq = 4
-			newer.Refs[0].Oid = strings.Repeat("2", 40)
-			newer.Packs = append(newer.Packs, pushed)
-			newer.Entries = entries
-			if tc.newer != tc.through {
-				newer.Review.ThroughSeq = tc.newer
-				newer.Review.Root = ref("review/01ARYZ6S41TSV4RRFFQ69G5FAX")
-				newer.Review.Root.Size = 9
-				newer.Review.Root.Sha384 = bytes.Repeat([]byte{6}, 48)
-			}
-
-			p := tc.plan
-			p.ref = ref("checkpoints/c")
-			var tokens [][]byte
-			for _, m := range []*margitv1.Manifest{base, newer} {
-				if err := manifest.CheckReview("01JF8ZQ3V5X6Y7Z8A9B0C1D2E3", m); err != nil {
-					t.Fatalf("review state of the input: %v", err)
-				}
-				before := proto.CloneOf(m)
-				got, err := p.apply(m)
-				if err != nil {
-					t.Fatalf("apply at seq %d: %v", m.GetSeq(), err)
-				}
-				if !proto.Equal(m, before) {
-					t.Errorf("apply changed its input to %v, want %v", m, before)
+		for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+			t.Run(fmt.Sprintf("%s/version %d", name, version), func(t *testing.T) {
+				base := &margitv1.Manifest{
+					SchemaVersion: version,
+					WriterToken:   bytes.Repeat([]byte{1}, 16),
+					Seq:           3,
+					Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: strings.Repeat("1", 40)}},
+					Packs:         []*margitv1.Pack{a, b},
+					Entries:       entries[:3],
+					DefaultBranch: []byte("refs/heads/main"),
+					Review: &margitv1.ReviewState{
+						Marker:     "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+						ThroughSeq: tc.through,
+						Root:       ref("review/01ARYZ6S41TSV4RRFFQ69G5FAW"),
+					},
 				}
 
-				token := got.GetWriterToken()
-				if len(token) != 16 || bytes.Equal(token, before.GetWriterToken()) {
-					t.Errorf("writer token = %x, want 16 new bytes", token)
+				if version == manifest.RefPolicySchemaVersion {
+					base.RefPolicy = &margitv1.RefPolicy{
+						Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main")}},
+					}
 				}
-				tokens = append(tokens, token)
 
-				// Everything else, review and seq included, is the input's.
-				want := proto.CloneOf(before)
-				want.WriterToken = token
-				want.Checkpoint = p.ref
-				want.Entries = want.GetEntries()[tc.folded:]
-				want.Packs = append([]*margitv1.Pack{}, tc.packs...)
-				if m == newer {
-					want.Packs = append(want.Packs, pushed)
+				// The push that wins first. It leaves review alone after a gap.
+				newer := proto.CloneOf(base)
+				newer.WriterToken = bytes.Repeat([]byte{2}, 16)
+				newer.Seq = 4
+				newer.Refs[0].Oid = strings.Repeat("2", 40)
+				newer.Packs = append(newer.Packs, pushed)
+				newer.Entries = entries
+				if tc.newer != tc.through {
+					newer.Review.ThroughSeq = tc.newer
+					newer.Review.Root = ref("review/01ARYZ6S41TSV4RRFFQ69G5FAX")
+					newer.Review.Root.Size = 9
+					newer.Review.Root.Sha384 = bytes.Repeat([]byte{6}, 48)
 				}
-				if p.pack != nil {
-					want.Packs = append(want.Packs, p.pack)
+
+				p := tc.plan
+				p.ref = ref("checkpoints/c")
+				var tokens [][]byte
+				for _, m := range []*margitv1.Manifest{base, newer} {
+					if err := manifest.CheckReview("01JF8ZQ3V5X6Y7Z8A9B0C1D2E3", m); err != nil {
+						t.Fatalf("review state of the input: %v", err)
+					}
+					before := proto.CloneOf(m)
+					got, err := p.apply(m)
+					if err != nil {
+						t.Fatalf("apply at seq %d: %v", m.GetSeq(), err)
+					}
+					if !proto.Equal(m, before) {
+						t.Errorf("apply changed its input to %v, want %v", m, before)
+					}
+
+					token := got.GetWriterToken()
+					if len(token) != 16 || bytes.Equal(token, before.GetWriterToken()) {
+						t.Errorf("writer token = %x, want 16 new bytes", token)
+					}
+					tokens = append(tokens, token)
+
+					// Everything else, review and seq included, is the input's.
+					want := proto.CloneOf(before)
+					want.WriterToken = token
+					want.Checkpoint = p.ref
+					want.Entries = want.GetEntries()[tc.folded:]
+					want.Packs = append([]*margitv1.Pack{}, tc.packs...)
+					if m == newer {
+						want.Packs = append(want.Packs, pushed)
+					}
+					if p.pack != nil {
+						want.Packs = append(want.Packs, p.pack)
+					}
+					if !proto.Equal(got, want) {
+						t.Errorf("apply at seq %d = %v, want %v", m.GetSeq(), got, want)
+					}
 				}
-				if !proto.Equal(got, want) {
-					t.Errorf("apply at seq %d = %v, want %v", m.GetSeq(), got, want)
+				if bytes.Equal(tokens[0], tokens[1]) {
+					t.Error("both applies gave the same writer token")
 				}
-			}
-			if bytes.Equal(tokens[0], tokens[1]) {
-				t.Error("both applies gave the same writer token")
-			}
-		})
+			})
+		}
 	}
 }
