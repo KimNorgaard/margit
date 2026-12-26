@@ -410,7 +410,7 @@ func TestServeAccountsSignIn(t *testing.T) {
 				if want == 0 {
 					want = route.unavailable
 				}
-				if got.status != want || returnsCredential(got) != (want == http.StatusOK) {
+				if got.status != want || returnsCredential(t, live, got) != (want == http.StatusOK) {
 					t.Errorf("status %d, want %d\n%s", got.status, want, got.body)
 				}
 				if want != http.StatusOK && strings.Contains(log.String(), "alice") {
@@ -556,7 +556,7 @@ func TestServeAccountsClosed(t *testing.T) {
 	}
 	for _, name := range []string{"CLI exchange", "forge session"} {
 		route := signInRoutes[name]
-		if got := route.run(t, srv, idp); got.status != route.unavailable || returnsCredential(got) {
+		if got := route.run(t, srv, idp); got.status != route.unavailable || returnsCredential(t, live, got) {
 			t.Errorf("%s: status %d, want %d\n%s", name, got.status, route.unavailable, got.body)
 		}
 	}

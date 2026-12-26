@@ -231,6 +231,49 @@ func TestConfirmSignIn(t *testing.T) {
 	}
 }
 
+// A suspension and a cutoff hold for every subject of the account. The directory is
+// synthetic, because EncodeV2 and DecodeV2 refuse two subjects of one account.
+func TestSuspensionTwoSubjects(t *testing.T) {
+	d := suspensions(t, 5, true)
+	bindings := make([]*margitv1.AccountBinding, 0, 2*len(d.GetBindings()))
+	for _, b := range d.GetBindings() {
+		second := proto.CloneOf(b)
+		second.Subject += "-cli"
+		bindings = append(bindings, b, second)
+	}
+	d.Bindings = bindings
+	live := &liveV2{d: d}
+	c := accounts.NewTestCredentialChecker(&accounts.Repository{}, live.load, time.Now)
+
+	cutoff := time.Unix(100, 0)
+	early := cutoff.Add(-time.Millisecond)
+	for _, tt := range []struct {
+		person, account string
+		issued          time.Time
+		want            bool
+	}{
+		{"alice", aliceAccount, now(), false},
+		{"bob", bobAccount, early, false},
+		{"bob", bobAccount, cutoff, true},
+		{"carol", carolAccount, early, true},
+	} {
+		var wantErr error
+		wantAccount := tt.account
+		if !tt.want {
+			wantErr, wantAccount = accounts.ErrRefused, ""
+		}
+		for _, sub := range []string{tt.person, tt.person + "-cli"} {
+			if err := accounts.ConfirmSignIn(d, sub, tt.issued, tt.issued); !errors.Is(err, wantErr) {
+				t.Errorf("%s at %v, sign-in: got %v, want %v", sub, tt.issued, err, wantErr)
+			}
+			account, got, err := c.Accepts(t.Context(), authn.HumanSubject(issuer, sub), tt.issued)
+			if err != nil || got != tt.want || account != wantAccount {
+				t.Errorf("%s at %v, credential: got %q, %t, %v, want %q, %t", sub, tt.issued, account, got, err, wantAccount, tt.want)
+			}
+		}
+	}
+}
+
 // With a real Repository no sign-in is confirmed yet. Each call reads the live
 // directory, and none binds a subject.
 func TestResolverConfirm(t *testing.T) {
