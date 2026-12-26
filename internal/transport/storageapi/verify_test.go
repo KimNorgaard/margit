@@ -94,7 +94,7 @@ func (v *verifyEnv) overwrite(t *testing.T, key string, b []byte) {
 
 func (v *verifyEnv) putManifest(t *testing.T, m *margitv1.Manifest) {
 	t.Helper()
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(v.id, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestVerifyManifest(t *testing.T) {
 	}
 
 	// The tag of the first pack becomes that of an unknown field.
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(v.id, m)
 	if err != nil {
 		t.Fatal(err)
 	}

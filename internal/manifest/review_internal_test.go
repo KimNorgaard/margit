@@ -18,7 +18,7 @@ const reviewRepo = "01JF0000000000000000000000"
 
 func reviewed() *margitv1.Manifest {
 	return &margitv1.Manifest{
-		SchemaVersion: reviewVersion,
+		SchemaVersion: ReviewSchemaVersion,
 		WriterToken:   bytes.Repeat([]byte{7}, 16),
 		DefaultBranch: []byte("refs/heads/main"),
 		Seq:           3,
@@ -65,21 +65,24 @@ func TestReviewRoundTrip(t *testing.T) {
 	} {
 		m := reviewed()
 		edit(m)
-		b, err := encodeReview(reviewRepo, m)
+		b, err := Encode(reviewRepo, m)
 		if err != nil {
-			t.Fatalf("%s: encodeReview: %v", name, err)
+			t.Fatalf("%s: Encode: %v", name, err)
 		}
 		n := len(b) - 50
 		sum := sha512.Sum384(b[:n])
 		if !bytes.Equal(b[n:], append([]byte{0x52, 0x30}, sum[:]...)) || Size(m) != len(b) {
-			t.Errorf("%s: encodeReview = %x, want a trailing checksum and %d bytes", name, b, Size(m))
+			t.Errorf("%s: Encode = %x, want a trailing checksum and %d bytes", name, b, Size(m))
 		}
-		got, err := decodeReview(reviewRepo, b)
+		got, err := Decode(reviewRepo, b)
 		if err != nil {
-			t.Fatalf("%s: decodeReview: %v", name, err)
+			t.Fatalf("%s: Decode: %v", name, err)
 		}
 		if !proto.Equal(got, m) || got.GetSchemaVersion() != 3 || got.GetSha384() != nil {
-			t.Errorf("%s: decodeReview = %v, want %v", name, got, m)
+			t.Errorf("%s: Decode = %v, want %v", name, got, m)
+		}
+		if !Checked(got) {
+			t.Errorf("%s: a version 3 manifest doesn't count as checked", name)
 		}
 	}
 }
@@ -87,28 +90,11 @@ func TestReviewRoundTrip(t *testing.T) {
 // Review state of one repository is invalid in the manifest of another.
 func TestReviewOtherRepo(t *testing.T) {
 	const other = "01JF0000000000000000000009"
-	if b, err := encodeReview(other, reviewed()); b != nil || !errors.Is(err, ErrCorrupt) {
-		t.Errorf("encodeReview = %x, %v, want ErrCorrupt", b, err)
+	if b, err := Encode(other, reviewed()); b != nil || !errors.Is(err, ErrCorrupt) {
+		t.Errorf("Encode = %x, %v, want ErrCorrupt", b, err)
 	}
-	if m, err := decodeReview(other, stored(t, reviewed())); m != nil || !errors.Is(err, ErrCorrupt) {
-		t.Errorf("decodeReview = %v, %v, want ErrCorrupt", m, err)
-	}
-}
-
-// Production code must refuse the manifests that the private codec accepts.
-func TestReviewNotEnabled(t *testing.T) {
-	b, err := encodeReview(reviewRepo, reviewed())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m, err := Decode(b); m != nil || !errors.Is(err, ErrSchemaVersion) {
-		t.Errorf("Decode = %v, %v, want ErrSchemaVersion", m, err)
-	}
-	if err := Validate(reviewed()); !errors.Is(err, ErrSchemaVersion) {
-		t.Errorf("Validate = %v, want ErrSchemaVersion", err)
-	}
-	if b, err := Encode(reviewed()); b != nil || !errors.Is(err, ErrSchemaVersion) {
-		t.Errorf("Encode = %x, %v, want ErrSchemaVersion", b, err)
+	if m, err := Decode(other, stored(t, reviewed())); m != nil || !errors.Is(err, ErrCorrupt) {
+		t.Errorf("Decode = %v, %v, want ErrCorrupt", m, err)
 	}
 }
 
@@ -118,8 +104,7 @@ func TestReviewRefused(t *testing.T) {
 		want error
 	}{
 		"version 0":             {func(m *margitv1.Manifest) { m.SchemaVersion = 0 }, ErrSchemaVersion},
-		"version 2 with review": {func(m *margitv1.Manifest) { m.SchemaVersion = 2 }, ErrSchemaVersion},
-		"version 2":             {func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil }, ErrSchemaVersion},
+		"version 2 with review": {func(m *margitv1.Manifest) { m.SchemaVersion = 2 }, ErrCorrupt},
 		"version 4":             {func(m *margitv1.Manifest) { m.SchemaVersion = 4 }, ErrSchemaVersion},
 		"ref policy":            {func(m *margitv1.Manifest) { m.RefPolicy = protected().GetRefPolicy() }, ErrCorrupt},
 		"unsorted refs":         {func(m *margitv1.Manifest) { m.Refs = append(m.Refs, m.GetRefs()...) }, ErrRefs},
@@ -129,34 +114,19 @@ func TestReviewRefused(t *testing.T) {
 		tc.edit(m)
 		checkRefused(t, name, m, tc.want)
 	}
-
-	// Version 1 has no checksum, so stored makes it corrupt before the version
-	// counts.
-	m := reviewed()
-	m.SchemaVersion = 1
-	b := stored(t, m)
-	if _, err := decodeReview(reviewRepo, b); !errors.Is(err, ErrCorrupt) {
-		t.Errorf("version 1 with a checksum: decodeReview = %v, want ErrCorrupt", err)
-	}
-	if _, err := decodeReview(reviewRepo, b[:len(b)-50]); !errors.Is(err, ErrSchemaVersion) {
-		t.Errorf("version 1: decodeReview = %v, want ErrSchemaVersion", err)
-	}
-	if _, err := encodeReview(reviewRepo, m); !errors.Is(err, ErrSchemaVersion) {
-		t.Errorf("version 1: encodeReview = %v, want ErrSchemaVersion", err)
-	}
 }
 
 func checkRefused(t *testing.T, name string, m *margitv1.Manifest, want error) {
 	t.Helper()
 	before := proto.CloneOf(m)
-	if b, err := encodeReview(reviewRepo, m); b != nil || !errors.Is(err, want) {
-		t.Errorf("%s: encodeReview = %x, %v, want %v", name, b, err, want)
+	if b, err := Encode(reviewRepo, m); b != nil || !errors.Is(err, want) {
+		t.Errorf("%s: Encode = %x, %v, want %v", name, b, err, want)
 	}
 	if !proto.Equal(m, before) {
-		t.Errorf("%s: encodeReview changed the manifest to %v", name, m)
+		t.Errorf("%s: Encode changed the manifest to %v", name, m)
 	}
-	if got, err := decodeReview(reviewRepo, stored(t, m)); got != nil || !errors.Is(err, want) {
-		t.Errorf("%s: decodeReview = %v, %v, want %v", name, got, err, want)
+	if got, err := Decode(reviewRepo, stored(t, m)); got != nil || !errors.Is(err, want) {
+		t.Errorf("%s: Decode = %v, %v, want %v", name, got, err, want)
 	}
 }
 
@@ -195,24 +165,20 @@ func TestCheckReview(t *testing.T) {
 	}
 }
 
-// No flipped bit gives a manifest that either decoder accepts.
+// No flipped bit gives a manifest that Decode accepts, such as one of version 2.
 func TestReviewFlippedBits(t *testing.T) {
-	good, err := encodeReview(reviewRepo, reviewed())
+	good, err := Encode(reviewRepo, reviewed())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range len(good) * 8 {
 		b := bytes.Clone(good)
 		b[i/8] ^= 1 << (i % 8)
-		_, errReview := decodeReview(reviewRepo, b)
-		_, errPlain := Decode(b)
-		for name, err := range map[string]error{"decodeReview": errReview, "Decode": errPlain} {
-			if !errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrSchemaVersion) {
-				t.Errorf("%s: byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", name, i/8, i%8, err)
-			}
+		if _, err := Decode(reviewRepo, b); !errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrSchemaVersion) {
+			t.Errorf("byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", i/8, i%8, err)
 		}
 	}
-	if _, err := decodeReview(reviewRepo, good[:len(good)-50]); !errors.Is(err, ErrCorrupt) {
+	if _, err := Decode(reviewRepo, good[:len(good)-50]); !errors.Is(err, ErrCorrupt) {
 		t.Errorf("no checksum: got %v, want ErrCorrupt", err)
 	}
 }
@@ -223,9 +189,10 @@ func FuzzDecodeReview(f *testing.F) {
 		func(m *margitv1.Manifest) { m.Review.ThroughSeq = 1 },
 		func(m *margitv1.Manifest) { m.ProtoReflect().SetUnknown(unknownField()) },
 
+		func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil },
+
 		// The rest are invalid.
 		func(m *margitv1.Manifest) { m.SchemaVersion = 1 },
-		func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil },
 		func(m *margitv1.Manifest) { m.SchemaVersion = 4 },
 		func(m *margitv1.Manifest) { m.Review = nil },
 		func(m *margitv1.Manifest) { m.GetReview().ProtoReflect().SetUnknown(unknownField()) },
@@ -253,24 +220,24 @@ func FuzzDecodeReview(f *testing.F) {
 
 func checkDecodeReview(t *testing.T, b []byte) {
 	t.Helper()
-	m, err := decodeReview(reviewRepo, b)
+	m, err := Decode(reviewRepo, b)
 	if err != nil {
 		known := errors.Is(err, ErrCorrupt) || errors.Is(err, ErrSchemaVersion) || errors.Is(err, ErrRefs) || errors.Is(err, ErrDefaultBranch)
 		if m != nil || !known {
-			t.Fatalf("decodeReview = %v, %v, want no manifest and a known error", m, err)
+			t.Fatalf("Decode = %v, %v, want no manifest and a known error", m, err)
 		}
 		return
 	}
-	if _, err := Decode(b); !errors.Is(err, ErrSchemaVersion) {
-		t.Fatalf("Decode of a version 3 manifest = %v, want ErrSchemaVersion", err)
+	if v := m.GetSchemaVersion(); (m.GetReview() != nil) != (v == ReviewSchemaVersion) {
+		t.Fatalf("version %d with review state %v", v, m.GetReview())
 	}
-	out, err := encodeReview(reviewRepo, m)
+	out, err := Encode(reviewRepo, m)
 	if err != nil {
-		t.Fatalf("encodeReview of a decoded manifest: %v", err)
+		t.Fatalf("Encode of a decoded manifest: %v", err)
 	}
-	m2, err := decodeReview(reviewRepo, out)
+	m2, err := Decode(reviewRepo, out)
 	if err != nil {
-		t.Fatalf("decodeReview of a re-encoded manifest: %v", err)
+		t.Fatalf("Decode of a re-encoded manifest: %v", err)
 	}
 	if !proto.Equal(m, m2) {
 		t.Fatalf("re-encoded manifest differs: %v, want %v", m2, m)

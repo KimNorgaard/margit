@@ -117,7 +117,7 @@ func TestPlanNoLongerApplies(t *testing.T) {
 				m := snap.Manifest
 				edit(m)
 				m.WriterToken = []byte("forged")
-				b, err := manifest.Encode(m)
+				b, err := manifest.Encode(repoID, m)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -766,7 +766,6 @@ The server sets no time bound on it, and the client sets its own timeout.
    Garbage collection keeps a replaced node for at least 7 days, apart from clock errors ([Spec 3, Bucket layout](03-bucket-layout.md), section 7.2), so only an unusually long run can miss a node for that reason.
    An operator SHOULD run verify again before treating a missing node as lost, because a new run checks the index that the manifest names then.
    Without `review`, verify sends no request for this step.
-   No server recognizes a manifest with `review` yet (Spec 4, section 3.5), so verify of such a repository fails with 500 before it gets here.
 1. During the walk, it replays the entries backward from the manifest's refs, default branch and visibility, undoing each entry ([ADR 0052](../adr/0052-signed-state-hash.md)).
    Before it undoes an entry that carries `state_sha384`, the state MUST hash to it ([Spec 4, Data formats](04-formats.md), section 4.2).
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.

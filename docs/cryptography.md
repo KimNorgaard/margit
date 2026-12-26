@@ -25,7 +25,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | Access tokens | HMAC-SHA-384 ([Spec 9](spec/09-auth.md)) | `internal/authn/token/token.go` |
 | Browser login cookie | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
 | Browser session records ([Spec 4](spec/04-formats.md#58-browsersession)) | HMAC-SHA-384 with the token key | `internal/authn/token/session.go` |
-| Review observations, which nothing writes yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
+| Review observations, only for repositories with review enabled, which no release can do yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
 | Webhook deliveries | HMAC-SHA-256 ([Spec 10](spec/10-webhooks.md)) | `internal/eventbridge/event.go` |
 | ID tokens, verified only | RS256, RS384, RS512, PS256, PS384, PS512, ES384 and ES512. `-oidc-algorithms` can add ES256 and EdDSA. | `internal/authn/oidc`, with go-oidc and go-jose |
 | S3 requests | AWS Signature Version 4, which is HMAC-SHA-256 | AWS SDK |

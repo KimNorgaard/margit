@@ -167,9 +167,6 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 // introduces. Each attempt asks review again for the manifest it replaces. If
 // that fails, the first attempt has uploaded nothing, not even the pack, and a
 // retry returns ErrConflict. See docs/adr/0086-approval-attestations.md.
-//
-// manifest.Validate still refuses every manifest with review state, so review
-// has no effect yet.
 func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack, recheck Recheck, review Review) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as Push, ADR 0086 adds the review.
 	if err := checkVersion(repoID, snap); err != nil {
 		return manifest.Snapshot{}, err
@@ -178,16 +175,9 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}
-	if err := manifest.Validate(next); err != nil {
+	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: push %s: %w", repoID, err)
 	}
-	return w.push(ctx, a, repoID, snap, next, updates, pack, recheck, review)
-}
-
-// push commits next, which PushReview built from snap and validated. It is
-// apart from PushReview so that tests reach it with review state, which
-// manifest.Validate refuses.
-func (w *Writer) push(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, updates []*margitv1.RefUpdate, pack *Pack, recheck Recheck, review Review) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as PushReview, with the next manifest.
 	body := &margitv1.Push{Updates: updates}
 	e := &margitv1.Entry{Body: &margitv1.Entry_Push{Push: body}}
 	reads := &reviewReads{g: w.guard.g}
@@ -196,7 +186,6 @@ func (w *Writer) push(ctx context.Context, a Actor, repoID string, snap manifest
 	// advance the index uploads nothing. The attempts' CommitTimeout starts
 	// after the pack, so this step has its own.
 	var nodes []reviewindex.NewNode
-	var err error
 	if snap.Manifest.GetReview() != nil {
 		pctx, pcancel := context.WithTimeout(ctx, CommitTimeout)
 		nodes, err = w.prepareAttempt(pctx, a, repoID, snap.Manifest, next, e, review, reads)
@@ -280,7 +269,7 @@ func (w *Writer) rebase(ctx context.Context, a Actor, repoID string, older, newe
 	}
 
 	// Last, so that it covers the new review state too.
-	if err := manifest.Validate(next); err != nil {
+	if err := manifest.Validate(repoID, next); err != nil {
 		return nil, nil, err
 	}
 	return next, nodes, nil
@@ -369,18 +358,12 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 
 // commitEntry validates next, fills in e's seq, repository, actor and time,
 // signs e, uploads it, names it in next and commits next on top of snap. start is the time of
-// the writer's first upload. It sets e's time and its key's ULID. e is no push.
+// the writer's first upload. It sets e's time and its key's ULID. e is no push, so
+// it has no review records, and a complete review index advances without a request.
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start.
-	if err := manifest.Validate(next); err != nil {
+	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
-	return w.commitValid(ctx, a, repoID, snap, next, start, e)
-}
-
-// commitValid is commitEntry after manifest.Validate. It is apart so that tests
-// reach it with review state, which manifest.Validate refuses. It advances a
-// complete review index without a request, because e has no records.
-func (w *Writer) commitValid(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as commitEntry.
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
 	nodes, err := w.prepareAttempt(ctx, a, repoID, snap.Manifest, next, e, Review{}, nil)
@@ -537,7 +520,7 @@ func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*m
 // It sets a zero *firstCAS to the clock reading before its first CAS, which
 // follows the entry upload, so a retry reuses it without another reading.
 func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string, start time.Time, firstCAS *time.Time) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0029 adds the start, ADR 0043 firstCAS.
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(repoID, next)
 	if err != nil {
 		return manifest.Snapshot{}, err
 	}

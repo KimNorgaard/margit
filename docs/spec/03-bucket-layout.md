@@ -871,7 +871,7 @@ A later run can then tell which nodes were already unreferenced at that time ([A
 
 Two runs at once can each write an observation, which is harmless.
 A write with an unknown outcome isn't sent again, because the next run finds the observation or writes a new one.
-No manifest that this specification recognizes has `review`, so nothing writes an observation yet.
+No operation enables review yet ([Spec 4, Data formats](04-formats.md), section 3.5), so no repository gets an observation yet.
 
 ### 7.2. Unreferenced review nodes
 
@@ -925,8 +925,6 @@ An operator therefore restores a node only while no pod runs and no earlier requ
 
 Two runs at once can judge by different observations.
 The one with the newer observation can delete nodes that only the older one names, and the other run then fails to read its observed tree and ends its pass.
-
-No manifest that this specification recognizes has `review`, so garbage collection deletes no node under these rules yet.
 
 ### 7.3. Used observations
 

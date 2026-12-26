@@ -115,7 +115,7 @@ func (e *env) fold(t *testing.T) *margitv1.ObjectRef {
 	m := proto.CloneOf(snap.Manifest)
 	m.Entries = nil
 	m.Checkpoint = &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
-	mb, err := manifest.Encode(m)
+	mb, err := manifest.Encode(e.repoID, m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +519,7 @@ func TestFindChanged(t *testing.T) {
 					ref.Size, ref.Sha384 = uint64(len(b)), sum[:]
 				}
 			}
-			mb, err := manifest.Encode(m)
+			mb, err := manifest.Encode(e.repoID, m)
 			if err != nil {
 				t.Fatal(err)
 			}

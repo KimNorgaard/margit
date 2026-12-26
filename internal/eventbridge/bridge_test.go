@@ -333,7 +333,7 @@ func TestRestoredManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := manifest.Encode(snap.Manifest)
+	b, err := manifest.Encode(e.repoID, snap.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1034,7 +1034,7 @@ func (e *env) commitBare() uint64 {
 	}
 	h := sha512.Sum384(eb)
 	next.Entries = append(next.Entries, &margitv1.ObjectRef{Key: key, Size: uint64(len(eb)), Sha384: h[:]})
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(e.repoID, next)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -1084,7 +1084,7 @@ func (e *env) fold(n int) {
 	next := proto.CloneOf(snap.Manifest)
 	next.Checkpoint = e.putCheckpoint(next.GetEntries()[:n], next.GetCheckpoint())
 	next.Entries = next.GetEntries()[n:]
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(e.repoID, next)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -1154,7 +1154,7 @@ func TestMissingEntriesNotSkipped(t *testing.T) {
 	// checkpoint holds seq 2.
 	next := proto.CloneOf(snap.Manifest)
 	next.Entries = next.GetEntries()[2:]
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(e.repoID, next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1304,7 +1304,7 @@ func TestManifestGap(t *testing.T) {
 	}
 	next := proto.CloneOf(snap.Manifest)
 	next.Seq++
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(e.repoID, next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1335,7 +1335,7 @@ func TestOverlappingCheckpoint(t *testing.T) {
 	next := proto.CloneOf(snap.Manifest)
 	next.Checkpoint = e.putCheckpoint(next.GetEntries(), nil)
 	next.Entries = next.GetEntries()[2:]
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(e.repoID, next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1387,7 +1387,7 @@ func TestStartShortChain(t *testing.T) {
 			}
 			next := proto.CloneOf(snap.Manifest)
 			next.Entries = next.GetEntries()[cut:]
-			mb, err := manifest.Encode(next)
+			mb, err := manifest.Encode(e.repoID, next)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1608,7 +1608,7 @@ func TestRestoreForgetsProgressInsideEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := manifest.Encode(snap.Manifest)
+	m, err := manifest.Encode(e.repoID, snap.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}

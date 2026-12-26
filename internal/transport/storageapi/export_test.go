@@ -9,8 +9,7 @@ import (
 )
 
 // VerifyChain runs the WAL and review index checks of verify on m, and returns
-// how many entries it read and what it found. Verify itself can't read a stored
-// manifest with review state yet.
+// how many entries it read and what it found.
 func VerifyChain(ctx context.Context, c Config, repoID string, m *margitv1.Manifest) (entries uint64, problems []storageapiv1.Problem, err error) {
 	v := &check{h: &handler{Config: c}, repoID: repoID, replay: newReplay(m)}
 	err = v.chain(ctx, m)

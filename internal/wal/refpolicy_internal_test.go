@@ -11,8 +11,12 @@ import (
 // The writer signs no policy hash yet, so its exported methods refuse a manifest
 // with a ref policy before any upload, in every schema version.
 func TestWriterRefusesRefPolicy(t *testing.T) {
-	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion, 4: manifest.ErrSchemaVersion} {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
+		if version == manifest.ReviewSchemaVersion {
+			// Without valid review state, version 3 would be refused for that.
+			snap.Manifest.Review = withReview(t, snap.Manifest, 1).GetReview()
+		}
 		snap.Manifest.SchemaVersion = version
 		snap.Manifest.RefPolicy = &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}
 		snap.Manifest.Refs = []*margitv1.Ref{{Name: refName(1), Oid: oldOID}}

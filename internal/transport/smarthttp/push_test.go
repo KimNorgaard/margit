@@ -621,7 +621,7 @@ func TestPushManifestTooLarge(t *testing.T) {
 	for i := range n {
 		m.Entries = append(m.Entries, entry(i))
 	}
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(e.id, m)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -57,11 +58,11 @@ func sum(b []byte) []byte {
 
 func TestRoundTrip(t *testing.T) {
 	m := valid()
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode("r", m)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
-	got, err := manifest.Decode(b)
+	got, err := manifest.Decode("r", b)
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
@@ -71,28 +72,29 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestSchemaVersion(t *testing.T) {
-	// Spec 4 section 3 fixes the version writers set at 2.
-	if manifest.SchemaVersion != 2 {
-		t.Fatalf("SchemaVersion = %d, want 2", manifest.SchemaVersion)
+	// Spec 4 section 3 fixes both versions.
+	if manifest.SchemaVersion != 2 || manifest.ReviewSchemaVersion != 3 {
+		t.Fatalf("versions %d and %d, want 2 and 3", manifest.SchemaVersion, manifest.ReviewSchemaVersion)
 	}
-	for _, v := range []uint32{0, 3, 4, 5} {
+	for _, v := range []uint32{0, 4, 5} {
 		m := valid()
 		m.SchemaVersion = v
-		if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrSchemaVersion) {
+		if _, err := manifest.Encode("r", m); !errors.Is(err, manifest.ErrSchemaVersion) {
 			t.Errorf("Encode with version %d: got %v, want ErrSchemaVersion", v, err)
 		}
 		b, err := proto.Marshal(m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrSchemaVersion) {
+		if _, err := manifest.Decode("r", b); !errors.Is(err, manifest.ErrSchemaVersion) {
 			t.Errorf("Decode with version %d: got %v, want ErrSchemaVersion", v, err)
 		}
 	}
 }
 
-// Review state needs schema version 3, which this code refuses. A version 1 or
-// 2 manifest with it is corrupt, and Encode never drops it or its version.
+// A version 1 or 2 manifest with review state is corrupt. Encode never drops the
+// state and never raises the version to fit it, because no release that has this
+// code may enable review.
 func TestReview(t *testing.T) {
 	full := &margitv1.ReviewState{
 		Marker:     "initial-01JF0000000000000000000000",
@@ -100,12 +102,13 @@ func TestReview(t *testing.T) {
 		Root:       &margitv1.ObjectRef{Key: "repos/r/review/a", Size: 8, Sha384: []byte{5}},
 	}
 	for name, review := range map[string]*margitv1.ReviewState{"full": full, "empty": {}} {
-		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion} {
+		for _, v := range []uint32{1, 2} {
+			const what = "review state in schema version"
 			m := valid()
 			m.SchemaVersion, m.Review = v, review
 			before := proto.CloneOf(m)
-			if b, err := manifest.Encode(m); !errors.Is(err, want) || b != nil {
-				t.Errorf("%s, version %d: Encode = %x, %v, want %v", name, v, b, err, want)
+			if b, err := manifest.Encode("r", m); !errors.Is(err, manifest.ErrCorrupt) || !strings.Contains(err.Error(), what) || b != nil {
+				t.Errorf("%s, version %d: Encode = %x, %v, want ErrCorrupt", name, v, b, err)
 			}
 			if !proto.Equal(m, before) {
 				t.Errorf("%s, version %d: Encode changed the manifest to %v", name, v, m)
@@ -116,8 +119,8 @@ func TestReview(t *testing.T) {
 			if v == 1 {
 				b = b[:len(b)-50]
 			}
-			if _, err := manifest.Decode(b); !errors.Is(err, want) {
-				t.Errorf("%s, version %d: Decode: got %v, want %v", name, v, err, want)
+			if _, err := manifest.Decode("r", b); !errors.Is(err, manifest.ErrCorrupt) || !strings.Contains(err.Error(), what) {
+				t.Errorf("%s, version %d: Decode: got %v, want ErrCorrupt", name, v, err)
 			}
 		}
 	}
@@ -125,14 +128,15 @@ func TestReview(t *testing.T) {
 
 // A ref policy needs schema version 4, which this code refuses. Encode never
 // drops the policy or stores it in an older version, which a pod without policy
-// checks would accept.
+// checks would accept. Version 3 also needs the review state that this manifest
+// lacks, and TestReviewRefused has one with it.
 func TestRefPolicy(t *testing.T) {
 	for name, p := range map[string]*margitv1.RefPolicy{"full": policy(rule("refs/heads/main", 1)), "no rules": policy(), "empty": {}} {
-		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion, 4: manifest.ErrSchemaVersion} {
+		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrSchemaVersion} {
 			m := valid()
 			m.SchemaVersion, m.RefPolicy = v, p
 			before := proto.CloneOf(m)
-			if b, err := manifest.Encode(m); !errors.Is(err, want) || b != nil {
+			if b, err := manifest.Encode("r", m); !errors.Is(err, want) || b != nil {
 				t.Errorf("%s, version %d: Encode = %x, %v, want %v", name, v, b, err, want)
 			}
 			if !proto.Equal(m, before) {
@@ -144,7 +148,7 @@ func TestRefPolicy(t *testing.T) {
 			if v == 1 {
 				b = b[:len(b)-50]
 			}
-			if _, err := manifest.Decode(b); !errors.Is(err, want) {
+			if _, err := manifest.Decode("r", b); !errors.Is(err, want) {
 				t.Errorf("%s, version %d: Decode: got %v, want %v", name, v, err, want)
 			}
 		}
@@ -182,10 +186,10 @@ func TestRefs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := valid()
 			m.Refs = rs
-			if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrRefs) {
+			if _, err := manifest.Encode("r", m); !errors.Is(err, manifest.ErrRefs) {
 				t.Errorf("Encode: got %v, want ErrRefs", err)
 			}
-			if _, err := manifest.Decode(encode(t, m)); !errors.Is(err, manifest.ErrRefs) {
+			if _, err := manifest.Decode("r", encode(t, m)); !errors.Is(err, manifest.ErrRefs) {
 				t.Errorf("Decode: got %v, want ErrRefs", err)
 			}
 		})
@@ -201,11 +205,11 @@ func TestRefsAccepted(t *testing.T) {
 	} {
 		m := valid()
 		m.Refs = rs
-		b, err := manifest.Encode(m)
+		b, err := manifest.Encode("r", m)
 		if err != nil {
 			t.Fatalf("Encode(%v): %v", rs, err)
 		}
-		if _, err := manifest.Decode(b); err != nil {
+		if _, err := manifest.Decode("r", b); err != nil {
 			t.Fatalf("Decode(%v): %v", rs, err)
 		}
 	}
@@ -216,10 +220,10 @@ func TestDefaultBranch(t *testing.T) {
 		t.Run(branch, func(t *testing.T) {
 			m := valid()
 			m.DefaultBranch = []byte(branch)
-			if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrDefaultBranch) {
+			if _, err := manifest.Encode("r", m); !errors.Is(err, manifest.ErrDefaultBranch) {
 				t.Errorf("Encode: got %v, want ErrDefaultBranch", err)
 			}
-			if _, err := manifest.Decode(encode(t, m)); !errors.Is(err, manifest.ErrDefaultBranch) {
+			if _, err := manifest.Decode("r", encode(t, m)); !errors.Is(err, manifest.ErrDefaultBranch) {
 				t.Errorf("Decode: got %v, want ErrDefaultBranch", err)
 			}
 		})
@@ -232,12 +236,12 @@ func TestUnknownFieldKept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m, err := manifest.Decode(sum(append(b, unknownField()...)))
+	m, err := manifest.Decode("r", sum(append(b, unknownField()...)))
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	m.Seq++
-	out, err := manifest.Encode(m)
+	out, err := manifest.Encode("r", m)
 	if err != nil {
 		t.Fatalf("Encode: %v", err)
 	}
@@ -247,7 +251,7 @@ func TestUnknownFieldKept(t *testing.T) {
 }
 
 func TestDecodeGarbage(t *testing.T) {
-	if _, err := manifest.Decode([]byte{0xff}); err == nil {
+	if _, err := manifest.Decode("r", []byte{0xff}); err == nil {
 		t.Fatal("Decode of garbage succeeded")
 	}
 }
@@ -256,7 +260,7 @@ func TestDecodeGarbage(t *testing.T) {
 // sha384 of the bytes before its tag, as sha384sum prints it.
 func TestEncodedBytes(t *testing.T) {
 	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: []byte("token"), Seq: 1, DefaultBranch: []byte("refs/heads/main")}
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode("r", m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,14 +280,14 @@ func TestFlippedBits(t *testing.T) {
 	for _, seq := range []uint64{1, 2, 3, 300} {
 		m := valid()
 		m.Seq = seq
-		good, err := manifest.Encode(m)
+		good, err := manifest.Encode("r", m)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := range len(good) * 8 {
 			b := bytes.Clone(good)
 			b[i/8] ^= 1 << (i % 8)
-			if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrCorrupt) && !errors.Is(err, manifest.ErrSchemaVersion) {
+			if _, err := manifest.Decode("r", b); !errors.Is(err, manifest.ErrCorrupt) && !errors.Is(err, manifest.ErrSchemaVersion) {
 				t.Errorf("seq %d, byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", seq, i/8, i%8, err)
 			}
 		}
@@ -313,7 +317,7 @@ func TestBadChecksum(t *testing.T) {
 		"checksum in an old": encode(t, old),
 		"in another field":   sum(token),
 	} {
-		if _, err := manifest.Decode(b); !errors.Is(err, manifest.ErrCorrupt) {
+		if _, err := manifest.Decode("r", b); !errors.Is(err, manifest.ErrCorrupt) {
 			t.Errorf("%s: got %v, want ErrCorrupt", name, err)
 		}
 	}
@@ -328,17 +332,17 @@ func TestUnchecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := manifest.Decode(b)
+	m, err := manifest.Decode("r", b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if manifest.Checked(m) {
 		t.Error("a manifest without a checksum counts as checked")
 	}
-	if b, err = manifest.Encode(m); err != nil {
+	if b, err = manifest.Encode("r", m); err != nil {
 		t.Fatal(err)
 	}
-	if m, err = manifest.Decode(b); err != nil {
+	if m, err = manifest.Decode("r", b); err != nil {
 		t.Fatal(err)
 	}
 	if !manifest.Checked(m) || m.GetSchemaVersion() != manifest.SchemaVersion || m.GetSha384() != nil {
@@ -362,15 +366,15 @@ func FuzzDecode(f *testing.F) {
 	f.Add(unchecked)
 	f.Add(append(unchecked, unknownField()...))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		m, err := manifest.Decode(b)
+		m, err := manifest.Decode("r", b)
 		if err != nil {
 			return
 		}
-		out, err := manifest.Encode(m)
+		out, err := manifest.Encode("r", m)
 		if err != nil {
 			t.Fatalf("Encode of a decoded manifest: %v", err)
 		}
-		m2, err := manifest.Decode(out)
+		m2, err := manifest.Decode("r", out)
 		if err != nil {
 			t.Fatalf("Decode of a re-encoded manifest: %v", err)
 		}
@@ -412,11 +416,11 @@ func TestCheckVisibility(t *testing.T) {
 func TestUnknownVisibility(t *testing.T) {
 	m := valid()
 	m.Visibility = 3
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode("r", m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := manifest.Decode(b)
+	got, err := manifest.Decode("r", b)
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}

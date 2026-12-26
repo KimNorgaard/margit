@@ -446,7 +446,7 @@ func TestUnreadableOnReadBack(t *testing.T) {
 				}
 				e.h.before = nil
 				snap := e.snap()
-				b, err := manifest.Encode(snap.Manifest)
+				b, err := manifest.Encode(repoID, snap.Manifest)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -574,7 +574,7 @@ func TestFoldWinsFirst(t *testing.T) {
 		next := proto.CloneOf(snap.Manifest)
 		next.Checkpoint = &margitv1.ObjectRef{Key: ck, Size: uint64(len(b)), Sha384: sum[:]}
 		next.Entries = next.GetEntries()[1:]
-		mb, err := manifest.Encode(next)
+		mb, err := manifest.Encode(repoID, next)
 		if err != nil {
 			t.Fatal(err)
 		}

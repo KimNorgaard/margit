@@ -129,7 +129,7 @@ func (e *env) rewrite(change func(m *margitv1.Manifest)) {
 	m := e.snap.Manifest
 	m.WriterToken = []byte(ulid.New(time.Now()))
 	change(m)
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(repoID, m)
 	if err != nil {
 		e.t.Fatal(err)
 	}
