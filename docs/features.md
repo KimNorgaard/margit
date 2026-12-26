@@ -70,7 +70,7 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Trusted-proxy authn | Storage | Git compatibility | mTLS or shared secret, for Envoy/Istio edges | [#46](https://github.com/KimNorgaard/margit/issues/46) |
 | Commit signature verification (GPG, x509, gitsign) | Policy | Git compatibility | | [#47](https://github.com/KimNorgaard/margit/issues/47) |
 | Git LFS | Storage | Git compatibility | Presigned transfers with checksums bound, referenced LFS objects recorded in WAL entries, no cross-repo dedup | [#48](https://github.com/KimNorgaard/margit/issues/48) |
-| Commit signature verification (SSH) | Policy | Git compatibility | Per-algorithm allowlist | [#37](https://github.com/KimNorgaard/margit/issues/37) |
+| Commit signature verification (SSH) | Policy | Git compatibility | Fixed list of algorithms, keys registered to accounts, and results in the Storage API and web UI. An operator's own allowlist comes with rules for protected branches ([ADR 0104](adr/0104-ssh-commit-signatures.md)) | [#37](https://github.com/KimNorgaard/margit/issues/37) |
 | Push certificates | Storage | Git compatibility | `git push --signed`, shared nonce seed, verified in `pre-receive` | [#38](https://github.com/KimNorgaard/margit/issues/38) |
 | CLI: status, approve | CLI | Review tooling | | [#44](https://github.com/KimNorgaard/margit/issues/44) |
 | CLI: pr | CLI | Review tooling | | [#52](https://github.com/KimNorgaard/margit/issues/52) |
