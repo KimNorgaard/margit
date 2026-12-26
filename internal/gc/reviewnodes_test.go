@@ -299,10 +299,10 @@ func newBatched(t *testing.T) (x *indexed, empty string, first, observed []strin
 	return x, empty, first, observed
 }
 
-// onBatch calls f before GC reads the manifest for the given batch, from 0. The
-// first read of a run is for its own observation.
+// onBatch calls f before GC reads the manifest for the given batch, from 0. A
+// run reads it twice before, for its own observation and to start the pass.
 func (x *indexed) onBatch(batch int, f func() error) {
-	read, n := x.o.Read, -1
+	read, n := x.o.Read, -2
 	x.o.Read = func(ctx context.Context, id string) (manifest.Snapshot, error) {
 		if n++; n == batch+1 {
 			if err := f(); err != nil {
@@ -450,7 +450,7 @@ func TestReviewNodesOrder(t *testing.T) {
 			step("read")
 		}
 	}
-	x.s.onDelete = func() { step("delete") }
+	x.s.onDelete = func(string) { step("delete") }
 	if _, _, err := x.collect(); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -862,7 +862,7 @@ func TestReviewNodesStopped(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	deletes := 0
-	x.s.onDelete = func() {
+	x.s.onDelete = func(string) {
 		deletes++
 		cancel()
 	}
@@ -886,7 +886,7 @@ func TestReviewNodesStoppedAfterFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	deletes := 0
-	x.s.onDelete = func() {
+	x.s.onDelete = func(string) {
 		if deletes++; deletes == 2 {
 			cancel()
 		}
@@ -923,8 +923,8 @@ func TestReviewNodesPushesAndRestarts(t *testing.T) {
 		return read(ctx, id)
 	}
 	x.wantDeleted(want...)
-	if n < 4 {
-		t.Errorf("%d reads of the manifest, want one for the observation and each of 3 batches", n)
+	if n < 5 {
+		t.Errorf("%d reads of the manifest, want one for the observation, one for the pass and one for each of 3 batches", n)
 	}
 
 	x, empty, first, _ = newBatched(t)

@@ -10,7 +10,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no registration, approval, check or merge.
-- The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
+- The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use them.
+  `serve` doesn't turn on that GC yet.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
@@ -41,7 +42,7 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | S7 | S8 | Policy, in `internal/manifest` and `internal/wal` |
+| Review storage | S8 | R1, then S9 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
 | Ref policy | P1 | P2, C4 | Review storage, in the manifest codec and the guard |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
@@ -84,7 +85,7 @@ Items that don't need S9 or P3 test with fixtures that write the review state or
 ### Review storage
 
 All items belong to [#39] and [#51].
-S1 to S5 are merged behind the refusal of version 3 manifests, so their tests use fixtures and not a repository with review enabled.
+S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their tests use fixtures and not a repository with review enabled.
 
 - [x] **S1. Index library.** Encode, validate, look up, walk and update the review B-tree.
   ADR [0089].
@@ -110,27 +111,25 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
   ADR [0094].
     - Evidence: PR 902.
       `TestObservationFormat`, `TestOpenObservationRefused`, `TestObservationExpected`, `TestObservationConfiguredMarker` and `FuzzOpenObservation` in `internal/authn/token`.
-- [ ] **S7. GC of review nodes.** Write daily observations and delete only the nodes that ADR 0094 allows.
+- [x] **S7. GC of review nodes.** Write daily observations and delete only the nodes that ADR 0094 allows.
   ADRs [0089] and [0094].
-    - Needs S6.
-    - Merged so far: the observations that GC can write (PR 905), `WalkParallel` in `internal/reviewindex`, which reads a tree with up to 32 reads at a time (PR 916), and the search for unreferenced nodes in batches, which only logged them (PR 918).
-      `serve` doesn't turn any of this on yet.
-      PR 929 reads the current and the observed tree with `WalkParallel`.
-      `TestReviewNodesParallelReads` checks the limit of 32, and `TestReviewNodesFails` checks that a batch has no result if either walk fails.
-      The pull request from branch `feat/review-node-deletion` deletes the unreferenced nodes of each batch after a second listing, and none in a repository whose manifest, listing or checkpoint chain it can't read.
-      `TestReviewNodesFails`, `TestReviewNodesUnreadableRepository`, `TestReviewNodesUncheckedManifest`, `TestReviewNodesIndependent`, `TestReviewNodesNothingDead`, `TestReviewNodesRestored`, `TestReviewNodesDeleteFails`, `TestReviewNodesStoppedAfterFailure`, `TestReviewNodesBackup`, `TestReviewNodesConcurrent` and `TestLinearizableCompact` cover it.
-      `TestCrash` kills a run around the first, a middle and the last delete.
-      The pull request from branch `feat/retire-review-observations` deletes the observation that a successful pass judged by and the older ones.
-      `TestObservationsRetired`, `TestObservationsRetiredLastBatch`, `TestObservationsRetiredDelayed`, `TestObservationsRetiredNoCandidates`, `TestObservationsRetireListFails`, `TestObservationsRetireDeleteFails`, `TestObservationsRetireStopped`, `TestObservationsRetireConcurrent` and `TestLinearizableCompact` cover it.
-      The `gc retire` cases of `TestCrash` kill a run at that listing and around each delete.
-      The cleanup of an abandoned enable is left.
-    - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
-      `verify` still reports the first node it finds missing from the index it started with, even if GC deleted that node during the walk ([Spec 13, section 12](spec/13-storage-api.md#12-verify)).
+    - Evidence: PRs 905, 916, 918, 929, 935, 939, 941 and 943.
+        - Observations: `TestObservationDaily`, `TestObservationNotUsable`, `TestObservationInvalidIgnored` and `TestObservationsRetired` in `internal/gc`, and `TestOpenObservationRefused` in `internal/authn/token`.
+        - Deletion: `TestReviewNodesUnreferenced`, `TestReviewNodesInvalidObservation`, `TestReviewNodesFails`, `TestReviewNodesBackup`, `TestReviewNodesLateCommit`, `TestReviewNodesPushesAndRestarts` and `TestReviewNodesConcurrent` in `internal/gc`.
+        - Abandoned enables: `TestAbandonedEnable`, `TestAbandonedEnableKept`, `TestAbandonedEnableSigned` and `TestAbandonedEnableCommits` in `internal/gc`.
+        - An unnamed repository keeps `review/` and `review-observations/`: `TestReviewObjectsKept` in `internal/gc`.
+        - `verify` reports a node that is missing during its walk, even if a commit has replaced it: `TestVerifyReviewNode` in `internal/transport/storageapi`.
+        - Crashes and races: the `gc before observation`, `gc after observation`, `gc review`, `gc retire` and `gc abandoned` cases of `TestCrash` in `cmd/margit-store`, and `TestLinearizableCompact` in `internal/wal`.
+        - Formal model: `just model review/nodes review/two-gcs review/enable`.
+
+      `serve` doesn't turn on this GC until S8, and R4 owns the rehearsed restore of a single node.
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
-  ADRs [0087] and [0089].
+  ADRs [0087], [0089] and [0094].
     - Needs S7, because the codec stays private until [every writer and GC maintain the index](../internal/manifest/review.go).
     - Done when commits, compaction, crashes and lost replies are tested on stored version 3 manifests, and no write turns one into version 2.
       Lose the CAS reply of a settings change after a restore, and show that the gap survives a restart and a compaction (left open by PR 896).
+      Once production code accepts version 3 manifests, `serve` must also turn on the GC of [ADR 0094](adr/0094-review-node-retention.md) with its token keys and review markers.
+      A test of that wiring shows that `serve` writes an observation, deletes an unreferenced node and keeps the live ones.
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
     - Needs S8, S10 and R1.

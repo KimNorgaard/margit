@@ -161,6 +161,14 @@ type writerStore interface {
 // runs alongside, with the counts of gcLoop after "gc ".
 func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting bool, wrap func(c int, s writerStore) writerStore) map[string]int { //nolint:revive // argument-limit: test helper.
 	t.Helper()
+	var abandoned map[string]bool
+	if compacting {
+		gs, ok := s.(gcStore)
+		if !ok {
+			t.Fatal("the store can't list or delete")
+		}
+		abandoned = abandonEnable(t, gs)
+	}
 	h := &history{start: time.Now()}
 	counts := map[string]int{}
 	var mu sync.Mutex
@@ -177,7 +185,7 @@ func runWriters(t *testing.T, s writerStore, writers, pushes int, compacting boo
 			mu.Unlock()
 		})
 		cwg.Go(func() {
-			res := gcLoop(t, s, h, writers+2, done)
+			res := gcLoop(t, s, h, writers+2, abandoned, done)
 			mu.Lock()
 			for k, n := range res {
 				counts["gc "+k] = n
@@ -392,6 +400,9 @@ type gcStore interface {
 
 const obsMarker = "initial-01JF000000000000000000000M"
 
+// gcWindow is the age at which gcLoop's GC deletes unreferenced objects.
+const gcWindow = 4 * pushTimeout
+
 // reviewTrees holds the review index that commits would have written. No writer
 // commits review state yet, so only GC's reads of the manifest build it.
 type reviewTrees struct {
@@ -408,29 +419,61 @@ type reviewTrees struct {
 	// named each node to the last time a manifest that GC read named it.
 	oids  map[string]string
 	named map[string]time.Time
+
+	// abandoned are the nodes of an enable that never committed. The manifest
+	// has no review state until GC has deleted them all, so it can't judge them
+	// by an observation.
+	abandoned map[string]bool
 }
 
-// newReviewTrees stores an index of several leaves at seq 2.
-func newReviewTrees(ctx context.Context, s gcStore) (*reviewTrees, error) {
-	r := &reviewTrees{s: s, start: time.Now(), seq: 1, oids: map[string]string{}, named: map[string]time.Time{}}
+// newReviewTrees returns the trees of a repository without review state.
+func newReviewTrees(s gcStore) *reviewTrees {
+	return &reviewTrees{s: s, oids: map[string]string{}, named: map[string]time.Time{}, abandoned: map[string]bool{}}
+}
+
+// abandonEnable stores the nodes of an enable that never commits, waits until GC
+// counts them as older than its window, and returns their keys.
+func abandonEnable(t *testing.T, s gcStore) map[string]bool {
+	t.Helper()
+	if err := newReviewTrees(s).enable(t.Context()); err != nil {
+		t.Fatalf("abandoned enable: %v", err)
+	}
+	nodes := map[string]bool{}
+	for e, err := range s.List(t.Context(), "repos/"+repo+"/review/", "") {
+		if err != nil {
+			t.Fatalf("list abandoned nodes: %v", err)
+		}
+		nodes[e.Key] = true
+	}
+
+	// The extra second covers LastModified's precision on S3.
+	time.Sleep(gcWindow + time.Second)
+	return nodes
+}
+
+// enable stores an index of several leaves at seq 2. The caller names it in a
+// manifest at once, because GC deletes the nodes of an enable that takes longer
+// than its window to commit.
+func (r *reviewTrees) enable(ctx context.Context) error {
+	r.start, r.seq = time.Now(), 1
 	parts, err := reviewindex.NewRoot(repo).Pack()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	sum := sha512.Sum384(parts[0].Bytes)
 	r.root = &margitv1.ObjectRef{Key: "repos/" + repo + "/review/" + ulid.New(time.Now()), Size: uint64(len(parts[0].Bytes)), Sha384: sum[:]}
 	if err := r.put(ctx, r.root, parts[0].Bytes); err != nil {
-		return nil, err
+		return err
 	}
 	for i := range 1000 {
 		key, err := reviewindex.RefKey(fmt.Appendf(nil, "refs/heads/%d", i))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		r.keys = append(r.keys, key)
 	}
 	slices.SortFunc(r.keys, bytes.Compare)
-	return r, r.commit(ctx, 2, r.keys...)
+	return r.commit(ctx, 2, r.keys...)
 }
 
 func (r *reviewTrees) put(ctx context.Context, ref *margitv1.ObjectRef, b []byte) error {
@@ -462,8 +505,13 @@ func (r *reviewTrees) commit(ctx context.Context, seq uint64, keys ...[]byte) er
 // nodes to judge, some that old are still live, and some were just replaced.
 func (r *reviewTrees) add(ctx context.Context, m *margitv1.Manifest) error {
 	seq := m.GetSeq()
-	if seq <= 2 {
+	if seq <= 2 || len(r.abandoned) > 0 {
 		return nil
+	}
+	if r.root == nil {
+		if err := r.enable(ctx); err != nil {
+			return err
+		}
 	}
 	if seq != r.seq {
 		i := int(time.Since(r.start)*250/(4*pushTimeout)) % len(r.keys)
@@ -534,15 +582,15 @@ func deletedReview(log io.Reader) (nodes []string, retired int, err error) {
 }
 
 // gcLoop runs GC until done is closed and returns the number of deleted review
-// nodes that a manifest had named, of those that GC never saw in one, of other
-// deletes, of observations, of deleted observations and of runs that lost the reply to an observation. No
+// nodes that a manifest had named, of those in abandoned, of others that GC never
+// saw in one, of other deletes, of observations, of deleted observations and of runs that lost the reply to an observation. No
 // deleted node may have been named recently. Each observation
 // goes in h as a read of main between the time in its ID and the end of the run
-// that wrote it. GC's clock runs ahead, so it deletes unreferenced objects 4*pushTimeout old.
+// that wrote it. GC's clock runs ahead, so it deletes unreferenced objects gcWindow old.
 // Pushes and compactions send their last CAS within pushTimeout, as
 // wal.MaxCommitDelay bounds them in production, and the margin covers
 // LastModified's one-second precision on S3.
-func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan struct{}) map[string]int {
+func gcLoop(t *testing.T, s writerStore, h *history, client int, abandoned map[string]bool, done <-chan struct{}) map[string]int { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	b, err := names.Encode(&margitv1.NameClaim{SchemaVersion: names.SchemaVersion, RepoId: repo})
 	if err != nil {
@@ -558,12 +606,9 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 		return nil
 	}
 	d := &deleting{gcStore: gs}
-	ahead := gc.Retention - 4*pushTimeout
-	trees, err := newReviewTrees(context.Background(), gs)
-	if err != nil {
-		t.Errorf("review index: %v", err)
-		return nil
-	}
+	ahead := gc.Retention - gcWindow
+	trees := newReviewTrees(gs)
+	trees.abandoned = abandoned
 	o, open := observations(t, gs, trees)
 	var out bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&out, nil))
@@ -580,7 +625,7 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 		select {
 		case <-done:
 			if len(replaced) > 0 || time.Since(h.start) > time.Minute {
-				counts["deleted"] = int(d.n.Load()) - len(replaced) - len(orphans) - counts["retired"]
+				counts["deleted"] = int(d.n.Load()) - len(replaced) - len(orphans) - counts["deleted abandoned nodes"] - counts["retired"]
 				return counts
 			}
 		default:
@@ -602,15 +647,21 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, done <-chan str
 		}
 		counts["retired"] += retired
 		for _, k := range nodes {
-			// No manifest that GC read named the nodes that newReviewTrees stored and
-			// the first commit replaced.
+			if trees.abandoned[k] {
+				delete(trees.abandoned, k)
+				counts["deleted abandoned nodes"]++
+				continue
+			}
+
+			// No manifest that GC read named the nodes that enable stored and the
+			// first commit replaced.
 			last, ok := trees.named[k]
 			if !ok {
 				orphans[k] = true
 				continue
 			}
 
-			// GC waits 4*pushTimeout, and the rest is margin for LastModified.
+			// GC waits gcWindow, and the rest is margin for LastModified.
 			if age := start.Sub(last); age < pushTimeout {
 				t.Errorf("gc deleted %s, which a manifest named %v before the run", k, age)
 			}
@@ -664,8 +715,8 @@ func TestLinearizableCompact(t *testing.T) {
 		fake.Fail(objectstore.ErrUnknownOutcome),
 	)
 	counts := runWriters(t, s, 8, 100, true, nil)
-	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
-		t.Fatalf("results %v, want commits, compactions, deletes, new and deleted observations, lost replies and deleted replaced review nodes", counts)
+	if counts[resOK] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc observed"] == 0 || counts["gc lost"] == 0 || counts["gc deleted abandoned nodes"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
+		t.Fatalf("results %v, want commits, compactions, deletes, new and deleted observations, lost replies and deleted abandoned and replaced review nodes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)

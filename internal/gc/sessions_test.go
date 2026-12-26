@@ -380,7 +380,7 @@ func TestSessionCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	deletes := 0
-	e.s.onDelete = func() {
+	e.s.onDelete = func(string) {
 		deletes++
 		cancel()
 	}

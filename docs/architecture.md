@@ -121,7 +121,7 @@ Each pod bounds how many pushes and how many fetches run at once, and cuts off c
 | Prefix | Holds |
 |---|---|
 | `orgs/`, `names/` | Organizations, and the claims that map `<org>/<repo>` to a repository ID |
-| `repos/<id>/` | The manifest, WAL entries, packs and checkpoints of one repository |
+| `repos/<id>/` | The manifest, WAL entries, packs, checkpoints, review nodes and review observations of one repository |
 | `sessions/<id>/` | Immutable browser session record and optional logout marker |
 | `auth/` | Public signing keys, endorsements and token revocations |
 | `audit/` | Host-level audit events |
@@ -216,7 +216,9 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   It then deletes those from before the window up to the one it judged by, valid or not, in the order of their ULIDs, and stops at the first delete that fails.
   An observation that the store applied late can outlive a newer one and name nodes that are gone.
   Each pass that has a node old enough to judge then fails and deletes no node or observation there, until a newer observation is older than the window.
-  `serve` doesn't turn this on yet, and no manifest has review state.
+  In a repository without review state, GC deletes the review nodes older than the window, which an abandoned `review enable` left.
+  It needs no observation and no issue key for that, but the manifest and its signed head entry must both lack review state, and the pod must hold an `initial-` marker for the repository.
+  `serve` doesn't turn any of this on yet, and no manifest has review state.
 - WAL entries that were committed are never deleted.
 
 The leases only save duplicate work.

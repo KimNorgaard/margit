@@ -359,6 +359,7 @@ margit rules:
   Compaction records the replaced packs in an object it uploads, and GC judges them by that object's `LastModified`.
 - A review index node was live until the commit that replaced it landed, so its clock starts at the first observation whose tree doesn't name it ([ADR 0094](adr/0094-review-node-retention.md)).
   GC deletes an observation only after a pass that judged every node by it or by a newer one, and deletes the one it used last.
+  A node of an abandoned enable was never live, so its clock starts at its upload like that of any orphan.
 
 ### Compaction keeps every object
 
