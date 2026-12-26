@@ -248,6 +248,10 @@ func (g *golden) checkSeen() {
 		// No release writes them before the approval routes exist.
 		"margit.v1.Approve":  true,
 		"margit.v1.Withdraw": true,
+
+		// No release writes it before the ref policy routes exist. The first
+		// release that accepts a policy can't set one (ADR 0093).
+		"margit.v1.SetRefPolicy": true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()

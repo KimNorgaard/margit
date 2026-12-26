@@ -1026,6 +1026,9 @@ func TestAttemptReviewRefused(t *testing.T) {
 		"default branch with commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.Body = &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{}}
 		}, want: errReviewBatch},
+		"ref policy with commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.Body = &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{}}
+		}, want: errReviewBatch},
 
 		"no marker":       {marker: new(""), want: errReviewBatch},
 		"restored marker": {marker: new("restored-01ARYZ6S41TSV4RRFFQ69G5FAV"), want: errReviewBatch},

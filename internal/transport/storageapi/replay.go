@@ -18,8 +18,14 @@ type replay struct {
 	branch []byte
 	public bool
 
+	// policy is the ref policy hash that the next entry has to sign, empty for no
+	// policy. The first entry sets it, because chain compares that one with the
+	// manifest.
+	policy  []byte
+	started bool
+
 	// unknown is the seq of an entry of a type verify doesn't know, whose
-	// hash the entry below must repeat for the replay to go on.
+	// hashes the entry below must repeat for the replay to go on.
 	unknown     uint64
 	unknownHash []byte
 
@@ -54,22 +60,16 @@ func (r *replay) undo(e *margitv1.Entry) string {
 	if r.done {
 		return ""
 	}
-	h := e.GetStateSha384()
+	h, policy := e.GetStateSha384(), e.GetRefPolicySha384()
 	if r.unknown != 0 {
-		if len(h) == 0 || !bytes.Equal(h, r.unknownHash) {
+		if len(h) == 0 || !bytes.Equal(h, r.unknownHash) || !bytes.Equal(policy, r.policy) {
 			r.stop(r.unknown)
 			return ""
 		}
 		r.unknown = 0
 	}
-	if len(h) > 0 {
-		state, err := r.hash()
-		if err != nil {
-			return r.fail("the entry signs a state that has no hash: %v", err)
-		}
-		if !bytes.Equal(h, state) {
-			return r.fail("the state differs from the one the entry signs")
-		}
+	if msg := r.checkSigned(h, policy); msg != "" {
+		return msg
 	}
 
 	// An entry of an unknown type has no body, and the switch handles it.
@@ -108,6 +108,16 @@ func (r *replay) undo(e *margitv1.Entry) string {
 	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
 		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
 		// The state has no review in it, so there is nothing to undo.
+	case *margitv1.Entry_SetRefPolicy:
+		// wal.Read has checked that the entry signs the new policy.
+		r.policy = nil
+		if old := b.SetRefPolicy.GetOld(); old != nil {
+			hash, err := wal.RefPolicyHash(old)
+			if err != nil {
+				return r.fail("the entry replaces a ref policy that has no hash: %v", err)
+			}
+			r.policy = hash
+		}
 	case *margitv1.Entry_CreateRepository:
 		switch {
 		case len(r.refs) > 0:
@@ -116,6 +126,8 @@ func (r *replay) undo(e *margitv1.Entry) string {
 			return r.fail("the default branch is %q at creation, which set %q", r.branch, b.CreateRepository.GetDefaultBranch())
 		case r.public:
 			return r.fail("the repository is public at creation")
+		case len(r.policy) > 0:
+			return r.fail("the repository has a ref policy at creation")
 		}
 		r.done = true
 	default:
@@ -126,6 +138,25 @@ func (r *replay) undo(e *margitv1.Entry) string {
 		}
 		r.unknown, r.unknownHash = e.GetSeq(), h
 	}
+	return ""
+}
+
+// checkSigned returns a problem unless the state and the ref policy match the
+// hashes that an entry signs. The first entry sets the policy.
+func (r *replay) checkSigned(h, policy []byte) string {
+	if len(h) > 0 {
+		state, err := r.hash()
+		if err != nil {
+			return r.fail("the entry signs a state that has no hash: %v", err)
+		}
+		if !bytes.Equal(h, state) {
+			return r.fail("the state differs from the one the entry signs")
+		}
+	}
+	if r.started && !bytes.Equal(policy, r.policy) {
+		return r.fail("the ref policy differs from the one the entry signs")
+	}
+	r.policy, r.started = policy, true
 	return ""
 }
 

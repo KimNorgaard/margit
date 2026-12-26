@@ -46,6 +46,12 @@ func TestReplayUndo(t *testing.T) {
 		e.StateSha384 = h
 		return e
 	}
+	signs := func(hash string, entries ...*margitv1.Entry) []*margitv1.Entry {
+		for _, e := range entries {
+			e.RefPolicySha384 = []byte(hash)
+		}
+		return entries
+	}
 	for name, tc := range map[string]struct {
 		entries   []*margitv1.Entry
 		problem   string // A part of the problem the last entry gets.
@@ -75,7 +81,14 @@ func TestReplayUndo(t *testing.T) {
 			hashed(&margitv1.Entry{Seq: 3}, start), push(2, "refs/heads/main", "", b),
 		}, stoppedAt: 3},
 		"unknown, then the end": {entries: []*margitv1.Entry{hashed(&margitv1.Entry{Seq: 3}, start)}, stoppedAt: 3},
-		"unknown, held":         {entries: []*margitv1.Entry{hashed(&margitv1.Entry{Seq: 3}, start), hashed(push(2, "refs/heads/main", "", b), start)}},
+		"policy at creation":    {entries: signs("policy", push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main")), problem: "has a ref policy at creation"},
+		"unknown, same policy": {entries: signs("policy",
+			hashed(&margitv1.Entry{Seq: 3}, start), hashed(push(2, "refs/heads/main", "", b), start),
+		)},
+		"unknown, other policy below": {entries: append(
+			signs("policy", hashed(&margitv1.Entry{Seq: 3}, start)), hashed(push(2, "refs/heads/main", "", b), start),
+		), stoppedAt: 3},
+		"unknown, held": {entries: []*margitv1.Entry{hashed(&margitv1.Entry{Seq: 3}, start), hashed(push(2, "refs/heads/main", "", b), start)}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newReplay(start)
@@ -128,6 +141,9 @@ func TestReplayCreationSeq(t *testing.T) {
 		}}}, problem: notCreation},
 		"enable review at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_EnableReview{
 			EnableReview: &margitv1.EnableReview{},
+		}}}, problem: notCreation},
+		"ref policy at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_SetRefPolicy{
+			SetRefPolicy: &margitv1.SetRefPolicy{New: &margitv1.RefPolicy{Revision: "01JF000000000000000000000P"}},
 		}}}, problem: notCreation},
 		"creation at 2": {start: empty, entries: []*margitv1.Entry{create(2)}, problem: notFirst + " 2"},
 		// An unknown type at 1 may come from a newer pod.

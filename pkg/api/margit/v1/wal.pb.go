@@ -174,6 +174,7 @@ type Entry struct {
 	//	*Entry_RegisterVersion
 	//	*Entry_Approve
 	//	*Entry_Withdraw
+	//	*Entry_SetRefPolicy
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -367,6 +368,15 @@ func (x *Entry) GetWithdraw() *Withdraw {
 	return nil
 }
 
+func (x *Entry) GetSetRefPolicy() *SetRefPolicy {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_SetRefPolicy); ok {
+			return x.SetRefPolicy
+		}
+	}
+	return nil
+}
+
 type isEntry_Body interface {
 	isEntry_Body()
 }
@@ -407,6 +417,11 @@ type Entry_Withdraw struct {
 	Withdraw *Withdraw `protobuf:"bytes,24,opt,name=withdraw,proto3,oneof"`
 }
 
+type Entry_SetRefPolicy struct {
+	// ADR 0089 assigns 25 to CancelMerge.
+	SetRefPolicy *SetRefPolicy `protobuf:"bytes,26,opt,name=set_ref_policy,json=setRefPolicy,proto3,oneof"`
+}
+
 func (*Entry_Push) isEntry_Body() {}
 
 func (*Entry_CreateRepository) isEntry_Body() {}
@@ -424,6 +439,8 @@ func (*Entry_RegisterVersion) isEntry_Body() {}
 func (*Entry_Approve) isEntry_Body() {}
 
 func (*Entry_Withdraw) isEntry_Body() {}
+
+func (*Entry_SetRefPolicy) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -1112,6 +1129,63 @@ func (x *Withdraw) GetWithdrawal() *ReviewWithdrawal {
 	return nil
 }
 
+// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
+// yet. Readers refuse unknown fields anywhere in it, and an entry whose
+// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+type SetRefPolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unset if the repository had no policy.
+	Old *RefPolicy `protobuf:"bytes,1,opt,name=old,proto3" json:"old,omitempty"`
+	// Never unset, and its revision differs from the one of old.
+	New           *RefPolicy `protobuf:"bytes,2,opt,name=new,proto3" json:"new,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetRefPolicy) Reset() {
+	*x = SetRefPolicy{}
+	mi := &file_margit_v1_wal_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetRefPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetRefPolicy) ProtoMessage() {}
+
+func (x *SetRefPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetRefPolicy.ProtoReflect.Descriptor instead.
+func (*SetRefPolicy) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SetRefPolicy) GetOld() *RefPolicy {
+	if x != nil {
+		return x.Old
+	}
+	return nil
+}
+
+func (x *SetRefPolicy) GetNew() *RefPolicy {
+	if x != nil {
+		return x.New
+	}
+	return nil
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
@@ -1125,7 +1199,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xa8\a\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xe9\a\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -1147,7 +1221,8 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x15register_pull_request\x18\x15 \x01(\v2\x1e.margit.v1.RegisterPullRequestH\x00R\x13registerPullRequest\x12G\n" +
 	"\x10register_version\x18\x16 \x01(\v2\x1a.margit.v1.RegisterVersionH\x00R\x0fregisterVersion\x12.\n" +
 	"\aapprove\x18\x17 \x01(\v2\x12.margit.v1.ApproveH\x00R\aapprove\x121\n" +
-	"\bwithdraw\x18\x18 \x01(\v2\x13.margit.v1.WithdrawH\x00R\bwithdrawB\x06\n" +
+	"\bwithdraw\x18\x18 \x01(\v2\x13.margit.v1.WithdrawH\x00R\bwithdraw\x12?\n" +
+	"\x0eset_ref_policy\x18\x1a \x01(\v2\x17.margit.v1.SetRefPolicyH\x00R\fsetRefPolicyB\x06\n" +
 	"\x04body\"[\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
@@ -1205,7 +1280,10 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x13reviewer_account_id\x18\x05 \x01(\tR\x11reviewerAccountId\x12;\n" +
 	"\n" +
 	"withdrawal\x18\x06 \x01(\v2\x1b.margit.v1.ReviewWithdrawalR\n" +
-	"withdrawalB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"withdrawal\"^\n" +
+	"\fSetRefPolicy\x12&\n" +
+	"\x03old\x18\x01 \x01(\v2\x14.margit.v1.RefPolicyR\x03old\x12&\n" +
+	"\x03new\x18\x02 \x01(\v2\x14.margit.v1.RefPolicyR\x03newB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -1219,7 +1297,7 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
 	(*Signature)(nil),             // 1: margit.v1.Signature
@@ -1234,17 +1312,19 @@ var file_margit_v1_wal_proto_goTypes = []any{
 	(*RegisterVersion)(nil),       // 10: margit.v1.RegisterVersion
 	(*Approve)(nil),               // 11: margit.v1.Approve
 	(*Withdraw)(nil),              // 12: margit.v1.Withdraw
-	(*timestamppb.Timestamp)(nil), // 13: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 14: margit.v1.Pack
-	(Visibility)(0),               // 15: margit.v1.Visibility
-	(*ReviewPullRequest)(nil),     // 16: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),         // 17: margit.v1.ReviewVersion
-	(*ReviewApproval)(nil),        // 18: margit.v1.ReviewApproval
-	(*ReviewWithdrawal)(nil),      // 19: margit.v1.ReviewWithdrawal
+	(*SetRefPolicy)(nil),          // 13: margit.v1.SetRefPolicy
+	(*timestamppb.Timestamp)(nil), // 14: google.protobuf.Timestamp
+	(*Pack)(nil),                  // 15: margit.v1.Pack
+	(Visibility)(0),               // 16: margit.v1.Visibility
+	(*ReviewPullRequest)(nil),     // 17: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),         // 18: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),        // 19: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),      // 20: margit.v1.ReviewWithdrawal
+	(*RefPolicy)(nil),             // 21: margit.v1.RefPolicy
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	13, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	14, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
@@ -1254,20 +1334,23 @@ var file_margit_v1_wal_proto_depIdxs = []int32{
 	10, // 8: margit.v1.Entry.register_version:type_name -> margit.v1.RegisterVersion
 	11, // 9: margit.v1.Entry.approve:type_name -> margit.v1.Approve
 	12, // 10: margit.v1.Entry.withdraw:type_name -> margit.v1.Withdraw
-	4,  // 11: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	14, // 12: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	15, // 13: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	15, // 14: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	16, // 15: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
-	17, // 16: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
-	17, // 17: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
-	18, // 18: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
-	19, // 19: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
-	20, // [20:20] is the sub-list for method output_type
-	20, // [20:20] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	13, // 11: margit.v1.Entry.set_ref_policy:type_name -> margit.v1.SetRefPolicy
+	4,  // 12: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	15, // 13: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	16, // 14: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	16, // 15: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	17, // 16: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
+	18, // 17: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
+	18, // 18: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
+	19, // 19: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
+	20, // 20: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
+	21, // 21: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
+	21, // 22: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -1287,6 +1370,7 @@ func file_margit_v1_wal_proto_init() {
 		(*Entry_RegisterVersion)(nil),
 		(*Entry_Approve)(nil),
 		(*Entry_Withdraw)(nil),
+		(*Entry_SetRefPolicy)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1294,7 +1378,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

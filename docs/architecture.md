@@ -682,7 +682,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 ### Ref policy format
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-The format, its validation, its hash and the manifest version that holds it exist, but nothing stores or enforces a policy yet ([planned design](planned-design.md#ref-policy)).
+The format, its validation, its hash, the manifest version that holds it and the entry that records a change exist, but nothing stores or enforces a policy yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A policy has at most 100 rules, one per branch and sorted by name, and a revision that is new on every write.
@@ -691,6 +691,8 @@ The format, its validation, its hash and the manifest version that holds it exis
 - The hash is a SHA-384 of the revision and the rules in a fixed byte form.
   An invalid policy has no hash.
 - Every WAL entry signs the hash of the policy in the manifest it commits, and pods and `verify` compare them, also when there is no policy.
+- A `SetRefPolicy` entry records the old and the new policy, and `verify` replays these entries.
+  Readers refuse an entry with an invalid policy, or one that doesn't sign the policy it sets.
 - A manifest with a policy has schema version 4, with or without review state.
   Every pod refuses that version until pushes enforce the policy.
 

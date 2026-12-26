@@ -962,7 +962,8 @@ The hash of a policy is SHA-384 over these bytes, in order:
 The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.
 
 Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
-The entry that sets a policy and the checks on a push or merge are not specified yet.
+A `SetRefPolicy` entry records each change of the policy (Section 4.10).
+The checks on a push or merge are not specified yet.
 
 ## 4. Entries
 
@@ -984,6 +985,7 @@ flowchart LR
     regver["RegisterVersion"]
     approve["Approve"]
     withdraw["Withdraw"]
+    pol["SetRefPolicy"]
 
     se --> raw
     se --> sigs
@@ -998,6 +1000,7 @@ flowchart LR
     entry --> regver
     entry --> approve
     entry --> withdraw
+    entry --> pol
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -1052,6 +1055,9 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 22 | `register_version` | `RegisterVersion` | `oneof body` case for registering a later version of a pull request. |
 | 23 | `approve` | `Approve` | `oneof body` case for approving a registered version. |
 | 24 | `withdraw` | `Withdraw` | `oneof body` case for withdrawing an approval. |
+| 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
+
+Field 25 is taken by the `CancelMerge` entry of [ADR 0089](../adr/0089-review-index.md#commits), which is not specified yet.
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1140,6 +1146,12 @@ A pod refuses a manifest unless both match ([Spec 5, The write-ahead log and com
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
 Consumers MUST skip entries whose body type they do not recognize rather than failing to read the log.
 Additional entry body types, such as merge cancellations, are not specified yet.
+
+An entry, or a message in it, can hold unknown fields from a newer release, and a writer that encodes it again keeps them (Section 6.1).
+As in a manifest (Section 3), a field that this specification defines could replace a value that the writer checked if it were among them.
+The signatures would then cover a value that nobody checked, also when that value is valid.
+
+- A writer MUST NOT sign an entry if the unknown fields of the entry, or of a message in it, hold a field that this specification defines for that message.
 
 ### 4.3. Push and RefUpdate
 
@@ -1321,6 +1333,37 @@ They don't show that the version is registered with these refs and commits, that
 [Spec 13, Storage API](13-storage-api.md), section 17, defines how the digest is computed.
 No server writes these entries yet.
 The commit that does is not specified yet.
+
+### 4.10. SetRefPolicy
+
+`SetRefPolicy` records a change to `Manifest.ref_policy` ([ADR 0093](../adr/0093-ref-policy.md)).
+It holds both policies in full, so the log shows which rules applied before and after each change.
+No writer commits one yet, because the manifest that results needs version `4` (Section 3.6).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `old` | `RefPolicy` | Policy that the entry replaces, unset if the repository had none. |
+| 2 | `new` | `RefPolicy` | Policy that the entry sets, never unset. |
+
+A `SetRefPolicy` is valid if it follows these rules.
+
+- It has no unknown field.
+  An `old` with the wrong wire type is one, and would otherwise read as no policy.
+- `new`, and `old` if it is set, are valid under the rules of Section 3.6.
+  Both can have no rules.
+- The `revision` of `new` differs from that of `old`, also when their rules are equal.
+- `ref_policy_sha384` of the entry is the hash of `new`.
+- The entry's `seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4).
+
+An entry that breaks a rule can't say which policy applied, so nothing may use the rest of it.
+
+- A reader MUST reject an entry with an invalid `SetRefPolicy` as corrupt.
+- A reader MUST reject an entry as corrupt if its stored bytes hold more than 100 `rules` in `old` or more than 100 in `new`, before it decodes the entry.
+  The reason is that of Section 3.6, and the limit applies to all occurrences of `set_ref_policy`, `old` and `new` together.
+  The reader also rejects the entry if any of these fields has another wire type than in the tables.
+- A reader MUST reject an entry as corrupt if `old` or `new` takes more than 61,440 stored bytes, before it decodes the entry.
+  The size is counted as in Section 3.6, for `old` and `new` separately, and all occurrences of each count together here too.
+- A writer MUST NOT sign an entry that a reader rejects under these rules.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -1934,6 +1977,8 @@ message Entry {
     RegisterVersion register_version = 22;
     Approve approve = 23;
     Withdraw withdraw = 24;
+    // ADR 0089 assigns 25 to CancelMerge.
+    SetRefPolicy set_ref_policy = 26;
   }
 }
 
@@ -2040,6 +2085,16 @@ message Withdraw {
   // The account whose approval is withdrawn, a ULID.
   string reviewer_account_id = 5;
   ReviewWithdrawal withdrawal = 6;
+}
+
+// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
+// yet. Readers refuse unknown fields anywhere in it, and an entry whose
+// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+message SetRefPolicy {
+  // Unset if the repository had no policy.
+  RefPolicy old = 1;
+  // Never unset, and its revision differs from the one of old.
+  RefPolicy new = 2;
 }
 ```
 

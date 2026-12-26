@@ -12,6 +12,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S8 is done it can delete only the nodes of an abandoned enable.
+- The ref policy format without required checks is merged, but production code also refuses every manifest with a policy, and no push or route uses one yet.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can only list themselves, renew and withdraw.
@@ -44,7 +45,7 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | S8 | R1, then S9 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
-| Ref policy | P1 | P2, C4 | Review storage, in the manifest codec and the guard |
+| Ref policy | P2, C4 | P3, C3 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
@@ -176,10 +177,15 @@ S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their t
 
 All items belong to [#36] and ADR [0093].
 
-- [ ] **P1. Policy format.** Schema version 4, `Manifest.ref_policy`, `SetRefPolicy` and `ref_policy_sha384`.
-    - Needs nothing else, but changes the same codec as S8.
-    - Done when every entry type that exists by then signs both hashes where they apply, the guard refuses a policy or an absence that the head entry doesn't sign, and version 4 works with and without `review`.
-      Tests with `review` use fixtures until S8 is merged.
+- [x] **P1. Policy format.** Schema version 4, `Manifest.ref_policy`, `SetRefPolicy` and `ref_policy_sha384`.
+    - Evidence: PRs 932, 940, 942 and 945.
+      `TestRefPolicyStoredBytes` in `internal/manifest` covers version 4 with and without `review`.
+      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all ten entry types.
+      `TestGuardChecksRefPolicy` and `TestGuardRead` in `internal/wal` cover a policy, or an absence, that the head entry doesn't sign.
+      `TestVerifyRefPolicyHash` and `TestVerifyRefPolicyRemoved` in `internal/transport/storageapi` cover the same check and the replay in `verify`.
+      These tests use fixtures, because production code refuses version 4 (`TestWriterRefusesRefPolicy`) and nothing writes a `SetRefPolicy` entry.
+      Pushes enforce a policy from P2, release N (R1) is the first to accept version 4, and P3 is the first to set a policy.
+      The tests of S8 on version 4 manifests stay with R1.
 - [ ] **P2. Enforcement on pushes.** `RefChecker` runs after `Admit` and git's object checks.
     - Needs P1.
     - Done when every push row of ADR 0093 passes, one refused update refuses the push, an error or a missing checker refuses the update, and a push that loses its CAS to a policy change returns `ErrConflict`.
