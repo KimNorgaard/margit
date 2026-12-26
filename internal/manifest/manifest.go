@@ -26,6 +26,10 @@ const uncheckedVersion = 1
 // encodeReview and decodeReview accept it.
 const reviewVersion = 3
 
+// refPolicyVersion is the schema version of a manifest with a ref policy, with
+// or without review state. Only encodeRefPolicy and decodeRefPolicy accept it.
+const refPolicyVersion = 4
+
 // checksumTag starts the last field of a manifest, which is sha384 (field 10,
 // length-delimited) with a length of 48.
 const checksumTag = "\x52\x30"
@@ -47,7 +51,8 @@ var (
 	ErrDefaultBranch = errors.New("manifest: invalid default branch")
 
 	// ErrCorrupt means a manifest isn't a protobuf Manifest, doesn't match its
-	// checksum, or has review state that its schema version can't hold.
+	// checksum, has review state or a ref policy that its schema version can't
+	// hold, or has one of its fields among the unknown ones.
 	ErrCorrupt = errors.New("manifest: corrupt")
 
 	// ErrVisibility means a visibility to set is neither private nor public.
@@ -113,27 +118,48 @@ func Decode(b []byte) (*margitv1.Manifest, error) {
 	return m, nil
 }
 
-// open decodes a manifest and removes its checksum, which it checks only in
-// schema version checked. The caller must refuse every other version except
-// uncheckedVersion.
+// open decodes a manifest of schema version checked and removes its checksum.
+// Only Decode, which passes SchemaVersion, also gets uncheckedVersion. The
+// caller validates the result.
 func open(b []byte, checked uint32) (*margitv1.Manifest, error) {
-	m := &margitv1.Manifest{}
-	if err := proto.Unmarshal(b, m); err != nil {
-		return nil, fmt.Errorf("%w: decode: %w", ErrCorrupt, err)
+	h, err := readHeader(b)
+	if err != nil {
+		return nil, err
 	}
 
-	// The checksum covers the stored bytes, because encoding m again can give
-	// others.
-	switch m.GetSchemaVersion() {
+	// The checksum covers the stored bytes, because encoding the decoded message
+	// again can give others.
+	switch h.version {
 	case checked:
-		if !checksumMatches(b, m.GetSha384()) {
+		if !checksumMatches(b, h.sha384) {
 			return nil, fmt.Errorf("%w: checksum mismatch", ErrCorrupt)
 		}
 	case uncheckedVersion:
 		// A flipped bit can make the tag of seq a second schema_version.
-		if len(m.GetSha384()) > 0 {
+		if h.hasChecksum {
 			return nil, fmt.Errorf("%w: checksum in schema version %d", ErrCorrupt, uncheckedVersion)
 		}
+		if checked != SchemaVersion {
+			return nil, fmt.Errorf("%w: %d", ErrSchemaVersion, h.version)
+		}
+	default:
+		return nil, fmt.Errorf("%w: %d", ErrSchemaVersion, h.version)
+	}
+
+	// An encoder writes a policy with rules in fewer bytes than their JSON takes,
+	// so the size limit refuses nothing that encodeRefPolicy accepts.
+	switch {
+	case h.hasPolicy && h.version != refPolicyVersion:
+		return nil, fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, h.version)
+	case h.rules > maxRefPolicyRules:
+		return nil, fmt.Errorf("%w: %w: more than %d rules", ErrCorrupt, ErrRefPolicy, maxRefPolicyRules)
+	case h.policyBytes > maxRefPolicyJSON:
+		return nil, fmt.Errorf("%w: %w: over %d stored bytes", ErrCorrupt, ErrRefPolicy, maxRefPolicyJSON)
+	}
+
+	m := &margitv1.Manifest{}
+	if err := proto.Unmarshal(b, m); err != nil {
+		return nil, fmt.Errorf("%w: decode: %w", ErrCorrupt, err)
 	}
 	m.Sha384 = nil
 	return m, nil
@@ -162,6 +188,14 @@ func Validate(m *margitv1.Manifest) error {
 	// otherwise store it as version 2.
 	if m.GetReview() != nil {
 		return fmt.Errorf("%w: review state in schema version %d", ErrCorrupt, m.GetSchemaVersion())
+	}
+
+	// A ref policy needs version 4 for the same reason.
+	if m.GetRefPolicy() != nil {
+		return fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, m.GetSchemaVersion())
+	}
+	if err := checkUnknown(m); err != nil {
+		return err
 	}
 	return checkRefs(m)
 }

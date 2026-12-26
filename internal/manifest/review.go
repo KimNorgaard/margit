@@ -74,8 +74,14 @@ func validateReview(repoID string, m *margitv1.Manifest) error {
 	if v := m.GetSchemaVersion(); v != reviewVersion {
 		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
 	}
+	if m.GetRefPolicy() != nil {
+		return fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, reviewVersion)
+	}
 	if err := CheckReview(repoID, m); err != nil {
 		return fmt.Errorf("%w: review state: %w", ErrCorrupt, err)
+	}
+	if err := checkUnknown(m); err != nil {
+		return err
 	}
 	return checkRefs(m)
 }

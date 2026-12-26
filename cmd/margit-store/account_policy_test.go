@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,8 +68,13 @@ func signInWith(t *testing.T, idp *forgeIdP, st *fake.Store, p oidc.AccountPolic
 	return got, log.String()
 }
 
-func returnsCredential(r reply) bool {
-	return strings.Contains(r.body, "mgt_") || strings.Contains(r.body, `"expires_at"`)
+// returnsCredential reports whether r holds a token or the ID of a session in st.
+// The forge has the session's secret already, so the ID alone completes it.
+func returnsCredential(t *testing.T, st *fake.Store, r reply) bool {
+	t.Helper()
+	return strings.Contains(r.body, "mgt_") || slices.ContainsFunc(sessionIDs(t, st), func(id string) bool {
+		return strings.Contains(r.body, id)
+	})
 }
 
 // credentialEvents returns how many tokens and sessions the audit log in st
@@ -192,7 +198,7 @@ func TestAccountPolicyResolver(t *testing.T) {
 				if tc.logged == refused {
 					want = http.StatusForbidden
 				}
-				if got.status != want || returnsCredential(got) {
+				if got.status != want || returnsCredential(t, live, got) {
 					t.Errorf("status %d, want %d without a credential\n%s", got.status, want, got.body)
 				}
 				if n := credentialEvents(t, live); n != tc.credentials {
@@ -268,7 +274,7 @@ func TestAccountPolicyConfirms(t *testing.T) {
 		}{{-time.Hour, http.StatusOK}, {time.Hour, http.StatusForbidden}} {
 			st := newSessionStore(t)
 			got, _ := signInWith(t, idp, st, accountPolicy{cutoffResolver{time.Now().Add(tc.cutoff)}}, route)
-			if got.status != tc.status || returnsCredential(got) != (tc.status == http.StatusOK) {
+			if got.status != tc.status || returnsCredential(t, st, got) != (tc.status == http.StatusOK) {
 				t.Errorf("%s, cutoff in %v: status %d, want %d\n%s", name, tc.cutoff, got.status, tc.status, got.body)
 			}
 			if n := credentialEvents(t, st); n != 1 {

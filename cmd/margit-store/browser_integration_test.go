@@ -143,7 +143,8 @@ func forgeAuth(t *testing.T, idp *forgeIdP) webui.Auth {
 			if code != "c1" || n != nonce || v != verifier {
 				return "", webui.Identity{}, webui.ErrSignInRefused
 			}
-			return idp.idToken(t, "forge", n), webui.Identity{}, nil
+			raw, err := idp.sign("forge", n)
+			return raw, webui.Identity{}, err
 		},
 		LoginKey: [32]byte{1},
 		CSRFKey:  [32]byte{2},
@@ -174,13 +175,26 @@ func browse(t *testing.T, h http.Handler, target string, form url.Values, cookie
 // the session cookie.
 func signIn(t *testing.T, start, finish http.Handler) *http.Cookie {
 	t.Helper()
-	w := browse(t, start, "/-/login", nil)
+	target, cookies := startSignIn(t, start)
+	return sessionCookie(t, browse(t, finish, target, nil, cookies...))
+}
+
+// startSignIn starts a login on a forge pod, and returns the callback's target
+// and cookies.
+func startSignIn(t *testing.T, pod http.Handler) (string, []*http.Cookie) {
+	t.Helper()
+	w := browse(t, pod, "/-/login", nil)
 	loc, err := url.Parse(w.Header().Get("Location"))
 	if err != nil || w.Code != http.StatusSeeOther {
 		t.Fatalf("login: status %d, %v", w.Code, err)
 	}
 	q := url.Values{"state": {loc.Query().Get("state")}, "code": {"c1"}}
-	w = browse(t, finish, "/-/callback?"+q.Encode(), nil, w.Result().Cookies()...)
+	return "/-/callback?" + q.Encode(), w.Result().Cookies()
+}
+
+// sessionCookie returns the session cookie in the reply to a callback.
+func sessionCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("callback: status %d\n%s", w.Code, w.Body)
 	}

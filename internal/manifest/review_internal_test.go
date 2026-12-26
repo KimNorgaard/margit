@@ -121,6 +121,7 @@ func TestReviewRefused(t *testing.T) {
 		"version 2 with review": {func(m *margitv1.Manifest) { m.SchemaVersion = 2 }, ErrSchemaVersion},
 		"version 2":             {func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil }, ErrSchemaVersion},
 		"version 4":             {func(m *margitv1.Manifest) { m.SchemaVersion = 4 }, ErrSchemaVersion},
+		"ref policy":            {func(m *margitv1.Manifest) { m.RefPolicy = protected().GetRefPolicy() }, ErrCorrupt},
 		"unsorted refs":         {func(m *margitv1.Manifest) { m.Refs = append(m.Refs, m.GetRefs()...) }, ErrRefs},
 		"default branch":        {func(m *margitv1.Manifest) { m.DefaultBranch = nil }, ErrDefaultBranch},
 	} {

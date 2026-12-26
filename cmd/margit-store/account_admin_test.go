@@ -148,7 +148,7 @@ func TestServeAccountsSuspension(t *testing.T) {
 			t.Errorf("%s, session exchange: %v, want 401", state, err)
 		}
 		for name, route := range signInRoutes {
-			if got := route.run(t, srv, idp); got.status != http.StatusForbidden || returnsCredential(got) {
+			if got := route.run(t, srv, idp); got.status != http.StatusForbidden || returnsCredential(t, live, got) {
 				t.Errorf("%s, new %s: status %d, want 403\n%s", state, name, got.status, got.body)
 			}
 		}

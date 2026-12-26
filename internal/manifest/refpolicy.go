@@ -101,3 +101,44 @@ func rulesJSONSize(rules []*margitv1.RefPolicyRule) (int, error) {
 	}
 	return b.Len() - len("\n"), nil
 }
+
+// encodeRefPolicy is Encode for a version 4 manifest of repoID. It never
+// upgrades another version. Only tests call it until pushes enforce the policy
+// and WAL entries sign its hash, because a pod could otherwise skip a rule.
+func encodeRefPolicy(repoID string, m *margitv1.Manifest) ([]byte, error) {
+	if err := validateRefPolicy(repoID, m); err != nil {
+		return nil, err
+	}
+	return seal(m, refPolicyVersion)
+}
+
+// decodeRefPolicy is Decode for a version 4 manifest of repoID, and refuses
+// every other version. Only tests call it, for the reason encodeRefPolicy gives.
+func decodeRefPolicy(repoID string, b []byte) (*margitv1.Manifest, error) {
+	m, err := open(b, refPolicyVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateRefPolicy(repoID, m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func validateRefPolicy(repoID string, m *margitv1.Manifest) error {
+	if v := m.GetSchemaVersion(); v != refPolicyVersion {
+		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
+	}
+	if err := CheckRefPolicy(m.GetRefPolicy()); err != nil {
+		return fmt.Errorf("%w: %w", ErrCorrupt, err)
+	}
+	if m.GetReview() != nil {
+		if err := CheckReview(repoID, m); err != nil {
+			return fmt.Errorf("%w: review state: %w", ErrCorrupt, err)
+		}
+	}
+	if err := checkUnknown(m); err != nil {
+		return err
+	}
+	return checkRefs(m)
+}

@@ -410,13 +410,15 @@ func TestServeAccountsSignIn(t *testing.T) {
 				if want == 0 {
 					want = route.unavailable
 				}
-				if got.status != want || returnsCredential(got) != (want == http.StatusOK) {
+				if got.status != want || returnsCredential(t, live, got) != (want == http.StatusOK) {
 					t.Errorf("status %d, want %d\n%s", got.status, want, got.body)
 				}
 				if want != http.StatusOK && strings.Contains(log.String(), "alice") {
 					t.Errorf("the log names the subject: %s", log.String())
 				}
 
+				// Load exports a missing record, so count them first.
+				records := countKeys(t, archive, "")
 				cur, err := served(t, b).Load(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -424,8 +426,8 @@ func TestServeAccountsSignIn(t *testing.T) {
 				if n := len(cur.Directory().GetBindings()); n != tc.bindings {
 					t.Errorf("%d bindings, want %d", n, tc.bindings)
 				}
-				if n := countKeys(t, archive, ""); uint64(n) != cur.Directory().GetGeneration() {
-					t.Errorf("%d archive records of %d generations", n, cur.Directory().GetGeneration())
+				if uint64(records) != cur.Directory().GetGeneration() {
+					t.Errorf("%d archive records of %d generations", records, cur.Directory().GetGeneration())
 				}
 			})
 		}
@@ -556,7 +558,7 @@ func TestServeAccountsClosed(t *testing.T) {
 	}
 	for _, name := range []string{"CLI exchange", "forge session"} {
 		route := signInRoutes[name]
-		if got := route.run(t, srv, idp); got.status != route.unavailable || returnsCredential(got) {
+		if got := route.run(t, srv, idp); got.status != route.unavailable || returnsCredential(t, live, got) {
 			t.Errorf("%s: status %d, want %d\n%s", name, got.status, route.unavailable, got.body)
 		}
 	}
