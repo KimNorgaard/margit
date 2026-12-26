@@ -12,9 +12,9 @@ The storage pods gain SSH, OpenFGA and the rest of policy.
 The optional forge adds review and merging to the repository browser and the pull requests it has today.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
-It also shows pull requests, their changes and their comments to signed-in users, who can comment on and close them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on.
+It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on.
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram shows the complete Forge API, of which only [pull requests with their versions, closing them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
+The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
 
 ```mermaid
 flowchart TB
@@ -225,7 +225,7 @@ The Storage API gains rename, transfer, provenance, ref policy, approvals, statu
 - Storage and the forge each refuse delayed requests from before a restore.
     - Storage refuses delayed registrations, approvals and merges, because the operator gives every affected repository a new `restored-` marker ([ADR 0087](adr/0087-review-storage.md#restore)).
     - The forge refuses delayed collaboration writes, which storage never processes.
-      It does so [today](architecture.md#forge-pull-requests) for opening, refreshing, commenting and closing, for listing requests and for reviewer assignments.
+      It does so [today](architecture.md#forge-pull-requests) for opening, refreshing, commenting, closing and editing a description, for listing requests and for reviewer assignments.
       The operator replaces the forge's CSRF key, which makes the intent value of a Forge API write ([ADR 0099](adr/0099-forge-writes-after-restore.md)), the consent value of a listing request ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)) and the token of a browser form stale.
 - Storage verifies identity, permissions and admission independently of PostgreSQL.
   It records the facts needed to enforce independent review and decides whether a fast-forward can commit.

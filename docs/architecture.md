@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, and optional pages to list oneself as a reviewer and to find, assign and remove reviewers, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment, close and edit the description, and optional pages to list oneself as a reviewer and to find, assign and remove reviewers, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -861,11 +861,12 @@ Version 6 adds `parent_id` to `pull_request_comments` ([ADR 0076](adr/0076-pull-
 Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#data)).
 Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for [reviewer listings](#forge-reviewer-listings).
 Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
+Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
-| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject |
+| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at` |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
 | `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject` |
@@ -880,6 +881,8 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 - Every pull request has a current version.
   That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
 - `state` is `open` or `closed`.
+- `description` can be empty.
+  `description_revision` starts at 1, and `description_edited_at` is null exactly at revision 1.
 - `closer_account_id` and `closer_subject` are both set or both null, and only a closed pull request can have them.
   They are null on a closed pull request if an operator closed it by hand, because nothing recorded who did.
   Never fill them in later from other data.
@@ -896,7 +899,7 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
   Its row holds the SHA-384 digest of the request and its result.
-  If `listing_operation` and `assignment_operation` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed.
+  If `listing_operation` and `assignment_operation` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
 - A key with `listing_operation` belongs to a reviewer listing and names no pull request, version or comment.
   The operation is `list`, with the finite expiry it gave in `listing_expires_at`, or `withdraw`, without one.
   `listing_subject` is the login that acted ([ADR 0077](adr/0077-storage-accounts.md#account-and-subject)), and both operations require it.
@@ -911,7 +914,7 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 - A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing nor an assignment.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
   The role that writes them must get only `SELECT` and `INSERT` on those tables, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
-  On `pull_requests` it needs `UPDATE` of `state`, `current_version_id` and the closer columns, and of no other column.
+  On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
 - A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
   An assigner may have no profile.
@@ -1009,6 +1012,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   It needs no comparison, because the comment names a recorded version.
 - Closing a pull request also makes the first three calls, for a retry too, then one database write, and then the last call.
   It compares no branches and moves no ref.
+- Editing a description makes the same calls as closing.
 - Refreshing a pull request makes the same six calls as opening one, and the same four for a retry.
   The lookup of the key also reads the version that the caller expects to be current, and the comparison is of that version's branches.
   If the pull request is closed or has another current version by then, the handler answers 409 without a comparison.
@@ -1024,7 +1028,7 @@ To open a pull request, the handler makes these calls to storage with the caller
 - `pulls.ReadChanges` and `pulls.ReadFilePatch` are the same two reads for a caller in the forge's own process.
   They also ask for the repository again after the comparison, as `pulls.ReadPull` does.
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
-- Opening, refreshing, commenting and closing need an intent value in the header `Margit-Write-Intent`, so that a request from before a restore can be refused ([ADR 0099](adr/0099-forge-writes-after-restore.md)).
+- Opening, refreshing, commenting, closing and editing a description need an intent value in the header `Margit-Write-Intent`, so that a request from before a restore can be refused ([ADR 0099](adr/0099-forge-writes-after-restore.md)).
   The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-write-intent-v1`, the account ID and the repository ID, separated by NUL.
   The forge doesn't store it, and it changes only when the operator replaces the CSRF key.
 - `GET {repo}/write-intent` returns the value after the first three calls and uses no database.
@@ -1034,7 +1038,7 @@ To open a pull request, the handler makes these calls to storage with the caller
 - The request digest doesn't cover the value, so a retry with a new value and the recorded key returns the first result.
 - Cookies are never read, so a browser session can't use the API.
   The [web UI](#web-ui) has pages of its own.
-- `pulls.PostComment` and `pulls.PostClose` are the routes to comment and to close for a caller in the forge's own process.
+- `pulls.PostComment`, `pulls.PostClose` and `pulls.PostDescription` are the routes to comment, to close and to edit a description for a caller in the forge's own process.
   They make the same checks, except that storage confirms write access through a session route and not through the active accounts route, and that the web UI checks its form token in place of an intent value.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
@@ -1043,9 +1047,9 @@ The database code keeps these rules:
 
 - One statement inserts the idempotency key, the pull request and its version, or nothing if the opener's account already used the key in that repository.
   A concurrent request with the same key waits for the first one to end.
-- The digest covers the operation, the title and both refs.
+- The digest covers the operation, the title, both refs and a description that isn't empty.
   It leaves out the OIDs, because a branch can move between a request and its retry.
-- A retry with the same digest returns the pull request as it was opened, with the OIDs recorded then.
+- A retry with the same digest returns the pull request as it was opened, with the OIDs recorded then but the current description.
   A different digest under the same key is a conflict and changes nothing.
 - The pull requests aren't registered in storage, so they never qualify for independent review.
 
@@ -1057,6 +1061,15 @@ Closing has rules of its own:
 - The digest covers the operation, the pull request ID and the version ID.
 - A retry never changes the recorded closer, even from another login of the account.
   The time of the close isn't stored.
+
+Editing the description has rules of its own ([ADR 0105](adr/0105-pull-request-description.md)):
+
+- One statement replaces the text, raises the revision and inserts the key, but only if the account opened the pull request and the revision is the one the caller named.
+  The state doesn't matter.
+  Of two concurrent edits, the second waits for the first and then finds another revision.
+- If the key was used for another request, the transaction rolls back.
+- The digest covers the operation, the pull request ID, the revision and the text.
+- A retry returns the version that was current at the first attempt, but the description and the state as they are now, because the key records neither.
 
 Refreshing adds a version, with these rules:
 
@@ -1292,17 +1305,18 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - In a patch shown as one text, adjacent lines of one kind share one element, and one with more than 10,000 such groups is shown without colors.
   This keeps a patch of very short lines from growing many times larger as HTML.
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
-  A page shows the title, the state, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
+  A page shows the title, the state, the description, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
   The pages show nobody's name, and change nothing unless the pull request forms are on.
 - With `-browser-pull-requests` on, the page of a pull request has a comment form, and each comment has a form to reply to it ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
   An open pull request also has a [close form](spec/14-forge-api.md#610-the-close-form).
+  Its opener gets a [form for the description](spec/14-forge-api.md#619-the-description-form), which is the only place where a page holds raw bidirectional control characters.
   A sign-in then asks storage for a session that can prove write access.
   The session's tokens still only read, so the forge asks storage's write access route with the session itself.
 - Each form needs the origin check of a logout, the form token, and every access check of the API.
   It also has a retry handle, whose checksum binds it to the account, the repository, the action, the version and, for a reply, the parent.
   All of this is checked before the forge looks up the idempotency key.
 - A page after a failed form has an empty form with the same handle, and nothing else from the request.
-  It has no form after a conflict, because the handle can't succeed anymore.
+  It has no form after a conflict, because the handle can't succeed anymore, and never one for a description, because an empty one would erase the text.
   After a reply, the form asks for the parent's ID again.
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.

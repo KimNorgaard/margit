@@ -497,6 +497,21 @@ func TestServeComment(t *testing.T) {
 		t.Errorf("no reply in:\n%s", body)
 	}
 
+	// The session opened the pull request, so the page has the form for its
+	// description.
+	form = fill("describe", url.Values{"description": {"Finds\r\nfiles."}})
+	post("/description", form)
+	post("/description", form)
+	if got, err := pulls.Get(t.Context(), db, otherAccount, pr.ID); err != nil || got.Description != "Finds\nfiles." || got.DescriptionRevision != 2 {
+		t.Errorf("got %+v, %v, want one edit", got, err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET opener_account_id = $1`, otherAccount); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := getPage(t, base, path, session); strings.Contains(body, "describe") || !strings.Contains(body, "Finds\nfiles.</div>") {
+		t.Errorf("want the description without a form for another opener:\n%s", body)
+	}
+
 	// An API comment under the key of a close form makes that form useless. The
 	// page must not claim that the pull request changed, because it is still open.
 	used := fill("close", url.Values{})

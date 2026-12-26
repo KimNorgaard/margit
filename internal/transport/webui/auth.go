@@ -149,6 +149,12 @@ type Auth struct {
 	// version, or because the key was used for another request.
 	ClosePull func(ctx context.Context, c *client.Client, p ClosePost) error
 
+	// EditDescription replaces the description of a pull request, and is set or nil
+	// together with AddComment. The rules are the same, except that status 409
+	// means that the form stored nothing, because the description has another
+	// revision or the key was used for another request.
+	EditDescription func(ctx context.Context, c *client.Client, p DescriptionPost) error
+
 	// ListReviewer lists the visitor as a reviewer in a repository or renews the
 	// listing, and WithdrawReviewer removes it. They are set or nil together with
 	// AddComment, and their rules are the same, except that status 409 means that

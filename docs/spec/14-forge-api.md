@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe and close pull requests, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request opened through this version of the API never counts for independent review.
 
@@ -53,7 +53,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open, refresh or close a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh is closed or has another current version, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh is closed or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
   This includes the response to a POST and to its retry.
 
 A diff needs no second check of the repository.
@@ -79,12 +79,13 @@ Another person can use the same key, and a second login of the same account can 
 - A server MUST make every check of section 4 again before it answers a retry, because knowing a key proves nothing about the caller.
 - A server MUST look the key up before it compares the branches, so that a retry succeeds after a branch was deleted or moved.
 - A server MUST look the key up again, after another check of write access, before it answers that the branches can't be compared, because another attempt can have opened the pull request or added the version since the first lookup.
-- A server MUST answer a retry with the status and body of the first success, even if the pull request has been refreshed or closed since.
+- A server MUST answer a retry with the status and body of the first success, even if the pull request has been refreshed or closed since, except for the description fields of section 6.3 and the `state` in the answer to an edit.
+  Those are as they are now, because earlier descriptions aren't kept and a key doesn't record the state.
 - A server MUST refuse with 409 a request that uses a key again with other values, for another pull request or on another route.
-  For a comment, a close and a refresh this comes before the 404 of sections 6.6 to 6.8, so a client that reuses a key learns that even if the version it names doesn't exist.
+  For a comment, a close, a refresh and an edit this comes before the 404 of sections 6.6 to 6.8 and 6.18, so a client that reuses a key learns that even if the version it names doesn't exist.
   For an assignment and a removal it comes before the 404, the 422 and the 409 for a closed pull request of section 6.14, except for a handle that nobody can have.
   A path whose pull request ID isn't a ULID is an unknown path, and the server answers it with 404 without looking the key up.
-- A server MUST NOT acknowledge a pull request, a version, a comment or a close before PostgreSQL has committed it durably together with its key.
+- A server MUST NOT acknowledge a pull request, a version, a comment, a close or a description before PostgreSQL has committed it durably together with its key.
 
 After a 503 or a lost reply the change may have been made, and the client sends the request again with the same key and the same intent value (section 5.1).
 The same goes for a 401, 403, 404 or 429, because the last check of section 4 comes after the commit.
@@ -99,7 +100,7 @@ The restored database can lack the key of a request that already took effect, so
 It could then repeat a comment, close a pull request that was open again, or assign a reviewer who was removed.
 Storage can't refuse it either, because these changes are only in the forge's database.
 
-Every POST of sections 6.1, 6.6 to 6.8 and 6.14 and the DELETE of section 6.14 therefore carry an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
+Every POST of sections 6.1, 6.6 to 6.8, 6.14 and 6.18 and the DELETE of section 6.14 therefore carry an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
 The client gets it from `GET /-/forge/v1/repos/{org}/{repo}/write-intent`, which answers 200 and `{"intent":"<value>"}`, and sends it in the header `Margit-Write-Intent`.
 
 The value is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
@@ -110,7 +111,7 @@ The routes of section 6.11 and the forms of the web UI have values of their own 
 
 - A server MUST make the checks of section 4 for a write before it returns or checks an intent value, because the value proves nothing about the caller.
 - A server MUST NOT change anything when it answers the GET.
-- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7, 6.8 or 6.14 and a DELETE of section 6.14 that doesn't have exactly one well-formed intent value.
+- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7, 6.8, 6.14 or 6.18 and a DELETE of section 6.14 that doesn't have exactly one well-formed intent value.
 - A server MUST compare the intent value in constant time before it looks the key up or compares branches, and answer a wrong one with 409 and the message `intent value is stale`, even if the key is recorded, because the record can come from a restored backup.
 - A server MUST NOT let the intent value decide whether a request is a retry, because a client that lost a reply could then never learn the outcome with a new value.
 
@@ -131,6 +132,8 @@ The same goes for a request that was first sent without the header, to a server 
 The client then tells the person that the outcome is unknown, gets a new value, and asks storage for the account ID and the repository ID again.
 If both are those of the first send, it asks the person to confirm again and sends the same request and key with the new value.
 The answer is the first result if the key is recorded, and otherwise the server handles the request as new.
+An edit of section 6.18 is an exception, because a restored database can have another text under the same revision.
+The client reads the description again and lets the person make a new edit with a new key.
 
 - A client MUST NOT retry with a new intent value when the account ID or the repository ID differs from that of the first send or wasn't stored, because the key is unknown under other IDs and the server would make the change again.
 
@@ -147,20 +150,23 @@ The answer is the first result if the key is recorded, and otherwise the server 
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/close` | An account and write access | 200 and a pull request |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions` | An account and write access | 201 and a pull request |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments` | An account and write access | 201 and a comment |
+| `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/description` | The account that opened it, and write access | 200 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments` | Read access | 200 and a page of comments |
 
 ### 6.1. Opening
 
-The body has three fields, and all of them are required.
+The body has four fields, and all but `description` are required.
 
 | Field | Value |
 | --- | --- |
 | `title` | 1 to 256 characters without NUL |
+| `description` | Text without NUL, empty if the field is missing |
 | `source_ref` | Full name of the branch with the change, such as `refs/heads/topic`, at most 1000 bytes |
 | `target_ref` | Full name of the branch to merge into, at most 1000 bytes |
 
 The two names differ and both start with `refs/heads/`.
 A value that breaks these rules is 422.
+Only the limit of 16 KiB on the whole request (section 3) bounds the length of the description.
 A branch whose name isn't valid UTF-8 can't be named in JSON, so no pull request can use it.
 
 The server compares the branches with the caller's token ([Spec 13, Storage API](13-storage-api.md), section 8.6), with the target as `base` and the source as `head`.
@@ -215,6 +221,9 @@ This is the response to a GET of one pull request.
   "title": "Add search",
   "state": "open",
   "created_at": "2026-12-23T12:00:00.123456Z",
+  "description": "Finds a file by its name.",
+  "description_revision": 2,
+  "description_edited_at": "2026-12-23T13:00:00.123456Z",
   "independent_review_eligible": false,
   "version": {
     "id": "01JV...",
@@ -231,6 +240,12 @@ This is the response to a GET of one pull request.
 
 IDs are ULIDs, and `state` is `open` or `closed`.
 
+`description` is empty if there is none.
+It belongs to the pull request and not to a version.
+`description_revision` is 1 for a new pull request and one higher after each edit (section 6.18).
+`description_edited_at` is the time of the last edit, and missing before the first one.
+The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
+
 `independent_review_eligible` says whether approvals of the pull request can ever count as independent review.
 For that, storage has to record who opened the pull request at the moment it is opened, and storage can't do that yet.
 Registering it later would rest on the forge's word alone.
@@ -241,7 +256,7 @@ Registering it later would rest on the forge's word alone.
 
 ### 6.4. Listing
 
-The list holds open and closed pull requests, each as in section 6.3 with its current version, but without `outdated`.
+The list holds open and closed pull requests, each as in section 6.3 with its current version, but without `outdated` and `description`.
 The body has one field, `pull_requests`, which is an empty list when there are none.
 
 The commits in the list are the recorded ones, and the branches can have left them.
@@ -812,17 +827,71 @@ Its page asks for the handle again under a new form token, and sending that form
 If the restored database lacks the key, it assigns or removes the person again.
 The page therefore tells the visitor to look at who is assigned first.
 
+### 6.18. Editing the description
+
+The person who opened a pull request can replace its description, from any login of their account and in every state.
+They need write access like for every other change.
+Nobody else can, and a writer who disagrees can comment.
+
+The body has two required fields.
+
+| Field | Value |
+| --- | --- |
+| `description` | The whole new text without NUL, which can be empty |
+| `description_revision` | The revision that the text was edited from, an integer from 1 to 2147483647 |
+
+A missing or `null` field and a value that breaks these rules are 422, and a value of another JSON type is 400.
+The client names the revision so that two edits at once don't replace each other unseen.
+
+The response is the pull request as in section 6.3, without `outdated`.
+When several of these answers apply, the first one counts.
+
+| Case | Answer |
+| --- | --- |
+| The key was used for another request | 409 |
+| The key was used for this edit | 200, and nothing changes |
+| The repository has no such pull request | 404 |
+| The caller didn't open it | 403 |
+| The description has another revision | 409 with the message `the description has changed` |
+
+The 403 says that the caller isn't the opener, and nothing else in a response says who is.
+Earlier texts aren't kept.
+
+- A server MUST look the pull request up by the repository ID and the pull request ID together, because an edit could otherwise reach another repository.
+- A server MUST check the opener's account ID and the revision in the same atomic step that stores the text and raises the revision, and MUST NOT change anything if either differs, because another edit can come after a separate check.
+
+### 6.19. The description form
+
+The web UI has a form to edit the description, under the same flag as the comment form.
+Only the page for the person who opened the pull request has it, and it makes the same record as section 6.18.
+
+The form sends `POST /{org}/{repo}/pulls/{id}/description` as `application/x-www-form-urlencoded`.
+It has the fields `csrf`, `idempotency_key` and `context` of section 6.9, `description_revision` and `description`, and no others.
+`context` has the revision in the place of the version ID, and the action is `description`.
+The forge turns CRLF into LF as in section 6.9.
+Section 6.9's requirements for a form apply to this one too.
+
+The form holds the stored text exactly, escaped for HTML, also where the page replaces characters that change the direction of text.
+Saving it would otherwise change the text.
+
+- A forge MUST NOT put this form or its handle in an error page, because an empty form would erase the text, and after a restore the same revision can be another text.
+
+An edit that was stored redirects with 303 to the page of the pull request, and so does its retry.
+Every other answer is a page that links to the pull request, with the statuses of section 6.9.
+A 409 means that this form stored nothing, because the description has another revision or the key was used for another request.
+A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the text may have been stored.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8 or 6.14 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8, 6.14 or 6.18 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
-| 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account |
+| 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the pull request whose reviewers to change is closed, or the intent value or the consent value is stale |
+| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the pull request whose reviewers to change is closed, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12 or 6.13, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13 or 6.18, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -844,7 +913,7 @@ That is more than it can do with a browser session, whose tokens only read ([Spe
 The forge serves plain HTTP, so TLS has to end in front of it.
 
 A pull request is a record of the forge and proves nothing to storage.
-Whoever can write to the forge's database can change who opened, refreshed or closed one or what a comment says, and for that reason storage never counts such a record as evidence.
+Whoever can write to the forge's database can change who opened, refreshed or closed one or what a comment or a description says, and for that reason storage never counts such a record as evidence.
 
 ## 9. Not specified yet
 
@@ -867,3 +936,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).
 - [ADR 0099](../adr/0099-forge-writes-after-restore.md).
+- [ADR 0105](../adr/0105-pull-request-description.md).

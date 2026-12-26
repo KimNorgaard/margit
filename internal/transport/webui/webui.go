@@ -339,6 +339,7 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 			if auth.AddComment != nil {
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/comments", h.postComment)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/close", h.postClose)
+				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/description", h.postDescription)
 			}
 			if auth.ListReviewer != nil {
 				mux.HandleFunc("GET /{org}/{repo}/reviewers", h.page((*handler).reviewerListing))

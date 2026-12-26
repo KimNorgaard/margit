@@ -88,6 +88,40 @@ func PostClose(ctx context.Context, db *sql.DB, storage *client.Client, p CloseP
 	return err
 }
 
+// DescriptionPost is a description that a signed-in visitor sends with a form of
+// the web UI. All its strings come from the visitor's request.
+type DescriptionPost struct {
+	Org, Repo, PullRequestID string
+
+	// Revision is the one that the visitor edited, in decimal.
+	Revision string
+
+	IdempotencyKey, Description string
+
+	// Confirm and WriteAccess are those of CommentPost.
+	Confirm     func(accountID, repositoryID string) error
+	WriteAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+// PostDescription is the API's route to edit a description, for the web UI. It
+// differs from it as PostComment does from its route, and its errors follow the
+// same rules. Status 409 means that p stored nothing. After any other error but
+// one from Confirm, the text may be stored.
+func PostDescription(ctx context.Context, db *sql.DB, storage *client.Client, p DescriptionPost) error {
+	c := call{client: storage, org: p.Org, repo: p.Repo}
+	editor, repositoryID, err := c.sessionWriter(ctx, p.Confirm, p.WriteAccess)
+	if err != nil {
+		return err
+	}
+	req, err := newEdit(p.IdempotencyKey, p.Description, p.Revision)
+	if err != nil {
+		return err
+	}
+	req.Editor, req.RepositoryID, req.PullRequestID = editor, repositoryID, p.PullRequestID
+	_, err = c.editDescription(ctx, db, req)
+	return err
+}
+
 // sessionWriter is writer for a visitor with a session. confirm and writeAccess
 // are those of CommentPost.
 func (c call) sessionWriter(ctx context.Context, confirm func(accountID, repositoryID string) error, writeAccess func(context.Context) (string, error)) (Actor, string, error) {

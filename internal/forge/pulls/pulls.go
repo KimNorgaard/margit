@@ -71,7 +71,15 @@ type PullRequest struct {
 	Title            string
 	State            string // open or closed
 	CreatedAt        time.Time
-	Version          Version
+
+	// Description is the current text, whichever version Version is. Its revision
+	// is 1 when the pull request is opened, and EditedAt is null until the first
+	// edit.
+	Description         string
+	DescriptionRevision int64
+	DescriptionEditedAt sql.NullTime
+
+	Version Version
 }
 
 // OpenRequest is the input of Open and Replay. The title, the refs and the key
@@ -82,6 +90,7 @@ type OpenRequest struct {
 	IdempotencyKey string // 1 to 255 visible ASCII characters
 
 	Title                string
+	Description          string // can be empty
 	SourceRef, TargetRef string
 
 	// The tips and their merge base come from one manifest snapshot. Replay
@@ -98,9 +107,10 @@ type OpenRequest struct {
 //
 // The idempotency key belongs to the opener's account and the repository, and
 // AddComment, Close and Refresh use the same keys. A concurrent request can use
-// it after Replay missed. If that was for the same title and refs, Open returns
-// the pull request as it was first opened, even if the OIDs or the login differ
-// now. Otherwise it returns ErrConflict.
+// it after Replay missed. If that was for the same title, description and refs,
+// Open returns the pull request as it was first opened, but with the description
+// that it has now, even if the OIDs or the login differ. Otherwise it returns
+// ErrConflict.
 //
 // After any other error the pull request may exist, because the reply to the
 // commit can be lost. Retrying with the same key is safe. If the schema doesn't
@@ -115,7 +125,7 @@ func Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
 		_, err := tx.ExecContext(ctx, insertPull,
 			r.RepositoryID, newID(now), newID(now), r.Opener.AccountID, []byte(r.Opener.Subject),
 			[]byte(r.SourceRef), []byte(r.TargetRef), r.SourceOID, r.TargetOID, r.MergeBaseOID,
-			r.IdempotencyKey, r.digest(), r.Title)
+			r.IdempotencyKey, r.digest(), r.Title, r.Description)
 		if err != nil {
 			return fmt.Errorf("pulls: insert: %w", err)
 		}
@@ -130,8 +140,8 @@ func Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
 
 // Replay returns what Open returned for the same request, or ErrNotFound if
 // the opener hasn't used the idempotency key in the repository. If the key was
-// used for another title, other refs or another operation, it returns
-// ErrConflict.
+// used for another title or description, other refs or another operation, it
+// returns ErrConflict.
 //
 // The caller has authenticated the opener and checked write access for this
 // request, but hasn't compared the branches. Replay ignores the OIDs of r, so a
@@ -290,6 +300,9 @@ func (r OpenRequest) check() error {
 	if err := checkText("title", r.Title); err != nil {
 		return err
 	}
+	if err := checkDescription(r.Description); err != nil {
+		return err
+	}
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return err
 	}
@@ -320,9 +333,14 @@ func checkKey(key string) error {
 }
 
 // digest covers only what the caller sent. The OIDs are left out, because a
-// branch can move between a request and its retry.
+// branch can move between a request and its retry. An empty description is left
+// out too, because the digests from before descriptions have none.
 func (r OpenRequest) digest() []byte {
-	return digestOf("open", r.SourceRef, r.TargetRef, r.Title)
+	fields := []string{"open", r.SourceRef, r.TargetRef, r.Title}
+	if r.Description != "" {
+		fields = append(fields, r.Description)
+	}
+	return digestOf(fields...)
 }
 
 // digestOf hashes an operation and its fields. NUL separates them
@@ -362,11 +380,12 @@ WITH claimed AS (
 	RETURNING repository_id, pull_request_id, id, author_account_id, author_subject
 )
 INSERT INTO margit_collaboration.pull_requests
-	(repository_id, id, opener_account_id, opener_subject, title, current_version_id)
-SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::text, id FROM version`
+	(repository_id, id, opener_account_id, opener_subject, title, description, current_version_id)
+SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::text, $14::text, id FROM version`
 
 const selectPull = `
 SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.state, p.created_at,
+	p.description, p.description_revision, p.description_edited_at,
 	v.id, v.author_account_id, v.author_subject, v.source_ref, v.target_ref,
 	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at
 FROM margit_collaboration.pull_requests p
@@ -384,6 +403,7 @@ func scan(row interface{ Scan(dest ...any) error }) (PullRequest, error) {
 	var pr PullRequest
 	v := &pr.Version
 	err := row.Scan(&pr.RepositoryID, &pr.ID, &pr.Opener.AccountID, &pr.Opener.Subject, &pr.Title, &pr.State, &pr.CreatedAt,
+		&pr.Description, &pr.DescriptionRevision, &pr.DescriptionEditedAt,
 		&v.ID, &v.Author.AccountID, &v.Author.Subject, &v.SourceRef, &v.TargetRef,
 		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {

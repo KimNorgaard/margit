@@ -1760,6 +1760,8 @@ Version 8 adds the columns `listing_operation`, `listing_expires_at` and `listin
 They are null on every existing key.
 Version 9 adds the columns `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for reviewer assignments.
 They are null on every existing key.
+Version 10 adds the columns `description`, `description_revision` and `description_edited_at` to `pull_requests`.
+Existing pull requests get an empty description.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 but an earlier build served the API, because older blocks have no grants on the reviewer tables.
@@ -1771,6 +1773,7 @@ Also run it if the schema already has version 9 but an earlier build served the 
   Without the one on `pull_request_comments`, adding and listing comments is 503.
   Without `UPDATE` on `state` and the closer columns, only closing is 503.
   Without `UPDATE` on `current_version_id`, only refreshing is 503.
+  Without those on the three description columns, every route that returns a pull request or a diff is 503.
   Without those on `reviewer_listings` and `reviewer_assignments`, the reviewer routes are 503, except `GET {repo}/reviewers/self`, which returns the consent value without using the database.
   Earlier builds with version 5 had a block without one or both of these grants, so run the block again if you used it.
   Successful reads therefore don't show that the upgrade is complete.
@@ -1943,7 +1946,7 @@ The forge accepts one value of each of its other secrets:
 | Secret | Effect of replacing it |
 |---|---|
 | Login key | Sign-ins in progress fail, and the user starts again |
-| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment or close from such a page is refused once, and the answer has a new form. The [pull request API](#pull-request-api) refuses every earlier intent and consent value with 409 |
+| CSRF key | Sign-out from a page loaded before the change is refused until the page is reloaded. A comment or close from such a page is refused once, and the answer has a new form. A description is refused, and the answer links to the pull request. The [pull request API](#pull-request-api) refuses every earlier intent and consent value with 409 |
 | OIDC client secret | Sign-ins fail on pods whose secret the IdP doesn't accept, so let the IdP accept both during the rollout if it can |
 
 None of them ends a session.
@@ -2064,12 +2067,13 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open, list, read, refresh and close pull requests, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list, read, refresh and close pull requests, edit their descriptions, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and turning it on also turns on the web UI's [pull request pages](#pull-request-pages).
 
 These pull requests are never eligible for independent review, not even after an upgrade, because storage doesn't record who opened them.
 There is no approval or merge yet.
 Any person with an account and write access can close a pull request, and nothing opens it again.
+Only the person who opened it can edit its description.
 The same people can refresh one after a push, which adds a version with the new commits and keeps the earlier ones.
 Comments can't be changed or removed through the API, and responses don't name their authors.
 A diff lists commits and changed files, or is a patch of at most 1 MiB for `Accept: text/plain`.
@@ -2082,10 +2086,10 @@ Upgrade every storage pod before the forge, because this route is 422 for every 
 
 The API needs all of these:
 
-- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh or close a pull request, comment or use the reviewer routes.
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe or close a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
-  While storage has no secret or another one, every attempt to open, refresh or close a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 9.
+  While storage has no secret or another one, every attempt to open, refresh, describe or close a pull request or to comment is 503, and so is every reviewer route.
+- The [forge database](#forge-database) at schema version 10.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
@@ -2093,9 +2097,11 @@ The API needs all of these:
   BEGIN;
   REVOKE SELECT, INSERT ON margit_collaboration.pull_requests FROM forge_serve;
   GRANT
-    SELECT (repository_id, id, opener_account_id, opener_subject, title, state, current_version_id, created_at),
-    INSERT (repository_id, id, opener_account_id, opener_subject, title, current_version_id),
-    UPDATE (state, current_version_id, closer_account_id, closer_subject)
+    SELECT (repository_id, id, opener_account_id, opener_subject, title, state, current_version_id, created_at,
+      description, description_revision, description_edited_at),
+    INSERT (repository_id, id, opener_account_id, opener_subject, title, description, current_version_id),
+    UPDATE (state, current_version_id, closer_account_id, closer_subject,
+      description, description_revision, description_edited_at)
     ON margit_collaboration.pull_requests TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
@@ -2121,9 +2127,9 @@ The API needs all of these:
 
   The role can't insert `state` or the closer columns, so every pull request it creates is open and has no closer.
   Closing needs `UPDATE` on those three columns and sets them together.
-  Refreshing needs it on `current_version_id`.
+  Refreshing needs it on `current_version_id`, and editing a description on the three description columns.
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
-  They can also make another version of the same pull request the current one.
+  They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
   On the reviewer tables, the role can't change whom a listing or an assignment names.
   It can't read the assigner in `reviewer_assignments`, or the subject that assigned or removed a reviewer in `idempotency_keys`.
@@ -2147,9 +2153,13 @@ The API needs all of these:
     ('profiles', 'SELECT', '{*}'),
     ('profiles', 'INSERT', '{*}'),
     ('pull_requests', 'SELECT',
-      '{repository_id, id, opener_account_id, opener_subject, title, state, current_version_id, created_at}'),
-    ('pull_requests', 'INSERT', '{repository_id, id, opener_account_id, opener_subject, title, current_version_id}'),
-    ('pull_requests', 'UPDATE', '{state, current_version_id, closer_account_id, closer_subject}'),
+      '{repository_id, id, opener_account_id, opener_subject, title, state, current_version_id, created_at,
+        description, description_revision, description_edited_at}'),
+    ('pull_requests', 'INSERT',
+      '{repository_id, id, opener_account_id, opener_subject, title, description, current_version_id}'),
+    ('pull_requests', 'UPDATE',
+      '{state, current_version_id, closer_account_id, closer_subject,
+        description, description_revision, description_edited_at}'),
     ('pull_request_versions', 'SELECT', '{*}'),
     ('pull_request_versions', 'INSERT', '{*}'),
     ('pull_request_comments', 'SELECT', '{*}'),
@@ -2198,7 +2208,7 @@ The forge refuses to start if it equals the session secret, the login key or the
 It reads the file only at startup.
 To rotate the secret, let storage accept the old and the new one, roll out the forge with the new one, and then remove the old one from storage.
 
-Every request that opens, refreshes, comments on or closes a pull request needs an intent value in the header `Margit-Write-Intent` ([Spec 14](spec/14-forge-api.md#51-the-intent-value), [ADR 0099](adr/0099-forge-writes-after-restore.md)).
+Every request that opens, refreshes, comments on, describes or closes a pull request needs an intent value in the header `Margit-Write-Intent` ([Spec 14](spec/14-forge-api.md#51-the-intent-value), [ADR 0099](adr/0099-forge-writes-after-restore.md)).
 Get it with the same access token before you decide on the change:
 
 ```sh
@@ -2210,7 +2220,7 @@ One value serves every change of one account in one repository, until the forge'
 Assigning and removing a reviewer need it too, but listing oneself needs [another value](#reviewers).
 In the examples below, the file `auth-header` holds the caller's access token as `Authorization: Bearer <token>`.
 
-Generate an idempotency key once for each pull request, each comment, each refresh and each close, and keep it until the request has succeeded:
+Generate an idempotency key once for each pull request, each comment, each refresh, each edit and each close, and keep it until the request has succeeded:
 
 ```sh
 uuidgen > idempotency-key
@@ -2250,9 +2260,26 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 
 To reply to a comment, add its `id` to the body as `parent_id`, with the `version_id` that it is on.
 
+To give the pull request a description, add `description` to the body that opens it, or replace the text later as the same person.
+Set `revision` to the `description_revision` of the pull request that you read, and generate a separate key:
+
+```sh
+uuidgen > description-idempotency-key
+```
+
+```sh
+curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(cat description-idempotency-key)" \
+  -H "Margit-Write-Intent: $(cat write-intent)" \
+  -d "{\"description_revision\":$revision,\"description\":\"Finds a file by its name.\"}" \
+  "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id/description"
+```
+
+A 409 with `the description has changed` means that somebody edited it since, for example in the browser.
+
 - After a 429, a 503 or a lost reply, send the same request with the same key and intent value again.
   A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.
-  The retry returns the first result if the first attempt succeeded.
+  The retry returns the first result if the first attempt succeeded, but the description as it is now.
   A caller who loses access during a request can get a 401, 403 or 404 after the change was stored, and the same retry returns the result once they have access again.
 - A 409 with `intent value is stale` has one of three causes:
     - The CSRF key was replaced since the client got the value.
@@ -2260,11 +2287,12 @@ To reply to a comment, add its `id` to the body as `parent_id`, with the `versio
     - The value is for another repository.
 
   If the client sent the key before and got no success, the change may exist, so it must follow the [retry rules of Spec 14](spec/14-forge-api.md#51-the-intent-value) and not only get a new value.
+  It must never send an edit of a description again, because a restored database can have another text at the same revision.
 - Builds before the intent value ignore the header.
   After a restore, turn the API on only when every forge pod runs a build that checks it.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening or refreshing a pull request makes up to six Storage API calls, and closing one or commenting makes four.
+- Opening or refreshing a pull request makes up to six Storage API calls, and closing one, commenting or editing a description makes four.
   Getting an intent value makes three.
   Reading a pull request makes four, or five if the first 100 branches of the repository don't show whether its version is outdated.
   Reading a diff and each kind of list of pull requests or comments make three.
@@ -2434,7 +2462,7 @@ It also shows the diff of that version, of all its commits or of a selected one.
 If the diff can't be read, the page has a notice in its place, and unless the diff is only too large the log has a `pull request page without a diff` line.
 If the page can't show the diff but knows the files, it links to a list of the changed files, and each text file there links to its diff.
 A link to that list keeps showing the same version after a refresh.
-Opening and refreshing need the API, and so do commenting and closing unless the [pull request forms](#pull-request-forms) are on.
+Opening and refreshing need the API, and so do commenting, closing and editing a description unless the [pull request forms](#pull-request-forms) are on.
 The pages need no flag, grant or secret besides those for the API.
 
 | Status | Meaning |
@@ -2458,13 +2486,14 @@ The pages need no flag, grant or secret besides those for the API.
 #### Pull request forms
 
 Signed-in users with an account and write access can comment on the current version of a pull request in the browser, reply to its comments and close it ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
+Whoever opened the pull request can also edit its description ([ADR 0105](adr/0105-pull-request-description.md)).
 Nothing opens a closed pull request again.
 They can also [list themselves as reviewers](#reviewer-listing-page) and [find, assign and remove reviewers](#reviewers-page).
 Opening, refreshing and approving in the browser are not built yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply and close, the reviewer listing page and the reviewers page. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply, close and edit the description, the reviewer listing page and the reviewers page. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
 
 Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access` and `/-/sessions/active-accounts`, and wait until no older pod runs.
 With the flag on, a sign-in, the reviewer listing page, the reviewers page or a form that reaches an older pod is 503.
@@ -2479,8 +2508,8 @@ To go back to an older storage build, remove the flag from every forge pod first
   If the user may not write, or a call fails in another way, the page stays readable with a note in place of the forms.
   Only a failed call leaves a `pull request page without a comment form` line in the log.
   In that line, `no_route=true` means that a storage pod lacks the route.
-- Posting a comment or closing makes five calls, the session's included, and counts toward the web UI's limit of 16 pages at once.
-- The log has a `comment failed` or `close failed` line for each 503, and a `comment refused` or `close refused` line for every other refusal.
+- Posting a comment, closing or saving a description makes five calls, the session's included, and counts toward the web UI's limit of 16 pages at once.
+- The log has a `comment failed`, `close failed` or `description failed` line for each 503, and the same with `refused` for every other refusal.
   None has the text, the account or the repository.
 
 After a 401, 403, 404, 429, 503 or a lost reply, the comment may exist.
@@ -2493,6 +2522,10 @@ If the user enters the ID of another comment, the retry is refused and the form 
 After the same answers to a close, the pull request may be closed, and the page has a button that sends the same close again.
 A 409 means that this form closed nothing.
 Either the pull request was closed by another request or refreshed after the page was loaded, or the form's key was already used for another request, such as one through the API.
+
+After the same answers to an edit of the description, the text may be stored, and the page links to the pull request, which shows it.
+It has no form, because an empty one would erase the text.
+A 409 means that the form stored nothing, usually because the description was edited in another tab.
 
 #### Reviewer listing page
 

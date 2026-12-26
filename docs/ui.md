@@ -54,6 +54,7 @@ Signed-in users can list pull requests, read the changes in the current version 
   The Changes page has the `git diff` command to run in a clone.
 
 With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version, and one to close it while it is open ([how they work](deployment.md#pull-request-forms)).
+Whoever opened it can edit the description there.
 
 - Each comment shows its ID and has a Reply control that opens a form under it, without JavaScript.
   A reply names the ID of the comment it answers, with a link if that comment is on the same page.

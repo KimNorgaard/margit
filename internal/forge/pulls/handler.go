@@ -85,6 +85,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/close", h.route(h.closePull))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions", h.route(h.refreshPull))
+	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/description", h.route(h.editDescription))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file", h.route(h.getFilePatch))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
@@ -229,6 +230,9 @@ func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
 	list := listBody{PullRequests: make([]pullBody, len(prs))}
 	for i, pr := range prs {
 		list.PullRequests[i] = body(pr)
+
+		// A hundred descriptions can be 1.6 MB.
+		list.PullRequests[i].Description = nil
 	}
 	if more {
 		q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {prs[limit-1].ID}}
@@ -285,6 +289,43 @@ func (c call) close(ctx context.Context, db *sql.DB, req CloseRequest) (PullRequ
 	}
 	if closeErr != nil {
 		return PullRequest{}, databaseError(closeErr)
+	}
+	return pr, nil
+}
+
+func (h *handler) editDescription(r *http.Request, c call) (int, any, error) {
+	// The body comes first, as in openPull.
+	req, err := readEdit(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx := r.Context()
+	req.Editor, req.RepositoryID, err = h.intentWriter(ctx, c, r.Header)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.PullRequestID = r.PathValue("id")
+	pr, err := c.editDescription(ctx, h.db, req)
+	return http.StatusOK, body(pr), err
+}
+
+// editDescription is EditDescription with the checks that don't depend on how
+// the caller proved write access, as close is for Close.
+func (c call) editDescription(ctx context.Context, db *sql.DB, req EditRequest) (PullRequest, error) {
+	if !ulid.MatchString(req.PullRequestID) {
+		return PullRequest{}, databaseError(ErrNotFound)
+	}
+	pr, editErr := EditDescription(ctx, db, req)
+
+	// Each of these tells the caller about the pull request or an earlier request.
+	if editErr == nil || errors.Is(editErr, ErrConflict) || errors.Is(editErr, ErrNotFound) ||
+		errors.Is(editErr, ErrNotOpener) || errors.Is(editErr, ErrDescriptionChanged) {
+		if err := c.checkRead(ctx, req.RepositoryID); err != nil {
+			return PullRequest{}, err
+		}
+	}
+	if editErr != nil {
+		return PullRequest{}, databaseError(editErr)
 	}
 	return pr, nil
 }
@@ -670,16 +711,17 @@ func readOpen(r *http.Request) (OpenRequest, error) {
 	// ponytail: refs are JSON strings, so a branch whose name isn't UTF-8 can't
 	// be used. Add raw fields, as in the Storage API, if somebody needs one.
 	var in struct {
-		Title     string `json:"title"`
-		SourceRef string `json:"source_ref"`
-		TargetRef string `json:"target_ref"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		SourceRef   string `json:"source_ref"`
+		TargetRef   string `json:"target_ref"`
 	}
 	key, err := readPost(r, &in)
 	if err != nil {
 		return OpenRequest{}, err
 	}
 
-	req := OpenRequest{IdempotencyKey: key, Title: in.Title, SourceRef: in.SourceRef, TargetRef: in.TargetRef}
+	req := OpenRequest{IdempotencyKey: key, Title: in.Title, Description: in.Description, SourceRef: in.SourceRef, TargetRef: in.TargetRef}
 	if err := req.check(); err != nil {
 		return OpenRequest{}, invalid(err)
 	}
@@ -751,6 +793,43 @@ func newClose(key, versionID string) (CloseRequest, error) {
 		return CloseRequest{}, invalid(err)
 	}
 	return CloseRequest{Version: VersionRef{VersionID: versionID}, IdempotencyKey: key}, nil
+}
+
+// readEdit reads and checks what the client sends to edit a description. The
+// pull request ID is in the path, and the caller checks it.
+func readEdit(r *http.Request) (EditRequest, error) {
+	var in struct {
+		Description *string        `json:"description"`
+		Revision    jsontext.Value `json:"description_revision"`
+	}
+	key, err := readPost(r, &in)
+	if err != nil {
+		return EditRequest{}, err
+	}
+	if k := in.Revision.Kind(); k == jsontext.KindNull || k == jsontext.KindInvalid { // A missing field has no kind.
+		return EditRequest{}, &refusal{http.StatusUnprocessableEntity, "description_revision is required"}
+	} else if k != jsontext.KindNumber {
+		return EditRequest{}, &refusal{http.StatusBadRequest, "invalid JSON: description_revision must be a number"}
+	}
+	if in.Description == nil {
+		return EditRequest{}, &refusal{http.StatusUnprocessableEntity, "description is required, and can be empty"}
+	}
+	return newEdit(key, *in.Description, string(in.Revision))
+}
+
+// newEdit checks what the client sends to edit a description, whatever encoding
+// it came in. The caller has checked the size of the request.
+func newEdit(key, description, revision string) (EditRequest, error) {
+	// Zero is refused below.
+	n, err := strconv.ParseInt(revision, 10, 64)
+	if err != nil {
+		n = 0
+	}
+	req := EditRequest{Description: description, Revision: n, IdempotencyKey: key}
+	if err := req.check(); err != nil {
+		return EditRequest{}, invalid(err)
+	}
+	return req, nil
 }
 
 // readPage reads the query of a list. cursor is "" for the first page.
@@ -825,6 +904,10 @@ func databaseError(err error) error {
 		return &refusal{http.StatusConflict, "the pull request is already closed"}
 	case errors.Is(err, ErrStale):
 		return &refusal{http.StatusConflict, "version_id is not the current version of the pull request"}
+	case errors.Is(err, ErrNotOpener):
+		return &refusal{http.StatusForbidden, "only the person who opened the pull request can edit its description"}
+	case errors.Is(err, ErrDescriptionChanged):
+		return &refusal{http.StatusConflict, "the description has changed"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("pulls: the database took too long")
 	}
@@ -846,6 +929,12 @@ type pullBody struct {
 	Title        string    `json:"title"`
 	State        string    `json:"state"`
 	CreatedAt    time.Time `json:"created_at"`
+
+	// Description is nil in a list. DescriptionEditedAt is nil before the first
+	// edit.
+	Description         *string    `json:"description,omitzero"`
+	DescriptionRevision int64      `json:"description_revision"`
+	DescriptionEditedAt *time.Time `json:"description_edited_at,omitzero"`
 
 	// IndependentReviewEligible is false for every pull request, because none
 	// is registered in storage and registration can't be added later.
@@ -872,8 +961,13 @@ type versionBody struct {
 // an account ID or a subject.
 func body(pr PullRequest) pullBody {
 	v := pr.Version
+	var editedAt *time.Time
+	if pr.DescriptionEditedAt.Valid {
+		editedAt = new(pr.DescriptionEditedAt.Time.UTC())
+	}
 	return pullBody{
 		ID: pr.ID, RepositoryID: pr.RepositoryID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt.UTC(),
+		Description: &pr.Description, DescriptionRevision: pr.DescriptionRevision, DescriptionEditedAt: editedAt,
 		Version: versionBody{
 			ID: v.ID, SourceRef: v.SourceRef, TargetRef: v.TargetRef,
 			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, CreatedAt: v.CreatedAt.UTC(),
