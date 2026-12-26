@@ -115,10 +115,11 @@ S1 to S5 are merged behind the refusal of version 3 manifests, so their tests us
 - [ ] **S7. GC of review nodes.** Write daily observations and delete only the nodes that ADR 0094 allows.
   ADRs [0089] and [0094].
     - Needs S6.
-    - Merged so far: the observations that GC can write (PR 905), which `serve` doesn't turn on yet.
-      GC also finds the unreferenced nodes in batches, but only logs them (PR 918).
-      `WalkParallel` in `internal/reviewindex` reads a tree with up to 32 reads at a time (PR 916), but GC still uses the serial `Walk`.
-      GC has to read the current and the observed tree with it, and delete nothing in a batch if either walk fails.
+    - Merged so far: the observations that GC can write (PR 905), `WalkParallel` in `internal/reviewindex`, which reads a tree with up to 32 reads at a time (PR 916), and the search for unreferenced nodes in batches, which only logs them (PR 918).
+      `serve` doesn't turn any of this on yet.
+      The pull request from branch `feat/parallel-review-gc` reads the current and the observed tree with `WalkParallel`.
+      `TestReviewNodesParallelReads` checks the limit of 32, and `TestReviewNodesFails` checks that a batch has no result if either walk fails.
+      Deletion is left, with a second listing before it, and so is the cleanup of used observations and of an abandoned enable.
     - Done when the fake clock tests of ADR 0094 pass, except the restore of a single node (R4), and an unnamed repository keeps `review/` and `review-observations/`.
       `verify` still reports the first node it finds missing from the index it started with, even if GC deleted that node during the walk ([Spec 13, section 12](spec/13-storage-api.md#12-verify)).
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.

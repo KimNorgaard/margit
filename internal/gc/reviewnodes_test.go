@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -388,6 +390,74 @@ func TestReviewNodesOrder(t *testing.T) {
 	if want := []string{"list", "manifest", "list"}; !slices.Equal(steps, want) {
 		t.Errorf("steps %q, want %q", steps, want)
 	}
+}
+
+// TestReviewNodesParallelReads checks that GC reads the whole current tree and
+// then the whole observed one, each with 32 reads at a time. The clock of the
+// bubble moves only when every read is asleep, so the peaks are exact.
+func TestReviewNodesParallelReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x, empty := newIndexed(t)
+		first := x.tree()
+		x.commit(12_000)
+		observed := x.tree()
+		x.clock.add(gc.Retention + time.Second)
+		x.wantDead()
+		x.commit(1)
+		current := x.tree()
+		x.clock.add(gc.Retention + time.Second)
+		if n := min(len(observed), len(current)); n <= 33 {
+			t.Fatalf("a tree has %d nodes, want a root and more than 32 leaves", n)
+		}
+
+		// The trees share leaves but not their roots, so a root starts a walk.
+		type walk struct {
+			keys []string
+			peak int
+		}
+		var (
+			mu     sync.Mutex
+			walks  []walk
+			active int
+		)
+		x.s.onGet = func(key string) {
+			if !strings.HasPrefix(key, "repos/"+x.id+"/review/") {
+				return
+			}
+			mu.Lock()
+			if len(walks) == 0 || key == current[0] || key == observed[0] {
+				if active != 0 {
+					t.Errorf("read of %s started a walk during %d other reads", key, active)
+				}
+				walks = append(walks, walk{})
+			}
+			active++
+			w := &walks[len(walks)-1]
+			w.keys = append(w.keys, key)
+			w.peak = max(w.peak, active)
+			mu.Unlock()
+
+			time.Sleep(time.Millisecond)
+
+			mu.Lock()
+			active--
+			mu.Unlock()
+		}
+		x.wantDead(append(except(first, observed), empty)...)
+
+		if len(walks) != 2 {
+			t.Fatalf("%d walks, want one of each tree", len(walks))
+		}
+		for i, tree := range [][]string{current, observed} {
+			name := []string{"current", "observed"}[i]
+			if got, want := slices.Sorted(slices.Values(walks[i].keys)), slices.Sorted(slices.Values(tree)); !slices.Equal(got, want) {
+				t.Errorf("walk %d read %q\nwant the %s tree %q", i, got, name, want)
+			}
+			if n := walks[i].peak; n != 32 {
+				t.Errorf("%d reads of the %s tree at a time, want 32", n, name)
+			}
+		}
+	})
 }
 
 // TestReviewNodesFails checks that a failed check, listing or read is reported
