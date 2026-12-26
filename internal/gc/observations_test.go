@@ -28,8 +28,7 @@ const (
 )
 
 // observed is a named repository whose review state GC records. m stands for a
-// manifest that wal.Guard accepted, because no pod reads a manifest with review
-// state yet.
+// manifest that wal.Guard accepted, so tests can change it without signing it.
 type observed struct {
 	*env
 	id  string

@@ -91,18 +91,15 @@ func TestRefPolicyStoredBytes(t *testing.T) {
 			t.Errorf("%s: decodeRefPolicy = %v, %v, want %v", name, got, err, tc.m)
 		}
 
-		// Production code and the version 3 codec refuse what is valid here.
-		if m, err := Decode(stored); m != nil || !errors.Is(err, ErrSchemaVersion) {
+		// Production code refuses what is valid here.
+		if m, err := Decode(reviewRepo, stored); m != nil || !errors.Is(err, ErrSchemaVersion) {
 			t.Errorf("%s: Decode = %v, %v, want ErrSchemaVersion", name, m, err)
 		}
-		if b, err := Encode(tc.m); b != nil || !errors.Is(err, ErrSchemaVersion) {
+		if b, err := Encode(reviewRepo, tc.m); b != nil || !errors.Is(err, ErrSchemaVersion) {
 			t.Errorf("%s: Encode = %x, %v, want ErrSchemaVersion", name, b, err)
 		}
-		if err := Validate(tc.m); !errors.Is(err, ErrSchemaVersion) {
+		if err := Validate(reviewRepo, tc.m); !errors.Is(err, ErrSchemaVersion) {
 			t.Errorf("%s: Validate = %v, want ErrSchemaVersion", name, err)
-		}
-		if m, err := decodeReview(reviewRepo, stored); m != nil || !errors.Is(err, ErrSchemaVersion) {
-			t.Errorf("%s: decodeReview = %v, %v, want ErrSchemaVersion", name, m, err)
 		}
 	}
 }
@@ -204,32 +201,29 @@ func TestRefPolicyInOlderVersion(t *testing.T) {
 		for version := uint32(1); version <= 3; version++ {
 			m := reviewed()
 			m.SchemaVersion = version
-			if version < reviewVersion {
+			if version < ReviewSchemaVersion {
 				m.Review = nil
 			}
 			plain, err := proto.Marshal(m)
 			if err != nil {
 				t.Fatal(err)
 			}
-			finish, decode := withChecksum, Decode
-			switch version {
-			case uncheckedVersion:
+			finish := withChecksum
+			if version == uncheckedVersion {
 				finish = bytes.Clone
-			case reviewVersion:
-				decode = func(b []byte) (*margitv1.Manifest, error) { return decodeReview(reviewRepo, b) }
 			}
 
 			// Another unknown field stays valid, so only the policy is refused.
 			plain = append(plain, unknownField()...)
-			if _, err := decode(finish(plain)); err != nil {
+			if _, err := Decode(reviewRepo, finish(plain)); err != nil {
 				t.Errorf("%s, version %d without the policy: %v", name, version, err)
 			}
-			if m, err := decode(finish(append(plain, field...))); m != nil || !errors.Is(err, ErrCorrupt) {
+			if m, err := Decode(reviewRepo, finish(append(plain, field...))); m != nil || !errors.Is(err, ErrCorrupt) {
 				t.Errorf("%s, version %d: got %v, %v, want ErrCorrupt", name, version, m, err)
 			}
 
 			// open refuses it before it decodes the policy.
-			if m, err := open(finish(append(plain, field...)), max(version, SchemaVersion)); m != nil || !errors.Is(err, ErrCorrupt) {
+			if m, err := open(finish(append(plain, field...)), version); m != nil || !errors.Is(err, ErrCorrupt) {
 				t.Errorf("%s, version %d: open = %v, %v, want ErrCorrupt", name, version, m, err)
 			}
 		}
@@ -247,9 +241,8 @@ func TestRefPolicyFlippedBits(t *testing.T) {
 			b := bytes.Clone(good)
 			b[i/8] ^= 1 << (i % 8)
 			_, errPolicy := decodeRefPolicy(reviewRepo, b)
-			_, errReview := decodeReview(reviewRepo, b)
-			_, errPlain := Decode(b)
-			for _, err := range []error{errPolicy, errReview, errPlain} {
+			_, errDecode := Decode(reviewRepo, b)
+			for _, err := range []error{errPolicy, errDecode} {
 				if !errors.Is(err, ErrCorrupt) && !errors.Is(err, ErrSchemaVersion) {
 					t.Errorf("%s: byte %d bit %d: got %v, want ErrCorrupt or ErrSchemaVersion", name, i/8, i%8, err)
 				}
@@ -304,7 +297,7 @@ func checkDecodeRefPolicy(t *testing.T, b []byte) {
 	if err := CheckRefPolicy(m.GetRefPolicy()); err != nil {
 		t.Fatalf("decoded an invalid policy: %v", err)
 	}
-	if _, err := Decode(b); !errors.Is(err, ErrSchemaVersion) {
+	if _, err := Decode(reviewRepo, b); !errors.Is(err, ErrSchemaVersion) {
 		t.Fatalf("Decode of a version 4 manifest = %v, want ErrSchemaVersion", err)
 	}
 	out, err := encodeRefPolicy(reviewRepo, m)

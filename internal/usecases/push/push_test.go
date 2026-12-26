@@ -75,6 +75,9 @@ type env struct {
 	// retried, if set, is the pushes' Retried.
 	retried func()
 
+	// account is the account ID of pushes through pushOn.
+	account string
+
 	// git, if set, runs git in place of the sandbox.
 	git *gitexec.Runner
 
@@ -619,7 +622,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Refs: e.refChecker(), Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
-			Retried: e.retried,
+			Retried: e.retried, AccountID: e.account,
 		})
 	})
 }

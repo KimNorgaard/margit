@@ -417,7 +417,7 @@ func (f getterFunc) Get(ctx context.Context, key string, v objectstore.Version) 
 func TestGuardFlippedBits(t *testing.T) {
 	s, _ := seeded(t)
 	snap := read(t, s)
-	good, err := manifest.Encode(snap.Manifest)
+	good, err := manifest.Encode(repo, snap.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}

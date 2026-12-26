@@ -207,7 +207,7 @@ func newConformance(t *testing.T, oneRef bool, packs int, pushes ...string) *con
 	}
 	put(h.firstEntry, b)
 	m.Entries = []*margitv1.ObjectRef{descriptor(h.firstEntry, b)}
-	if b, err = manifest.Encode(m); err != nil {
+	if b, err = manifest.Encode(repo, m); err != nil {
 		t.Fatal(err)
 	}
 	put(manifest.Key(repo), b)
@@ -419,7 +419,7 @@ func (r *recorder) keep(key string, body io.ReadSeeker) error {
 		h.checkpoints[key] = r.uploaded
 		h.mu.Unlock()
 	default:
-		m, err := manifest.Decode(b)
+		m, err := manifest.Decode(repo, b)
 		if err != nil {
 			return err
 		}

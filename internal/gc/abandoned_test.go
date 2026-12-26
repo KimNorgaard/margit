@@ -166,7 +166,7 @@ func TestAbandonedEnableSigned(t *testing.T) {
 				t.Fatal(err)
 			}
 			m.Entries[0] = e.put(fmt.Sprintf("repos/%s/wal/%020d-%s", id, m.GetSeq(), e.id()), b)
-			if b, err = manifest.Encode(m); err != nil {
+			if b, err = manifest.Encode(id, m); err != nil {
 				t.Fatal(err)
 			}
 			e.overwrite(manifest.Key(id), b)

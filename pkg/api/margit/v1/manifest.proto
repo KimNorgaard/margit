@@ -6,8 +6,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 
 // Manifest is the current state of one repository, rewritten by CAS.
 message Manifest {
-  // 2 in this release. A reader also accepts 1, which has no sha384, and
-  // refuses versions it doesn't know.
+  // 2, or 3 with review state. A reader also accepts 1, which has no sha384,
+  // and refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so manifest versions never repeat.
   bytes writer_token = 2;
@@ -28,8 +28,8 @@ message Manifest {
   // SHA-384 of every byte before this field, which is the last one in the
   // object. See docs/adr/0060-corrupt-metadata.md.
   bytes sha384 = 10;
-  // Reserved for schema versions 3 and 4. Readers and writers refuse it in
-  // versions 1 and 2. See docs/adr/0087-review-storage.md.
+  // Schema version 3 requires it, and version 4 can have it. Readers and
+  // writers refuse it in versions 1 and 2. See docs/adr/0087-review-storage.md.
   ReviewState review = 11;
   // Reserved for schema version 4. Readers and writers refuse it in every other
   // version. See docs/adr/0093-ref-policy.md.

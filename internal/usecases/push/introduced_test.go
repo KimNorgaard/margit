@@ -20,9 +20,11 @@ import (
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -262,24 +264,55 @@ func TestNoReviewNoGit(t *testing.T) {
 	}
 }
 
-// Commit still refuses a repository with review enabled, whatever the marker.
-func TestReviewRefused(t *testing.T) {
+// A push to a stored version 3 manifest records its account for the commits that
+// Git finds, also when it lost the CAS to a push of another ref.
+func TestReviewRecordsPush(t *testing.T) {
+	const account = "01ARYZ6S41TSV4RRFFQ69G5FA1"
 	e := newEnv(t)
 	c1 := e.commit()
-	before := e.manifest()
-	snap := before
-	snap.Manifest = proto.CloneOf(before.Manifest)
-	snap.Manifest.SchemaVersion = 3
-	snap.Manifest.Review = &margitv1.ReviewState{
-		Marker:     reviewMarker,
-		ThroughSeq: snap.Manifest.GetSeq(),
-		Root:       &margitv1.ObjectRef{Key: "repos/" + e.id + "/review/01ARYZ6S41TSV4RRFFQ69G5FAW", Size: 1, Sha384: make([]byte, 48)},
+	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
+	snap := waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, reviewMarker)
+	c2 := e.commit()
+	c3 := e.commit()
+
+	// The first push has no account, so its commit is unattributed.
+	if err := e.pushOn(snap, line(zero, c2, "refs/heads/other"), []string{c2, "^" + c1}); err != nil {
+		t.Fatal(err)
 	}
-	if err := e.pushOn(snap, line(zero, c1, "refs/heads/main"), []string{c1}); !errors.Is(err, manifest.ErrSchemaVersion) {
-		t.Errorf("Commit = %v, want ErrSchemaVersion", err)
+	e.account = account
+	retried := 0
+	e.retried = func() { retried++ }
+	if err := e.pushOn(snap, line(c1, c3, "refs/heads/main"), []string{c3, "^" + c1}); err != nil || retried != 1 {
+		t.Fatalf("Commit = %v after %d retries, want nil and 1", err, retried)
 	}
-	if got := e.manifest(); got.Version != before.Version {
-		t.Errorf("the push replaced the manifest with %v", got.Manifest)
+
+	got, err := wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := got.Manifest
+	r := m.GetReview()
+	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || m.GetSeq() != snap.Manifest.GetSeq()+2 || r.GetThroughSeq() != m.GetSeq() {
+		t.Fatalf("manifest %v, want version 3 with a complete index two commits later", m)
+	}
+	for _, tc := range []struct {
+		oid, account string
+		seq          uint64 // 0 for no record
+	}{
+		{c1, account, 0},
+		{c1, reviewindex.Unattributed, 0},
+		{c2, account, 0},
+		{c2, reviewindex.Unattributed, m.GetSeq() - 1},
+		{c3, account, m.GetSeq()},
+		{c3, reviewindex.Unattributed, 0},
+	} {
+		key, err := reviewindex.IntroducerKey(tc.oid, tc.account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec, found, err := reviewindex.Lookup(t.Context(), e.s, e.id, r.GetRoot(), r.GetThroughSeq(), key); err != nil || found != (tc.seq > 0) || rec.Seq != tc.seq {
+			t.Errorf("commit %.7s by %s: seq %d, %t, %v, want seq %d", tc.oid, tc.account, rec.Seq, found, err, tc.seq)
+		}
 	}
 }
 

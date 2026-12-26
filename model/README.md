@@ -7,7 +7,7 @@ It models the rules in [Spec 5](../docs/spec/05-wal.md) and [Spec 3, section 7](
 
 The model has one value, `st`, for all the state that an entry signs.
 The guard's check `e[5] = m.st` therefore stands for the comparisons of the state hash, the review hash and the ref policy hash, and of the absence of the last two ([Spec 5, section 2.1](../docs/spec/05-wal.md)).
-No writer commits review state or a ref policy yet, so the model has no separate value for either, and no configuration or broken variant exercises those checks on their own.
+No operation enables review or sets a ref policy yet, so the model has no separate value for either, and no configuration or broken variant exercises those checks on their own.
 `TestGuardRead` and `TestGuardChecksRefPolicy` in `internal/wal` test them in the Go code.
 
 ## Running it
@@ -115,7 +115,7 @@ These margins are tight.
 One tick less retention, or one more of any other, violates a property, and `broken.txt` has a variant for each.
 
 The Go GC can write observations and delete both nodes and used observations ([Spec 3, section 7.2](../docs/spec/03-bucket-layout.md#72-unreferenced-review-nodes) and the two sections after it), and `serve` turns that on for the repositories in its marker file.
-It refuses manifests with review state so far, so only the deletes of an abandoned enable can happen there.
+No release can enable review yet, so only the deletes of an abandoned enable can happen there.
 `just conformance` covers neither the observations nor these deletes.
 
 The model allows more than the ADR does, which needs fewer states.

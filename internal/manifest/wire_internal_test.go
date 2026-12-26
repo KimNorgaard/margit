@@ -15,7 +15,7 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// codec is one of the three pairs of encoder and decoder.
+// codec is an encoder and a decoder for manifests of one version.
 type codec struct {
 	version uint32
 	valid   func() *margitv1.Manifest
@@ -24,17 +24,15 @@ type codec struct {
 }
 
 func codecs() []codec {
+	encode := func(m *margitv1.Manifest) ([]byte, error) { return Encode(reviewRepo, m) }
+	decode := func(b []byte) (*margitv1.Manifest, error) { return Decode(reviewRepo, b) }
 	return []codec{
 		{SchemaVersion, func() *margitv1.Manifest {
 			m := reviewed()
 			m.SchemaVersion, m.Review = SchemaVersion, nil
 			return m
-		}, Encode, Decode},
-		{
-			reviewVersion, reviewed,
-			func(m *margitv1.Manifest) ([]byte, error) { return encodeReview(reviewRepo, m) },
-			func(b []byte) (*margitv1.Manifest, error) { return decodeReview(reviewRepo, b) },
-		},
+		}, encode, decode},
+		{ReviewSchemaVersion, reviewed, encode, decode},
 		{
 			refPolicyVersion, protected,
 			func(m *margitv1.Manifest) ([]byte, error) { return encodeRefPolicy(reviewRepo, m) },
@@ -79,7 +77,7 @@ func TestSchemaVersionOver32Bits(t *testing.T) {
 	// Version 1 has no checksum.
 	old := codecs()[0].valid()
 	old.SchemaVersion = uncheckedVersion
-	if m, err := Decode(slices.Concat(varintField(1, 1<<32+1), marshal(t, old)[2:])); m != nil || !errors.Is(err, ErrSchemaVersion) {
+	if m, err := Decode(reviewRepo, slices.Concat(varintField(1, 1<<32+1), marshal(t, old)[2:])); m != nil || !errors.Is(err, ErrSchemaVersion) {
 		t.Errorf("version 1: got %v, %v, want ErrSchemaVersion", m, err)
 	}
 }
@@ -154,7 +152,7 @@ func TestChecksumInVersion1(t *testing.T) {
 	m := codecs()[0].valid()
 	m.SchemaVersion = uncheckedVersion
 	b := marshal(t, m)
-	if _, err := Decode(b); err != nil {
+	if _, err := Decode(reviewRepo, b); err != nil {
 		t.Fatalf("no checksum: %v", err)
 	}
 	empty := bytesField(sha384Field, nil)
@@ -166,7 +164,7 @@ func TestChecksumInVersion1(t *testing.T) {
 		"empty, then full": withChecksum(slices.Concat(b, empty)),
 		"wrong wire type":  slices.Concat(b, varintField(sha384Field, 0)),
 	} {
-		if m, err := Decode(stored); m != nil || !errors.Is(err, ErrCorrupt) {
+		if m, err := Decode(reviewRepo, stored); m != nil || !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s: got %v, %v, want ErrCorrupt", name, m, err)
 		}
 	}
