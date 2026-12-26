@@ -594,6 +594,7 @@ func TestCrash(t *testing.T) {
 	crashGC(t, seed)
 	crashObserve(t, seed)
 	crashReviewNodes(t, seed)
+	crashReviewRestore(t, seed)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
@@ -796,7 +797,7 @@ func crashObserveCmd(args []string) error {
 		return err
 	}
 	now := func() time.Time { return time.Now().Add(ahead) }
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	guard := guardFor(st, signer)
 	return gc.New(st, now, log).WithObservations(gc.Observations{
 		Markers: map[string]string{args[2]: crashMarker},
@@ -828,19 +829,14 @@ func (e *crashEnv) crashCommand(rules []faultproxy.Rule, name string, args ...st
 	e.crashDuring(func() { <-e.child.done })
 }
 
-// command runs the crash command name with args to its end, and returns its log.
-func (e *crashEnv) command(name string, args ...string) []byte {
+// command runs the crash command name with args to its end.
+func (e *crashEnv) command(name string, args ...string) {
 	e.Helper()
 	p := e.spawn("", append([]string{name, e.newProxy(name).URL(), e.bucket}, args...)...)
 	<-p.done
 	if p.err != nil {
 		e.Fatalf("%s: %v", name, p.err)
 	}
-	b, err := os.ReadFile(p.log)
-	if err != nil {
-		e.Fatal(err)
-	}
-	return b
 }
 
 // crashCompact kills a compaction around every store request. It merges every
@@ -1139,49 +1135,137 @@ func (e *crashEnv) reviewIndex() (root string, replaced []string) {
 	return hex.EncodeToString(b), replaced
 }
 
+// reviewAhead makes GC judge the nodes of reviewIndex by the observation of the
+// same run.
+const reviewAhead = gc.Retention + 24*time.Hour
+
 // crashReviewNodes kills a GC run at the requests with which it judges review
-// nodes. No run may delete one, and the next run finds the replaced nodes.
+// nodes, and before and after the store applied the first, a middle and the last
+// delete. The next run deletes the rest of the replaced nodes and no other.
 func crashReviewNodes(t *testing.T, seed *crashSeed) {
 	t.Helper()
-	const ahead = gc.Retention + 24*time.Hour
+
+	// The empty root, and the root and the leaf that the last commit replaced.
+	const deletes = 3
+	type point struct {
+		rule    faultproxy.Rule
+		applied bool
+		deleted int
+	}
 	list := faultproxy.Rule{Op: faultproxy.OpList, Key: "repos/" + seed.repoID + "/review/"}
 	node := faultproxy.Rule{Op: faultproxy.OpGet, Key: "repos/*/review/*"}
+	points := map[string]point{}
 	for name, r := range map[string]faultproxy.Rule{
 		"observation read": {Op: faultproxy.OpGet, Key: "repos/*/review-observations/*"},
 		"range listing":    list,
 		"batch listing":    skip(list, 1),
 		"root read":        node,
 		"leaf read":        skip(node, 2),
+		"second listing":   skip(list, 2),
 	} {
+		points[name] = point{rule: r, applied: true}
+	}
+	for name, n := range map[string]int{"first": 0, "middle": deletes / 2, "last": deletes - 1} {
+		del := faultproxy.Rule{Op: faultproxy.OpDelete, Key: "repos/*/review/*", Skip: n}
+		points["before "+name+" delete"] = point{rule: del, deleted: n}
+		points["after "+name+" delete"] = point{rule: del, applied: true, deleted: n + 1}
+	}
+	for name, p := range points {
 		t.Run("gc review "+name, func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
 			root, replaced := e.reviewIndex()
+			if len(replaced) != deletes {
+				t.Fatalf("the commits replaced %q, want %d nodes", replaced, deletes)
+			}
 			before := e.keys()
-			kept := func(run string) {
+			gone := func() []string {
 				after := e.keys()
-				for k := range before {
-					if !after[k] {
-						t.Fatalf("the %s run deleted %s", run, k)
-					}
-				}
+				return slices.DeleteFunc(slices.Sorted(maps.Keys(before)), func(k string) bool { return after[k] })
 			}
-			e.crashCommand([]faultproxy.Rule{e.hold(r, true)}, "crash-observe", seed.repoID, root, ahead.String())
-			kept("killed")
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, root, reviewAhead.String())
 
-			var got []string
-			for line := range bytes.Lines(e.command("crash-observe", seed.repoID, root, ahead.String())) {
-				var l struct{ Msg, Key string }
-				if json.Unmarshal(line, &l, json.MatchCaseInsensitiveNames(true)) == nil && l.Msg == "gc: review node is unreferenced" {
-					got = append(got, l.Key)
+			got := gone()
+			if len(got) != p.deleted {
+				t.Fatalf("the killed run deleted %q, want %d nodes", got, p.deleted)
+			}
+			for _, k := range got {
+				if !slices.Contains(replaced, k) {
+					t.Fatalf("the killed run deleted %s, want only nodes in %q", k, replaced)
 				}
 			}
-			slices.Sort(got)
-			if !slices.Equal(got, replaced) {
-				t.Fatalf("the next run found %q unreferenced, want %q", got, replaced)
+
+			e.command("crash-observe", seed.repoID, root, reviewAhead.String())
+			if got := gone(); !slices.Equal(got, replaced) {
+				t.Fatalf("after the next run %q are gone, want %q", got, replaced)
 			}
-			kept("next")
 			e.recover(seed.base)
+		})
+	}
+}
+
+// crashReviewRestore restores a node while the proxy holds a DELETE of it. The
+// node stays only if the pod is stopped and the request can't land any more, as
+// docs/adr/0094-review-node-retention.md requires before a restore.
+func crashReviewRestore(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	for name, drained := range map[string]bool{"drained": true, "undrained": false} {
+		t.Run("gc review restore "+name, func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			root, replaced := e.reviewIndex()
+			key := replaced[0]
+			restore := func() {
+				t.Helper()
+				b := getObject(t, e.store, key)
+				if err := e.store.Delete(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := e.store.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			del := faultproxy.Rule{Op: faultproxy.OpDelete, Key: key}
+
+			if drained {
+				// The proxy drops the held request once its client is gone.
+				e.crashCommand([]faultproxy.Rule{e.hold(del, false)}, "crash-observe", seed.repoID, root, reviewAhead.String())
+				restore()
+
+				// With the real time, no node is old enough to delete.
+				e.command("crash-observe", seed.repoID, root, "0s")
+				if !e.keys()[key] {
+					t.Fatalf("%s is gone after a restore with every pod stopped", key)
+				}
+				return
+			}
+
+			release := make(chan struct{})
+			free := sync.OnceFunc(func() { close(release) })
+			del.Times, del.Fault = 1, faultproxy.Delay(0)
+			del.Held = func() { e.held <- struct{}{}; <-release }
+			e.proxy = e.newProxy("crash-observe")
+
+			// The proxy can't close while it holds the request.
+			t.Cleanup(free)
+			e.proxy.Add(del)
+			e.child = e.spawn("", "crash-observe", e.proxy.URL(), e.bucket, seed.repoID, root, reviewAhead.String())
+			select {
+			case <-e.held:
+			case <-e.child.done:
+				t.Fatalf("the run ended without a delete of %s: %v", key, e.child.err)
+			case <-time.After(time.Minute):
+				t.Fatal("the delete wasn't sent in a minute")
+			}
+			restore()
+			free()
+			<-e.child.done
+			if e.child.err != nil {
+				t.Fatalf("crash-observe: %v", e.child.err)
+			}
+			if e.keys()[key] {
+				t.Fatalf("%s survived the delayed delete, want it lost", key)
+			}
 		})
 	}
 }

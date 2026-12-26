@@ -44,8 +44,8 @@ type Observations struct {
 }
 
 // WithObservations makes g record the review state of each named repository
-// once a day and log which review nodes are unreferenced, and returns g. It
-// deletes no observation and no review node.
+// once a day and delete the review nodes that an observation older than the
+// window shows as unreferenced, and returns g. It deletes no observation.
 func (g *GC) WithObservations(o Observations) *GC {
 	g.observations = o
 	return g
@@ -114,9 +114,9 @@ func (g *GC) usableReview(ctx context.Context, id, marker string) (*margitv1.Rev
 // store took after since. It fails if it can't read one that might be.
 func (g *GC) observedSince(ctx context.Context, id, marker string, since time.Time) (bool, error) {
 	prefix := observationPrefix(id)
-	for e, err := range g.s.List(ctx, prefix, "") {
+	for e, err := range g.listDated(ctx, prefix) {
 		if err != nil {
-			return false, fmt.Errorf("gc: list %s: %w", prefix, err)
+			return false, err
 		}
 		name := strings.TrimPrefix(e.Key, prefix)
 		if !ulid.Valid(name) || !e.LastModified.After(since) || e.Size > maxObservation {

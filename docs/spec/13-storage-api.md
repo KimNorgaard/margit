@@ -762,8 +762,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    Verify walks the tree of the manifest it read at the start, and a commit during the walk can replace nodes of that tree.
    A server MUST report a missing node even if a commit may have replaced it, because the nodes below it were never checked.
    The problem says that verify couldn't check the index it started with, and it doesn't say why the node is missing.
-   Nothing deletes index nodes yet.
-   Once garbage collection does, it keeps a replaced node for at least 7 days, apart from clock errors ([ADR 0094](../adr/0094-review-node-retention.md)), so only an unusually long run can miss a node for that reason.
+   Garbage collection keeps a replaced node for at least 7 days, apart from clock errors ([Spec 3, Bucket layout](03-bucket-layout.md), section 7.2), so only an unusually long run can miss a node for that reason.
    An operator SHOULD run verify again before treating a missing node as lost, because a new run checks the index that the manifest names then.
    Without `review`, verify sends no request for this step.
    No server recognizes a manifest with `review` yet (Spec 4, section 3.5), so verify of such a repository fails with 500 before it gets here.

@@ -303,8 +303,9 @@ func TestObservationLostReply(t *testing.T) {
 	}
 }
 
-// TestReviewObjectsKept checks that GC deletes no observation and no review
-// node, however old, in a named or an unnamed repository.
+// TestReviewObjectsKept checks that GC deletes no observation, however old, and
+// no review node of an unnamed repository. In the named one it keeps a node that
+// isn't older than the observation by the window.
 func TestReviewObjectsKept(t *testing.T) {
 	o := newObserved(t)
 	unnamed := o.env.id()
