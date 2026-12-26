@@ -97,6 +97,7 @@ func FuzzParseDiff(f *testing.F) {
 		head + "@@ -1,2 +1 @@\n--- a\n-b\n+c\n" + head, "diff --git \"a/\\303\\245\" \"b/\\303\\245\"\nold mode 100644\n",
 		"diff --git a/a b/b\nrename from a\nrename to b\n", head + "@@ -9 +9 @@\n+a\n-b\n", head + "@@ -1 +1 @@\n\n@@ - + @@", "diff --git \"\n",
 		"diff --git \n+++ b/0\n@@ -0 +0 @@\n\\",
+		"diff --git a/d/e/f b/d/e/f\ndiff --git a/d/g b/d/g\ndiff --git a/d/e/f b/d/e/f\ndiff --git a/d/ b/d/\ndiff --git a//d b//d\n",
 	} {
 		f.Add(seed)
 	}
@@ -111,8 +112,23 @@ func FuzzParseDiff(f *testing.F) {
 		if d == nil {
 			return
 		}
+		inTree := make([]int, len(d.Files))
+		var walk func(fileTree)
+		walk = func(dir fileTree) {
+			for _, f := range dir.Files {
+				inTree[f.ID-1]++
+			}
+			for _, sub := range dir.Dirs {
+				walk(sub)
+			}
+		}
+		walk(d.Tree)
+
 		var rows, sides strings.Builder
 		for i, f := range d.Files {
+			if inTree[i] != 1 {
+				t.Fatalf("%q: file %d is in the tree %d times", patch, i, inTree[i])
+			}
 			if f.path == "" || f.Name.Name == "" && f.Name.Quoted == "" {
 				t.Fatalf("%q: file %d has no name", patch, i)
 			}

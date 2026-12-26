@@ -25,7 +25,10 @@ Next, add review screens alongside the pull request workflow.
 
 Commit, pull request and Changes pages show diffs the same way.
 
-- Each file can be collapsed, and a diff of several files has a list of them on the left.
+- Each file can be collapsed.
+- A diff of several files has a tree of them on the left, where each directory can be collapsed.
+  A directory that holds only another one shares its row.
+- The whole tree can be hidden, which gives its width to the diff. It opens again on the next page.
 - Diffs are unified by default, with links to show them side by side and to wrap long lines.
 
 ## Pull request pages
