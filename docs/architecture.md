@@ -88,7 +88,7 @@ flowchart TB
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
 | Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
-| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, and an optional page to list oneself as a reviewer, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
+| Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment and close, and optional pages to list oneself as a reviewer and to find reviewers, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
 Server components and the CLI are written in Go.
@@ -587,7 +587,7 @@ Its log names the kind of failure without the text of the store's error.
   It then makes every check of the write access route, and asks the pod's one `accounts.CredentialChecker`.
   Without a decision about the accounts the answer is 503, and never a shorter list ([Spec 13](spec/13-storage-api.md#142-active-accounts)).
   `pkg/client` calls it with `Sessions.ActiveAccounts`, and tells a pod of an older version from a missing repository as above.
-  `margit-forge` doesn't call it yet.
+  `margit-forge` calls it for the [reviewers page](#web-ui).
 - An exchange that starts after a confirmed logout fails on every pod.
   A read token issued before the logout works until it expires, at most 5 minutes later.
   Its ID is the session's, so revoking the ID or the subject ends the session and its tokens.
@@ -1045,7 +1045,8 @@ Search returns the handles of listed people whose handle starts with a given tex
   It then calls the active accounts route with an empty list, which checks write access before the first database read.
 - Each step reads up to 100 unexpired listings of that repository ID and sends their account IDs to the active accounts route.
   It repeats until the page is full and one more active person is found, or no listings are left.
-  An empty batch is sent too, so storage always checks write access after the last read.
+  If a step finds no listing, it sends the caller's account ID, so storage always checks write access after the last read.
+  Storage must then read account states for every search, so an outage of them fails a search for a suspended person and one for an unknown handle alike.
 - Every answer must name the same repository ID, or the search fails.
 - No database transaction is open while storage answers.
 - The prefix is matched literally, so `_` is no wildcard.
@@ -1210,6 +1211,13 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   If it is stale, the answer has neither the handle nor any form, not even the one to sign out, so an old decision never gets a new token.
 - A retry of a listing form that already worked changes nothing, even after the opposite decision.
   The page that offers the retry says so, and links to the listing page for a new decision.
+- The same flag turns on a page per pull request on which a writer sees the assigned reviewers and searches the listed people ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#616-the-reviewers-page)).
+  `reviewers.ReadSessionPage` runs the code of the API routes in the same process, and asks a session route in place of the active accounts route for tokens.
+  A search asks the active accounts route of the sessions, and the assigned reviewers need only the write access route.
+  It checks write access before the first lookup and after the last one, so a visitor who loses access meanwhile sees no handle.
+  A search also looks up the pull request, so a URL with another repository's pull request is a 404.
+  A repository that the visitor can't read is a 404 too, where the API passes on storage's 403.
+- The page of a pull request links to the reviewers page only for a writer, and shows no handle.
 - The page of a pull request links to the changes in its current version, and reads no diff itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
   It lists the changed files with their line counts, and says so when files or commits are missing.

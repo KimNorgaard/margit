@@ -126,7 +126,7 @@ func (h *handler) intentWriter(r *http.Request, storage *client.Client) (Request
 		}
 		return Request{}, search{}, err
 	}
-	return caller, search{storage, h.credential, r.PathValue("org"), r.PathValue("repo"), caller.RepositoryID}, nil
+	return caller, search{tokenCheck(storage, h.credential, r.PathValue("org"), r.PathValue("repo")), caller.RepositoryID, caller.AccountID}, nil
 }
 
 // outcome maps what the database said about a change to an assignment, which is

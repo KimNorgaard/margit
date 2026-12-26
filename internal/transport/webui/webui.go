@@ -1,7 +1,8 @@
 // Package webui serves the forge's repository browser and its pull request
 // pages. It reads everything but profiles and pull requests through the Storage
 // API, and escapes all repository text. Its forms comment on and close pull
-// requests, and list the visitor as a reviewer or withdraw the listing. See
+// requests, and list the visitor as a reviewer or withdraw the listing. Writers
+// can also see and search reviewers. See
 // docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
 // docs/adr/0082-forge-profiles.md, docs/adr/0090-browser-review-actions.md and
 // docs/adr/0095-browser-reviewer-assignment.md.
@@ -150,6 +151,9 @@ type view struct {
 	// requests links to it, and so does the error page of a listing form.
 	Listing string
 
+	// Reviewers belongs to the reviewers page of a pull request.
+	Reviewers *reviewerPage
+
 	// Changes belongs to the pages of a version's changes.
 	Changes *changes
 
@@ -207,7 +211,8 @@ type view struct {
 	Commits []commitRow
 
 	// First and Next are the URLs of the first and the next page of a history
-	// or a list of refs, pull requests or comments, and empty where there is no such link.
+	// or a list of refs, pull requests, comments or reviewers, and empty where there
+	// is no such link.
 	First string
 	Next  string
 
@@ -295,6 +300,9 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 				mux.HandleFunc("GET /{org}/{repo}/reviewers", h.page((*handler).reviewerListing))
 				mux.HandleFunc("POST /{org}/{repo}/reviewers", h.postListing)
 				mux.HandleFunc("POST /{org}/{repo}/reviewers/withdraw", h.postWithdrawal)
+			}
+			if auth.ReadReviewers != nil {
+				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/reviewers", h.page((*handler).reviewers))
 			}
 			if auth.ReadChanges != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))
@@ -1130,6 +1138,12 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errListingDenied):
 		status = http.StatusForbidden
 		v.Title, v.Message = "Write access needed", "Listing yourself as a reviewer or withdrawing needs an account with write access to the repository. If you have both, sign out and sign in again. If you lost write access, an operator can remove any listing you have."
+	case errors.Is(err, errReviewersDenied):
+		status = http.StatusForbidden
+		v.Title, v.Message = "Write access needed", "Seeing or finding the reviewers of a pull request needs an account with write access to the repository. If you have both, sign out and sign in again."
+	case errors.Is(err, errHandlePrefix):
+		status = http.StatusUnprocessableEntity
+		v.Title, v.Message = "Search refused", "Enter the start of a handle, with at most 64 characters from a-z, 0-9, _ and -."
 	case errors.Is(err, errNotFound), errors.Is(err, client.ErrName),
 		code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusUnprocessableEntity:

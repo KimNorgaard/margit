@@ -278,7 +278,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Evidence: PRs 790, 807 and 948, and the pull request from branch `feat/session-active-accounts`.
       `TestSessionActiveAccounts`, `TestSessionWriteAccessTimeout` and `TestReviewerSecretFiles` in `cmd/margit-store`, and `TestSessionActiveAccounts`, `TestSessionReviewerSecret`, `TestSessionAuthentication`, `TestSessionMalformed` and `FuzzSessionActiveAccountsRequest` in `internal/authn/oidc`.
       The client method is `Sessions.ActiveAccounts`, with `TestSessionActiveAccounts`, `TestSessionActiveAccountsNotSent`, `TestSessionActiveAccountsSecretStays` and `FuzzSessionActiveAccounts` in `pkg/client`.
-      `margit-forge` doesn't call the route until B9.
+      `margit-forge` calls the route for the reviewers page of B9.
 - [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and remaining routes of ADR 0095.
   [#53], [#721], ADR [0095].
     - Needs B8, B11 and the server API of D1.
@@ -286,8 +286,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The start doesn't wait for D1's tests that need a client of the API or a restore rehearsal.
       Check D1 before this item, so that B7 and R6 still wait for all of D1.
     - Merged so far: the listing page with the forms to list oneself, renew and withdraw, in the pull request from branch `feat/browser-reviewer-client`.
+      The pull request from branch `feat/browser-assignment` adds the reviewers page of a pull request with its search, and the link to it for writers.
     - Evidence so far: `TestListingPage`, `TestListingPageRefused`, `TestListingPageDeadline`, `TestListingRetry`, `TestListingRetryAfterNewDecision`, `TestListingStaleToken`, `TestListingFormRefused`, `TestListingOriginAndPath` and `FuzzReadListingForm` in `internal/transport/webui`, `TestPostListing` and `TestPostListingRefused` in `internal/forge/reviewers`, and `TestServeListing` in `cmd/margit-forge`.
-    - Left: the reviewers page of a pull request with its search, the forms to assign and remove, and the link to it for writers.
+      For the reviewers page, `TestReviewersPage`, `TestReviewersPaging`, `TestReviewersPageRefused`, `TestReviewersLink` and `FuzzReadReviewerQuery` in `internal/transport/webui`, `TestReadSessionPage`, `TestReadSessionPageRefused` and `TestSearchWithoutAccountStates` in `internal/forge/reviewers`, and `TestServeReviewersPage` in `cmd/margit-forge`.
+    - Left: the forms to assign and remove on the reviewers page.
       The restore rehearsal waits for the drill in R4.
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.

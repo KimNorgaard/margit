@@ -351,6 +351,9 @@ func TestServePullPagesWithoutDatabase(t *testing.T) {
 	}
 }
 
+// suspendedAccount is the one that commentStorage doesn't report as active.
+const suspendedAccount = "01JS0000000000000000000000"
+
 // commentStorage is pullStorage for a session created with write access.
 func commentStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 	t.Helper()
@@ -366,6 +369,19 @@ func commentStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 			}
 		case "Bearer " + keyText(1) + " /-/sessions/write-access":
 			writeJSON(w, map[string]string{"repository_id": otherAccount})
+			return
+		case "Bearer mgt_session /-/api/v1/repos/acme/unreadable":
+			w.WriteHeader(http.StatusForbidden)
+			return
+		case "Bearer " + keyText(1) + " /-/sessions/active-accounts":
+			var in struct {
+				AccountIDs []string `json:"account_ids"`
+			}
+			if err := json.UnmarshalRead(r.Body, &in); err != nil || r.Header.Get("Margit-Reviewer-Client") != keyText(4) {
+				t.Errorf("active accounts request with a wrong secret or body: %v", err)
+			}
+			active := slices.DeleteFunc(in.AccountIDs, func(id string) bool { return id == suspendedAccount })
+			writeJSON(w, map[string]any{"repository_id": otherAccount, "account_ids": active})
 			return
 		}
 		repos.Config.Handler.ServeHTTP(w, r)

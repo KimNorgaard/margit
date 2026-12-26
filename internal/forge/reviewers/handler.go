@@ -310,7 +310,7 @@ func (h *handler) writer(r *http.Request, storage *client.Client) (Request, erro
 	}
 
 	// Without IDs this checks only write access and the repository ID.
-	if _, err := (search{storage, h.credential, org, repo, repositoryID}).active(ctx, nil); err != nil {
+	if _, err := (search{tokenCheck(storage, h.credential, org, repo), repositoryID, *caller.AccountId}).active(ctx, nil); err != nil {
 		return Request{}, err
 	}
 	return Request{RepositoryID: repositoryID, AccountID: *caller.AccountId, Subject: caller.Subject}, nil

@@ -599,6 +599,7 @@ A person in the answer may have lost their access to the repository since they l
 - A server MUST leave out everyone whom the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2) doesn't return, because that person may be suspended.
 - A server MUST NOT show that it left someone out, in a total, a count, a page that is shorter than `limit` with a `Link`, or a `Link` that no active person follows, because the caller has no right to know who is suspended.
   It therefore reads on until the page is full and it has found one more active person, or no listing is left.
+- A server MUST ask the active accounts route about one account, for example the caller's own, when it has no listing left to ask about, and MUST answer as section 7 says if that request fails, because storage can check write access while it can't read account states, and a failure for listed people alone would show that a suspended person is listed.
 - A server MUST NOT log `q`, `cursor` or a handle that it found, because they say whom the caller was looking for.
 
 When storage or the database fails during the search, the answer is the error, without the handles found so far.
@@ -729,6 +730,37 @@ A retry repeats the earlier request and doesn't make a new decision.
 If the person withdrew successfully, lost the reply and listed themselves again, a retry of the withdrawal gets its 303 and the newer listing stays.
 A page that offers the form again therefore says that a retry changes nothing if an earlier attempt worked, and sends a person who wants the change now to the listing page, whose forms have new keys.
 
+### 6.16. The reviewers page
+
+The web UI has a page on which a writer sees who is assigned to a pull request and searches the people who listed themselves, under the same flag as the comment form ([ADR 0095](../adr/0095-browser-reviewer-assignment.md)).
+It changes nothing.
+`GET /{org}/{repo}/pulls/{id}/reviewers` shows it to a signed-in person with an account and write access.
+
+| Query parameter | Value |
+| --- | --- |
+| None | The page lists the assigned reviewers, as in section 6.13 |
+| `q` | The page lists the people whom a search for this text finds, as in section 6.12. An empty `q` finds every active listing |
+| `cursor` | The last handle of the previous page of the same list |
+
+A page has at most 30 handles.
+Its link to the next page keeps `q`, and so does the one back to the first page.
+The page links to the pull request, and a search also links to the assigned reviewers.
+
+- A forge MUST make every check of section 6.12 for a search and of section 6.13 for the assigned reviewers, with a read token of the session, and MUST ask a session route in place of the active accounts route for tokens, because a session gives no token that can write.
+  A search asks the active accounts route of the sessions ([Spec 13, Storage API](13-storage-api.md), section 14.2), and the assigned reviewers need only the write access route (section 14.1 there).
+- A forge MUST look the pull request up by the repository ID and the pull request ID together for a search too, and answer 404 unless both belong together, because the page belongs to the pull request.
+- A forge MUST NOT show a handle on the page of the pull request, or link from there to this page unless storage has confirmed that the visitor may write, because readers can open that page.
+- A forge MUST NOT log `q`, `cursor` or a handle, or repeat one of them on an error page, because they say whom the visitor looked for or who reviews the pull request.
+
+| Status of the page | Meaning |
+| --- | --- |
+| 200 | One page of the list, which can be empty |
+| 401 | The visitor isn't signed in, or storage refused the session |
+| 403 | The visitor has no account or no write access |
+| 404 | Unknown repository or pull request, the visitor can't read the repository, or the query string is malformed, repeats `q` or `cursor`, or has an invalid `cursor` or a `cursor` with an invalid `q` |
+| 422 | `q` breaks the rule of section 6.12, and there is no `cursor` |
+| 503 | Storage or the database can't answer, or the forge is busy |
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -765,7 +797,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
-- Forms to open and refresh a pull request, and to find, assign and remove its reviewers, are not specified yet.
+- Forms to open and refresh a pull request, and to assign and remove its reviewers, are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.

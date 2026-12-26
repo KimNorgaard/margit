@@ -27,6 +27,12 @@ var (
 	searchULID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
 	errTwoRepositories = errors.New("reviewers: the repository's name led to two repositories")
+
+	errNoRepository = &searchRefusal{http.StatusNotFound, "repository not found"}
+
+	// errUnreadable is the refusal of a caller who can't read the repository. The
+	// web UI answers it like a missing repository.
+	errUnreadable = &searchRefusal{http.StatusForbidden, "forbidden"}
 )
 
 // SearchRequest names the reviewers to find. All of it comes from the caller's
@@ -59,33 +65,35 @@ type SearchRequest struct {
 // answer. No error holds text from either, or the search. There is never a
 // partial result.
 func Search(ctx context.Context, db *sql.DB, storage *client.Client, credential string, r SearchRequest) (handles []string, next string, err error) {
-	if !searchText.MatchString(r.Prefix) {
-		return nil, "", &searchRefusal{http.StatusUnprocessableEntity, "q must be at most 64 characters from a-z, 0-9, _ and -"}
-	}
-	if err := checkPage(r.Cursor, r.Limit); err != nil {
+	if err := r.check(); err != nil {
 		return nil, "", err
 	}
 
-	_, repositoryID, err := access(ctx, storage, r.Org, r.Repo)
+	s, err := begin(ctx, storage, tokenCheck(storage, credential, r.Org, r.Repo), r.Org, r.Repo)
 	if err != nil {
 		return nil, "", err
 	}
-	s := search{storage, credential, r.Org, r.Repo, repositoryID}
+	return s.find(ctx, db, r)
+}
 
-	// Without IDs this checks only write access, before the first lookup.
-	if _, err := s.active(ctx, nil); err != nil {
-		return nil, "", err
-	}
+// find is Search for a valid r and a caller whose access begin has checked.
+func (s search) find(ctx context.Context, db *sql.DB, r SearchRequest) (handles []string, next string, err error) {
 	after := r.Cursor
 	for {
-		batch, err := listed(ctx, db, repositoryID, r.Prefix, after)
+		batch, err := listed(ctx, db, s.repositoryID, r.Prefix, after)
 		if err != nil {
 			return nil, "", searchDatabaseError(err)
 		}
 
-		// An empty batch is sent too, so write access is always checked after the
-		// last lookup.
-		active, err := s.active(ctx, batch)
+		// Storage can fail to read account states and still check write access. So
+		// it is asked about the caller if nobody is left, or that failure would tell
+		// a listed, suspended person from a handle that nobody has. This also checks
+		// write access after the last lookup.
+		ask := batch
+		if len(ask) == 0 {
+			ask = []listing{{accountID: s.callerID}}
+		}
+		active, err := s.active(ctx, ask)
 		if err != nil {
 			return nil, "", err
 		}
@@ -103,6 +111,13 @@ func Search(ctx context.Context, db *sql.DB, storage *client.Client, credential 
 		}
 		after = batch[len(batch)-1].handle
 	}
+}
+
+func (r SearchRequest) check() error {
+	if !searchText.MatchString(r.Prefix) {
+		return &searchRefusal{http.StatusUnprocessableEntity, "q must be at most 64 characters from a-z, 0-9, _ and -"}
+	}
+	return checkPage(r.Cursor, r.Limit)
 }
 
 // checkPage checks the cursor, which is a handle or "", and the limit of a page.
@@ -162,10 +177,13 @@ func access(ctx context.Context, storage *client.Client, org, repo string) (*sto
 		return nil, "", &searchRefusal{http.StatusForbidden, "only a person with an account can do this"}
 	}
 	got, err := storage.GetRepo(ctx, org, repo)
-	if e, ok := errors.AsType[*client.Error](err); errors.Is(err, client.ErrName) || ok && e.StatusCode == http.StatusNotFound {
-		return nil, "", &searchRefusal{http.StatusNotFound, "repository not found"}
-	}
-	if err != nil {
+	e, ok := errors.AsType[*client.Error](err)
+	switch {
+	case errors.Is(err, client.ErrName) || ok && e.StatusCode == http.StatusNotFound:
+		return nil, "", errNoRepository
+	case ok && e.StatusCode == http.StatusForbidden:
+		return nil, "", errUnreadable
+	case err != nil:
 		return nil, "", searchStorageError("repository", err)
 	}
 	if !searchULID.MatchString(got.Id) {
@@ -174,10 +192,40 @@ func access(ctx context.Context, storage *client.Client, org, repo string) (*sto
 	return caller, got.Id, nil
 }
 
-// search is what every active accounts request of one Search or Assigned shares.
+// activeCheck asks storage which accounts are active, for a caller who can write
+// to the repository whose ID it returns. Its errors are those of Search.
+type activeCheck func(ctx context.Context, accountIDs []string) (repositoryID string, active []string, err error)
+
+// tokenCheck is the activeCheck of a caller with an access token.
+func tokenCheck(storage *client.Client, credential, org, repo string) activeCheck {
+	return func(ctx context.Context, accountIDs []string) (string, []string, error) {
+		got, err := storage.ActiveAccounts(ctx, org, repo, credential, accountIDs)
+		if err != nil {
+			return "", nil, searchStorageError("active accounts", err)
+		}
+		return got.RepositoryId, got.AccountIds, nil
+	}
+}
+
+// search is what every active accounts request of one operation shares.
 type search struct {
-	storage                             *client.Client
-	credential, org, repo, repositoryID string
+	check        activeCheck
+	repositoryID string
+	callerID     string // the caller's account
+}
+
+// begin checks the caller, the repository and write access, which has to happen
+// before anything is looked up in the database.
+func begin(ctx context.Context, storage *client.Client, check activeCheck, org, repo string) (search, error) {
+	caller, repositoryID, err := access(ctx, storage, org, repo)
+	if err != nil {
+		return search{}, err
+	}
+	s := search{check, repositoryID, *caller.AccountId}
+
+	// Without IDs this checks only write access and the repository ID.
+	_, err = s.active(ctx, nil)
+	return s, err
 }
 
 // active returns the IDs of the accounts in batch that are active. It fails
@@ -188,14 +236,14 @@ func (s search) active(ctx context.Context, batch []listing) ([]string, error) {
 	for i, l := range batch {
 		ids[i] = l.accountID
 	}
-	got, err := s.storage.ActiveAccounts(ctx, s.org, s.repo, s.credential, ids)
+	repositoryID, active, err := s.check(ctx, ids)
 	if err != nil {
-		return nil, searchStorageError("active accounts", err)
+		return nil, err
 	}
-	if got.RepositoryId != s.repositoryID {
+	if repositoryID != s.repositoryID {
 		return nil, errTwoRepositories
 	}
-	return got.AccountIds, nil
+	return active, nil
 }
 
 // searchRefusal is an error whose message the caller may see.
