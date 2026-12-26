@@ -673,6 +673,62 @@ A server answers any other handle like one that nobody has, without looking the 
 The answer to a retry says what the first request did, and nothing about the assignment now.
 A retry of a successful POST repeats the handle of the request, even if the person has another one since, and a retry of a successful DELETE is 204 without a body.
 
+### 6.15. The forms of the listing page
+
+The web UI has a page on which a writer lists themselves, renews the listing or withdraws it, under the same flag as the comment form ([ADR 0095](../adr/0095-browser-reviewer-assignment.md)).
+`GET /{org}/{repo}/reviewers` shows it to a signed-in person with an account and write access.
+The page has one form to list oneself or renew, with the notice of section 6.11, and one to withdraw.
+
+| Status of the page | Meaning |
+| --- | --- |
+| 200 | The two forms |
+| 401 | The visitor isn't signed in, or storage refused the session |
+| 403 | The visitor can read the repository, but has no account or no write access |
+| 404 | Unknown repository, or the visitor can't read it |
+| 503 | Storage can't answer, or the forge is busy |
+
+The forms make the same changes as section 6.11, under the same rules for keys.
+They send `application/x-www-form-urlencoded` with the fields `csrf`, `idempotency_key` and `context` of section 6.9 and no others.
+
+| Path of the POST | Action in `context` | Effect |
+| --- | --- | --- |
+| `/{org}/{repo}/reviewers` | `list` | The visitor is listed for 30 days or the listing renewed, except on a retry |
+| `/{org}/{repo}/reviewers/withdraw` | `withdraw` | The visitor isn't listed, except on a retry |
+
+In `context`, the pull request ID and the version ID are empty.
+A form has no consent value, because its form token depends on the same CSRF key.
+A key that a form used is therefore a conflict in the API, and the other way around.
+
+Section 6.9's requirements for a form apply to these too, except that a form to list oneself with a stale token doesn't come back.
+
+- A forge MUST show the notice of section 6.11 with every form that lists the visitor, also on an error page, because the person agrees by sending it.
+- A forge MUST check the form token of a form that lists the visitor before it asks storage anything, and MUST NOT put its handle or a form in the answer if the token is stale or there is no session, because the form can be from before a restore or a withdrawal and would pass an old decision for a new one.
+- A forge MUST NOT say on the page or in the answer to a form whether the visitor is listed now, because the API doesn't either.
+
+A change redirects with 303 to the listing page, and so does its retry.
+Every other answer is a page.
+It links to the listing page, except after a request from another site or for a malformed path.
+The page after a stale form to list oneself has no form at all, not even the one to sign out.
+
+| Status | Meaning | Form in the page |
+| --- | --- | --- |
+| 400 | The form is malformed | No |
+| 401 | There is no session | Only the one to withdraw |
+| 401 | Storage refused the session | Yes, with a sign-in link that opens a new tab |
+| 403 | The request came from another site, or `context` doesn't match | No |
+| 403 | The form token is stale | Only the one to withdraw |
+| 403 | The visitor may not write | Yes |
+| 404 | Unknown repository | Yes, unless the path is malformed |
+| 409 | The key was used for another request | No |
+| 413 | The form is too large | No |
+| 422 | The visitor has no profile and can't be listed | Yes |
+| 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
+
+A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the change may have been made.
+A retry repeats the earlier request and doesn't make a new decision.
+If the person withdrew successfully, lost the reply and listed themselves again, a retry of the withdrawal gets its 303 and the newer listing stays.
+A page that offers the form again therefore says that a retry changes nothing if an earlier attempt worked, and sends a person who wants the change now to the listing page, whose forms have new keys.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -709,7 +765,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
-- Forms to open and refresh a pull request are not specified yet.
+- Forms to open and refresh a pull request, and to find, assign and remove its reviewers, are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.

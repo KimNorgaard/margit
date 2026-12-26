@@ -25,6 +25,8 @@ const (
 var (
 	searchText = regexp.MustCompile(`^[a-z0-9_-]{0,64}$`)
 	searchULID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+	errTwoRepositories = errors.New("reviewers: the repository's name led to two repositories")
 )
 
 // SearchRequest names the reviewers to find. All of it comes from the caller's
@@ -191,7 +193,7 @@ func (s search) active(ctx context.Context, batch []listing) ([]string, error) {
 		return nil, searchStorageError("active accounts", err)
 	}
 	if got.RepositoryId != s.repositoryID {
-		return nil, errors.New("reviewers: the repository's name led to two repositories")
+		return nil, errTwoRepositories
 	}
 	return got.AccountIds, nil
 }

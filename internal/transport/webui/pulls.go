@@ -105,6 +105,9 @@ func (h *handler) pulls(ctx context.Context, r *http.Request) (*view, error) {
 	repo := &storageapiv1.Repository{Org: org, Name: name}
 	v := &view{Template: "pulls", Title: "Pull requests · " + org + "/" + name, Org: org, Repo: name}
 	v.page(pullURL(repo, ""), cursor, next)
+	if h.auth.ListReviewer != nil {
+		v.Listing = listingURL(repo)
+	}
 	v.Pulls = make([]pullRow, len(prs))
 	for i, pr := range prs {
 		v.Pulls[i] = v.pullRow(repo, pr)

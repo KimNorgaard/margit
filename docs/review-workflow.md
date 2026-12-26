@@ -13,7 +13,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use them.
   `serve` doesn't turn on that GC yet.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
-- Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API, but not in the browser.
+- Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
+  In the browser they can only list themselves, renew and withdraw.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks have an accepted ADR, [0098], but nothing of it is built.
 
@@ -284,6 +285,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       That part is merged when production code serves the reviewer routes of the Forge API with the consent and intent values that D1's gate requires.
       The start doesn't wait for D1's tests that need a client of the API or a restore rehearsal.
       Check D1 before this item, so that B7 and R6 still wait for all of D1.
+    - Merged so far: the listing page with the forms to list oneself, renew and withdraw, in the pull request from branch `feat/browser-reviewer-client`.
+    - Evidence so far: `TestListingPage`, `TestListingPageRefused`, `TestListingPageDeadline`, `TestListingRetry`, `TestListingRetryAfterNewDecision`, `TestListingStaleToken`, `TestListingFormRefused`, `TestListingOriginAndPath` and `FuzzReadListingForm` in `internal/transport/webui`, `TestPostListing` and `TestPostListingRefused` in `internal/forge/reviewers`, and `TestServeListing` in `cmd/margit-forge`.
+    - Left: the reviewers page of a pull request with its search, the forms to assign and remove, and the link to it for writers.
+      The restore rehearsal waits for the drill in R4.
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].

@@ -91,10 +91,7 @@ func ConsentValue(csrfKey [32]byte, accountID, repositoryID string) string {
 // can be lost. Retrying with the same key and consent value is safe. If the
 // schema doesn't match this build, it returns the errors of collabdb.Check.
 func AddListing(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request) (expiresAt time.Time, err error) {
-	res, err := write(ctx, db, csrfKey, r, change{"list reviewer", upsertListing})
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, ErrNoProfile
-	}
+	res, err := write(ctx, db, csrfKey, r, listReviewer)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -106,7 +103,7 @@ func AddListing(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request) (e
 // for access, consent, retries and errors apply, so a retry leaves a listing
 // that was made after the first request.
 func WithdrawListing(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request) error {
-	_, err := write(ctx, db, csrfKey, r, change{"withdraw reviewer", deleteListing})
+	_, err := write(ctx, db, csrfKey, r, withdrawReviewer)
 	return err
 }
 
@@ -115,8 +112,12 @@ func WithdrawListing(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Reques
 // digest and the acting subject.
 type change struct{ operation, statement string }
 
-// write makes the change unless r's key is taken. It returns the expiry recorded
-// with the key, and sql.ErrNoRows if nothing ever claimed the key.
+var (
+	listReviewer     = change{"list reviewer", upsertListing}
+	withdrawReviewer = change{"withdraw reviewer", deleteListing}
+)
+
+// write checks the key and the consent value of r and then commits c.
 func write(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request, c change) (sql.NullTime, error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return sql.NullTime{}, err
@@ -124,7 +125,13 @@ func write(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request, c chang
 	if err := checkConsent(csrfKey, r); err != nil {
 		return sql.NullTime{}, err
 	}
-	digest := digestOf(c.operation, r.Consent)
+	return commit(ctx, db, r, c, digestOf(c.operation, r.Consent))
+}
+
+// commit makes the change unless r's key is taken. It returns the expiry recorded
+// with the key, and ErrNoProfile if nothing ever claimed the key, which only the
+// statement of listReviewer leaves open.
+func commit(ctx context.Context, db *sql.DB, r Request, c change, digest []byte) (sql.NullTime, error) {
 	var expiresAt sql.NullTime
 	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, c.statement,
@@ -134,6 +141,9 @@ func write(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request, c chang
 		}
 		var stored []byte
 		err = tx.QueryRowContext(ctx, selectKey, r.RepositoryID, r.AccountID, r.IdempotencyKey).Scan(&stored, &expiresAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNoProfile
+		}
 		if err != nil {
 			return fmt.Errorf("reviewers: look up idempotency key: %w", err)
 		}
@@ -172,6 +182,7 @@ func checkConsent(csrfKey [32]byte, r Request) error {
 }
 
 // digestOf hashes an operation and its consent value, separated by NUL. The
+// value is empty for a form of the web UI, which has none. The
 // other inputs are in the key's row, or come from the login, which a retry may
 // change.
 //

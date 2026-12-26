@@ -1,9 +1,10 @@
 // Package webui serves the forge's repository browser and its pull request
 // pages. It reads everything but profiles and pull requests through the Storage
 // API, and escapes all repository text. Its forms comment on and close pull
-// requests. See docs/adr/0074-web-ui-architecture.md,
-// docs/adr/0075-browser-sessions.md, docs/adr/0082-forge-profiles.md and
-// docs/adr/0090-browser-review-actions.md.
+// requests, and list the visitor as a reviewer or withdraw the listing. See
+// docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
+// docs/adr/0082-forge-profiles.md, docs/adr/0090-browser-review-actions.md and
+// docs/adr/0095-browser-reviewer-assignment.md.
 package webui
 
 import (
@@ -116,8 +117,8 @@ type view struct {
 	CSRF        string
 	OfferSignIn bool
 
-	// NoForms leaves out the sign-out form and its token, on the answer to a
-	// pull request form from another site.
+	// NoForms leaves out the sign-out form and its token, on the answer to a form
+	// from another site or to a stale form to list oneself as a reviewer.
 	NoForms bool
 
 	// ProfileLink shows the link to the profile page beside the sign-out form,
@@ -138,6 +139,16 @@ type view struct {
 	CommentForm *pullFormView
 	CloseForm   *pullFormView
 	FormNote    string
+
+	// ListForm lists the visitor as a reviewer or renews the listing, and
+	// WithdrawForm withdraws it. The listing page has both, and an error page after
+	// sending one of them has at most that one.
+	ListForm     *pullFormView
+	WithdrawForm *pullFormView
+
+	// Listing is the URL of the repository's listing page. The list of pull
+	// requests links to it, and so does the error page of a listing form.
+	Listing string
 
 	// Changes belongs to the pages of a version's changes.
 	Changes *changes
@@ -279,6 +290,11 @@ func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
 			if auth.AddComment != nil {
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/comments", h.postComment)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/close", h.postClose)
+			}
+			if auth.ListReviewer != nil {
+				mux.HandleFunc("GET /{org}/{repo}/reviewers", h.page((*handler).reviewerListing))
+				mux.HandleFunc("POST /{org}/{repo}/reviewers", h.postListing)
+				mux.HandleFunc("POST /{org}/{repo}/reviewers/withdraw", h.postWithdrawal)
 			}
 			if auth.ReadChanges != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))
@@ -1107,6 +1123,13 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status = http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", "10")
 		v.Title, v.Message = "Pull requests unavailable", "Pull requests can't be read right now. Try again in a few seconds."
+	case errors.Is(err, errListing):
+		status = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "10")
+		v.Title, v.Message = "Reviewer listing unavailable", "Your write access can't be checked right now. Try again in a few seconds."
+	case errors.Is(err, errListingDenied):
+		status = http.StatusForbidden
+		v.Title, v.Message = "Write access needed", "Listing yourself as a reviewer or withdrawing needs an account with write access to the repository. If you have both, sign out and sign in again. If you lost write access, an operator can remove any listing you have."
 	case errors.Is(err, errNotFound), errors.Is(err, client.ErrName),
 		code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusUnprocessableEntity:

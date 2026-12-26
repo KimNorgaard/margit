@@ -76,7 +76,7 @@ dd{margin:0}
 .comments li{margin-bottom:12px}
 .comments li:target .message{border-color:var(--link)}
 summary{width:max-content;color:var(--link);cursor:pointer}
-:is(.comment,.close){margin:12px 0}
+:is(.comment,.close,.listing,.withdraw){margin:12px 0}
 textarea{width:100%;padding:8px 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--control);border-radius:5px;resize:vertical}
 
 .patch{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;overflow-x:auto;tab-size:4}
