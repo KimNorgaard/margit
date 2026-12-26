@@ -303,28 +303,31 @@ func TestObservationLostReply(t *testing.T) {
 	}
 }
 
-// TestReviewObjectsKept checks that GC deletes no observation, however old, and
-// no review node of an unnamed repository. In the named one it keeps a node that
+// TestReviewObjectsKept checks that GC deletes no observation and no review node
+// of an unnamed repository, however old. In the named one it keeps a node that
 // isn't older than the observation by the window.
 func TestReviewObjectsKept(t *testing.T) {
 	o := newObserved(t)
 	unnamed := o.env.id()
 	o.manifest(unnamed, &margitv1.Manifest{Seq: 1})
-	var keys []string
-	for _, repo := range []string{o.id, unnamed} {
-		for _, dir := range []string{"/review/", "/review-observations/"} {
-			keys = append(keys, "repos/"+repo+dir+o.env.id())
-			o.put(keys[len(keys)-1], []byte("x"))
-		}
+	keys := []string{
+		"repos/" + o.id + "/review/" + o.env.id(),
+		"repos/" + unnamed + "/review/" + o.env.id(),
+		"repos/" + unnamed + "/review-observations/" + o.env.id(),
 	}
-	if ids := o.written(); len(ids) != 1 {
+	for _, k := range keys {
+		o.put(k, []byte("x"))
+	}
+	ids := o.written()
+	if len(ids) != 1 {
 		t.Fatalf("wrote %q, want one", ids)
-	} else {
-		keys = append(keys, o.prefix()+ids[0])
 	}
 	o.clock.add(3 * gc.Retention)
 	o.written()
 	o.kept(keys...)
+	if o.keys()[o.prefix()+ids[0]] {
+		t.Error("GC kept the old observation of the named repository")
+	}
 	if o.keys()[manifest.Key(unnamed)] {
 		t.Error("GC kept the manifest of the unnamed repository")
 	}

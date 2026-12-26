@@ -212,7 +212,11 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   It then lists the nodes again, and deletes those that are still old enough only after that listing has ended without an error.
   A check, listing or read that fails ends the pass before any delete in that batch, and the deletes of earlier batches stand.
   An object without a `LastModified` fails the listing.
-  `serve` doesn't turn this on yet, no manifest has review state, and GC deletes no observation.
+  After a pass without an error, also one that found no node old enough to judge, GC lists the observations again.
+  It then deletes those from before the window up to the one it judged by, valid or not, in the order of their ULIDs, and stops at the first delete that fails.
+  An observation that the store applied late can outlive a newer one and name nodes that are gone.
+  Each pass that has a node old enough to judge then fails and deletes no node or observation there, until a newer observation is older than the window.
+  `serve` doesn't turn this on yet, and no manifest has review state.
 - WAL entries that were committed are never deleted.
 
 The leases only save duplicate work.
