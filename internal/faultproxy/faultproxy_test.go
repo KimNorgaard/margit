@@ -335,6 +335,124 @@ func TestMatching(t *testing.T) {
 	}
 }
 
+// TestMatchingBody checks that a rule with Body fires only on that body, that
+// other bodies don't use up its Skip, and that the store gets the whole body.
+func TestMatchingBody(t *testing.T) {
+	b, p := setup(t, faultproxy.Rule{
+		Op: faultproxy.OpPut, Body: func(b []byte) bool { return string(b) == "root" },
+		Skip: 1, Fault: faultproxy.Fail(http.StatusConflict, "A"),
+	})
+	for i, c := range []struct {
+		body string
+		want int
+	}{
+		{"root", http.StatusOK},
+		{"leaf", http.StatusOK},
+		{"root", http.StatusConflict},
+	} {
+		if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", c.body); r.status != c.want {
+			t.Errorf("PUT %d of %s: %+v, want %d", i+1, c.body, r, c.want)
+		}
+	}
+	if v, _ := b.stored(); v != "leaf" {
+		t.Errorf("the store has %q, want leaf", v)
+	}
+}
+
+// TestEmptyBody checks that an empty PUT reaches the store with Content-Length 0,
+// because S3 stores refuse a chunked one.
+func TestEmptyBody(t *testing.T) {
+	for name, rules := range map[string][]faultproxy.Rule{
+		"no rule": nil,
+		"Body":    {{Op: faultproxy.OpPut, Body: func([]byte) bool { return true }, Fault: faultproxy.DelayReply(0)}},
+		"Delay":   {{Fault: faultproxy.Delay(0)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.ContentLength != 0 {
+					w.WriteHeader(http.StatusLengthRequired)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			p := faultproxy.New(t, srv.URL, "bkt")
+			for _, r := range rules {
+				p.Add(r)
+			}
+			if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", ""); r.status != http.StatusOK {
+				t.Errorf("got %+v, want 200", r)
+			}
+		})
+	}
+}
+
+// TestBodyStreams checks that the store gets the start of a body before the
+// client has sent the rest, unless a rule has to look at that body.
+func TestBodyStreams(t *testing.T) {
+	const limit = 16 << 10
+	for name, c := range map[string]struct {
+		path string
+		size int64
+	}{
+		"other key":      {"/bkt/packs/p", 2},
+		"over the limit": {"/bkt/review/n", limit + 1},
+		"unknown length": {"/bkt/review/n", -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			started := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if _, err := io.ReadFull(r.Body, make([]byte, 1)); err == nil {
+					close(started)
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+			}))
+			t.Cleanup(srv.Close)
+			p := faultproxy.New(t, srv.URL, "bkt")
+			p.Add(faultproxy.Rule{Op: faultproxy.OpPut, Key: "review/*", Body: func(b []byte) bool {
+				t.Errorf("Body got %d bytes", len(b))
+				return true
+			}, Fault: faultproxy.Fail(http.StatusConflict, "A")})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			pr, pw := io.Pipe()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPut, p.URL()+c.path, pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ContentLength = c.size
+			go func() {
+				_, _ = pw.Write([]byte("x"))
+				select {
+				case <-started:
+				case <-ctx.Done():
+				}
+				_, _ = pw.Write(make([]byte, max(c.size, 2)-1))
+				_ = pw.Close()
+			}()
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("the store didn't get the start of the body: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status %d, want 200", resp.StatusCode)
+			}
+		})
+	}
+}
+
+// TestBodyAtLimit checks that Body sees all of the largest review node.
+func TestBodyAtLimit(t *testing.T) {
+	const limit = 16 << 10
+	_, p := setup(t, faultproxy.Rule{
+		Op: faultproxy.OpPut, Body: func(b []byte) bool { return len(b) == limit },
+		Fault: faultproxy.Fail(http.StatusConflict, "A"),
+	})
+	if r := do(t.Context(), http.MethodPut, p.URL()+"/bkt/k", strings.Repeat("x", limit)); r.status != http.StatusConflict {
+		t.Errorf("got %+v, want 409", r)
+	}
+}
+
 func TestAfterApplyNeedsSuccess(t *testing.T) {
 	_, p := setup(t, faultproxy.Rule{Op: faultproxy.OpGet, Times: 1, Fault: faultproxy.FailAfter(http.StatusInternalServerError, "InternalError")})
 	if r := do(t.Context(), http.MethodGet, p.URL()+"/bkt/missing", ""); r.status != http.StatusNotFound {
@@ -386,8 +504,9 @@ func TestAddRejectsRulesThatCantFire(t *testing.T) {
 	p.Add(faultproxy.Rule{Key: "repos/*", Fault: faultproxy.Truncate(0)})
 	p.Add(faultproxy.Rule{Op: faultproxy.OpGet, Fault: faultproxy.Corrupt()})
 	p.Add(faultproxy.Rule{Fault: faultproxy.DropResponse(), Held: func() {}})
-	if len(tb.failed) != 4 {
-		t.Errorf("Add failed the test %d times, want 4: %q", len(tb.failed), tb.failed)
+	p.Add(faultproxy.Rule{Body: func([]byte) bool { return true }, Fault: faultproxy.DropResponse()})
+	if len(tb.failed) != 5 {
+		t.Errorf("Add failed the test %d times, want 5: %q", len(tb.failed), tb.failed)
 	}
 }
 

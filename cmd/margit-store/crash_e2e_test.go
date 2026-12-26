@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha512"
-	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -47,6 +46,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -63,6 +63,22 @@ type crashSeed struct {
 	// top of it and last on top of next.
 	work             string
 	base, next, last string
+
+	// markers is the review marker file of every pod, and replaced the review
+	// nodes that the manifest doesn't name. Both are empty without review state.
+	markers  string
+	replaced []string
+}
+
+// reviewed reports whether the manifest has review state.
+func (s *crashSeed) reviewed() bool { return s.markers != "" }
+
+// name returns the name of a test that runs on more than one seed.
+func (s *crashSeed) name(test string) string {
+	if s.reviewed() {
+		return "review " + test
+	}
+	return test
 }
 
 func newCrashSeed(t *testing.T) *crashSeed {
@@ -72,7 +88,7 @@ func newCrashSeed(t *testing.T) *crashSeed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &crashSeed{signer: signer, objects: map[string][]byte{}, work: t.TempDir()}
+	s := &crashSeed{signer: signer, work: t.TempDir()}
 	holdMaintenance(t, store)
 	addr, stop, done := startPod(t, bucket, s3Endpoint())
 	if _, err := createorg.Create(t.Context(), store, audit.NewWriter(store, signer, time.Now), wal.Actor{}, "acme"); err != nil {
@@ -106,16 +122,88 @@ func newCrashSeed(t *testing.T) *crashSeed {
 		t.Fatalf("serve: %v", err)
 	}
 
+	s.load(t, store)
+	return s
+}
+
+// load makes the objects in store those of the seed.
+func (s *crashSeed) load(t *testing.T, store *s3.Store) {
+	t.Helper()
+	s.objects = map[string][]byte{}
 	for e, err := range store.List(t.Context(), "", "") {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if e.Key == maintenance.LeaseKey {
-			continue
+		if e.Key != maintenance.LeaseKey {
+			s.objects[e.Key] = getObject(t, store, e.Key)
 		}
-		s.objects[e.Key] = getObject(t, store, e.Key)
 	}
-	return s
+}
+
+// store copies the seed to a new bucket.
+func (s *crashSeed) store(t *testing.T) (string, *s3.Store) {
+	t.Helper()
+	bucket, store := newBucket(t)
+	for k, b := range s.objects {
+		if _, err := store.Put(t.Context(), k, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bucket, store
+}
+
+// review returns the seed with review enabled in its repository and two pushes
+// on top through a pod. The first creates enough refs for an index of several
+// leaves, and the second replaces one leaf. Neither adds a commit or a pack.
+func (s *crashSeed) review(t *testing.T) *crashSeed {
+	t.Helper()
+	r := *s
+	bucket, store := s.store(t)
+	holdMaintenance(t, store)
+	r.markers = filepath.Join(t.TempDir(), "markers.json")
+	if err := os.WriteFile(r.markers, []byte(`{"`+s.repoID+`": "`+crashMarker+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waltest.EnableReview(t, store, s.signer, s.repoID, crashMarker)
+
+	addr, stop, done := startPod(t, bucket, s3Endpoint(), "-review-markers-file="+r.markers)
+	const refs = 1000
+	push := append(make([]string, 0, refs+3), "push", "-q", s.url(addr))
+	for n := range refs {
+		push = append(push, fmt.Sprintf("%s:refs/heads/%04d", s.base, n))
+	}
+	mustGit(t, s.work, push...)
+	mustGit(t, s.work, "push", "-q", s.url(addr), s.base+":refs/heads/topic")
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	r.load(t, store)
+
+	snap, err := guardFor(store, s.signer).Read(t.Context(), s.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]bool{}
+	state := snap.Manifest.GetReview()
+	if err := reviewindex.Walk(t.Context(), store, s.repoID, state.GetRoot(), state.GetThroughSeq(), func(key string) error {
+		live[key] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The root and two leaves.
+	if len(live) < 3 {
+		t.Fatalf("the index has %d nodes, want several leaves", len(live))
+	}
+	for k := range r.objects {
+		if strings.HasPrefix(k, "repos/"+s.repoID+"/review/") && !live[k] {
+			r.replaced = append(r.replaced, k)
+		}
+	}
+	slices.Sort(r.replaced)
+	return &r
 }
 
 func (s *crashSeed) url(addr string) string {
@@ -209,8 +297,9 @@ type crashEnv struct {
 	bucket string
 	store  *s3.Store
 
-	// second is the address of the second pod.
-	second string
+	// second is the address of the second pod, and secondPod its process.
+	second    string
+	secondPod *process
 
 	// child is the process to kill. It reaches the store through proxy, and
 	// serves at addr when it is a pod.
@@ -230,6 +319,10 @@ type crashEnv struct {
 	// held receives when the proxy holds the request to kill the child at.
 	held chan struct{}
 
+	// settled, if set, reports whether the child can be killed once a request
+	// is held.
+	settled func() bool
+
 	// point is the failpoint to kill the child at, or empty, and heldFile the
 	// file the child creates there.
 	point, heldFile string
@@ -241,15 +334,15 @@ func newCrashEnv(t *testing.T, seed *crashSeed, point string) *crashEnv {
 	e := &crashEnv{T: t, seed: seed, held: make(chan struct{}, 1), point: point, cacheDir: shortDir(t), proxies: map[string]*faultproxy.Proxy{}}
 	t.Cleanup(e.keepLog)
 	e.heldFile = filepath.Join(t.TempDir(), "armed", "held")
-	e.bucket, e.store = newBucket(t)
-	for k, b := range seed.objects {
-		if _, err := e.store.Put(t.Context(), k, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	e.bucket, e.store = seed.store(t)
 	holdMaintenance(t, e.store)
-	_, e.second = e.serve("", e.newProxy("second pod").URL(), shortDir(t))
+	e.startSecond()
 	return e
+}
+
+func (e *crashEnv) startSecond() {
+	e.Helper()
+	e.secondPod, e.second = e.serve("", e.newProxy("second pod").URL(), shortDir(e.T))
 }
 
 // start starts a pod as the child.
@@ -325,6 +418,9 @@ func (e *crashEnv) serve(point, endpoint, cacheDir string, flags ...string) (*pr
 		"-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-cache-dir=" + cacheDir, "-trusted-key-ids=" + strings.Join(trustedIDs(e.T), ","),
 		"-s3-endpoint=" + endpoint, "-s3-path-style",
 	}, flags...)
+	if e.seed.reviewed() {
+		args = append(args, "-review-markers-file="+e.seed.markers)
+	}
 	p := e.spawn(point, args...)
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		b, err := os.ReadFile(p.log)
@@ -424,7 +520,8 @@ func (e *crashEnv) hold(r faultproxy.Rule, applied bool) faultproxy.Rule {
 	return r
 }
 
-// crashDuring runs op against the child and kills the child once it is held.
+// crashDuring runs op against the child and kills the child once it is held and
+// settled.
 func (e *crashEnv) crashDuring(op func()) {
 	e.Helper()
 	if e.point != "" {
@@ -437,18 +534,19 @@ func (e *crashEnv) crashDuring(op func()) {
 		defer close(ended)
 		op()
 	}()
+	held := false
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-		held := false
 		select {
 		case <-e.held:
 			held = true
 		case <-ended:
 			e.Fatal("the operation ended without reaching the crash point")
 		default:
-			_, err := os.Stat(e.heldFile)
-			held = err == nil
+			if _, err := os.Stat(e.heldFile); err == nil {
+				held = true
+			}
 		}
-		if held {
+		if held && (e.settled == nil || e.settled()) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -459,16 +557,32 @@ func (e *crashEnv) crashDuring(op func()) {
 	<-ended
 }
 
-// clone clones the repository from addr and checks that main is at want and
-// that every object is there.
+// clone mirrors the repository from addr and checks it with checkRepo.
 func (e *crashEnv) clone(addr, want string) {
 	e.Helper()
 	dir := e.TempDir()
-	mustGit(e.T, dir, "clone", "-q", e.seed.url(addr), "clone")
-	dir = filepath.Join(dir, "clone")
-	mustGit(e.T, dir, "fsck", "--full")
-	if got := mustGit(e.T, dir, "rev-parse", "origin/main"); got != want {
-		e.Fatalf("%s serves main at %s, want %s", addr, got, want)
+	mustGit(e.T, dir, "clone", "-q", "--mirror", e.seed.url(addr), "clone")
+	e.checkRepo(addr, filepath.Join(dir, "clone"), want)
+}
+
+// checkRepo checks that the repository in gitDir, which came from from, has
+// every object, main at want and exactly the refs of the manifest.
+func (e *crashEnv) checkRepo(from, gitDir, want string) {
+	e.Helper()
+	mustGit(e.T, gitDir, "fsck", "--full")
+	if got := mustGit(e.T, gitDir, "rev-parse", "refs/heads/main"); got != want {
+		e.Fatalf("%s has main at %s, want %s", from, got, want)
+	}
+	got, refs := map[string]string{}, map[string]string{}
+	for line := range strings.Lines(mustGit(e.T, gitDir, "for-each-ref", "--format=%(refname) %(objectname)")) {
+		name, oid, _ := strings.Cut(strings.TrimSpace(line), " ")
+		got[name] = oid
+	}
+	for _, r := range e.manifest().Manifest.GetRefs() {
+		refs[string(r.GetName())] = r.GetOid()
+	}
+	if !maps.Equal(got, refs) {
+		e.Fatalf("%s has %d refs that differ from the %d in the manifest, with rival at %q, want %q", from, len(got), len(refs), got["refs/heads/rival"], refs["refs/heads/rival"])
 	}
 }
 
@@ -492,21 +606,26 @@ func (e *crashEnv) ref(branch string) string {
 	return ""
 }
 
-// checkRival checks that the rival push is in the manifest. A clone and its
-// fsck show that its objects are there.
-func (e *crashEnv) checkRival() {
+// checkRival checks that the rival push of oid is in the manifest. A clone and
+// its fsck show that its objects are there.
+func (e *crashEnv) checkRival(oid string) {
 	e.Helper()
-	if got := e.ref("rival"); got != e.seed.last {
-		e.Fatalf("the manifest has rival at %q, want %s", got, e.seed.last)
+	if got := e.ref("rival"); got != oid {
+		e.Fatalf("the manifest has rival at %q, want %s", got, oid)
 	}
 }
 
 // verify checks that main is at want, that the log has each seq up to the
 // manifest's once, and that everything the manifest and the chain name exists
-// and matches its descriptor. Replaced packs may be gone.
+// and matches its descriptor. Replaced packs may be gone. The manifest must be
+// one that a pod accepts, and a review index must match the log.
 func (e *crashEnv) verify(want string) {
 	e.Helper()
-	m := e.manifest().Manifest
+	snap, err := guardFor(e.store, e.seed.signer).Read(e.Context(), e.seed.repoID)
+	if err != nil {
+		e.Fatal(err)
+	}
+	m := snap.Manifest
 	if main := e.ref("main"); main != want {
 		e.Fatalf("the manifest has main at %q, want %s", main, want)
 	}
@@ -523,6 +642,7 @@ func (e *crashEnv) verify(want string) {
 		e.Fatalf("the log has %d entries at seq %d", len(entries), m.GetSeq())
 	}
 	v := signing.NewVerifier(e.store, trustedIDs(e.T), nil)
+	log := make([]*margitv1.Entry, len(entries))
 	for i, ref := range entries {
 		_, entry, err := wal.Read(e.Context(), e.store, v, e.seed.repoID, ref)
 		if err != nil {
@@ -531,7 +651,9 @@ func (e *crashEnv) verify(want string) {
 		if entry.GetSeq() != uint64(i)+1 {
 			e.Fatalf("entry %d of the log has seq %d", i+1, entry.GetSeq())
 		}
+		log[i] = entry
 	}
+	e.checkIndex(m, log)
 	for _, p := range m.GetPacks() {
 		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
 			b := getObject(e.T, e.store, ref.GetKey())
@@ -542,8 +664,81 @@ func (e *crashEnv) verify(want string) {
 	}
 }
 
-// checkCache reconciles a copy of the killed pod's cache and checks that main
-// is at want. serve empties its cache at startup, so only a cache opened
+// checkIndex checks that m has version 3 and a review index that is complete and
+// holds the records that the entries of the log imply, and no others. Without
+// review state in the seed, m must have version 2 and none.
+func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
+	e.Helper()
+	r := m.GetReview()
+	if !e.seed.reviewed() {
+		if m.GetSchemaVersion() != manifest.SchemaVersion || r != nil {
+			e.Fatalf("the manifest has version %d and review state %v, want version %d and none", m.GetSchemaVersion(), r, manifest.SchemaVersion)
+		}
+		return
+	}
+	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion || r.GetMarker() != crashMarker || r.GetThroughSeq() != m.GetSeq() {
+		e.Fatalf("the manifest has version %d and review state %v at seq %d, want version %d and a complete index", m.GetSchemaVersion(), r, m.GetSeq(), manifest.ReviewSchemaVersion)
+	}
+	key := func(k []byte, err error) string {
+		e.Helper()
+		if err != nil {
+			e.Fatal(err)
+		}
+		return string(k)
+	}
+
+	// No push deletes a ref, so only the first one that reaches a commit
+	// introduces it. The token has no account.
+	reaches := map[string][]string{e.seed.next: {e.seed.next}, e.seed.last: {e.seed.next, e.seed.last}}
+	want, refs, enabled := map[string]uint64{}, map[string]bool{}, false
+	for _, entry := range log {
+		for _, u := range entry.GetPush().GetUpdates() {
+			ref := key(reviewindex.RefKey(u.GetRef()))
+			refs[ref] = true
+			if !enabled {
+				continue
+			}
+			want[ref] = entry.GetSeq()
+			for _, c := range reaches[u.GetNewOid()] {
+				k := key(reviewindex.IntroducerKey(c, reviewindex.Unattributed))
+				if want[k] == 0 {
+					want[k] = entry.GetSeq()
+				}
+			}
+		}
+		if entry.GetEnableReview() != nil {
+			enabled = true
+			for ref := range refs {
+				want[ref] = entry.GetSeq()
+			}
+		}
+	}
+
+	// Walk checks every node against its reference, which the decoders don't.
+	if err := reviewindex.Walk(e.Context(), e.store, e.seed.repoID, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
+		e.Fatalf("review index: %v", err)
+	}
+	got := map[string]uint64{}
+	var collect func(n *reviewindex.Node, err error)
+	collect = func(n *reviewindex.Node, err error) {
+		if err != nil {
+			e.Fatalf("review index: %v", err)
+		}
+		for _, rec := range n.Records {
+			got[string(rec.Key)] = rec.Seq
+		}
+		for i, c := range n.Children {
+			collect(n.DecodeChild(i, getObject(e.T, e.store, c.GetNode().GetKey())))
+		}
+	}
+	collect(reviewindex.DecodeRoot(getObject(e.T, e.store, r.GetRoot().GetKey()), e.seed.repoID))
+	if !maps.Equal(got, want) {
+		e.Fatalf("the review index has %d records that differ from the %d that the log implies", len(got), len(want))
+	}
+}
+
+// checkCache reconciles a copy of the killed pod's cache and checks it with
+// checkRepo. serve empties its cache at startup, so only a cache opened
 // without that shows that reconcile trusts no partial file.
 func (e *crashEnv) checkCache(want string) {
 	e.Helper()
@@ -554,10 +749,7 @@ func (e *crashEnv) checkCache(want string) {
 	}
 	c := cache.New(dir, e.store, guardFor(e.store, e.seed.signer), cache.Options{})
 	if err := c.Read(e.Context(), e.seed.repoID, e.manifest(), func(_ context.Context, gitDir string, _ manifest.Snapshot) error {
-		mustGit(e.T, gitDir, "fsck", "--full")
-		if got := mustGit(e.T, gitDir, "rev-parse", "refs/heads/main"); got != want {
-			return fmt.Errorf("main is at %s, want %s", got, want)
-		}
+		e.checkRepo("the killed process's cache", gitDir, want)
 		return nil
 	}); err != nil {
 		e.Fatalf("reconcile the killed process's cache: %v", err)
@@ -578,10 +770,36 @@ func (e *crashEnv) recover(want string) {
 	e.clone(e.second, e.seed.last)
 }
 
+// nodeLevel returns the level of an encoded review node, 0 for a leaf.
+func nodeLevel(b []byte) (uint64, error) {
+	var n margitv1.ReviewNode
+	err := proto.Unmarshal(b, &n)
+	return n.GetLevel(), err
+}
+
+// newNodes returns the sorted levels of the review nodes that aren't in the seed.
+func (e *crashEnv) newNodes() []uint64 {
+	e.Helper()
+	var levels []uint64
+	for k := range e.keys() {
+		if e.seed.objects[k] != nil || !strings.HasPrefix(k, "repos/"+e.seed.repoID+"/review/") {
+			continue
+		}
+		level, err := nodeLevel(getObject(e.T, e.store, k))
+		if err != nil {
+			e.Fatalf("%s: %v", k, err)
+		}
+		levels = append(levels, level)
+	}
+	slices.Sort(levels)
+	return levels
+}
+
 // The store requests of a push.
 var (
 	packPut     = faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/packs/*.pack"}
 	idxPut      = faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/packs/*.idx"}
+	nodePut     = faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/review/*"}
 	entryPut    = faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/wal/*"}
 	manifestCAS = faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/manifest", Cond: faultproxy.CondIfMatch}
 	manifestGet = faultproxy.Rule{Op: faultproxy.OpGet, Key: "repos/*/manifest"}
@@ -593,13 +811,14 @@ func skip(r faultproxy.Rule, n int) faultproxy.Rule {
 	return r
 }
 
-// rival pushes another ref and a pack through the second pod while the child's first CAS
-// waits, so the child loses that CAS.
-func (e *crashEnv) rival() faultproxy.Rule {
+// rival pushes another ref at oid through the second pod while the child's first
+// CAS waits, so the child loses that CAS. The push has a pack unless oid is
+// base.
+func (e *crashEnv) rival(oid string) faultproxy.Rule {
 	r := manifestCAS
 	r.Times, r.Fault = 1, faultproxy.Delay(0)
 	r.Held = func() {
-		if out, err := git(e.T, e.seed.work, "push", "-q", e.seed.url(e.second), e.seed.last+":refs/heads/rival"); err != nil {
+		if out, err := git(e.T, e.seed.work, "push", "-q", e.seed.url(e.second), oid+":refs/heads/rival"); err != nil {
 			e.Errorf("rival push: %v\n%s", err, out)
 		}
 	}
@@ -615,15 +834,22 @@ func TestCrash(t *testing.T) {
 	crashReconcile(t, seed)
 	crashCompact(t, seed)
 	crashGC(t, seed)
-	crashObserve(t, seed)
-	crashReviewNodes(t, seed)
-	crashRetire(t, seed)
 	crashAbandoned(t, seed)
-	crashReviewRestore(t, seed)
+
+	reviewed := seed.review(t)
+	crashPush(t, reviewed)
+	crashLostReply(t, reviewed)
+	crashCompact(t, reviewed)
+	crashObserve(t, reviewed)
+	crashReviewNodes(t, reviewed)
+	crashRetire(t, reviewed)
+	crashReviewRestore(t, reviewed)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
-// between the commit and the end of the request.
+// between the commit and the end of the request. With review state, it leaves
+// out the pack uploads, which come before the first review node, and the steps
+// after the commit.
 func crashPush(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	type point struct {
@@ -636,6 +862,21 @@ func crashPush(t *testing.T, seed *crashSeed) {
 		// landed says that the push is in the manifest, and rival that another
 		// push is.
 		landed, rival bool
+
+		// nodes has the levels of the review nodes that the store has got since
+		// the seed when the child stops at one, and orphans how many entries the
+		// child uploaded before that.
+		nodes   []uint64
+		orphans int
+	}
+
+	// With review state, a push that loses its CAS to one with a pack isn't
+	// retried, because the pod's cache lacks that pack.
+	rivalAt := seed.last
+	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "entry": entryPut, "manifest": manifestCAS}
+	if seed.reviewed() {
+		rivalAt = seed.base
+		writes = map[string]faultproxy.Rule{"entry": entryPut, "manifest": manifestCAS}
 	}
 	points := []point{
 		{name: "read-back", landed: true, rules: func(e *crashEnv) []faultproxy.Rule {
@@ -648,12 +889,16 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			after.Held = func() { e.proxy.Add(e.hold(manifestGet, true)) }
 			return []faultproxy.Rule{lost, after}
 		}},
-		{name: "committed", hit: "push-committed", landed: true},
-		{name: "received", hit: "push-received", landed: true},
+	}
+	if !seed.reviewed() {
+		points = append(points,
+			point{name: "committed", hit: "push-committed", landed: true},
+			point{name: "received", hit: "push-received", landed: true},
+		)
 	}
 	for _, applied := range []bool{false, true} {
 		when := map[bool]string{false: "before ", true: "after "}[applied]
-		for name, r := range map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "entry": entryPut, "manifest": manifestCAS} {
+		for name, r := range writes {
 			points = append(points, point{name: when + name, landed: applied && name == "manifest", rules: func(e *crashEnv) []faultproxy.Rule {
 				return []faultproxy.Rule{e.hold(r, applied)}
 			}})
@@ -665,15 +910,50 @@ func crashPush(t *testing.T, seed *crashSeed) {
 				return []faultproxy.Rule{throttled, e.hold(manifestCAS, applied)}
 			}},
 			point{name: when + "retried entry", rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(), e.hold(skip(entryPut, 1), applied)}
+				return []faultproxy.Rule{e.rival(rivalAt), e.hold(skip(entryPut, 1), applied)}
 			}},
 			point{name: when + "retried manifest", landed: applied, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(), e.hold(manifestCAS, applied)}
+				return []faultproxy.Rule{e.rival(rivalAt), e.hold(manifestCAS, applied)}
 			}},
 		)
+		if seed.reviewed() {
+			// An attempt uploads a leaf and the root concurrently. The other one
+			// must land before the kill, so the store always has the same nodes.
+			for level, node := range []string{"leaf", "root"} {
+				nodes := []uint64{0, 1}
+				if !applied {
+					nodes = []uint64{1 - uint64(level)}
+				}
+				hold := func(e *crashEnv) faultproxy.Rule {
+					r := e.hold(nodePut, applied)
+					r.Body = func(b []byte) bool {
+						got, err := nodeLevel(b)
+						return err == nil && got == uint64(level)
+					}
+					return r
+				}
+
+				// The first attempt and the rival each stored a leaf and a root.
+				retried := slices.Sorted(slices.Values(append([]uint64{0, 0, 1, 1}, nodes...)))
+				points = append(points,
+					point{name: when + node, nodes: nodes, rules: func(e *crashEnv) []faultproxy.Rule {
+						return []faultproxy.Rule{hold(e)}
+					}},
+
+					// The hold starts once the rival has won, so it skips the nodes of
+					// the first attempt.
+					point{name: when + "retried " + node, nodes: retried, orphans: 1, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
+						r := e.rival(rivalAt)
+						push := r.Held
+						r.Held = func() { push(); e.proxy.Add(hold(e)) }
+						return []faultproxy.Rule{r}
+					}},
+				)
+			}
+		}
 	}
 	for _, p := range points {
-		t.Run("push "+p.name, func(t *testing.T) {
+		t.Run(seed.name("push "+p.name), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, p.hit)
 			e.startFilled()
@@ -682,6 +962,9 @@ func crashPush(t *testing.T, seed *crashSeed) {
 				for _, r := range p.rules(e) {
 					e.proxy.Add(r)
 				}
+			}
+			if p.nodes != nil {
+				e.settled = func() bool { return len(e.newNodes()) >= len(p.nodes) }
 			}
 			e.crashDuring(func() {
 				_, _ = git(t, seed.work, "push", "-q", seed.url(e.addr), seed.next+":refs/heads/main")
@@ -694,11 +977,25 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			}
 			if p.rival {
 				seq++
-				e.checkRival()
+				e.checkRival(rivalAt)
 			}
 			after := e.manifest()
 			if got := after.Manifest.GetSeq(); got != seq {
 				t.Fatalf("seq is %d after the crash, want %d", got, seq)
+			}
+			if p.nodes != nil {
+				if got := e.newNodes(); !slices.Equal(got, p.nodes) {
+					t.Fatalf("the store has new nodes at levels %v, want %v", got, p.nodes)
+				}
+				stored := 0
+				for k := range e.keys() {
+					if strings.HasPrefix(k, "repos/"+seed.repoID+"/wal/") {
+						stored++
+					}
+				}
+				if got := stored - len(after.Manifest.GetEntries()); got != p.orphans {
+					t.Fatalf("%d entries are stored that the manifest doesn't name, want %d before every node is stored", got, p.orphans)
+				}
 			}
 			if !p.landed && !p.rival && after.Version != before.Version {
 				t.Fatal("the manifest changed without a commit")
@@ -706,8 +1003,65 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			e.checkCache(want)
 			e.recover(want)
 			if p.rival {
-				e.checkRival()
+				e.checkRival(rivalAt)
 			}
+		})
+	}
+}
+
+// crashLostReply loses the reply to the first review node, the entry or the
+// manifest CAS of a push, and kills the pod once the push has ended. Only the
+// CAS is resolved by reading the manifest back. Any other lost reply refuses the
+// push.
+func crashLostReply(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	for name, r := range map[string]faultproxy.Rule{"node": nodePut, "entry": entryPut, "manifest": manifestCAS} {
+		t.Run(seed.name("push lost "+name+" reply"), func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			e.startFilled()
+			before := e.manifest()
+			r.Times, r.Fault = 1, faultproxy.DropResponse()
+			e.proxy.Add(r)
+			out, err := git(t, seed.work, "push", "-q", seed.url(e.addr), seed.next+":refs/heads/main")
+			log := e.proxy.Log()
+			lost := slices.IndexFunc(log, func(r faultproxy.Request) bool { return r.StoreStatus/100 == 2 && r.ClientStatus == 0 })
+			if lost < 0 {
+				t.Fatal("no reply was lost")
+			}
+
+			want, landed := seed.base, name == "manifest"
+
+			// A resend can get a 412 from the write that landed, and the push can
+			// still end as expected. The read-back finds the CAS, so nothing may be
+			// sent twice.
+			sent := map[string]bool{}
+			for _, r := range log {
+				if r.Op != faultproxy.OpPut || !strings.HasPrefix(r.Key, "repos/") {
+					continue
+				}
+				if sent[r.Key] {
+					t.Fatalf("the pod sent %s twice", r.Key)
+				}
+				sent[r.Key] = true
+			}
+			if landed && !slices.ContainsFunc(log[lost+1:], func(r faultproxy.Request) bool {
+				return r.Op == faultproxy.OpGet && r.Key == manifest.Key(seed.repoID)
+			}) {
+				t.Fatal("the pod didn't read the manifest back")
+			}
+			if landed {
+				want = seed.next
+			}
+			if (err == nil) != landed {
+				t.Fatalf("push: %v, want success %t\n%s", err, landed, out)
+			}
+			if !landed && e.manifest().Version != before.Version {
+				t.Fatal("the refused push changed the manifest")
+			}
+			e.child.kill(t)
+			e.checkCache(want)
+			e.recover(want)
 		})
 	}
 }
@@ -791,10 +1145,9 @@ func crashGCCmd(args []string) error {
 
 const crashMarker = "initial-01JF000000000000000000000M"
 
-// crashObserveCmd runs GC once for a repository with review state, with a clock
-// that is ahead by a duration. The seeded manifest has no review state, so it adds
-// the given root, an encoded ObjectRef in hex, to the manifest that the guard
-// accepted. Without a root, the repository has no review state.
+// crashObserveCmd runs GC once with crashMarker for a repository and a clock that
+// is ahead by a duration. It reads manifests and wires observations as serve
+// does.
 func crashObserveCmd(args []string) error {
 	st, err := crashStore(args)
 	if err != nil {
@@ -808,39 +1161,15 @@ func crashObserveCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	k := keys[slices.Min(slices.Collect(maps.Keys(keys)))]
-	b, err := hex.DecodeString(args[3])
+	ahead, err := time.ParseDuration(args[3])
 	if err != nil {
 		return err
 	}
-	root := &margitv1.ObjectRef{}
-	if err := proto.Unmarshal(b, root); err != nil {
-		return err
-	}
-	ahead, err := time.ParseDuration(args[4])
-	if err != nil {
-		return err
-	}
+	c := config{reviewMarkers: map[string]string{args[2]: crashMarker}}
+	c.oidc.issueKeyID = slices.Min(slices.Collect(maps.Keys(keys)))
 	now := func() time.Time { return time.Now().Add(ahead) }
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	guard := guardFor(st, signer)
-	return gc.New(st, now, log).WithObservations(gc.Observations{
-		Markers: map[string]string{args[2]: crashMarker},
-		Read: func(ctx context.Context, repoID string) (manifest.Snapshot, error) {
-			snap, err := guard.Read(ctx, repoID)
-			if err != nil || args[3] == "" {
-				return snap, err
-			}
-			snap.Manifest.Review = &margitv1.ReviewState{Marker: crashMarker, ThroughSeq: snap.Manifest.GetSeq(), Root: root}
-			return snap, nil
-		},
-		Seal: func(repoID, id, marker string, r *margitv1.ReviewState) ([]byte, error) {
-			return token.SealObservation(k, repoID, id, marker, r)
-		},
-		Open: func(repoID, id, marker string, record []byte) (*margitv1.ReviewState, error) {
-			return token.OpenObservation(keys, repoID, id, marker, record)
-		},
-	}).Run(context.Background())
+	return gc.New(st, now, log).WithObservations(reviewObservations(c, guardFor(st, signer), keys)).Run(context.Background())
 }
 
 // crashCommand kills the crash command name with args at the rules' hold.
@@ -865,7 +1194,8 @@ func (e *crashEnv) command(name string, args ...string) {
 }
 
 // crashCompact kills a compaction around every store request. It merges every
-// pack and folds every entry.
+// pack and folds every entry. With review state, it leaves out the requests
+// before the CAS, which don't depend on it.
 func crashCompact(t *testing.T, seed *crashSeed) {
 	t.Helper()
 	type point struct {
@@ -881,16 +1211,21 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 		// The compaction reads the manifest once before its CAS.
 		return []faultproxy.Rule{lost, e.hold(skip(manifestGet, 1), true)}
 	}}}
-	for name, r := range map[string]faultproxy.Rule{
+	reads := map[string]faultproxy.Rule{
 		"first manifest": manifestGet,
 		"pack download":  {Op: faultproxy.OpGet, Key: "repos/*/packs/*.pack"},
 		"index download": {Op: faultproxy.OpGet, Key: "repos/*/packs/*.idx"},
-	} {
+	}
+	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "checkpoint": checkpointPut, "manifest": manifestCAS}
+	if seed.reviewed() {
+		reads, writes = nil, map[string]faultproxy.Rule{"manifest": manifestCAS}
+	}
+	for name, r := range reads {
 		points = append(points, point{name: name, rules: func(e *crashEnv) []faultproxy.Rule { return []faultproxy.Rule{e.hold(r, true)} }})
 	}
 	for _, applied := range []bool{false, true} {
 		when := map[bool]string{false: "before ", true: "after "}[applied]
-		for name, r := range map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "checkpoint": checkpointPut, "manifest": manifestCAS} {
+		for name, r := range writes {
 			points = append(points, point{name: when + name, landed: applied && name == "manifest", rules: func(e *crashEnv) []faultproxy.Rule {
 				return []faultproxy.Rule{e.hold(r, applied)}
 			}})
@@ -902,12 +1237,12 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 				return []faultproxy.Rule{throttled, e.hold(manifestCAS, applied)}
 			}},
 			point{name: when + "merged manifest", landed: applied, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(), e.hold(manifestCAS, applied)}
+				return []faultproxy.Rule{e.rival(seed.last), e.hold(manifestCAS, applied)}
 			}},
 		)
 	}
 	for _, p := range points {
-		t.Run("compact "+p.name, func(t *testing.T) {
+		t.Run(seed.name("compact "+p.name), func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
 			e.clone(e.second, seed.base)
@@ -922,7 +1257,7 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 			seq := before.Manifest.GetSeq()
 			if p.rival {
 				seq++
-				e.checkRival()
+				e.checkRival(seed.last)
 			}
 			if got := after.Manifest.GetSeq(); got != seq {
 				t.Fatalf("seq is %d after the crash, want %d", got, seq)
@@ -951,7 +1286,7 @@ func crashCompact(t *testing.T, seed *crashSeed) {
 			}
 			e.recover(seed.base)
 			if p.rival {
-				e.checkRival()
+				e.checkRival(seed.last)
 			}
 			if left, err := filepath.Glob(filepath.Join(run, "compact-*")); err != nil || len(left) > 0 {
 				t.Fatalf("the pod left %v, %v", left, err)
@@ -1069,7 +1404,7 @@ func crashGC(t *testing.T, seed *crashSeed) {
 }
 
 // observations returns the number of observations, which must all be valid and
-// record the manifest's seq.
+// record the manifest's review state.
 func (e *crashEnv) observations() int {
 	e.Helper()
 	keys, err := token.LoadKeys(tokenKeyDir)
@@ -1086,81 +1421,15 @@ func (e *crashEnv) observations() int {
 		if err != nil {
 			e.Fatalf("%s: %v", k, err)
 		}
-		if got, want := r.GetThroughSeq(), e.manifest().Manifest.GetSeq(); got != want {
-			e.Fatalf("%s records seq %d, want %d", k, got, want)
+		if want := e.manifest().Manifest.GetReview(); !proto.Equal(r, want) {
+			e.Fatalf("%s records %v, want %v", k, r, want)
 		}
 		n++
 	}
 	return n
 }
 
-// reviewIndex stores a review index of several leaves and one that replaced some
-// of its nodes. It returns the later root as crash-observe takes it, and the
-// replaced nodes.
-func (e *crashEnv) reviewIndex() (root string, replaced []string) {
-	e.Helper()
-	put := func(key string, b []byte) {
-		if _, err := e.store.Put(e.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
-			e.Fatal(err)
-		}
-	}
-	parts, err := reviewindex.NewRoot(e.seed.repoID).Pack()
-	if err != nil {
-		e.Fatal(err)
-	}
-	sum := sha512.Sum384(parts[0].Bytes)
-	ref := &margitv1.ObjectRef{Key: "repos/" + e.seed.repoID + "/review/" + ulid.New(time.Now()), Size: uint64(len(parts[0].Bytes)), Sha384: sum[:]}
-	put(ref.GetKey(), parts[0].Bytes)
-
-	// The commits before the one at the manifest's seq, which GC must accept.
-	seq := e.manifest().Manifest.GetSeq() - 2
-	var trees [3]map[string]bool
-	for i, refs := range []int{0, 1000, 1} {
-		if refs > 0 {
-			records := make([]reviewindex.Record, refs)
-			for n := range records {
-				key, err := reviewindex.RefKey(fmt.Appendf(nil, "refs/heads/%04d", n))
-				if err != nil {
-					e.Fatal(err)
-				}
-				records[n] = reviewindex.Record{Key: key, Seq: seq + 1}
-			}
-			var nodes []reviewindex.NewNode
-			if ref, nodes, err = reviewindex.Update(e.Context(), e.store, e.seed.repoID, ref, seq, records); err != nil {
-				e.Fatal(err)
-			}
-			for _, n := range nodes {
-				put(n.Ref.GetKey(), n.Bytes)
-			}
-			seq++
-		}
-		trees[i] = map[string]bool{}
-		if err := reviewindex.Walk(e.Context(), e.store, e.seed.repoID, ref, seq, func(key string) error {
-			trees[i][key] = true
-			return nil
-		}); err != nil {
-			e.Fatal(err)
-		}
-	}
-	for _, tree := range trees[:2] {
-		for k := range tree {
-			if !trees[2][k] {
-				replaced = append(replaced, k)
-			}
-		}
-	}
-	if len(replaced) >= len(trees[0])+len(trees[1]) {
-		e.Fatal("the last commit kept no node")
-	}
-	slices.Sort(replaced)
-	b, err := proto.Marshal(ref)
-	if err != nil {
-		e.Fatal(err)
-	}
-	return hex.EncodeToString(b), replaced
-}
-
-// reviewAhead makes GC judge the nodes of reviewIndex by the observation of the
+// reviewAhead makes GC judge the review nodes of the seed by the observation of the
 // same run.
 const reviewAhead = gc.Retention + 24*time.Hour
 
@@ -1170,8 +1439,12 @@ const reviewAhead = gc.Retention + 24*time.Hour
 func crashReviewNodes(t *testing.T, seed *crashSeed) {
 	t.Helper()
 
-	// The empty root, and the root and the leaf that the last commit replaced.
-	const deletes = 3
+	// The empty root that enabling review started from, its first root, and the
+	// root and the leaf that the last push replaced.
+	const deletes = 4
+	if len(seed.replaced) != deletes {
+		t.Fatalf("the commits replaced %q, want %d nodes", seed.replaced, deletes)
+	}
 	type point struct {
 		rule    faultproxy.Rule
 		applied bool
@@ -1199,30 +1472,26 @@ func crashReviewNodes(t *testing.T, seed *crashSeed) {
 		t.Run("gc review "+name, func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
-			root, replaced := e.reviewIndex()
-			if len(replaced) != deletes {
-				t.Fatalf("the commits replaced %q, want %d nodes", replaced, deletes)
-			}
 			before := e.keys()
 			gone := func() []string {
 				after := e.keys()
 				return slices.DeleteFunc(slices.Sorted(maps.Keys(before)), func(k string) bool { return after[k] })
 			}
-			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, root, reviewAhead.String())
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, reviewAhead.String())
 
 			got := gone()
 			if len(got) != p.deleted {
 				t.Fatalf("the killed run deleted %q, want %d nodes", got, p.deleted)
 			}
 			for _, k := range got {
-				if !slices.Contains(replaced, k) {
-					t.Fatalf("the killed run deleted %s, want only nodes in %q", k, replaced)
+				if !slices.Contains(seed.replaced, k) {
+					t.Fatalf("the killed run deleted %s, want only nodes in %q", k, seed.replaced)
 				}
 			}
 
-			e.command("crash-observe", seed.repoID, root, reviewAhead.String())
-			if got := gone(); !slices.Equal(got, replaced) {
-				t.Fatalf("after the next run %q are gone, want %q", got, replaced)
+			e.command("crash-observe", seed.repoID, reviewAhead.String())
+			if got := gone(); !slices.Equal(got, seed.replaced) {
+				t.Fatalf("after the next run %q are gone, want %q", got, seed.replaced)
 			}
 			if n := e.observations(); n != 0 {
 				t.Fatalf("the next run left %d observations, want none", n)
@@ -1256,21 +1525,20 @@ func crashRetire(t *testing.T, seed *crashSeed) {
 		t.Run("gc retire "+name, func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
-			root, replaced := e.reviewIndex()
-			e.command("crash-observe", seed.repoID, root, "0s")
+			e.command("crash-observe", seed.repoID, "0s")
 			prefix := "repos/" + seed.repoID + "/review-observations/"
 			before := e.keys()
 			nodesGone := func() {
 				t.Helper()
 				after := e.keys()
 				for k := range before {
-					if want := !slices.Contains(replaced, k); !strings.HasPrefix(k, prefix) && after[k] != want {
+					if want := !slices.Contains(seed.replaced, k); !strings.HasPrefix(k, prefix) && after[k] != want {
 						t.Fatalf("%s exists: %t, want %t", k, after[k], want)
 					}
 				}
 			}
 
-			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, root, reviewAhead.String())
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, reviewAhead.String())
 			nodesGone()
 			if n := e.observations(); n != p.left {
 				t.Fatalf("the killed run left %d observations, want %d", n, p.left)
@@ -1283,7 +1551,7 @@ func crashRetire(t *testing.T, seed *crashSeed) {
 				}
 			}
 
-			e.command("crash-observe", seed.repoID, root, reviewAhead.String())
+			e.command("crash-observe", seed.repoID, reviewAhead.String())
 			nodesGone()
 			if n := e.observations(); n != 0 {
 				t.Fatalf("the next run left %d observations, want none", n)
@@ -1326,7 +1594,7 @@ func crashAbandoned(t *testing.T, seed *crashSeed) {
 					t.Fatal(err)
 				}
 			}
-			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, "", reviewAhead.String())
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, reviewAhead.String())
 			after := e.keys()
 			if got, want := len(after)-len(before), nodes-p.deleted; got != want {
 				t.Fatalf("the killed run left %d nodes, want %d", got, want)
@@ -1337,7 +1605,7 @@ func crashAbandoned(t *testing.T, seed *crashSeed) {
 				}
 			}
 
-			e.command("crash-observe", seed.repoID, "", reviewAhead.String())
+			e.command("crash-observe", seed.repoID, reviewAhead.String())
 			if got := e.keys(); !maps.Equal(got, before) {
 				t.Fatalf("the next run left %q, want %q", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(before)))
 			}
@@ -1355,8 +1623,7 @@ func crashReviewRestore(t *testing.T, seed *crashSeed) {
 		t.Run("gc review restore "+name, func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
-			root, replaced := e.reviewIndex()
-			key := replaced[0]
+			key := seed.replaced[0]
 			restore := func() {
 				t.Helper()
 				b := getObject(t, e.store, key)
@@ -1371,11 +1638,14 @@ func crashReviewRestore(t *testing.T, seed *crashSeed) {
 
 			if drained {
 				// The proxy drops the held request once its client is gone.
-				e.crashCommand([]faultproxy.Rule{e.hold(del, false)}, "crash-observe", seed.repoID, root, reviewAhead.String())
+				e.crashCommand([]faultproxy.Rule{e.hold(del, false)}, "crash-observe", seed.repoID, reviewAhead.String())
+				e.secondPod.kill(t)
 				restore()
 
 				// With the real time, no node is old enough to delete.
-				e.command("crash-observe", seed.repoID, root, "0s")
+				e.command("crash-observe", seed.repoID, "0s")
+				e.startSecond()
+				e.recover(seed.base)
 				if !e.keys()[key] {
 					t.Fatalf("%s is gone after a restore with every pod stopped", key)
 				}
@@ -1391,7 +1661,7 @@ func crashReviewRestore(t *testing.T, seed *crashSeed) {
 			// The proxy can't close while it holds the request.
 			t.Cleanup(free)
 			e.proxy.Add(del)
-			e.child = e.spawn("", "crash-observe", e.proxy.URL(), e.bucket, seed.repoID, root, reviewAhead.String())
+			e.child = e.spawn("", "crash-observe", e.proxy.URL(), e.bucket, seed.repoID, reviewAhead.String())
 			select {
 			case <-e.held:
 			case <-e.child.done:
@@ -1420,10 +1690,9 @@ func crashObserve(t *testing.T, seed *crashSeed) {
 		t.Run("gc "+name+" observation", func(t *testing.T) {
 			t.Parallel()
 			e := newCrashEnv(t, seed, "")
-			root, _ := e.reviewIndex()
 			before := e.manifest()
 			put := faultproxy.Rule{Op: faultproxy.OpPut, Key: "repos/*/review-observations/*", Cond: faultproxy.CondCreateOnly}
-			e.crashCommand([]faultproxy.Rule{e.hold(put, applied)}, "crash-observe", seed.repoID, root, "0s")
+			e.crashCommand([]faultproxy.Rule{e.hold(put, applied)}, "crash-observe", seed.repoID, "0s")
 
 			want := 0
 			if applied {
@@ -1435,7 +1704,7 @@ func crashObserve(t *testing.T, seed *crashSeed) {
 			if e.manifest().Version != before.Version {
 				t.Fatal("the killed run changed the manifest")
 			}
-			e.command("crash-observe", seed.repoID, root, "0s")
+			e.command("crash-observe", seed.repoID, "0s")
 			if got := e.observations(); got != 1 {
 				t.Fatalf("the next run left %d observations, want 1", got)
 			}
