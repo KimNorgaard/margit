@@ -10,8 +10,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no registration, approval, check or merge.
-- The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use them.
-  `serve` doesn't turn on that GC yet.
+- The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use the index.
+  `serve` turns on that GC for repositories in its marker file, but until S8 is done it can delete only the nodes of an abandoned enable.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
@@ -122,14 +122,15 @@ S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their t
         - Crashes and races: the `gc before observation`, `gc after observation`, `gc review`, `gc retire` and `gc abandoned` cases of `TestCrash` in `cmd/margit-store`, and `TestLinearizableCompact` in `internal/wal`.
         - Formal model: `just model review/nodes review/two-gcs review/enable`.
 
-      `serve` doesn't turn on this GC until S8, and R4 owns the rehearsed restore of a single node.
+      R4 owns the rehearsed restore of a single node.
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
   ADRs [0087], [0089] and [0094].
     - Needs S7, because the codec stays private until [every writer and GC maintain the index](../internal/manifest/review.go).
     - Done when commits, compaction, crashes and lost replies are tested on stored version 3 manifests, and no write turns one into version 2.
       Lose the CAS reply of a settings change after a restore, and show that the gap survives a restart and a compaction (left open by PR 896).
-      Once production code accepts version 3 manifests, `serve` must also turn on the GC of [ADR 0094](adr/0094-review-node-retention.md) with its token keys and review markers.
-      A test of that wiring shows that `serve` writes an observation, deletes an unreferenced node and keeps the live ones.
+      Once production code accepts version 3 manifests, a test shows that `serve` writes an observation, deletes an unreferenced node and keeps the live ones.
+    - Done so far: `serve` turns on the GC of [ADR 0094](adr/0094-review-node-retention.md) with its guard, token keys and review markers.
+      Version 3 manifests are still refused, so it can delete only the nodes of an abandoned enable (`TestMaintainerAbandonedEnable` and `TestReviewObservationsKeys` in `cmd/margit-store`).
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
     - Needs S8, S10 and R1.

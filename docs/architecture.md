@@ -218,7 +218,8 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   Each pass that has a node old enough to judge then fails and deletes no node or observation there, until a newer observation is older than the window.
   In a repository without review state, GC deletes the review nodes older than the window, which an abandoned `review enable` left.
   It needs no observation and no issue key for that, but the manifest and its signed head entry must both lack review state, and the pod must hold an `initial-` marker for the repository.
-  `serve` doesn't turn any of this on yet, and no manifest has review state.
+  `serve` turns this on for the repositories in `-review-markers-file`.
+  It refuses every manifest with review state so far, so it records no review state yet and can delete only nodes of an abandoned enable.
 - WAL entries that were committed are never deleted.
 
 The leases only save duplicate work.
