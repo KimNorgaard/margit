@@ -49,13 +49,7 @@ func EnableReview(tb testing.TB, s Store, signer wal.Signer, repoID, marker stri
 		}
 		records[i] = reviewindex.Record{Key: key, Seq: next.GetSeq()}
 	}
-	root, nodes, err := reviewindex.Update(tb.Context(), s, repoID, root, snap.Manifest.GetSeq(), records)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	for _, n := range nodes {
-		put(tb, s, n.Ref.GetKey(), n.Bytes)
-	}
+	root = update(tb, s, repoID, &margitv1.ReviewState{ThroughSeq: snap.Manifest.GetSeq(), Root: root}, records)
 	next.SchemaVersion = max(next.GetSchemaVersion(), manifest.ReviewSchemaVersion)
 	next.Review = &margitv1.ReviewState{Marker: marker, ThroughSeq: next.GetSeq(), Root: root}
 	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
@@ -77,6 +71,42 @@ func SetRefPolicy(tb testing.TB, s Store, signer wal.Signer, repoID string, p *m
 	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
 		Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: snap.Manifest.GetRefPolicy(), New: next.GetRefPolicy()}},
 	})
+}
+
+// ReportCheck commits e, which has a ReportCheck body, on the stored manifest of
+// repoID, as docs/adr/0098-required-status-checks.md describes it: the entry and
+// its record in the review index, which must be complete. It fills in the
+// sequence, time, repository and hashes of e. It doesn't check that the
+// repository has the commit or that the result replaces the current one, and
+// never retries.
+func ReportCheck(tb testing.TB, s Store, signer wal.Signer, repoID string, e *margitv1.Entry) manifest.Snapshot {
+	tb.Helper()
+	snap, next := read(tb, s, repoID)
+	r := next.GetReview()
+	if r == nil || r.GetThroughSeq() != snap.Manifest.GetSeq() {
+		tb.Fatalf("review state %v at seq %d, want a complete index", r, snap.Manifest.GetSeq())
+	}
+	rec, err := reviewindex.CheckResultRecord(e.GetReportCheck().GetCommit(), next.GetSeq(), e.GetReportCheck().GetResult())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	r.Root = update(tb, s, repoID, r, []reviewindex.Record{rec})
+	r.ThroughSeq = next.GetSeq()
+	return commit(tb, s, signer, repoID, snap, next, e)
+}
+
+// update stores the nodes that add records to the index of r and returns the new
+// root.
+func update(tb testing.TB, s Store, repoID string, r *margitv1.ReviewState, records []reviewindex.Record) *margitv1.ObjectRef {
+	tb.Helper()
+	root, nodes, err := reviewindex.Update(tb.Context(), s, repoID, r.GetRoot(), r.GetThroughSeq(), records)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	for _, n := range nodes {
+		put(tb, s, n.Ref.GetKey(), n.Bytes)
+	}
+	return root
 }
 
 // read returns the stored manifest of repoID and a copy at the next seq.

@@ -51,12 +51,6 @@ func keepsState(e *margitv1.Entry, hash []byte) {
 	e.RefPolicySha384 = hash
 }
 
-// reportsCheck makes e an entry that reports a check and signs the policy hash.
-func reportsCheck(e *margitv1.Entry, hash []byte) {
-	r := checkReport()
-	e.Actor, e.ActorTokenId, e.ActorAccountId, e.Body, e.RefPolicySha384 = r.GetActor(), r.GetActorTokenId(), "", r.GetBody(), hash
-}
-
 // add appends an entry that keeps the state of m, after edit.
 func (v *reviewVerify) add(t *testing.T, edit func(e *margitv1.Entry)) {
 	t.Helper()
@@ -127,14 +121,6 @@ func TestVerifyRefPolicyHash(t *testing.T) {
 			t.Helper()
 			v.resign(t, 1, func(e *margitv1.Entry) { setsPolicy(t, e, nil, mainPolicy(revision, 0)) })
 		}, []problem{{1, replayed}}},
-		"check report": {func(t *testing.T, v *reviewVerify, hash []byte) {
-			t.Helper()
-			v.resign(t, 0, func(e *margitv1.Entry) { reportsCheck(e, hash) })
-		}, nil},
-		"check report without the policy": {func(t *testing.T, v *reviewVerify, _ []byte) {
-			t.Helper()
-			v.resign(t, 0, func(e *margitv1.Entry) { reportsCheck(e, nil) })
-		}, []problem{{0, added}, {1, replayed}}},
 		"never set": {func(t *testing.T, v *reviewVerify, hash []byte) {
 			t.Helper()
 			v.resign(t, 1, func(e *margitv1.Entry) { keepsState(e, hash) })
@@ -180,6 +166,24 @@ func TestVerifyRefPolicyRemoved(t *testing.T) {
 	rep := v.report(t)
 	key := v.m.GetEntries()[len(v.m.GetEntries())-1].GetKey()
 	want := []storageapiv1.Problem{{Key: key, Message: "the entry signs a ref policy, and the manifest has none"}}
+	if !slices.Equal(rep.Problems, want) || rep.Entries != v.m.GetSeq() || rep.ReplayStoppedAt != nil {
+		t.Errorf("report %v, want problems %v", rep, want)
+	}
+}
+
+// TestVerifyReportCheckPolicy runs verify on a stored manifest whose head entry
+// reports a check and doesn't sign the ref policy.
+func TestVerifyReportCheckPolicy(t *testing.T) {
+	v := &reviewVerify{verifyEnv: newVerifyEnv(t)}
+	v.m = v.reportCheck(t, checkReport(), true)
+	key := v.resign(t, 0, func(e *margitv1.Entry) { e.RefPolicySha384 = nil })
+	v.putManifest(t, v.m)
+
+	rep := v.report(t)
+	want := []storageapiv1.Problem{
+		{Key: key, Message: "the entry signs no ref policy, and the manifest has one"},
+		{Key: v.m.GetEntries()[len(v.m.GetEntries())-2].GetKey(), Message: "replay: the ref policy differs from the one the entry signs"},
+	}
 	if !slices.Equal(rep.Problems, want) || rep.Entries != v.m.GetSeq() || rep.ReplayStoppedAt != nil {
 		t.Errorf("report %v, want problems %v", rep, want)
 	}
