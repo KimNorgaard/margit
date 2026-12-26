@@ -1,6 +1,6 @@
 # 0033. Storage API foundation, organizations and repositories
 
-- Status: accepted, the encoding row, the `storageapi.proto` messages and the alternative of hand-written Go structs superseded by [0038](0038-storage-api-openapi.md)
+- Status: accepted, the encoding row, the `storageapi.proto` messages and the alternative of hand-written Go structs superseded by [0038](0038-storage-api-openapi.md), `Authenticate` and `Check` in the wrapper in "Routes and authorization" and the actor taken from the principal in "Endpoints", only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 
