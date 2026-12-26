@@ -19,5 +19,19 @@ type Admitter interface {
 	Admit(ctx context.Context, req *margitv1.AdmissionRequest) error
 }
 
+// RefChecker is the seam for the rules that protect branches. See
+// docs/adr/0093-ref-policy.md.
+type RefChecker interface {
+	// CheckRefs decides whether a push may make updates under p, the ref policy
+	// of the manifest that the push replaces, or nil if it has none. updates
+	// include deletions of missing refs. The caller has authorized the push and
+	// checked its objects. Errors are those of Admitter.
+	CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor Ancestry) error
+}
+
+// Ancestry reports whether the commit old is next or an ancestor of it. With an
+// error, the answer is unknown.
+type Ancestry func(ctx context.Context, old, next string) (bool, error)
+
 // ErrDenied means policy refused the push.
 var ErrDenied = errors.New("admission: denied")

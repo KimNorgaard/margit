@@ -882,7 +882,8 @@ The hash covers the decoded fields and not the stored bytes, because protobuf ca
 
 Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
 A `SetRefPolicy` entry records each change of the policy (Section 4.9).
-The checks on a push or merge are not specified yet.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push.
+The check on a merge is not specified yet.
 
 ## 4. Entries
 

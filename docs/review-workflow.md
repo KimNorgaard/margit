@@ -11,7 +11,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no registration, approval, check or merge.
 - The code that maintains the review index is merged, but production code refuses every manifest with review state, so no repository can use it.
-- The ref policy format without required checks is merged, but production code also refuses every manifest with a policy, and no push or route uses one yet.
+- Pushes check the ref policy, without required checks, but production code also refuses every manifest with a policy, and no route sets one yet.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.

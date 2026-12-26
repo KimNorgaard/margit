@@ -333,7 +333,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(smarthttp.Config{
-		Guard: guard, Names: setup.repos.names,
+		Guard: guard, Names: setup.repos.names, Refs: policy.RefChecker{},
 		Cache:     repos,
 		WAL:       walWriter,
 		Hooks:     hooks,

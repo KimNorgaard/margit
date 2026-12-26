@@ -17,7 +17,7 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// No push enforces a policy yet, so the writer's exported methods refuse a
+// No release accepts version 4 yet, so the writer's exported methods refuse a
 // manifest with a ref policy before any upload, in every schema version.
 func TestWriterRefusesRefPolicy(t *testing.T) {
 	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion, 4: manifest.ErrSchemaVersion} {

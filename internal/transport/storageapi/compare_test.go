@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
@@ -205,6 +207,19 @@ func TestCompareRefused(t *testing.T) {
 	} {
 		if r := c.do("GET", "/-/api/v1/repos/acme/app/compare?"+query, "appreader", ""); r.status != want {
 			t.Errorf("%s: status %d, want %d: %s", query, r.status, want, r.body)
+		}
+	}
+}
+
+// A sandbox that can't start git is a server error. Status 1 from git itself
+// means that a commit or a merge base doesn't exist.
+func TestCompareSandboxFails(t *testing.T) {
+	for _, arg := range []string{"rev-parse", "merge-base"} {
+		g := newGitEnv(t, func(c *storageapi.Config) { c.Git = gitexectest.FailLaunch(t, arg) })
+		base := g.src.commit(g.src.tree("100644 blob " + g.src.blob("a") + "\ta"))
+		g.src.push("refs/heads/main", base)
+		if r := g.do("GET", "/-/api/v1/repos/acme/app/compare?base="+base+"&head="+base, "appreader", ""); r.status != http.StatusInternalServerError {
+			t.Errorf("%s: status %d, want 500: %s", arg, r.status, r.body)
 		}
 	}
 }

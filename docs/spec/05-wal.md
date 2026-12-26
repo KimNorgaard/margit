@@ -357,6 +357,9 @@ Before a retry, the writer checks the push again on the read-back manifest:
 - The repository's visibility is unchanged.
   Admission saw the visibility, so a change would mean admission judged a different request.
   Its other inputs, the principal, the repository, and the ref updates, can't change.
+- The ref policy has the same `revision`, or both manifests have no `ref_policy` ([Spec 4, Data formats](04-formats.md), section 3.6).
+  Every policy write takes a new `revision`, so the same one means the same rules, and the answer of [Spec 9, Authentication and authorization](09-auth.md), section 9.1, still holds.
+  A policy with equal rules under a new `revision` also stops the retry.
 - The ref names pass the checks of [Spec 8, Git over HTTP](08-git-http.md) against the newer refs, including directory/file conflicts.
 - No ref that the push deleted while it was absent exists now.
   Spec 8 drops such a line before the commit, so the commit protocol never saw it.
@@ -587,3 +590,4 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [ADR 0008](../adr/0008-protobuf-formats.md).
 - [ADR 0010](../adr/0010-wal-write-path.md).
+- [ADR 0093](../adr/0093-ref-policy.md).

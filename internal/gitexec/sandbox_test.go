@@ -25,7 +25,7 @@ func TestMain(m *testing.M) {
 		switch os.Args[1] {
 		case "git-sandbox":
 			_, _ = fmt.Fprintln(os.Stderr, gitexec.Sandbox(os.Args[2:]))
-			os.Exit(1) //nolint:forbidigo // the test binary is the subcommand here
+			os.Exit(gitexec.SandboxFailed) //nolint:forbidigo // the test binary is the subcommand here
 		case "probe":
 			os.Exit(probe(os.Args[2], os.Args[3:])) //nolint:forbidigo // the test binary is the probe here
 		}

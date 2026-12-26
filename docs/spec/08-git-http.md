@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-22
+- Updated: 2026-12-26
 
 ## Abstract
 
@@ -303,7 +303,7 @@ sequenceDiagram
     G->>G: write pack to quarantine, fsck
     G->>H: pre-receive (stdin: ref lines, GIT_QUARANTINE_PATH)
     H->>P: local socket callback (push ID, quarantine, ref lines)
-    P->>P: check admission, ref names, commits, connectivity, find pack
+    P->>P: check admission, ref names, commits, connectivity, ref policy, find pack
     P->>S: PUT .pack, PUT .idx, PUT SignedEntry (create-only)
     P->>S: CAS repos/id/manifest (If-Match)
     alt CAS succeeds
@@ -340,7 +340,7 @@ The pod MUST start `git receive-pack` with the following configuration:
   Git's default unpacks pushes below 100 objects into loose files, which the WAL commit protocol does not upload.
 - `receive.fsckObjects=true`, so Git rejects malformed objects before `pre-receive` runs.
 - `receive.denyDeleteCurrent=ignore`, so Git does not reject a delete of the default branch after `pre-receive` has already made it durable.
-  Deleting the default branch is allowed today and leaves `HEAD` naming an unborn branch, until ref policy specifies otherwise.
+  Deleting the default branch leaves `HEAD` naming an unborn branch, and only a ref policy rule for that branch refuses it.
   Every other `receive.deny*` setting MUST remain off, and system and global Git configuration remain disabled.
 - `receive.shallowUpdate=true`, so Git does not reject a ref update after `pre-receive` because the client named one of its new commits as a shallow root.
   A client whose own history is shallow sends such a root even when the commit's real parent is already in the repository.
@@ -380,7 +380,7 @@ The pod MUST run these steps in order:
    A path component MUST NOT exceed 250 bytes and a full name MUST NOT exceed 1000 bytes, so Git's loose-ref lock file fits within macOS's 1024-byte `PATH_MAX`.
    A ref name MUST NOT appear on more than one line.
    An update MUST NOT create a directory/file conflict against the current ref set (such as `refs/heads/a` alongside `refs/heads/a/b`), checked in the order lines arrive because Git updates refs one by one in that order.
-   A delete of a ref that does not exist MUST NOT conflict with an existing ref, because Git refuses that delete after `pre-receive` even though step 6 drops it.
+   A delete of a ref that does not exist MUST NOT conflict with an existing ref, because Git refuses that delete after `pre-receive` even though step 7 drops it.
    A push MUST NOT delete both a ref and a ref under it, because Git applies all deletes of a push as one transaction.
    A directory/file swap succeeds when the delete arrives before the create and is refused otherwise.
    An atomic push is different, because Git applies it as one ref transaction and refuses a transaction that names both a ref and a ref under it, whatever the operations.
@@ -391,8 +391,11 @@ The pod MUST run these steps in order:
    This refuses annotated tags, trees, and blobs pushed to branches.
 1. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.
    Every reachable object MUST be present, which refuses pushes from shallow clones that lack parent commits and prevents `refs/replace/` entries from masking missing parents or non-commit objects.
+1. Check every update against the ref policy of the snapshot ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
+   The check runs `git merge-base --is-ancestor` with the same object directory and alternate, because the new commit can still be in quarantine.
+   It comes before the next step, because a rule also refuses to delete a branch that doesn't exist.
 1. Drop any line whose old and new OIDs are both all zeros when the ref does not exist in the snapshot (a delete of a ref that does not exist).
-   If the ref exists in the snapshot, the line stays and is refused as stale in step 8.
+   If the ref exists in the snapshot, the line stays and is refused as stale in step 9.
    If no updates remain, the push changes nothing, so the pod MUST write nothing to the bucket and reply with exit 0.
 1. Find the single pack in the quarantine directory when `GIT_QUARANTINE_PATH` is set.
    Any entry at the top level of the quarantine directory other than `pack/` MUST refuse the push.
@@ -403,7 +406,7 @@ The pod MUST run these steps in order:
 1. Run the commit protocol of [Spec 5, The write-ahead log and commit protocol](05-wal.md) against the snapshot obtained during reconciliation.
    Before uploading any object, the commit protocol checks every ref's old OID against the snapshot and refuses a stale push without writing to the bucket.
    Otherwise, when the push has a pack, it uploads `.pack` and `.idx` create-only, then uploads the signed WAL entry create-only and issues the manifest compare-and-swap.
-   When another write wins the compare-and-swap, the commit protocol may commit again on the newer manifest, after the pod checks the visibility, the ref names of step 3 and the deletes dropped in step 6 against it (Section 6.1 of Spec 5).
+   When another write wins the compare-and-swap, the commit protocol may commit again on the newer manifest, after the pod checks the visibility, the ref policy revision, the ref names of step 3 and the deletes dropped in step 7 against it (Section 6.1 of Spec 5).
 
 These checks run `git` on the pack the client sent, and they are only as honest as `git` is.
 A pack that gives code execution in `git receive-pack` or `index-pack` can plant objects outside the quarantine, where the checks find them, or rewrite the pack and its index after the checks.
@@ -453,6 +456,8 @@ Otherwise the client must inspect the new remote state and push again.
 | No-op push (only deletes of non-existent refs) | `0` | none | Unchanged, nothing written |
 | Admission denied | `1` | `margit: push: admission: denied: no write access to <org>/<repo>` | Unchanged, nothing written |
 | Admission error without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
+| Refused by the ref policy | `1` | `margit: push: admission: denied: the ref policy refuses the push, because "<ref>" <reason>` | Unchanged, nothing written |
+| Ref policy check without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
 | Refused by pre-commit checks | `1` | `margit: push refused: <reason>` | Unchanged, nothing written |
 | Invalid hook callback (unknown push ID, second callback for the same push, or bad quarantine path) | `1` | `margit: push refused` | Unchanged, nothing written |
 | Hook cannot reach the pod, or ref update lines exceed 8 MiB | `1` | `margit: push refused, pre-receive couldn't reach the server` | Unchanged, nothing written |
@@ -556,8 +561,6 @@ Per-principal limits are not specified yet (Section 9).
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- Ref policy is not specified yet.
-  It will define admission rules such as protected branches and restrictions on deleting the default branch (authentication, authorization, and push admission are specified in [Spec 9, Authentication and authorization](09-auth.md)).
 - SSH transport is not specified yet.
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same local cache and `pre-receive` commit path as HTTP.
 - Push certificates are not specified yet.

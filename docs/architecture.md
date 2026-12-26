@@ -6,7 +6,7 @@ Stateless pods serve Git over HTTP and keep every durable byte in one bucket, so
 This document describes how the parts that run today fit together, and why.
 The [specs](spec/01-overview.md) define formats, protocols and limits, and the [ADRs](adr/) record the decisions.
 Where this document and a spec disagree, the spec is right.
-The design of features that are not built yet, such as SSH, OpenFGA, ref policy enforcement, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
+The design of features that are not built yet, such as SSH, OpenFGA, setting a ref policy, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
 
@@ -17,7 +17,7 @@ The design of features that are not built yet, such as SSH, OpenFGA, ref policy 
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-Ref rules, ReBAC and commit signatures are not built yet, and the UI only browses repositories.
+Pushes check ref rules, but no release can set one, ReBAC and commit signatures are not built yet, and the UI only browses repositories.
 
 ## Non-goals
 
@@ -145,6 +145,7 @@ The hook calls back to the server over a Unix socket, so the store credentials a
    It runs before the checks below, so a refused client learns nothing about which refs exist.
 1. The server refuses everything git would refuse after the hook, because by then the push is durable.
    It also checks connectivity itself.
+1. It checks every ref update against the [ref policy](#ref-policy) of the manifest.
 1. It checks the old value of every pushed ref against the manifest.
 1. It uploads the pack, its index and the signed WAL entry, and then sends the manifest CAS.
 1. If the CAS wins, the hook exits 0 and git acknowledges the push.
@@ -652,10 +653,11 @@ Where margit chooses a signature or MAC algorithm, it doesn't rely on Ed25519 or
 
 Policy runs in the storage process, because admission will need the pushed objects while they are in git's quarantine.
 Storage defines the interfaces, separate packages implement them, and `main` wires them together ([principles](principles.md#abstractions-at-known-seams)).
-Storage calls policy at two points:
+Storage calls policy at three points:
 
 - **Authorization** on every Smart HTTP and Storage API request.
 - **Admission** once per push, from `pre-receive`, with the principal, the ref updates and the visibility.
+- **The ref policy check** once per push, after git's object checks, with the policy and the ref updates.
 
 The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
 A scope grants `read`, `write` or `admin` on one repository or on all repositories of one organization.
@@ -671,10 +673,10 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 
 [Spec 9](spec/09-auth.md#8-authorization) defines scopes, the authorizer and admission.
 
-### Ref policy format
+### Ref policy
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-The format, its validation, its hash, the manifest version that holds it and the entry that records a change exist, but nothing stores or enforces a policy yet ([planned design](planned-design.md#ref-policy)).
+Pushes enforce a policy, but nothing can store one yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A policy has at most 100 rules, one per branch and sorted by name, and a revision that is new on every write.
@@ -686,9 +688,19 @@ The format, its validation, its hash, the manifest version that holds it and the
 - A `SetRefPolicy` entry records the old and the new policy, and `verify` replays these entries.
   Readers refuse an entry with an invalid policy, or one that doesn't sign the policy it sets.
 - A manifest with a policy has schema version 4, with or without review state.
-  Every pod refuses that version until pushes enforce the policy.
+  Every pod still refuses that version, and the first release that accepts it is one that enforces the policy.
 
-[Spec 4](spec/04-formats.md#36-ref-policy) defines the format.
+`admission.RefChecker` is the interface of the check, and `policy.RefChecker` implements it.
+
+- A branch whose rule requires no approvals can be created and fast-forwarded by a push, but not force-pushed or deleted.
+  A branch whose rule requires approvals refuses every push.
+- One refused update refuses the whole push, and no role bypasses a rule.
+- `git merge-base --is-ancestor` decides whether an update is a fast-forward, so a push runs one more git process per existing branch with a rule that it updates.
+- An error, an invalid policy or a missing checker refuses the push.
+- After a lost CAS, a push commits again only if the newer manifest has the same policy revision.
+  It doesn't repeat the check, because every policy write changes the revision.
+
+[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the check.
 
 ## Audit
 
