@@ -15,11 +15,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/anishathalye/porcupine"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/clocktest"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/gc"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -134,6 +136,17 @@ type history struct {
 }
 
 func (h *history) now() int64 { return time.Since(h.start).Nanoseconds() }
+
+// gcClock is GC's clock, gcAhead of a wall time that advances with now. The
+// system's wall clock can drift from now, and an observation timed by it could
+// start in the history after its manifest read.
+func (h *history) gcClock() time.Time { return h.start.Add(time.Since(h.start) + gcAhead) }
+
+// observedAt returns the time in the ID of an observation on the scale of now,
+// less than a millisecond early because a ULID drops the rest.
+func (h *history) observedAt(id string) int64 {
+	return ulid.Time(id).Add(-gcAhead).Sub(h.start).Nanoseconds()
+}
 
 func (h *history) add(client int, in linIn, out linOut, call, ret int64) {
 	h.mu.Lock()
@@ -403,6 +416,9 @@ const obsMarker = "initial-01JF000000000000000000000M"
 // gcWindow is the age at which gcLoop's GC deletes unreferenced objects.
 const gcWindow = 4 * pushTimeout
 
+// gcAhead is how far gcLoop's GC clock runs ahead.
+const gcAhead = gc.Retention - gcWindow
+
 // reviewTrees holds the review index that commits would have written. No writer
 // commits review state yet, so only GC's reads of the manifest build it.
 type reviewTrees struct {
@@ -606,13 +622,12 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, abandoned map[s
 		return nil
 	}
 	d := &deleting{gcStore: gs}
-	ahead := gc.Retention - gcWindow
 	trees := newReviewTrees(gs)
 	trees.abandoned = abandoned
 	o, open := observations(t, gs, trees)
 	var out bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&out, nil))
-	g := gc.New(d, func() time.Time { return time.Now().Add(ahead) }, log).WithObservations(o)
+	g := gc.New(d, h.gcClock, log).WithObservations(o)
 	counts := map[string]int{}
 	replaced, orphans := map[string]bool{}, map[string]bool{}
 	seen := map[string]bool{}
@@ -693,8 +708,41 @@ func gcLoop(t *testing.T, s writerStore, h *history, client int, abandoned map[s
 				t.Errorf("observation %s: %v", id, err)
 				return counts
 			}
-			h.add(client, linIn{read: true}, linOut{oid: oid}, ulid.Time(id).Add(-ahead).Sub(h.start).Nanoseconds(), ret)
+			h.add(client, linIn{read: true}, linOut{oid: oid}, h.observedAt(id), ret)
 			counts["observed"]++
+		}
+	}
+}
+
+// TestHistoryObservedAt checks that an observation never starts after the clock
+// reading its ID came from, and less than a millisecond before it.
+func TestHistoryObservedAt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The bubble starts on a whole second, which would hide the start's own
+		// fraction of a millisecond.
+		time.Sleep(400 * time.Microsecond)
+		h := &history{start: time.Now()}
+		for _, d := range []time.Duration{0, 1, 599_998, 1, 1, time.Millisecond - 1, time.Minute} {
+			time.Sleep(d)
+			call, now := h.observedAt(ulid.New(h.gcClock())), h.now()
+			if call > now || call <= now-time.Millisecond.Nanoseconds() {
+				t.Errorf("observed at %v, want at most 1ms before %v", time.Duration(call), time.Duration(now))
+			}
+		}
+	})
+}
+
+// TestHistoryObservedAtWallClock checks the same after the system's wall clock
+// has moved against the monotonic one. It needs real time, because times in a
+// synctest bubble have no monotonic reading.
+func TestHistoryObservedAtWallClock(t *testing.T) {
+	for _, d := range []time.Duration{-time.Hour, time.Hour} {
+		h := &history{start: clocktest.Suspend(time.Now(), d)}
+		before := h.now()
+		call := h.observedAt(ulid.New(h.gcClock()))
+		after := h.now()
+		if call > after || call <= before-time.Millisecond.Nanoseconds() {
+			t.Errorf("start moved by %v: observed at %v, want at most 1ms before %v to %v", d, time.Duration(call), time.Duration(before), time.Duration(after))
 		}
 	}
 }
