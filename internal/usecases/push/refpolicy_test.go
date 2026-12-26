@@ -130,13 +130,23 @@ func (e *env) reset(want map[string]string) {
 	}
 }
 
-// protected returns the stored snapshot as a version 4 one with p.
+// protected returns the stored snapshot with p.
 func (e *env) protected(p *margitv1.RefPolicy) manifest.Snapshot {
 	e.t.Helper()
 	snap := e.manifest()
-	snap.Manifest = proto.CloneOf(snap.Manifest)
-	snap.Manifest.SchemaVersion, snap.Manifest.RefPolicy = 4, p
+	snap.Manifest = withPolicy(snap.Manifest, p)
 	return snap
+}
+
+// withPolicy returns a copy of m with a copy of p, which can be invalid. The
+// schema version is 4 with a policy and manifest.SchemaVersion without one.
+func withPolicy(m *margitv1.Manifest, p *margitv1.RefPolicy) *margitv1.Manifest {
+	m = proto.CloneOf(m)
+	m.SchemaVersion, m.RefPolicy = manifest.SchemaVersion, proto.CloneOf(p)
+	if p != nil {
+		m.SchemaVersion = 4
+	}
+	return m
 }
 
 // The policy is the snapshot's. The WAL still refuses version 4, so a push that
@@ -285,12 +295,11 @@ func TestRetryRefPolicy(t *testing.T) {
 
 			rechecked := 0
 			updates := []*margitv1.RefUpdate{update("", c1, "refs/heads/topic")}
-			req := push.Request{Snapshot: e.protected(tc.older)}
+			req := push.Request{Snapshot: snap}
+			req.Snapshot.Manifest = withPolicy(snap.Manifest, tc.older)
 			_, err := e.w.Push(t.Context(), wal.Actor{}, e.id, snap, updates, nil, func(older, newer *margitv1.Manifest) error {
 				rechecked++
-				newer = proto.CloneOf(newer)
-				newer.RefPolicy = tc.newer
-				return push.Recheck(req, updates, nil)(older, newer)
+				return push.Recheck(req, updates, nil)(withPolicy(older, tc.older), withPolicy(newer, tc.newer))
 			})
 			if rechecked != 1 {
 				t.Errorf("rechecked %d times, want 1", rechecked)
