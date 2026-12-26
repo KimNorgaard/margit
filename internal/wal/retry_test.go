@@ -362,8 +362,9 @@ func TestCrashRetry(t *testing.T) {
 				cs := &crashStore{Store: s, n: putsBefore + i + 1, applied: applied}
 				r := &rival{writerStore: cs, s: s, t: t, times: 1, write: pushRef("refs/heads/dev", "")}
 
-				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				cs.cancel = cancel
 				_, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
 					fakePack(""), noRecheck)
 
@@ -371,6 +372,7 @@ func TestCrashRetry(t *testing.T) {
 				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) != casSent {
 					t.Fatalf("Push: %v, want ErrUnknownOutcome only after the retry's CAS was sent", err)
 				}
+				cs.checkCrash(t, step, err)
 				want := oidA
 				if casSent && applied {
 					want = oidB
