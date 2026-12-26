@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>margit: self-hosted Git server</title>
+<meta name="description" content="A self-hosted Git server that stores repositories in S3 or GCS and records every push in a signed log.">
+<meta name="theme-color" content="#0D1117">
+<meta property="og:title" content="margit">
+<meta property="og:description" content="A self-hosted Git server that stores repositories in S3 or GCS and records every push in a signed log.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://margit.cloud/">
+<meta property="og:image" content="https://margit.cloud/social.png">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100svh;
+    box-sizing: border-box;
+    padding: 2rem 1.5rem;
+    display: grid;
+    place-items: center;
+    text-align: center;
+    background: #0D1117;
+    color: #EEF2F8;
+    font: 1.125rem/1.6 system-ui, sans-serif;
+  }
+  h1 { margin: 0; line-height: 0; }
+  h1 img { width: min(34rem, 80vw, 58vh); height: auto; }
+  p { max-width: 36rem; margin: 1.5rem auto 0; }
+  .status { font-size: 1rem; opacity: .75; }
+  a {
+    display: inline-block;
+    margin-top: 2rem;
+    padding: .6rem 1.5rem;
+    border: 2px solid #2BA89C;
+    border-radius: .5rem;
+    color: inherit;
+    text-decoration: none;
+  }
+  a:hover { background: #152544; }
+  a:focus-visible { outline: 2px solid #EEF2F8; outline-offset: 3px; }
+</style>
+</head>
+<body>
+<main>
+  <h1><img src="/logo.svg" alt="margit" width="594" height="554"></h1>
+  <p>A self-hosted Git server for teams that need highly available repository storage and an audit trail. Stateless pods serve Git over HTTP from S3 or GCS, and a signed log records the identity behind each push.</p>
+  <p class="status">Under development and not ready for production.</p>
+  <a href="https://github.com/KimNorgaard/margit">View on GitHub</a>
+</main>
+</body>
+</html>

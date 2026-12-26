@@ -242,6 +242,7 @@ Only GitHub's own actions and the three others below may run.
 |---|---|
 | `actions/checkout`, `setup-go`, `cache`, `upload-artifact`, `download-artifact` | Check out, build and pass files between jobs |
 | `actions/attest` | Signs release provenance |
+| `actions/upload-pages-artifact`, `deploy-pages` | Publish the website to GitHub Pages |
 | `github/codeql-action/upload-sarif` | Uploads Scorecard results |
 | `golangci/golangci-lint-action` | Installs `golangci-lint` |
 | `goreleaser/goreleaser-action` | Installs GoReleaser |

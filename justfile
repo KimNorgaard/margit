@@ -15,6 +15,14 @@ build:
 release *args:
     goreleaser release --clean {{ args }}
 
+# Assemble the margit.cloud page in dist/website/, with its images from docs/brand/.
+website:
+    rm -rf dist/website
+    mkdir -p dist/website
+    cp website/index.html docs/brand/favicon/favicon.{ico,svg} docs/brand/favicon/apple-touch-icon.png dist/website/
+    cp docs/brand/svg/lockup/margit-lockup-stacked-light.svg dist/website/logo.svg
+    cp docs/brand/png/social/margit-social-light.png dist/website/social.png
+
 # Write the sources of the image's Alpine packages to image-sources/. A release build on the same buildx builder then uses the same packages.
 image-sources:
     rm -rf image-sources
