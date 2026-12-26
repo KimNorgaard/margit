@@ -469,7 +469,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The route that reads a registration takes a [forge client](#forge-clients) credential besides an access token. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The routes for registrations take a [forge client](#forge-clients) credential besides an access token. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -668,7 +668,7 @@ More pods don't raise one repository's push rate ([performance.md](performance.m
 
 ## Fetches
 
-A pod runs at most `-max-reads` git processes for fetches and Storage API browse requests at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
+A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests and registrations at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
 A request takes a slot only while git runs, so requests waiting for a repository's lock or download hold none.
 A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests` with `Retry-After: 10`.
 git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
@@ -2661,9 +2661,9 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-Only the route that reads a registration takes the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
-That route checks the caller's access token and access to the repository first, and answers 401 or 403 without a code if either fails.
-After that it answers 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
+Only the routes that read and write registrations take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
+Those routes check the caller's access token and access to the repository first, and answer 401 or 403 without a code if either fails.
+After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
 
 | Flag | Default | Meaning |
 |---|---|---|

@@ -360,6 +360,8 @@ func TestRefused(t *testing.T) {
 	}
 	otherRepo, otherMarker, restored := id(pr2, v2), id(pr2, v2), id(pr2, v2)
 	otherRepo.RepositoryID = "01JF0000000000000000000009"
+	otherRepoBadID := otherRepo
+	otherRepoBadID.VersionID = "1"
 	otherMarker.Marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAX"
 	restored.Marker = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
 
@@ -370,20 +372,23 @@ func TestRefused(t *testing.T) {
 		c              register.Comparison
 		want           error
 	}{
-		"no account":         {wal.Actor{Subject: alice.Subject}, id(pr2, v2), devRef, mainRef, c, register.ErrNoAccount},
-		"service account":    {wal.Actor{Subject: "serviceaccount:ci", AccountID: alice.AccountID}, id(pr2, v2), devRef, mainRef, c, reviewindex.ErrRecord},
-		"other repository":   {alice, otherRepo, devRef, mainRef, c, register.ErrRefused},
-		"other marker":       {alice, otherMarker, devRef, mainRef, c, wal.ErrReviewUnavailable},
-		"restored marker":    {alice, restored, devRef, mainRef, c, wal.ErrReviewUnavailable},
-		"malformed ID":       {alice, id("1", v2), devRef, mainRef, c, reviewindex.ErrKey},
-		"tag":                {alice, id(pr2, v2), "refs/tags/v1", mainRef, c, reviewindex.ErrRecord},
-		"one ref":            {alice, id(pr2, v2), devRef, devRef, c, reviewindex.ErrRecord},
-		"revision as commit": {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.SourceOID = "dev" }), reviewindex.ErrRecord},
-		"missing branch":     {alice, id(pr2, v2), "refs/heads/gone", mainRef, c, register.ErrRefused},
-		"other source tip":   {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.SourceOID = c.MergeBase }), register.ErrRefused},
-		"other target tip":   {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.TargetOID = c.MergeBase }), register.ErrRefused},
-		"other merge base":   {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.MergeBase = c.TargetOID }), register.ErrRefused},
-		"unrelated history":  {alice, id(pr2, v2), "refs/heads/unrelated", mainRef, edit(func(c *register.Comparison) { c.SourceOID = unrelated }), register.ErrRefused},
+		"no account":                     {wal.Actor{Subject: alice.Subject}, id(pr2, v2), devRef, mainRef, c, register.ErrNoAccount},
+		"service account":                {wal.Actor{Subject: "serviceaccount:ci", AccountID: alice.AccountID}, id(pr2, v2), devRef, mainRef, c, reviewindex.ErrRecord},
+		"other repository":               {alice, otherRepo, devRef, mainRef, c, register.ErrRefused},
+		"other repository, malformed ID": {alice, otherRepoBadID, devRef, mainRef, c, register.ErrInvalid},
+		"other repository, tag":          {alice, otherRepo, "refs/tags/v1", mainRef, c, register.ErrInvalid},
+		"other repository, not a commit": {alice, otherRepo, devRef, mainRef, edit(func(c *register.Comparison) { c.SourceOID = "dev" }), register.ErrInvalid},
+		"other marker":                   {alice, otherMarker, devRef, mainRef, c, wal.ErrReviewUnavailable},
+		"restored marker":                {alice, restored, devRef, mainRef, c, wal.ErrReviewUnavailable},
+		"malformed ID":                   {alice, id("1", v2), devRef, mainRef, c, register.ErrInvalid},
+		"tag":                            {alice, id(pr2, v2), "refs/tags/v1", mainRef, c, register.ErrInvalid},
+		"one ref":                        {alice, id(pr2, v2), devRef, devRef, c, register.ErrInvalid},
+		"revision as commit":             {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.SourceOID = "dev" }), register.ErrInvalid},
+		"missing branch":                 {alice, id(pr2, v2), "refs/heads/gone", mainRef, c, register.ErrRefused},
+		"other source tip":               {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.SourceOID = c.MergeBase }), register.ErrRefused},
+		"other target tip":               {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.TargetOID = c.MergeBase }), register.ErrRefused},
+		"other merge base":               {alice, id(pr2, v2), devRef, mainRef, edit(func(c *register.Comparison) { c.MergeBase = c.TargetOID }), register.ErrRefused},
+		"unrelated history":              {alice, id(pr2, v2), "refs/heads/unrelated", mainRef, edit(func(c *register.Comparison) { c.SourceOID = unrelated }), register.ErrRefused},
 	} {
 		e.unchanged(name, func() {
 			if got, err := r.PullRequest(t.Context(), caller(tc.actor), repoID, tc.id, []byte(tc.source), []byte(tc.target), tc.c); !errors.Is(err, tc.want) || got.PullRequest != nil || got.Version != nil {
@@ -400,10 +405,13 @@ func TestRefused(t *testing.T) {
 		c    register.Comparison
 		want error
 	}{
-		"unregistered pull request": {id(pr2, v2), c, register.ErrNotRegistered},
-		"other tip":                 {id(pr1, v2), stale, register.ErrRefused},
-		"other merge base":          {id(pr1, v2), unmerged, register.ErrRefused},
-		"other marker":              {otherMarker, c, wal.ErrReviewUnavailable},
+		"unregistered pull request":      {id(pr2, v2), c, register.ErrNotRegistered},
+		"other tip":                      {id(pr1, v2), stale, register.ErrRefused},
+		"other merge base":               {id(pr1, v2), unmerged, register.ErrRefused},
+		"other marker":                   {otherMarker, c, wal.ErrReviewUnavailable},
+		"other repository":               {otherRepo, c, register.ErrRefused},
+		"other repository, malformed ID": {otherRepoBadID, c, register.ErrInvalid},
+		"other repository, not a commit": {otherRepo, edit(func(c *register.Comparison) { c.SourceOID = "dev" }), register.ErrInvalid},
 	} {
 		e.unchanged(name, func() {
 			if _, err := r.Version(t.Context(), caller(alice), repoID, tc.id, tc.c); !errors.Is(err, tc.want) {
@@ -1177,5 +1185,41 @@ exec %q "$@"
 	t.Setenv("PATH", path)
 	if err := r.Cache.Write(t.Context(), repoID, func(string, manifest.Snapshot) error { return nil }); err != nil {
 		t.Errorf("exclusive lock after the timeout: %v", err)
+	}
+}
+
+// Git runs only inside Slot, which can refuse it, and an answer from the index
+// needs none.
+func TestSlot(t *testing.T) {
+	e, c := newEnv(t)
+	r := e.pod(marker, nil)
+	errFull := errors.New("no slot")
+	r.Slot = func(context.Context, func() error) error { return errFull }
+	r.Git = nil // A git command outside Slot panics.
+	e.unchanged("no slot", func() {
+		if _, err := open(t, r, alice, id(pr1, v1), c); !errors.Is(err, errFull) {
+			t.Errorf("PullRequest = %v, want the error of Slot", err)
+		}
+	})
+
+	calls := 0
+	free := e.pod(marker, nil)
+	free.Slot = func(_ context.Context, fn func() error) error { calls++; return fn() }
+	if _, err := open(t, free, alice, id(pr1, v1), c); err != nil || calls != 1 {
+		t.Fatalf("PullRequest = %v after %d slots, want one", err, calls)
+	}
+	if got, err := open(t, r, alice, id(pr1, v1), c); err != nil || !equal(got, registration(alice, alice, c)) {
+		t.Errorf("again = %v, %v, want the registration without a slot", got, err)
+	}
+}
+
+// A damaged record of the index is a failure of storage, never an invalid request.
+func TestDamagedIndexNotInvalid(t *testing.T) {
+	e, c := newEnv(t)
+	e.open(alice, c)
+	r := e.pod(marker, nil)
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: e.snapshot().Manifest.GetReview().GetRoot().GetKey(), Fault: fake.Corrupt()})
+	if _, err := open(t, r, alice, id(pr1, v1), c); err == nil || errors.Is(err, register.ErrInvalid) || errors.Is(err, register.ErrRefused) {
+		t.Errorf("PullRequest = %v, want a failure that isn't the request's", err)
 	}
 }

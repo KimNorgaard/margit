@@ -10,15 +10,15 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no approval, check or merge.
-  Storage has the code to register a pull request and its versions, but no route calls it.
-  One route reads a registration, for a forge with its client credential.
+  Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
+  They work only in a repository with review enabled, so none can use them yet.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential.
-  Only the route that reads a registration accepts it.
+  Only the routes for registrations accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
@@ -199,7 +199,13 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Answers: `TestGetRegistration`, `TestGetRegistrationAbsent`, `TestGetRegistrationUnavailable`, `TestGetRegistrationUnverifiedManifest`, `TestGetRegistrationDamagedIndex`, `TestGetRegistrationQuery`, `TestGetRegistrationBody` and `FuzzRegistrationID` in `internal/transport/storageapi`.
         - Access: `TestGetRegistrationPermissions`, `TestGetRegistrationNeedsBearer`, `TestGetRegistrationTurnedPrivate` and `TestGetRegistrationNoLeaks` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
 
-      The two routes that register, with the forge credential, the access check and the read slots, their part of Spec 13, and crash tests of a pod against a real store are missing.
+      The two routes that register need the forge credential, `Write` and a human account, and repeat the access check in every attempt ([Spec 13](spec/13-storage-api.md#451-registering)).
+        - Values and bodies: `TestRegisterRoutes`, `TestRegisterBody` and `FuzzRegisterBody` in `internal/transport/storageapi`.
+        - Access: `TestRegisterPermissions`, `TestRegisterNeedsBearer`, `TestRegisterReauthorized`, `TestRegisterTurnedPrivate` and `TestRegisterNoLeaks` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+        - Outcomes: `TestRegisterRefused`, `TestRegisterConflict`, `TestRegisterUnknownOutcome`, `TestRegisterCommitDelay`, `TestRegisterManifestTooLarge` and `TestRegisteredErrors` there.
+        - Read slots: `TestRegisterTakesReadSlot` there, and `TestSlot` in `internal/usecases/register`.
+
+      Crash tests of a pod against a real store are missing.
     - Done when storage takes the opener or author from the caller, checks both tips and the merge base on every CAS attempt, and refuses a version of an unregistered pull request.
 - [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].

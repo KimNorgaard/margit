@@ -548,7 +548,7 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  Only the route that reads a registration takes the credential.
+  Only the routes that read and write registrations take the credential.
   Without the file it refuses every request that passed the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
@@ -562,7 +562,7 @@ Only `internal/usecases/register` calls it, and no release can enable review.
 - `(*Writer).ReviewReads` returns a reader for one request, which keeps up to 16 MiB of index nodes, and up to 1 MiB more from the caller's lookups, so that the commit doesn't read them again.
 
 `internal/usecases/register` registers a pull request with its first version and each later version, and reads a registration back by its IDs ([ADR 0087](adr/0087-review-storage.md#operations)).
-Only its read has a route.
+It has three routes, which all need the forge credential for the repository.
 
 - `GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` needs the Bearer token of a person or service who may read the repository, and the forge credential for that repository.
   It takes the repository ID and the marker in the query.
@@ -571,6 +571,17 @@ Only its read has a route.
   Another repository ID, another marker or an incomplete index is 409, and an index that can't be read is 500, so neither looks like a missing registration.
 - It runs no git and takes no read slot.
   The request ends it, and each node read has a limit of 10 seconds.
+
+- `POST /-/api/v1/repos/{org}/{repo}/review/pull-requests` registers a pull request with its first version, and `POST` to `/{pull_request_id}/versions` below it a later version.
+  Both need the Bearer token of a person with `Write` and the human account that authentication returned ([ADR 0088](adr/0088-checked-account.md)).
+- Authorizing an attempt again means running the same check as for the request itself, on the credential, the account, the repository's name and its current manifest.
+  A failed check is answered as 401, 403, 404 or 500 and never as an outcome of the commit.
+- A refusal, other values under an ID, a lost race and a full manifest are 409 with a code each, and an unknown outcome is 503 with the code `outcome_unknown` ([Spec 13](spec/13-storage-api.md#451-registering)).
+  The forge ends a pending registration after some of these and keeps it after others.
+  A 409 without one of these codes can come from a proxy and proves nothing, so the forge keeps the registration pending.
+- A time limit before the CAS, the one-day bound on a commit included, is 503 without a code.
+- Git takes a read slot, inside the cache's lock.
+  A registration that exists needs none.
 
 The code that registers works as follows.
 
@@ -583,7 +594,6 @@ The code that registers works as follows.
 - The same request by the same login returns the existing registration and writes nothing, also when the manifest is at its cap.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
-- The routes that register, which don't exist yet, have to supply that authorization, check the forge credential and take a read slot for git.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
@@ -800,7 +810,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registration read, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.

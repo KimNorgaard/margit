@@ -1,0 +1,18 @@
+{
+  "author_account_id": "<ulid>",
+  "author_subject": "oidc-6e2977ae82314db30124ba2850e1a8d5:carol",
+  "first_version_id": "<ulid>",
+  "marker": "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+  "merge_base": "34c4188b7b536cbf777a528920dac5ecad17f09d",
+  "opener_account_id": "<ulid>",
+  "opener_subject": "oidc-6e2977ae82314db30124ba2850e1a8d5:alice",
+  "pull_request_id": "<ulid>",
+  "repository_id": "<ulid>",
+  "source_oid": "ef7917eac11378beb326e3f53cb01ace1df6b989",
+  "source_ref": "refs/heads/caf�",
+  "source_ref_raw": "cmVmcy9oZWFkcy9jYWbp",
+  "target_oid": "2f76fab283a90a559dd6a0c1008c2dfd15efca7c",
+  "target_ref": "refs/heads/main",
+  "target_ref_raw": "cmVmcy9oZWFkcy9tYWlu",
+  "version_id": "<ulid>"
+}

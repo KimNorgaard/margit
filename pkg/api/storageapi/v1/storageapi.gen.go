@@ -447,6 +447,57 @@ type RefList struct {
 	Refs []Ref `json:"refs"`
 }
 
+// RegisterPullRequestRequest The body of a request to register a pull request with its first version.
+type RegisterPullRequestRequest struct {
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both commits. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// PullRequestId The ULID of the pull request, which the client chose.
+	PullRequestId string `json:"pull_request_id"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceOid The commit that the source branch must be at. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// SourceRefRaw The full name of the source branch, at most 1000 bytes. Standard base64.
+	SourceRefRaw []byte `json:"source_ref_raw"`
+
+	// TargetOid The commit that the target branch must be at. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// TargetRefRaw The full name of the target branch, as source_ref_raw. It must be another branch.
+	TargetRefRaw []byte `json:"target_ref_raw"`
+
+	// VersionId The ULID of the version, which the client chose.
+	VersionId string `json:"version_id"`
+}
+
+// RegisterVersionRequest The body of a request to register a later version.
+type RegisterVersionRequest struct {
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both commits. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceOid The commit that the source branch must be at. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// TargetOid The commit that the target branch must be at. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// VersionId The ULID of the version, which the client chose.
+	VersionId string `json:"version_id"`
+}
+
 // Registration A registered version and its pull request.
 type Registration struct {
 	// AuthorAccountId The ULID of the account that registered the version.
@@ -939,6 +990,12 @@ type UpdateRepositoryJSONRequestBody = UpdateRepositoryRequest
 
 // GetActiveAccountsJSONRequestBody defines body for GetActiveAccounts for application/json ContentType.
 type GetActiveAccountsJSONRequestBody = ActiveAccountsRequest
+
+// RegisterPullRequestJSONRequestBody defines body for RegisterPullRequest for application/json ContentType.
+type RegisterPullRequestJSONRequestBody = RegisterPullRequestRequest
+
+// RegisterVersionJSONRequestBody defines body for RegisterVersion for application/json ContentType.
+type RegisterVersionJSONRequestBody = RegisterVersionRequest
 
 // RevokeJSONRequestBody defines body for Revoke for application/json ContentType.
 type RevokeJSONRequestBody = RevokeRequest

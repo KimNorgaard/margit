@@ -1505,6 +1505,236 @@
         }
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests": {
+      "post": {
+        "operationId": "registerPullRequest",
+        "summary": "Register a pull request with its first version. Needs Write, a human caller with an account, and the forge's client credential.",
+        "description": "Only the forge calls this route, with the caller's bearer token and its own credential. The opener is the caller, and no field names one. The same request by the same login returns the existing registration, also after a branch has moved.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterPullRequestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The registration, made by this request or an earlier one with the same values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Registration"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or has no human account. With the code invalid_forge_client, the Margit-Forge-Client header is missing or invalid, or the client may not act on the repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request registered nothing. The code is registration_refused if the repository, its marker, a branch tip, the merge base or a limit doesn't allow it, registration_mismatch if an ID is registered with other values, registration_conflict if other writes kept changing the repository, and manifest_too_large if the repository's manifest has no room. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the registration can exist or still appear. Without a code, a time limit ended the request before it could register anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "forgeClient": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions": {
+      "post": {
+        "operationId": "registerVersion",
+        "summary": "Register a later version of a registered pull request. Needs Write, a human caller with an account, and the forge's client credential.",
+        "description": "Only the forge calls this route, with the caller's bearer token and its own credential. The author is the caller, and no field names one. The same request by the same login returns the existing registration, also after a branch has moved. The opener and the branches stay as they are.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the pull request."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterVersionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The registration, made by this request or an earlier one with the same values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Registration"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or has no human account. With the code invalid_forge_client, the Margit-Forge-Client header is missing or invalid, or the client may not act on the repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such route or repository, for a caller who may know. With the code not_registered, the pull request isn't registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request registered nothing. The code is registration_refused if the repository, its marker, a branch tip, the merge base or a limit doesn't allow it, registration_mismatch if an ID is registered with other values, registration_conflict if other writes kept changing the repository, and manifest_too_large if the repository's manifest has no room. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the registration can exist or still appear. Without a code, a time limit ended the request before it could register anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}": {
       "get": {
         "operationId": "getRegistration",
@@ -2731,6 +2961,101 @@
           "commits",
           "files",
           "truncated"
+        ]
+      },
+      "RegisterPullRequestRequest": {
+        "type": "object",
+        "description": "The body of a request to register a pull request with its first version.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client expects the repository to have."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request, which the client chose."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version, which the client chose."
+          },
+          "source_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the source branch, at most 1000 bytes. Standard base64."
+          },
+          "target_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the target branch, as source_ref_raw. It must be another branch."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The commit that the source branch must be at. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The commit that the target branch must be at. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. Lowercase hex."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "pull_request_id",
+          "version_id",
+          "source_ref_raw",
+          "target_ref_raw",
+          "source_oid",
+          "target_oid",
+          "merge_base"
+        ]
+      },
+      "RegisterVersionRequest": {
+        "type": "object",
+        "description": "The body of a request to register a later version.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client expects the repository to have."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version, which the client chose."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The commit that the source branch must be at. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The commit that the target branch must be at. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. Lowercase hex."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "version_id",
+          "source_oid",
+          "target_oid",
+          "merge_base"
         ]
       },
       "Registration": {

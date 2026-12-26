@@ -33,6 +33,10 @@ var (
 	// version is over a limit. The message is safe to show the client.
 	ErrRefused = errors.New("registration refused")
 
+	// ErrInvalid means that a value of the request is malformed. Only the request
+	// gives it, never a record that the index holds.
+	ErrInvalid = errors.New("register: invalid request")
+
 	// ErrMismatch means that the pull request or version ID is registered with
 	// other values.
 	ErrMismatch = errors.New("register: registered with other values")
@@ -100,22 +104,27 @@ type Registration struct {
 
 // Registrar registers and reads registrations. Its caller checks the forge
 // credential and the access of whoever sends the request first, and Get checks
-// neither again. It doesn't bound how many git commands run at once.
+// neither again.
 type Registrar struct {
 	// Guard is the pod's one Guard, which WAL and Cache use too.
 	Guard *wal.Guard
 	WAL   *wal.Writer
 	Cache *cache.Cache
 	Git   *gitexec.Runner
+
+	// Slot runs fn, which runs git, once fewer than the pod's limit of git commands
+	// run, or returns an error without running it. The repository's cache lock is
+	// held meanwhile. Nil means no limit.
+	Slot func(ctx context.Context, fn func() error) error
 }
 
 // PullRequest registers a pull request with its first version. by becomes the
 // opener and the author. repoID is the ID of the repository in the request's path.
 //
 // The same request by the same login returns the registration that exists, even if
-// a branch has moved since. A malformed value gives reviewindex.ErrKey or
-// reviewindex.ErrRecord. After wal.ErrConflict or wal.ErrManifestTooLarge this call
-// registered nothing, but another call for the same registration still can, see
+// a branch has moved since. A malformed value gives ErrInvalid. After
+// wal.ErrConflict or wal.ErrManifestTooLarge this call registered nothing, but
+// another call for the same registration still can, see
 // docs/adr/0102-registration-manifest-cap.md. After wal.ErrUnknownOutcome the
 // registration can exist or still appear, so it stays pending until Get finds it or
 // the same request succeeds.
@@ -172,9 +181,6 @@ func (r Registrar) register(ctx context.Context, by Caller, repoID string, id ID
 	if by.Authorize == nil {
 		return Registration{}, errors.New("register: nothing authorizes the caller")
 	}
-	if err := checkRepository(repoID, id); err != nil {
-		return Registration{}, err
-	}
 	want := Registration{PullRequest: p, Version: &margitv1.ReviewVersion{
 		AuthorAccountId: by.Actor.AccountID, AuthorSubject: by.Actor.Subject,
 		SourceOid: c.SourceOID, TargetOid: c.TargetOID, MergeBase: c.MergeBase,
@@ -184,7 +190,7 @@ func (r Registrar) register(ctx context.Context, by Caller, repoID string, id ID
 	// sequence is a placeholder.
 	if p != nil {
 		if _, err := reviewindex.PullRequestRecord(id.PullRequestID, p); err != nil {
-			return Registration{}, err
+			return Registration{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 
 		// Authorize can change the caller's slices after a check. The record bounds
@@ -192,6 +198,9 @@ func (r Registrar) register(ctx context.Context, by Caller, repoID string, id ID
 		p.SourceRef, p.TargetRef = bytes.Clone(p.GetSourceRef()), bytes.Clone(p.GetTargetRef())
 	}
 	if _, err := reviewindex.VersionRecord(id.PullRequestID, id.VersionID, 1, want.Version); err != nil {
+		return Registration{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if err := checkRepository(repoID, id); err != nil {
 		return Registration{}, err
 	}
 
@@ -333,9 +342,15 @@ func (r Registrar) check(ctx context.Context, reads *wal.ReviewReads, repoID str
 	var mergeBase string
 	var commits []string
 	err := r.Cache.Read(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached manifest.Snapshot) error {
-		var err error
-		mergeBase, commits, err = push.Proposed(ctx, r.Git, gitDir, cached.Manifest, v.GetSourceOid(), v.GetTargetOid())
-		return err
+		compare := func() error {
+			var err error
+			mergeBase, commits, err = push.Proposed(ctx, r.Git, gitDir, cached.Manifest, v.GetSourceOid(), v.GetTargetOid())
+			return err
+		}
+		if r.Slot == nil {
+			return compare()
+		}
+		return r.Slot(ctx, compare)
 	})
 	if errors.Is(err, push.ErrRefused) {
 		return refused("the version has more than %d proposed commits", wal.MaxIntroduced)

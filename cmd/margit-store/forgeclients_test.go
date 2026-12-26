@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/sha512"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
@@ -97,8 +101,16 @@ func TestForgeClientSecretReused(t *testing.T) {
 	}
 }
 
-// The route for registrations takes real access tokens and the clients of a parsed
-// file, and needs both.
+// boundAccount is the account of everyone.
+type boundAccount string
+
+func (b boundAccount) Accepts(context.Context, string, time.Time) (string, bool, error) {
+	return string(b), true, nil
+}
+
+// The routes for registrations take real access tokens and the clients of a parsed
+// file, and need both. Those that register also need Write and the account that
+// authentication found.
 func TestForgeClientRegistration(t *testing.T) {
 	const (
 		marker      = "initial-" + markerULID
@@ -128,6 +140,15 @@ func TestForgeClientRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := storagePod(t, idp, st, func(c *storageapi.Config) { c.WAL, c.ForgeClients = w, clients })
+	bound := storagePod(t, idp, st, func(c *storageapi.Config) {
+		a, ok := c.Authn.(*token.Authenticator)
+		if !ok {
+			t.Fatalf("Authn is a %T", c.Authn)
+		}
+		withAccounts := *a
+		withAccounts.Accounts = boundAccount(account)
+		c.WAL, c.ForgeClients, c.Authn = w, clients, &withAccounts
+	})
 
 	reader, _ := accountToken(t, alice, time.Now(), "acme/app:read")
 	other, _ := accountToken(t, alice, time.Now(), "acme/other:admin")
@@ -154,6 +175,39 @@ func TestForgeClientRegistration(t *testing.T) {
 			req.Header.Set(forgeclient.Header, tc.forge)
 		}
 		if r := send(t, srv, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
+			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.body)
+		}
+	}
+
+	// The registration exists, so the same request by the same person returns it.
+	writer, _ := accountToken(t, alice, time.Now(), "acme/app:write")
+	body := fmt.Sprintf(`{"repository_id":%q,"marker":%q,"pull_request_id":%q,"version_id":%q,"source_ref_raw":%q,"target_ref_raw":%q,"source_oid":%q,"target_oid":%q,"merge_base":%q}`,
+		repo, marker, pullRequest, version, base64.StdEncoding.EncodeToString([]byte("refs/heads/dev")), base64.StdEncoding.EncodeToString([]byte("refs/heads/main")), oid, oid, oid)
+	for name, tc := range map[string]struct {
+		srv          *httptest.Server
+		token, forge string
+		want         int
+		body         string
+	}{
+		"register":                     {bound, writer, forge, http.StatusOK, `"opener_account_id":"` + account + `"`},
+		"register without accounts":    {srv, writer, forge, http.StatusForbidden, "forbidden"},
+		"register as reader":           {bound, reader, forge, http.StatusForbidden, "forbidden"},
+		"register without forge":       {bound, writer, "", http.StatusForbidden, "invalid_forge_client"},
+		"register with session secret": {bound, writer, "forge:" + forgeSecret(1), http.StatusForbidden, "invalid_forge_client"},
+		"register without token":       {bound, "", forge, http.StatusUnauthorized, "unauthorized"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tc.srv.URL+"/-/api/v1/repos/acme/app/review/pull-requests", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.forge != "" {
+			req.Header.Set(forgeclient.Header, tc.forge)
+		}
+		if r := send(t, tc.srv, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
 			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.body)
 		}
 	}

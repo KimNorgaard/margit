@@ -541,7 +541,7 @@ It sets no bound on a whole request, because a clone of a large repository over 
 A fetch costs a pod CPU and memory for `git upload-pack` and the `git pack-objects` it starts.
 Fetches from public repositories need no credentials, so without a bound any client could start as many of those processes as the pod will run.
 Each pod therefore runs at most a configured number of read git processes at once, 16 by default, and holds the rest in a short queue.
-The Storage API's browse routes ([Spec 13, Storage API](13-storage-api.md), section 8) share the same slots, because they run git against the same cache.
+The Storage API's browse routes ([Spec 13, Storage API](13-storage-api.md), section 8) and the routes that register a pull request version (section 4.5.1 there) share the same slots, because they run git against the same cache.
 
 A request MUST take a read slot while it runs `git upload-pack` for `GET /<org>/<repo>/info/refs?service=git-upload-pack` or `POST /<org>/<repo>/git-upload-pack`, and MUST release it when git exits.
 A request takes the slot after it holds the repository's shared lock and its copy is reconciled, and it holds no slot while it waits for the lock, reconciles or reads its body.
