@@ -21,7 +21,7 @@ The link after it is the rule, threat or past bug that the question comes from.
 | Area | Packages |
 |---|---|
 | [Object store backends](#object-store-backends) | `internal/objectstore`, `objectstore/s3`, `objectstore/gcs`, `createonly` |
-| [Commit](#commit) | `internal/wal`, `manifest`, `reviewindex`, `usecases/push`, `usecases/createrepo`, `usecases/setdefaultbranch`, `usecases/setvisibility` |
+| [Commit](#commit) | `internal/wal`, `manifest`, `reviewindex`, `usecases/push`, `usecases/register`, `usecases/createrepo`, `usecases/setdefaultbranch`, `usecases/setvisibility` |
 | [Leases](#leases) | `internal/lease` |
 | [Cache](#cache) | `internal/cache` |
 | [Compaction and GC](#compaction-and-gc) | `internal/compact`, `checkpoint`, `gc`, `maintenance` |

@@ -553,12 +553,26 @@ Its log names the kind of failure without the text of the store's error.
 - The credential has its own header and is never an access token.
 
 `internal/wal` can commit a registration of a pull request with its first version, or of a later version, and its records in the review index with one CAS ([Spec 5](spec/05-wal.md#34-registrations)).
-Only tests call it, and no release can enable review.
+Only `internal/usecases/register` calls it, and no release can enable review.
 
 - `(*Writer).CheckReview` refuses a request unless its marker, the pod's and the manifest's are the same and the index is complete.
 - The writer refuses a registration that would grow the manifest past 2 MiB, as it does a push ([ADR 0102](adr/0102-registration-manifest-cap.md)).
-- It makes one attempt and checks neither the branch tips, the merge base nor the limits of a version, which is left to its caller.
+- It makes one attempt and checks neither the branch tips, the merge base nor the limits of a version, which `internal/usecases/register` does.
 - `(*Writer).ReviewReads` returns a reader for one request, which keeps up to 16 MiB of index nodes, and up to 1 MiB more from the caller's lookups, so that the commit doesn't read them again.
+
+`internal/usecases/register` registers a pull request with its first version and each later version, and reads a registration back by its IDs ([ADR 0087](adr/0087-review-storage.md#operations)).
+No route calls it yet.
+
+- The opener and the author are the account and subject that authentication returned.
+- Each CAS attempt reads the manifest again and checks the marker, both branch tips, the merge base and the limits against it.
+- Each attempt also asks its caller to authorize the request again, before these checks and before it commits or returns an existing registration, and stops unless the answer names the same account, subject and token.
+  An error from that authorization ends the request, and only a lost CAS leads to another attempt.
+- An attempt has 60 seconds for everything before its commit, the wait for the cache and git included.
+  A request makes at most 6 attempts, and starts none more than 10 seconds after the first.
+- The same request by the same login returns the existing registration and writes nothing, also when the manifest is at its cap.
+- A refusal for the manifest cap ends the request without a retry.
+  It doesn't show that no other request registered the same IDs.
+- The routes have to supply that authorization, check the forge credential and take a read slot for git.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 

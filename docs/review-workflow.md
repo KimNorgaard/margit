@@ -9,7 +9,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
-- Nothing protects a branch, and there is no registration, approval, check or merge.
+- Nothing protects a branch, and there is no approval, check or merge.
+  Storage has the code to register a pull request and its versions, but no route calls it.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
@@ -185,7 +186,14 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
     - Built so far: the review index refuses to replace a registered pull request or version (`TestUpdateRegistered`), and can count the introducer records of a set of commits (`TestCountIntroducersBoundaries`, `TestCountIntroducersTree` and `TestCountIntroducersConcurrency`), all in `internal/reviewindex`.
       `internal/wal` can commit both registrations with their index records and holds them to the manifest cap of [ADR 0102](adr/0102-registration-manifest-cap.md) (`TestRegister`, `TestRegisterRefusedBeforeUpload`, `TestRegisterReusesLookup`, `TestRegisterLookupsBounded`, `TestCheckReview`, `TestReviewReadsLookupError`, `TestRegisterManifestSize`, `TestRegisterAfterRefusal`, `TestRegisterManifestSizeAfterConflict`, `TestRegisteredAtManifestSize` and `TestRegisterManifestSizeAfterUnknown`).
       `TestRegisterLinearizable` and `TestRegisterCrash` race first and later registrations against the fake store, lose replies, kill a writer at each kind of upload and start a new one, and check the history and that the signed entries and the index agree.
-      Nothing calls the writer or the count yet, and the checks of the tips, the merge base and the limits, the retries, the routes and crash tests of a pod against a real store are missing.
+      `internal/usecases/register` registers a pull request, registers a later version and reads a registration, and checks the caller, the tips, the merge base and the limits on every CAS attempt.
+        - Values and refusals: `TestRegister`, `TestMismatch`, `TestRefused`, `TestLimits`, `TestAfterRestore` and `TestUnreadableIndex`.
+        - Races and lost replies: `TestLostCAS`, `TestVersionLostCAS`, `TestConcurrentOpeners`, `TestLostReply` and `TestRetryWindow`.
+        - Access: `TestReauthorized`, `TestReplayAuthorized` and `TestRefsCopied`.
+        - Manifest cap: `TestManifestCap`, `TestManifestCapLostCAS`, `TestManifestCapOverlap` and `TestManifestCapLostReply`.
+        - Bounded work: `TestReadsNodesOnce`, `TestLongRefs`, `TestGitDeadline` and `TestCommitDeadline`, and `TestProposedMissingCommit`, `TestProposedMergeBaseAnswer` and `TestProposedCanceled` in `internal/usecases/push`.
+
+      The routes with the forge credential, the access check and the read slots, their part of Spec 13, and crash tests of a pod against a real store are missing.
     - Done when storage takes the opener or author from the caller, checks both tips and the merge base on every CAS attempt, and refuses a version of an unregistered pull request.
 - [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].
