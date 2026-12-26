@@ -52,7 +52,7 @@ func newObserved(t *testing.T) *observed {
 	e := newEnv(t)
 	o := &observed{env: e, id: e.id(), key: tokenKey(t, 1)}
 	root := &margitv1.ObjectRef{Key: "repos/" + o.id + "/review/" + e.id(), Size: 300, Sha384: make([]byte, 48)}
-	o.m = &margitv1.Manifest{Seq: 7, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: 7, Root: root}}
+	o.m = &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, Seq: 7, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: 7, Root: root}}
 	e.manifest(o.id, &margitv1.Manifest{Seq: 7})
 	e.claim("observed", o.id)
 	keys := token.Keys{o.key.ID: o.key}
@@ -98,9 +98,13 @@ func (o *observed) written() []string {
 // before the manifest read, and both sides of the 1-day limit.
 func TestObservationDaily(t *testing.T) {
 	o := newObserved(t)
-	read := o.o.Read
+	read, first := o.o.Read, true
 	o.o.Read = func(ctx context.Context, id string) (manifest.Snapshot, error) {
-		o.clock.add(time.Minute)
+		// Only the read for the observation takes time, not the one of the pass.
+		if first {
+			o.clock.add(time.Minute)
+		}
+		first = false
 		return read(ctx, id)
 	}
 	start := o.clock.now()
@@ -131,7 +135,11 @@ func TestObservationNotUsable(t *testing.T) {
 		"another marker":    func(o *observed) { o.o.Markers[o.id] = otherMarker },
 		"a restored marker": func(o *observed) { o.o.Markers[o.id] = "restored-01JF000000000000000000000M" },
 		"no marker":         func(o *observed) { delete(o.o.Markers, o.id) },
-		"no issue key":      func(o *observed) { o.o.Seal = nil },
+		"a malformed marker": func(o *observed) {
+			o.o.Markers[o.id] = "initial-invalid"
+			o.m.Review.Marker = "initial-invalid"
+		},
+		"no issue key": func(o *observed) { o.o.Seal = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := newObserved(t)

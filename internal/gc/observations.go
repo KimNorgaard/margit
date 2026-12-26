@@ -35,7 +35,8 @@ type Observations struct {
 	Read func(ctx context.Context, repoID string) (manifest.Snapshot, error)
 
 	// Seal returns the authenticated record of review. Nil, as without an issue
-	// key, turns observations off.
+	// key, turns observations off. GC then deletes only the review nodes of an
+	// abandoned enable, which need no observation.
 	Seal func(repoID, id, marker string, review *margitv1.ReviewState) ([]byte, error)
 
 	// Open returns the review state in record. It returns an error unless record
@@ -46,7 +47,9 @@ type Observations struct {
 // WithObservations makes g record the review state of each named repository
 // once a day and delete the review nodes that an observation older than the
 // window shows as unreferenced, and returns g. A pass over the nodes that
-// succeeds deletes that observation and the older ones.
+// succeeds deletes that observation and the older ones. In a repository without
+// review state, g deletes the nodes older than the window that an abandoned
+// enable left.
 func (g *GC) WithObservations(o Observations) *GC {
 	g.observations = o
 	return g
@@ -56,7 +59,7 @@ func (g *GC) WithObservations(o Observations) *GC {
 // usable or a valid observation is younger than observeEvery.
 func (g *GC) observe(ctx context.Context, id string) error {
 	marker, ok := g.reviewMarker(id)
-	if !ok {
+	if !ok || g.observations.Seal == nil {
 		return nil
 	}
 
@@ -91,10 +94,12 @@ func (g *GC) observe(ctx context.Context, id string) error {
 }
 
 // reviewMarker returns the marker of repository id. ok is false if GC leaves the
-// review state of the repository alone.
+// review state of the repository alone, as it does unless the marker is
+// initial-<ulid>.
 func (g *GC) reviewMarker(id string) (marker string, ok bool) {
 	marker = g.observations.Markers[id]
-	return marker, g.observations.Seal != nil && strings.HasPrefix(marker, "initial-")
+	epoch, initial := strings.CutPrefix(marker, "initial-")
+	return marker, initial && ulid.Valid(epoch)
 }
 
 // usableReview returns the review state in the manifest of repository id. It

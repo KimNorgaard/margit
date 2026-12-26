@@ -22,7 +22,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
-	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // env returns the variable, or def when it isn't set. The defaults match
@@ -111,7 +110,7 @@ func (p partitioned) Put(ctx context.Context, key string, body io.ReadSeeker, si
 func TestLinearizablePartitionS3(t *testing.T) {
 	bucket := createBucket(t)
 	_, s := newProxy(t, bucket)
-	initManifest(t, s)
+	setup(t, s)
 	counts := runWriters(t, s, 6, 25, false, func(c int, _ writerStore) writerStore {
 		p, ps := newProxy(t, bucket)
 		for i, f := range []faultproxy.Fault{
@@ -133,30 +132,13 @@ func TestLinearizablePartitionS3(t *testing.T) {
 	}
 }
 
-func initManifest(t *testing.T, s *s3.Store) {
-	t.Helper()
-	b, err := manifest.Encode(&margitv1.Manifest{
-		SchemaVersion: manifest.SchemaVersion,
-		WriterToken:   []byte("initial"),
-		DefaultBranch: []byte("refs/heads/main"),
-		Seq:           1,
-		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: oidA}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Put(t.Context(), manifest.Key(repo), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestLinearizableS3 runs the writers through the fault proxy against a real
 // store, so lost replies come from closed connections and 412s and 5xx from
 // HTTP.
 func TestLinearizableS3(t *testing.T) {
 	p, s := newBucket(t)
 
-	initManifest(t, s)
+	setup(t, s)
 
 	for range 5 {
 		for _, f := range []faultproxy.Fault{
@@ -182,7 +164,7 @@ func TestLinearizableS3(t *testing.T) {
 func TestLinearizableCompactS3(t *testing.T) {
 	p, s := newBucket(t)
 
-	initManifest(t, s)
+	setup(t, s)
 
 	for range 5 {
 		for _, f := range []faultproxy.Fault{
@@ -198,8 +180,8 @@ func TestLinearizableCompactS3(t *testing.T) {
 	}
 
 	counts := runWriters(t, s, 8, 40, true, nil)
-	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
-		t.Fatalf("results %v, want commits, conflicts, unknown outcomes, compactions, deletes, and deleted observations and replaced review nodes", counts)
+	if counts[resOK] == 0 || counts[resConflict] == 0 || counts[resUnknown] == 0 || counts["compact "+resOK] == 0 || counts["gc deleted"] == 0 || counts["gc deleted abandoned nodes"] == 0 || counts["gc deleted replaced nodes"] == 0 || counts["gc retired"] == 0 {
+		t.Fatalf("results %v, want commits, conflicts, unknown outcomes, compactions, deletes, and deleted observations and abandoned and replaced review nodes", counts)
 	}
 	if snap, err := manifest.Read(t.Context(), s, repo); err != nil || snap.Manifest.GetCheckpoint() == nil {
 		t.Fatalf("manifest = %v, %v, want a checkpoint", snap.Manifest, err)
