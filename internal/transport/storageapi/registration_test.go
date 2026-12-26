@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha512"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -156,6 +157,7 @@ func (r *registrationEnv) pod(marker string, change func(*storageapi.Config)) *e
 	}
 	return newEnvWith(r.t, builtin.New(), func(c *storageapi.Config) {
 		c.Store, c.Guard = r.s, wal.NewGuard(r.s, signingtest.Verifier(r.t, fake.New(time.Now)))
+		c.Cache = cache.New(r.t.TempDir(), r.s, c.Guard, cache.Options{})
 		c.WAL = wal.NewWriter(r.s, c.Guard, signingtest.Signer(), time.Now)
 		if marker != "" {
 			c.WAL = c.WAL.WithReviewMarkers(map[string]string{r.repoID: marker, r.other: marker})
@@ -371,12 +373,120 @@ func TestGetRegistrationUnavailable(t *testing.T) {
 	conflict("restored pod, old marker", restored, r.path())
 	conflict("restored pod, its marker", restored, with("marker", restoredMarker))
 
-	// A write under the restored marker leaves a gap in the index.
-	w := r.registrar().WAL.WithReviewMarkers(map[string]string{r.repoID: restoredMarker})
-	if _, err := w.SetVisibility(t.Context(), wal.Actor{}, r.repoID, read(t, r.env, r.repoID), margitv1.Visibility_VISIBILITY_PUBLIC); err != nil {
-		t.Fatal(err)
-	}
+	r.leaveGap(margitv1.Visibility_VISIBILITY_PUBLIC)
 	conflict("gap", r.env, r.path())
+}
+
+func (r *registrationEnv) comparePath() string {
+	return "/-/api/v1/repos/acme/app/compare?base=refs/heads/main&head=" + r.second.SourceOid
+}
+
+// comparisonReview returns the JSON of review in a comparison in acme/app that asks
+// for it, or "absent".
+func (r *registrationEnv) comparisonReview(e *env, token string) string {
+	r.t.Helper()
+	var got map[string]jsontext.Value
+	e.do("GET", r.comparePath()+"&review=true", token, "").decode(r.t, http.StatusOK, &got)
+	review, ok := got["review"]
+	if !ok {
+		return "absent"
+	}
+	return string(review)
+}
+
+// leaveGap changes the visibility to v under the restored marker, which leaves a gap
+// in the index.
+func (r *registrationEnv) leaveGap(v margitv1.Visibility) {
+	r.t.Helper()
+	w := r.registrar().WAL.WithReviewMarkers(map[string]string{r.repoID: restoredMarker})
+	if _, err := w.SetVisibility(r.t.Context(), wal.Actor{}, r.repoID, read(r.t, r.env, r.repoID), v); err != nil {
+		r.t.Error(err)
+	}
+}
+
+func TestCompareReview(t *testing.T) {
+	const enabled, ended, absent = `{"marker":"` + reviewMarker + `"}`, `{"marker":null}`, "absent"
+	r := newRegistrationEnv(t)
+	check := func(name string, e *env, token, want string) {
+		t.Helper()
+		if got := r.comparisonReview(e, token); got != want {
+			t.Errorf("%s: review of %q is %s, want %s", name, token, got, want)
+		}
+	}
+	for _, token := range []string{"reader", "orgreader", "ci"} {
+		check("same marker", r.env, token, enabled)
+	}
+
+	// A mistake in the marker file must not look like the end of review.
+	check("pod without a marker", r.pod("", nil), "reader", enabled)
+	check("pod with another marker", r.pod("initial-01ARYZ6S41TSV4RRFFQ69G5FAW", nil), "reader", enabled)
+	restored := r.pod(restoredMarker, nil)
+	check("restored pod", restored, "reader", ended)
+
+	// unscoped reads only because the repository is public.
+	r.setVisibility(margitv1.Visibility_VISIBILITY_PUBLIC)
+	check("public", r.env, "unscoped", enabled)
+	check("public", r.env, "", absent)
+	check("public, restored pod", restored, "", absent)
+
+	r.leaveGap(margitv1.Visibility_VISIBILITY_PRIVATE)
+	check("gap", r.env, "reader", ended)
+	check("gap, pod without a marker", r.pod("", nil), "reader", ended)
+}
+
+// Only review=true adds the marker, and only to the JSON. Any other value is refused,
+// so that a client's mistake doesn't look like an older server.
+func TestCompareReviewOptIn(t *testing.T) {
+	r := newRegistrationEnv(t)
+	plain := r.do("GET", r.comparePath(), "reader", "")
+	var got map[string]jsontext.Value
+	plain.decode(t, http.StatusOK, &got)
+	if _, ok := got["review"]; ok {
+		t.Errorf("a comparison without review=true has review: %s", plain.body)
+	}
+	for _, query := range []string{"review=", "review", "review=false", "review=TRUE", "review=1", "review=true&review=true", "review=false&review=true"} {
+		if got := r.do("GET", r.comparePath()+"&"+query, "reader", ""); got.status != http.StatusUnprocessableEntity {
+			t.Errorf("%s: status %d, want 422: %s", query, got.status, got.body)
+		}
+	}
+
+	patch := func(path string) string {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", r.srv.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", "text/plain")
+		req.Header.Set("Authorization", "Bearer reader")
+		got := r.send(req)
+		if got.status != http.StatusOK {
+			t.Fatalf("patch at %s: status %d: %s", path, got.status, got.body)
+		}
+		return string(got.body)
+	}
+	if patch(r.comparePath()) != patch(r.comparePath()+"&review=true") {
+		t.Error("review=true changed the patch")
+	}
+}
+
+// The marker comes from the manifest of the tips, also if that is newer than the one
+// that authorized the caller.
+func TestCompareReviewSnapshot(t *testing.T) {
+	r := newRegistrationEnv(t)
+	changed := false
+	e := r.pod(reviewMarker, func(c *storageapi.Config) {
+		br := &beforeRead{Getter: r.s, fn: func() {
+			r.leaveGap(margitv1.Visibility_VISIBILITY_PUBLIC)
+			changed = true
+		}}
+		c.Cache = cache.New(t.TempDir(), br, wal.NewGuard(br, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
+	})
+	got := r.comparisonReview(e, "reader")
+	if !changed {
+		t.Fatal("the index got no gap during the request")
+	}
+	if got != `{"marker":null}` {
+		t.Errorf("review is %s, want a null marker", got)
+	}
 }
 
 // afterAuthorization runs fn once, when the route checks the forge credential,

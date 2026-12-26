@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -542,6 +543,79 @@ func TestCompare(t *testing.T) {
 				t.Errorf("got %+v", got)
 			}
 		})
+	}
+}
+
+// reviewBody is a comparison of oid with itself, with member as its last member.
+func reviewBody(oid, member string) string {
+	return `{"base_oid":"` + oid + `","head_oid":"` + oid + `","merge_base":"` + oid + `","ahead_by":0,"behind_by":0,"commits":[],"files":[],"truncated":false` + member + `}`
+}
+
+func TestCompareForRegistration(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	marker := "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	for review, want := range map[string]*string{
+		`{"marker":null}`:                 nil,
+		`{"marker":"` + marker + `"}`:     &marker,
+		`{"marker":null,"other":"later"}`: nil,
+	} {
+		c, rec, _ := serve(t, http.StatusOK, reviewBody(oid, `,"review":`+review), nil)
+		got, err := c.CompareForRegistration(t.Context(), "acme", "app", oid, oid)
+		if err != nil {
+			t.Fatalf("review %s: %v", review, err)
+		}
+		if got.Review == nil || !reflect.DeepEqual(got.Review.Marker, want) || got.HeadOid != oid {
+			t.Errorf("review %s: got %+v", review, got)
+		}
+		if want := "/-/api/v1/repos/acme/app/compare?base=" + oid + "&head=" + oid + "&review=true"; rec.path != want {
+			t.Errorf("request %s, want %s", rec.path, want)
+		}
+	}
+}
+
+// None of these may look like a null marker, which means that review is off. Compare
+// doesn't ask for review, so it ignores one of any form.
+func TestCompareForRegistrationRefusesReview(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	const id = "01ARYZ6S41TSV4RRFFQ69G5FAV"
+	reviews := []string{
+		`{}`, `null`, `[]`, `"initial-` + id + `"`, `{"Marker":null}`, `{"other":1}`,
+		`{"marker":1}`, `{"marker":{}}`, `{"marker":""}`, `{"marker":"initial-"}`, `{"marker":"` + id + `"}`, `{"marker":"restored-` + id + `"}`,
+		`{"marker":"initial-8` + id[1:] + `"}`, `{"marker":"initial-` + strings.ToLower(id) + `"}`,
+		`{"marker":"initial-` + id + `0"}`, `{"marker":"initial-` + id + `\n"}`,
+	}
+	members := make([]string, 1, len(reviews)+1) // The first has no review.
+	for _, review := range reviews {
+		members = append(members, `,"review":`+review)
+	}
+	for _, member := range members {
+		c, _, _ := serve(t, http.StatusOK, reviewBody(oid, member), nil)
+		if got, err := c.CompareForRegistration(t.Context(), "acme", "app", oid, oid); got != nil || !errors.Is(err, errReview) {
+			t.Errorf("member %q: got %+v, err %v, want errReview", member, got, err)
+		}
+		if got, err := c.Compare(t.Context(), "acme", "app", oid, oid); err != nil || got.Review != nil {
+			t.Errorf("member %q: Compare gave %+v, err %v, want no review", member, got, err)
+		}
+	}
+}
+
+// The review counts toward the limit, and Compare has the same limit without it.
+func TestCompareForRegistrationLimit(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	const review = `,"review":{"marker":"initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}`
+	for _, over := range []int{0, 1} {
+		member := func(end string) string {
+			pad := commitsLimit + over - len(reviewBody(oid, `,"x":""`+end))
+			return `,"x":"` + strings.Repeat("x", pad) + `"` + end
+		}
+		c, _, _ := serve(t, http.StatusOK, reviewBody(oid, member(review)), nil)
+		if _, err := c.CompareForRegistration(t.Context(), "acme", "app", oid, oid); (err == nil) != (over == 0) || over == 1 && !errors.Is(err, ErrTooLarge) {
+			t.Errorf("%d bytes over: CompareForRegistration gave %v", over, err)
+		}
+		c, _, _ = serve(t, http.StatusOK, reviewBody(oid, member("")), nil)
+		if _, err := c.Compare(t.Context(), "acme", "app", oid, oid); (err == nil) != (over == 0) || over == 1 && !errors.Is(err, ErrTooLarge) {
+			t.Errorf("%d bytes over: Compare gave %v", over, err)
+		}
 	}
 }
 

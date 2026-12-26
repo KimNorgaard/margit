@@ -317,6 +317,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           A lookup finds nothing and the registration stays pending.
           After the release a retry finds the registration, or, if the manifest was filled first, the second refusal ends the attempt.
         - An attempt ends while another pod is about to record a send, and that pod sends no request to storage.
+    - Built so far: with `review=true`, storage's [compare](spec/13-storage-api.md#86-compare) tells a signed-in caller the marker to register with, or null where review is off or has ended.
+      The client method is `CompareForRegistration`, and `Compare` never asks for the marker.
+      `TestCompareReview`, `TestCompareReviewOptIn` and `TestCompareReviewSnapshot` in `internal/transport/storageapi`, `TestReviewMarker` in `internal/wal`, and `TestCompareForRegistration`, `TestCompareForRegistrationRefusesReview`, `TestCompareForRegistrationLimit` and `FuzzCompareForRegistration` in `pkg/client` cover it.
+      The forge doesn't use it yet, and must not take `ErrTooLarge` from this method for a branch that moved.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.

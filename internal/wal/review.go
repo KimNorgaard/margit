@@ -92,6 +92,32 @@ func (w *Writer) CheckReview(repoID string, m *margitv1.Manifest, marker string)
 	return nil
 }
 
+// ReviewMarker returns the marker in m, the manifest of repoID, or "" if m has no
+// review state or review has ended there for good. A pod without a marker, or with
+// another initial- marker, refuses review operations but still returns the one in
+// m, so that a mistake in its marker file doesn't look like the end of review. The
+// caller got m from the guard.
+func (w *Writer) ReviewMarker(repoID string, m *margitv1.Manifest) (string, error) {
+	if m.GetReview() == nil {
+		return "", nil
+	}
+	if err := manifest.CheckReview(repoID, m); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrReviewState, err)
+	}
+	if w.reviewEnded(repoID, m) {
+		return "", nil
+	}
+	return m.GetReview().GetMarker(), nil
+}
+
+// reviewEnded reports whether no commit may advance the index of m again, because
+// the pod has a restored- marker or the index has a gap. m has valid review state.
+// See docs/adr/0087-review-storage.md.
+func (w *Writer) reviewEnded(repoID string, m *margitv1.Manifest) bool {
+	restored, ok := strings.CutPrefix(w.reviewMarkers[repoID], restoredPrefix)
+	return ok && ulid.Valid(restored) || m.GetReview().GetThroughSeq() != m.GetSeq()
+}
+
 // RegisterPullRequest commits r on top of snap and adds its two records to the
 // review index. The caller has checked the tips, the merge base and the limits
 // against snap. a must be the opener and the author. An ID that is already
@@ -149,14 +175,12 @@ func (w *Writer) batch(ctx context.Context, repoID string, m *margitv1.Manifest,
 	if err := manifest.CheckReview(repoID, m); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
 	}
-	marker := w.reviewMarkers[repoID]
-	restored, ok := strings.CutPrefix(marker, restoredPrefix)
-	if ok && ulid.Valid(restored) || m.GetReview().GetThroughSeq() != m.GetSeq() {
+	if w.reviewEnded(repoID, m) {
 		return nil, nil
 	}
 
 	// prepareReview checks the marker too, but only after Introduced ran.
-	if marker != m.GetReview().GetMarker() {
+	if w.reviewMarkers[repoID] != m.GetReview().GetMarker() {
 		return nil, fmt.Errorf("%w: the pod's marker isn't the manifest's", errReviewBatch)
 	}
 	if e.GetPush() == nil {
