@@ -272,7 +272,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
-  Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3 ([ADR 0087](adr/0087-review-storage.md)).
+  Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3 or 4 ([ADR 0087](adr/0087-review-storage.md)).
+  They also refuse one that has a ref policy, which needs version 4 ([ADR 0093](adr/0093-ref-policy.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
@@ -671,7 +672,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 ### Ref policy format
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-The format, its validation and its hash exist, but nothing stores or enforces a policy yet ([planned design](planned-design.md#ref-policy)).
+The format, its validation, its hash and the manifest version that holds it exist, but nothing stores or enforces a policy yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A policy has at most 100 rules, one per branch and sorted by name, and a revision that is new on every write.
@@ -679,6 +680,8 @@ The format, its validation and its hash exist, but nothing stores or enforces a 
 - One invalid rule or unknown field refuses the whole policy, because skipping a rule would unprotect its branch.
 - The hash is a SHA-384 of the revision and the rules in a fixed byte form.
   An invalid policy has no hash.
+- A manifest with a policy has schema version 4, with or without review state.
+  Every pod refuses that version until pushes enforce the policy and WAL entries sign its hash.
 
 [Spec 4](spec/04-formats.md#36-ref-policy) defines the format.
 

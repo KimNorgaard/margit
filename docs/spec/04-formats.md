@@ -114,17 +114,30 @@ Repository rename and transfer are not specified yet (the planned design records
 | 9 | `checkpoint` | `ObjectRef` | The latest checkpoint (Section 3.3), unset before the first. |
 | 10 | `sha384` | `bytes` | Checksum of the stored bytes before this field (Section 3.4). |
 | 11 | `review` | `ReviewState` | Review state (Section 3.5), never set in this specification. |
+| 12 | `ref_policy` | `RefPolicy` | Ref policy (Section 3.6), never set in this specification. |
 
 A reader MUST enforce these validation rules when decoding a `Manifest`:
 
 - It MUST refuse a `schema_version` of `0` or any value it does not recognize.
+- It MUST refuse a stored `schema_version` that is too large for a `uint32`, as a version it does not recognize.
+  Protobuf decoders cut such a varint down to its low 32 bits, so version 4,294,967,298 would read as `2`.
 - It MUST check the checksum as Section 3.4 describes, before it applies the rules below.
 - It MUST refuse a manifest with `schema_version` `1` or `2` that has `review`, even an empty one.
+- It MUST refuse a manifest with `schema_version` `1` or `2` that has `ref_policy`, even an empty one.
+- It MUST refuse a manifest where a field in the table above has a wire type other than that of its type.
+  Protobuf decoders treat such a field as an unknown one, so the other rules would miss it.
 - It MUST refuse `refs` that are not sorted in ascending byte order by `name` or that contain duplicate `name` values.
 - It MUST refuse any ref whose `name` fails Git's ref-name rules.
 - It MUST refuse `refs` where one ref `name` is a directory prefix of another, such as `refs/heads/a` and `refs/heads/a/b`.
 - It MUST refuse any ref whose `oid` is not exactly 40 lowercase hexadecimal characters or is all zeros.
 - It MUST refuse a `default_branch` that is not of the form `refs/heads/<name>`, where `<name>` passes Git's branch name rules (`git check-ref-format --branch`).
+
+A writer keeps the unknown fields of the manifest it read (Section 6), but the fields in the table above are known.
+Among the unknown fields they would pass the writer's checks.
+Protobuf encoders can write unknown fields after the known ones, and decoders use the last value of a field, so a reader would get a value that nobody checked.
+A second `schema_version` could turn a version `4` manifest into version `2`.
+
+- A writer MUST NOT write a manifest that has a field in the table above among its unknown fields.
 
 `default_branch` does not have to appear in `refs`.
 A newly created repository has an empty `refs` list and a valid `default_branch`, and a push may delete the default branch, leaving `HEAD` pointing at an unborn branch ([Spec 6, Names and repository creation](06-names.md), [Spec 8, Git over HTTP](08-git-http.md)).
@@ -203,7 +216,7 @@ A reader checks the bytes it fetched, because encoding the decoded message again
 | `schema_version` | Reader |
 | --- | --- |
 | `2` | Refuses the manifest as corrupt unless its last 50 bytes are the field described above and the digest matches. |
-| `1` | Accepts a manifest without `sha384`, and refuses one with it as corrupt. |
+| `1` | Accepts a manifest without `sha384`, and refuses one with it as corrupt, even if the field is empty. |
 
 Version `1` is the format from before the checksum.
 The next write to the repository stores version `2`.
@@ -214,7 +227,7 @@ A bucket writer can compute it, and the signed state hash covers that case ([Spe
 
 - A writer MUST store `sha384` as the last 50 bytes of every `Manifest`, computed over all the bytes before it.
 - A reader MUST refuse a version `2` manifest whose last 50 bytes are not a `sha384` field that matches the bytes before it.
-- A reader MUST refuse a version `1` manifest that has a `sha384` field.
+- A reader MUST refuse a version `1` manifest that has a `sha384` field, even an empty one.
 - A writer MUST NOT carry the `sha384` of a manifest it read into the one it writes.
 
 ### 3.5. Review state
@@ -228,7 +241,8 @@ A repository with review enabled will record who introduced each commit in an in
 | 2 | `through_seq` | `uint64` | The last `seq` up to which the index is complete. |
 | 3 | `root` | `ObjectRef` | Reference to the root node of the index. |
 
-Only a version `3` manifest can hold `review`, and this specification does not recognize version `3`.
+Only a version `3` or `4` manifest can hold `review`, and this specification recognizes neither.
+Version `4` is for a repository with a ref policy (Section 3.6).
 An older pod keeps unknown fields but would push without updating the index, so it has to refuse the whole manifest.
 A version `1` or `2` manifest with `review` is therefore corrupt.
 
@@ -788,6 +802,19 @@ A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-pol
 It is a list of rules, and each rule names one branch and how many approvals a merge to it needs.
 The format is fixed here before anything stores a policy, because every field it can hold is one that an entry will sign.
 
+`Manifest.ref_policy` holds the policy, and only a version `4` manifest can have it.
+An older pod keeps the field as an unknown one but would push without checking the rules, so it has to refuse the whole manifest.
+A manifest of any earlier version with `ref_policy` is therefore corrupt.
+
+- A writer MUST NOT write a version `1` or `2` manifest with `ref_policy`, and MUST NOT drop `ref_policy` to write one.
+
+This specification does not recognize version `4`, so every reader refuses it and no writer stores it.
+Its format is fixed so that a later release can start to read it.
+
+- It has a valid `ref_policy`, which can be one without rules.
+- It has `review` only if review is enabled in the repository, and that `review` follows the rules of Section 3.5.
+- It ends with the checksum of Section 3.4, and its other fields follow the rules of Section 3.
+
 `RefPolicy` is the whole policy.
 
 | Field | Name | Type | Description |
@@ -835,6 +862,13 @@ It is an array with one object per rule, in order and without whitespace, such a
 Skipping one invalid rule would unprotect its branch without a sign that anything is wrong.
 
 - A reader MUST refuse a `RefPolicy` that breaks any of these rules as a whole, and MUST NOT apply the rules in it that are valid.
+- A reader MUST refuse a manifest whose stored bytes hold more than 100 `rules` in `ref_policy`, before it decodes the policy.
+  An empty rule takes two stored bytes and far more memory once decoded.
+  If `ref_policy` occurs more than once, the limit applies to all occurrences together, because decoders join them.
+- A reader MUST refuse a manifest whose stored `ref_policy` takes more than 61,440 bytes, before it decodes the policy.
+  Decoders copy every name, even one that is far too long to be valid.
+  The size is that of the encoded `RefPolicy` without the tag and length of `ref_policy`, and all occurrences count together here too.
+  An encoder writes a valid policy with rules in fewer bytes than its JSON form takes, and one without rules in 28 bytes, so this refuses no policy that a writer stores.
 - A writer MUST NOT store a `RefPolicy` that a reader refuses, and MUST NOT sign a hash for it.
 
 The hash of a policy is SHA-384 over these bytes, in order:
@@ -846,7 +880,7 @@ The hash of a policy is SHA-384 over these bytes, in order:
 
 The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.
 
-The manifest field that holds a policy, the entry that sets one, the entry field that signs its hash and the checks on a push or merge are not specified yet.
+The entry that sets a policy, the entry field that signs its hash and the checks on a push or merge are not specified yet.
 
 ## 4. Entries
 
@@ -1607,9 +1641,12 @@ message Manifest {
   // SHA-384 of every byte before this field, which is the last one in the
   // object. See docs/adr/0060-corrupt-metadata.md.
   bytes sha384 = 10;
-  // Reserved for schema version 3. Readers and writers refuse it in versions 1
-  // and 2. See docs/adr/0087-review-storage.md.
+  // Reserved for schema versions 3 and 4. Readers and writers refuse it in
+  // versions 1 and 2. See docs/adr/0087-review-storage.md.
   ReviewState review = 11;
+  // Reserved for schema version 4. Readers and writers refuse it in every other
+  // version. See docs/adr/0093-ref-policy.md.
+  RefPolicy ref_policy = 12;
 }
 
 // ReviewState names the review index of one repository.

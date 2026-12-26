@@ -98,9 +98,12 @@ type Manifest struct {
 	// SHA-384 of every byte before this field, which is the last one in the
 	// object. See docs/adr/0060-corrupt-metadata.md.
 	Sha384 []byte `protobuf:"bytes,10,opt,name=sha384,proto3" json:"sha384,omitempty"`
-	// Reserved for schema version 3. Readers and writers refuse it in versions 1
-	// and 2. See docs/adr/0087-review-storage.md.
-	Review        *ReviewState `protobuf:"bytes,11,opt,name=review,proto3" json:"review,omitempty"`
+	// Reserved for schema versions 3 and 4. Readers and writers refuse it in
+	// versions 1 and 2. See docs/adr/0087-review-storage.md.
+	Review *ReviewState `protobuf:"bytes,11,opt,name=review,proto3" json:"review,omitempty"`
+	// Reserved for schema version 4. Readers and writers refuse it in every other
+	// version. See docs/adr/0093-ref-policy.md.
+	RefPolicy     *RefPolicy `protobuf:"bytes,12,opt,name=ref_policy,json=refPolicy,proto3" json:"ref_policy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -208,6 +211,13 @@ func (x *Manifest) GetSha384() []byte {
 func (x *Manifest) GetReview() *ReviewState {
 	if x != nil {
 		return x.Review
+	}
+	return nil
+}
+
+func (x *Manifest) GetRefPolicy() *RefPolicy {
+	if x != nil {
+		return x.RefPolicy
 	}
 	return nil
 }
@@ -562,7 +572,7 @@ var File_margit_v1_manifest_proto protoreflect.FileDescriptor
 
 const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\n" +
-	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xbd\x03\n" +
+	"\x18margit/v1/manifest.proto\x12\tmargit.v1\"\xf2\x03\n" +
 	"\bManifest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12!\n" +
 	"\fwriter_token\x18\x02 \x01(\fR\vwriterToken\x12\x10\n" +
@@ -579,7 +589,9 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"checkpoint\x12\x16\n" +
 	"\x06sha384\x18\n" +
 	" \x01(\fR\x06sha384\x12.\n" +
-	"\x06review\x18\v \x01(\v2\x16.margit.v1.ReviewStateR\x06review\"p\n" +
+	"\x06review\x18\v \x01(\v2\x16.margit.v1.ReviewStateR\x06review\x123\n" +
+	"\n" +
+	"ref_policy\x18\f \x01(\v2\x14.margit.v1.RefPolicyR\trefPolicy\"p\n" +
 	"\vReviewState\x12\x16\n" +
 	"\x06marker\x18\x01 \x01(\tR\x06marker\x12\x1f\n" +
 	"\vthrough_seq\x18\x02 \x01(\x04R\n" +
@@ -638,15 +650,16 @@ var file_margit_v1_manifest_proto_depIdxs = []int32{
 	0,  // 3: margit.v1.Manifest.visibility:type_name -> margit.v1.Visibility
 	6,  // 4: margit.v1.Manifest.checkpoint:type_name -> margit.v1.ObjectRef
 	2,  // 5: margit.v1.Manifest.review:type_name -> margit.v1.ReviewState
-	6,  // 6: margit.v1.ReviewState.root:type_name -> margit.v1.ObjectRef
-	4,  // 7: margit.v1.RefPolicy.rules:type_name -> margit.v1.RefPolicyRule
-	6,  // 8: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
-	6,  // 9: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	3,  // 6: margit.v1.Manifest.ref_policy:type_name -> margit.v1.RefPolicy
+	6,  // 7: margit.v1.ReviewState.root:type_name -> margit.v1.ObjectRef
+	4,  // 8: margit.v1.RefPolicy.rules:type_name -> margit.v1.RefPolicyRule
+	6,  // 9: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
+	6,  // 10: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_manifest_proto_init() }
