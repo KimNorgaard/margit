@@ -19,6 +19,9 @@ const (
 	// notRegistered is the error code that tells a missing registration from a
 	// missing repository, and from an older pod without the route.
 	notRegistered = "not_registered"
+
+	otherRepository   = "the repository has another ID"
+	reviewUnavailable = "review is unavailable in this repository, or not under this marker"
 )
 
 var errNoForgeClients = errors.New("forge clients are not configured")
@@ -31,13 +34,13 @@ type forgeClients interface {
 	Authenticate(h http.Header, repoID string) (string, error)
 }
 
-// getRegistration answers the registration with exactly the IDs in the request,
-// for a forge on behalf of a person who may read the repository. The caller needs
-// no account. See docs/adr/0087-review-storage.md.
-func (h *handler) getRegistration(w http.ResponseWriter, r *http.Request, c *call) {
+// fromForge checks that r has its access token as a Bearer token, and the credential
+// of a forge that may act on the repository. It answers the request and returns false
+// when the request may not go on.
+func (h *handler) fromForge(w http.ResponseWriter, r *http.Request, c *call) bool {
 	if !bearer(r) {
 		h.unauthorized(w, r)
-		return
+		return false
 	}
 	err := errNoForgeClients
 	if h.ForgeClients != nil {
@@ -46,6 +49,16 @@ func (h *handler) getRegistration(w http.ResponseWriter, r *http.Request, c *cal
 	if err != nil {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		h.errorCode(w, r, http.StatusForbidden, invalidForgeClient, "invalid client credentials")
+		return false
+	}
+	return true
+}
+
+// getRegistration answers the registration with exactly the IDs in the request,
+// for a forge on behalf of a person who may read the repository. The caller needs
+// no account. See docs/adr/0087-review-storage.md.
+func (h *handler) getRegistration(w http.ResponseWriter, r *http.Request, c *call) {
+	if !h.fromForge(w, r, c) {
 		return
 	}
 	// The route has no body fields, so decode refuses any field in a body.
@@ -63,11 +76,11 @@ func (h *handler) getRegistration(w http.ResponseWriter, r *http.Request, c *cal
 	case errors.Is(err, register.ErrNotRegistered):
 		h.errorCode(w, r, http.StatusNotFound, notRegistered, "not registered")
 	case errors.Is(err, register.ErrRefused):
-		h.error(w, r, http.StatusConflict, "the repository has another ID")
+		h.error(w, r, http.StatusConflict, otherRepository)
 	case errors.Is(err, wal.ErrReviewUnavailable):
 		// The cause can be the pod's marker file, which only the operator can fix.
 		h.Log.WarnContext(r.Context(), "storage api: review unavailable", "route", r.Pattern, "repo", c.repoID, "error", err)
-		h.error(w, r, http.StatusConflict, "review is unavailable in this repository, or not under this marker")
+		h.error(w, r, http.StatusConflict, reviewUnavailable)
 	case err != nil:
 		h.fail(w, r, err)
 	default:

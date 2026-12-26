@@ -213,6 +213,7 @@ const (
 
 // call is what the wrapper learned about a request before the handler runs.
 type call struct {
+	route     route
 	principal authn.Principal
 	// accountID is the account ID that authentication returned with principal.
 	accountID string
@@ -257,6 +258,8 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/compare", authz.Read, repository, (*handler).compare, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/compare/file", authz.Read, repository, (*handler).compareFile, anyone},
 	// Registrations name accounts and subjects.
+	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests", authz.Write, repository, (*handler).registerPullRequest, signedIn},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions", authz.Write, repository, (*handler).registerVersion, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}", authz.Read, repository, (*handler).getRegistration, signedIn},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
@@ -296,6 +299,7 @@ func New(c Config) http.Handler {
 		lookups: make(chan struct{}, maxLookups), changes: make(chan struct{}, maxAccountChanges),
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}
+	h.registrar.Slot = h.read
 	for _, rt := range routes {
 		h.mux.Handle(rt.pattern, h.wrap(rt))
 	}
@@ -330,30 +334,36 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // runs rt's handler only when both pass.
 func (h *handler) wrap(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c := &call{org: r.PathValue("org"), repo: r.PathValue("repo")}
+		c := &call{route: rt, org: r.PathValue("org"), repo: r.PathValue("repo")}
 		if !validPath(c) {
 			h.error(w, r, http.StatusNotFound, "not found")
 			return
 		}
-		p, accountID, err := h.Authn.Authenticate(r)
-		if errors.Is(err, authn.ErrUnauthenticated) {
-			h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
-			h.unauthorized(w, r)
-			return
-		} else if err != nil {
-			h.fail(w, r, err)
-			return
+		if h.admit(w, r, c) {
+			rt.serve(h, w, r, c)
 		}
-		c.principal, c.accountID = p, accountID
-		if rt.caller == signedIn && p.Anonymous() {
-			h.unauthorized(w, r)
-			return
-		}
-		if rt.kind != perItem && !h.check(w, r, rt, c) {
-			return
-		}
-		rt.serve(h, w, r, c)
 	})
+}
+
+// admit authenticates and authorizes r for c's route, and records in c what it
+// learned. It answers the request and returns false when the request may not go
+// on. A route that writes in several attempts calls it again for each.
+func (h *handler) admit(w http.ResponseWriter, r *http.Request, c *call) bool {
+	p, accountID, err := h.Authn.Authenticate(r)
+	if errors.Is(err, authn.ErrUnauthenticated) {
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
+		h.unauthorized(w, r)
+		return false
+	} else if err != nil {
+		h.fail(w, r, err)
+		return false
+	}
+	c.principal, c.accountID = p, accountID
+	if c.route.caller == signedIn && p.Anonymous() {
+		h.unauthorized(w, r)
+		return false
+	}
+	return c.route.kind == perItem || h.check(w, r, c.route, c)
 }
 
 // validPath reports whether the names in the path, if any, are valid.

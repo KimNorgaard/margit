@@ -130,6 +130,11 @@ func TestGolden(t *testing.T) {
 	check("error_forge_client", http.StatusForbidden, getWithForge(registered.env, registered.path(), "reader"))
 	check("error_not_registered", http.StatusNotFound, getWithForge(registered.env, registrationPath("app", unknownID, firstVersionID, registered.query()), "reader", forgeCredential))
 
+	registering := registered.registering(nil)
+	for _, w := range registered.writes() {
+		check("register_"+w.name, http.StatusOK, sendJSON(registering, w.path, "carol", w.body, forgeCredential))
+	}
+
 	admin := &administrator{status: suspendedAlice}
 	accountEnv := newAdminEnv(t, admin)
 	check("suspend_account", http.StatusOK, accountEnv.do("POST", suspendPath, "human", suspendBody(alice)))

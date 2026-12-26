@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, reading registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest of a review request, which no route uses yet, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5) and `write_denied` (sections 14.1 and 14.2), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` and `outcome_unknown` (section 4.5.1), and `write_denied` (sections 14.1 and 14.2), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -307,7 +307,7 @@ A server whose account settings don't match its OIDC settings answers 500 and ch
 
 Some review operations are only for the forge, such as registering a pull request that it created ([ADR 0087](../adr/0087-review-storage.md#operations)).
 The forge proves itself with a credential in the `Margit-Forge-Client` header, because `Authorization` holds the token of the person it acts for.
-Only the route of section 4.5 takes it so far.
+Only the routes of section 4.5 take it so far.
 
 The header's value is the client ID, a colon and the client's secret, 32 random bytes as 43 characters of unpadded base64url.
 The server holds only digests of the secret, two while it rotates, and a list of repository IDs for each client.
@@ -342,7 +342,7 @@ The IDs are part of the request because a name can lead to another repository, a
 After the steps 1 to 4 of section 4, the server checks these in order.
 
 1. The access token came as a Bearer token.
-   A server MUST refuse Basic credentials on the registration route with 401, as on the active accounts route.
+   A server MUST refuse Basic credentials on the registration routes with 401, as on the active accounts route.
 1. The forge credential is valid for the repository in the path.
    A server MUST refuse any other request with 403 and the code `invalid_forge_client`, whether the credential is wrong or its client may not act on the repository.
 1. A body, if there is one, passes section 3.1.
@@ -360,7 +360,7 @@ After the steps 1 to 4 of section 4, the server checks these in order.
 - A server MUST answer 500, and not 404, when it can't read or verify the manifest or a node of the index.
 - A server MUST NOT write either credential of a registration request to a log or a response.
 - A client MUST NOT take `not_registered` as proof that a registration failed, because a compare-and-swap whose outcome is unknown can land after the read.
-- A client MUST NOT send the forge credential over plain HTTP or follow a redirect from this route.
+- A client MUST NOT send the forge credential over plain HTTP or follow a redirect from a registration route.
 
 `Registration` has these fields.
 
@@ -375,7 +375,84 @@ After the steps 1 to 4 of section 4, the server checks these in order.
 
 A client compares the raw names, because two names can have the same text.
 The answer says nothing about whether the branches are still at those commits.
-Registering a pull request or a version through this API is not specified yet.
+
+#### 4.5.1. Registering
+
+Independent review rests on who opened a pull request and which commits each version compares.
+The forge knows both, but a forge that is compromised or has a fault could say anything, so storage takes the person from their own credential and checks the commits itself ([ADR 0087](../adr/0087-review-storage.md#operations)).
+The forge chooses the IDs and records them before it sends the request, so that it can ask for them after a lost reply.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/review/pull-requests` | Signed in, `Write` on the repository | 200 and a `Registration` |
+| `POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions` | Signed in, `Write` on the repository | 200 and a `Registration` |
+
+The first route registers a pull request with its first version, and the second a later version.
+Both carry the two credentials of section 4.5.
+The person needs an account, because the registration records who they are.
+
+| Field | Request | Content |
+| --- | --- | --- |
+| `repository_id`, `marker` | Both | As in the query of section 4.5 |
+| `pull_request_id` | First version | The new pull request's ULID. The second route has it in the path |
+| `version_id` | Both | The new version's ULID |
+| `source_ref_raw`, `target_ref_raw` | First version | The full names of two different branches, at most 1,000 bytes each, in standard base64 |
+| `source_oid`, `target_oid` | Both | The commits that the branches are at |
+| `merge_base` | Both | The merge base of the two commits, as compare returns it (section 8.6) |
+
+Every field is required.
+The raw name is the only one, because a branch name need not be UTF-8.
+
+After the steps 1 to 4 of section 4, the server checks these in order.
+
+1. The access token came as a Bearer token, and the forge credential is valid for the repository, as in section 4.5.
+1. Authentication found a human account for the caller.
+   A server MUST answer 403 to a registration by a service account or by a person without an account, and MUST NOT look the account up in another way.
+   A second lookup could find an account that the check of the credential never saw.
+1. The body passes section 3.1, and every value has its form.
+   A malformed value is 422.
+1. The registration passes the checks of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.
+
+The request has no field for the opener or the author, so one that names a person has an unknown field and is 400.
+
+A commit can lose its compare-and-swap to another write and be tried again, and Git can run for most of a minute.
+The caller's token can be revoked, their account suspended or their access removed in that time.
+
+- In every attempt, and also when the registration exists already, a server MUST repeat steps 2 to 4 of section 4 where [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.2, requires a check of the caller.
+  It reads the visibility from the manifest as it is then, because a decision made for a public repository doesn't hold for one that has turned private.
+- A server MUST answer a check that fails during a registration with the status that section 4 gives it, and with 403 if the credential now belongs to another account, subject or token.
+  It MUST NOT report the failure as a conflict or an unknown outcome, because sending the request again doesn't restore access.
+- A server MUST take a read slot for the Git commands of a registration, as for a browse request (section 8.7).
+  A request that gets no slot in time is 429 with `Retry-After: 10` on a closed connection.
+  A registration that exists needs no Git, so its answer needs no slot.
+
+The server answers with the outcome.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| The version is registered with the values of the request, by this request or an earlier one | 200 | |
+| The later version's pull request isn't registered | 404 | `not_registered` |
+| The repository has another ID, or takes no review request with this marker | 409 | `registration_refused` |
+| A branch is at another commit, the merge base is another one, or the version is over a limit | 409 | `registration_refused` |
+| The pull request or version ID is registered with another value, the person included | 409 | `registration_mismatch` |
+| Other writes won every attempt | 409 | `registration_conflict` |
+| The manifest has no room ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3) | 409 | `manifest_too_large` |
+| The compare-and-swap was sent and its outcome is unknown | 503 | `outcome_unknown` |
+| A time limit ended the request before a compare-and-swap was sent | 503 | |
+| The manifest or the index can't be read or verified | 500 | |
+
+A 200 doesn't say which request made the registration, because after a lost reply nobody needs to know.
+A 409 with one of the codes in the table, or a 404 with `not_registered`, proves that this request registered nothing.
+It proves nothing about another request for the same IDs that is still running ([ADR 0102](../adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)).
+
+- A server MUST answer `outcome_unknown` whenever it has sent a compare-and-swap and can't tell whether it landed, whatever made the read-back fail.
+- A client MUST NOT take any other answer, or none, as proof that its request registered nothing.
+  This includes a 409 without a code or with one that isn't in the table.
+  A proxy can replace the answer to a registration that committed, and the status alone doesn't show who sent it.
+- After such an answer, a client MUST keep the registration pending until it gets the registration by its IDs, or until the same request, sent again, returns it.
+  Only the same login can send it again, because the account and the subject are among the values.
+
+Registering with a browser session is not specified yet (section 14.3).
 
 ## 5. Organizations
 
@@ -1108,10 +1185,13 @@ This table covers the routes under `/-/api/v1/`.
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |
 | The client secret of an active accounts request is missing or wrong, or the caller has no human account (section 4.2) | 403 |
-| The forge credential of a registration request is missing, wrong or not for the repository (section 4.5) | 403 |
-| An ID or the marker of a registration request fails its check (section 4.5) | 422 |
+| The forge credential of a registration request is missing, wrong or not for the repository (section 4.5), or a caller who registers has no human account (section 4.5.1) | 403 |
+| An ID, the marker, a ref or a commit of a registration request fails its check (sections 4.5 and 4.5.1) | 422 |
 | The repository has another ID than a registration request names, or takes no review request with its marker (section 4.5) | 409 |
-| The pull request has no registered version with the requested IDs (section 4.5) | 404 |
+| The pull request has no registered version with the requested IDs (section 4.5), or a later version's pull request isn't registered (section 4.5.1) | 404 |
+| A registration doesn't fit the repository, names an ID with other values, loses to other writes or finds no room in the manifest (section 4.5.1) | 409 |
+| A registration gets no read slot in time (section 4.5.1) | 429 |
+| A registration runs past a time limit before its compare-and-swap (section 4.5.1) | 503 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
 | The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
@@ -1139,7 +1219,9 @@ Responses never depend on whether a repository exists unless the caller may read
 The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
 The active accounts route does tell whether a known account ID is active, so it needs the forge's secret as well as a writer's token.
 A compromised forge that holds such a token can check any ID it knows or guesses.
-The registration route names the accounts and subjects of a registration that the forge may never have published, so it needs the forge's credential for that repository as well as the token of someone who may read it.
+The route that reads a registration names the accounts and subjects of a registration that the forge may never have published, so it needs the forge's credential for that repository as well as the token of someone who may read it.
+The routes that register take the opener and the author from that person's token, so a forge can't choose either.
+A compromised forge can still register versions as anyone whose write token it holds.
 The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
@@ -1249,7 +1331,7 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 
 ## 18. Not specified yet
 
-- Rename, transfer, deletion, membership, writing registrations, approvals, status checks and user-managed webhooks are not specified yet.
+- Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
 
 ## References
 
