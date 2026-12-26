@@ -1199,15 +1199,18 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
 - Repository text is escaped by `html/template`, and links are built from the raw bytes of names.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
+  A repository's root directory also shows its README as escaped text, with the limits of a file page, so the largest page is about 10 MiB of HTML.
+  If the README can't be read within 5 seconds, the page says so and still lists the files.
 - A file page shows UTF-8 text of at most 1 MiB with line numbers, and only the size of any other file.
   The preview replaces bidirectional control characters with U+FFFD and warns the reader.
   The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.
-- The line numbers are one block of text beside the file, not markup for each line, so the largest page is about 8 MiB of HTML.
+- The line numbers are one block of text beside the file, not markup for each line, so the page of a file is at most about 8 MiB of HTML.
   Characters other than LF that can break a line in a browser are shown as symbols, so the numbers match git's.
 - A history page shows 30 commits of a ref, or of those that change one literal path.
   The link to older commits carries only storage's opaque cursor, which holds the commit the history starts at, so a push doesn't move commits between pages.
   `pkg/client` refuses a next link from storage that isn't the next page of the same history.
-- Directory, file and history pages name the ref as a branch, a tag or a commit, and link to a page of branches and a page of tags.
+- Directory, file and history pages name the ref as a branch, a tag or a commit.
+  Every repository page has tabs that link to a page of branches and a page of tags.
   Each ref there opens the same path and kind of page, and its root directory, because the path may not exist on that ref.
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.

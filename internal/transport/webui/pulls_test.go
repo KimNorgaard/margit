@@ -92,9 +92,9 @@ func TestPullPages(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("list: status %d", w.Code)
 	}
-	contains(t, body, `<a href="/acme/secret/pulls/`+pullID+`"><bdi>Add search</bdi></a>`,
-		"Open · <bdi>topic</bdi> into <bdi>main</bdi> · 2026-12-23 12:00")
-	if strings.Contains(body, "<nav") {
+	contains(t, body, `<span class="tag">Open</span> <a href="/acme/secret/pulls/`+pullID+`"><bdi>Add search</bdi></a>`,
+		`<span class="muted"><bdi>topic</bdi> into <bdi>main</bdi> · 2026-12-23 12:00`)
+	if strings.Contains(body, `aria-label="Pages of`) {
 		t.Errorf("one page has links to others:\n%s", body)
 	}
 
@@ -111,7 +111,7 @@ func TestPullPages(t *testing.T) {
 
 	s.details.Outdated, s.details.Closed, s.details.Comments = true, true, nil
 	_, body = b.get(t, pod, "/acme/secret/pulls/"+pullID)
-	contains(t, body, "Outdated.", ">Closed<", "No comments found.")
+	contains(t, body, ">Outdated<", ">Closed<", "No comments found.")
 	s.list = nil
 	_, body = b.get(t, pod, "/acme/secret/pulls")
 	contains(t, body, "No pull requests found.")

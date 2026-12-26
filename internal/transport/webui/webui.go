@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,10 @@ const (
 	// apiTimeout bounds the Storage API calls of one page. It is longer than
 	// the 30 seconds a browse request may wait there for a read slot.
 	apiTimeout = 40 * time.Second
+
+	// readmeTimeout bounds the call for a README, which must not hold up the
+	// directory above it.
+	readmeTimeout = 5 * time.Second
 
 	// maxRows bounds the size of a directory page. A row can take many
 	// kilobytes, because its link repeats the escaped path.
@@ -63,14 +68,17 @@ var templateText string
 
 var templates = template.Must(template.New("webui").Parse(templateText))
 
-//go:embed assets/style.css assets/margit-wordmark-navy.svg assets/margit-wordmark-light.svg
+//go:embed assets/style.css assets/favicon.svg assets/margit-wordmark-navy.svg assets/margit-wordmark-light.svg
 var assets embed.FS
+
+const svgType = "image/svg+xml"
 
 // assetTypes has the content type of each file the handler serves.
 var assetTypes = map[string]string{
 	"style.css":                 "text/css; charset=utf-8",
-	"margit-wordmark-navy.svg":  "image/svg+xml",
-	"margit-wordmark-light.svg": "image/svg+xml",
+	"favicon.svg":               svgType,
+	"margit-wordmark-navy.svg":  svgType,
+	"margit-wordmark-light.svg": svgType,
 }
 
 // orgName is the organization name rule of Spec 6 section 2. Checking it here
@@ -192,13 +200,19 @@ type view struct {
 	Path    string
 	Current string
 
-	Crumbs    []crumb
-	Entries   []entry
+	Crumbs  []crumb
+	Entries []entry
+
+	// Readme is the README file of a repository's root directory, or nil. Text or
+	// Message has its content.
+	Readme *crumb
+
 	Unborn    bool
 	Truncated bool
 
 	// History and Files are the URLs of the history and of the root directory
-	// at the page's revision. They are empty where the page shows no link.
+	// at the page's revision. They are empty where the tabs link to those of the
+	// default branch.
 	History string
 	Files   string
 
@@ -411,11 +425,17 @@ func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repo
 	}
 	path, ref := r.PathValue("path"), cmp.Or(q.Get("ref"), repo.DefaultBranch)
 	v := &view{
-		Title:   repo.Org + "/" + repo.Name,
-		Org:     repo.Org,
-		Repo:    repo.Name,
-		Crumbs:  crumbs(repo, ref, path),
-		History: pageURL(repo, "commits", ref, path),
+		Title:  repo.Org + "/" + repo.Name,
+		Org:    repo.Org,
+		Repo:   repo.Name,
+		Crumbs: crumbs(repo, ref, path),
+	}
+	// An unborn default branch has no page at its full name.
+	if ref != repo.DefaultBranch {
+		v.Files = pageURL(repo, "tree", ref, "")
+	}
+	if ref != repo.DefaultBranch || path != "" {
+		v.History = pageURL(repo, "commits", ref, path)
 	}
 	kind, name := splitRef(ref)
 	v.RefKind, v.Ref = kind, v.plain(display(name))
@@ -545,6 +565,9 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	}
 	v.Title = v.Heading + " · " + v.Title
 	v.Path = v.plain(display(path))
+	if path != "" && (kind == viewFile || kind == viewFileHistory) {
+		v.History += blobQuery
+	}
 	// An unborn default branch has no page at its full name.
 	if ref != repo.DefaultBranch || path != "" {
 		v.Current = refTarget(repo, kind, ref, path)
@@ -587,7 +610,7 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	v.linkRefs(repo, "", ref, path)
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
 	if unborn(r, err) {
-		v.Unborn, v.History = true, ""
+		v.Unborn = true
 		return v, nil
 	}
 	if err != nil {
@@ -597,7 +620,44 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	for i := range v.Entries {
 		v.Entries[i].Name = v.plain(v.Entries[i].Name)
 	}
+	if path == "" {
+		h.readme(ctx, v, repo, ref, tree)
+	}
 	return v, nil
+}
+
+// readmeNames are the names of a README in lowercase, the preferred one first.
+var readmeNames = []string{"readme.md", "readme", "readme.txt", "readme.rst", "readme.adoc"}
+
+// readme adds the README of the root directory to v, as escaped text. The
+// directory is useful without it, so a failure only leaves a message.
+func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Repository, ref string, tree *storageapiv1.Tree) {
+	best, name := len(readmeNames), ""
+	for _, e := range tree.Entries {
+		// The content of a symbolic link is only its target.
+		if e.Type != storageapiv1.TreeEntryTypeBlob || e.Mode == "120000" {
+			continue
+		}
+		if i := slices.Index(readmeNames, strings.ToLower(string(e.NameRaw))); i >= 0 && i < best {
+			best, name = i, string(e.NameRaw)
+		}
+	}
+	if name == "" {
+		return
+	}
+	v.Readme = &crumb{Name: name, URL: pageURL(repo, "blob", ref, name)}
+	readCtx, cancel := context.WithTimeout(ctx, readmeTimeout)
+	defer cancel()
+	blob, err := h.client.GetBlobPreview(readCtx, repo.Org, repo.Name, ref, name)
+	if err != nil {
+		// The browser may be gone, as in fail.
+		if ctx.Err() == nil {
+			h.log.WarnContext(ctx, "read README", "error", err)
+		}
+		v.Message = "This file can't be read right now."
+		return
+	}
+	v.setText(blob)
 }
 
 // unborn reports whether err, from reading what r asks for, means that the
@@ -633,13 +693,13 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.Template, v.Title = "history", "History · "+v.Title
 	path, cursor := r.PathValue("path"), r.URL.Query().Get("cursor")
-	first := v.History
+	first := pageURL(repo, "commits", ref, path)
 	route, kind := "tree", viewHistory
 	if r.URL.Query().Get("view") == "blob" {
 		route, kind = "blob", viewFileHistory
 		first += blobQuery
+		v.History = first
 	}
-	v.History = ""
 	v.linkRefs(repo, kind, ref, path)
 	page, err := h.client.ListCommits(ctx, repo.Org, repo.Name, client.CommitQuery{Ref: ref, Path: path, Cursor: cursor})
 	// Spec 13 uses 422 for both invalid queries and oversized commits.
@@ -655,9 +715,7 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
-	if path == "" {
-		v.Files = pageURL(repo, "tree", ref, "")
-	} else {
+	if path != "" {
 		v.Crumbs[len(v.Crumbs)-1].URL = pageURL(repo, route, ref, path)
 	}
 	if cursor != "" {
@@ -711,6 +769,7 @@ func (h *handler) openCommit(ctx context.Context, r *http.Request, maxShown int)
 			MoreParents: len(c.Parents) - len(shown),
 		},
 	}
+	v.linkRefs(repo, "", oid, "")
 	for _, p := range shown {
 		v.Commit.Parents = append(v.Commit.Parents, crumb{Name: short(p), URL: commitURL(repo, p)})
 	}
@@ -936,6 +995,14 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
+	v.setText(blob)
+	v.Lines = lineNumbers(v.Text)
+	return v, nil
+}
+
+// setText sets the size and the text of a file, or Message if it isn't UTF-8
+// text of at most client.PreviewLimit bytes.
+func (v *view) setText(blob *client.BlobPreview) {
 	v.Size = size(blob.Size)
 	switch {
 	case blob.TooLarge:
@@ -949,9 +1016,7 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 		v.Message = "This file isn't valid UTF-8, so its content isn't shown."
 	default:
 		v.Text = v.plain(string(blob.Data))
-		v.Lines = lineNumbers(v.Text)
 	}
-	return v, nil
 }
 
 // lineBreaks leaves LF as the only line break in a text. A browser can also

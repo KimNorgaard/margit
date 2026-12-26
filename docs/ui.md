@@ -11,6 +11,9 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Without the sign-in flags it has neither.
 - With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
 - After sign-in the user lands on the home page.
+- Every page of a repository except an error page has the same tabs: Files, History, Branches, Tags and, with the pull request API on, Pull requests.
+  They keep the branch, tag or commit of the page, and open the default branch from a pull request page.
+- The root directory of a repository shows its README below the files, as plain text.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.

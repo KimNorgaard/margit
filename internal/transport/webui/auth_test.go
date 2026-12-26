@@ -337,7 +337,7 @@ func TestSessionAcrossPods(t *testing.T) {
 
 	e.signIn(t, b)
 	_, body = b.get(t, e.pods[0], "/acme")
-	contains(t, body, `<a href="/acme/secret">secret <span class="muted">Private</span></a>`, "Repositories you can read")
+	contains(t, body, `<a href="/acme/secret">secret <span class="tag">Private</span></a>`, "Repositories you can read")
 	if strings.Contains(body, "/-/login") {
 		t.Errorf("a signed-in page offers sign-in:\n%s", body)
 	}
