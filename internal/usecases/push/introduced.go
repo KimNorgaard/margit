@@ -35,7 +35,10 @@ const missingObject = "missing"
 // be out of date. req.GitDir must hold every pack of m. The caller has checked
 // that the new targets are connected, and holds the repository's exclusive
 // cache lock, so that no pack file changes between checkPacks and the walks.
-func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+//
+// allHeld says that the repository must have every commit, as it does without a
+// quarantine. One that it lacks is then an error, never a refusal.
+func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, updates []*margitv1.RefUpdate, allHeld bool) ([]wal.IntroducedCommit, error) {
 	if err := checkPacks(ctx, req.GitDir, m); err != nil {
 		return nil, err
 	}
@@ -79,6 +82,9 @@ func introducedCommits(ctx context.Context, req Request, m *margitv1.Manifest, u
 		found, err := lookUp(ctx, req, listed)
 		if err != nil {
 			return nil, err
+		}
+		if i := slices.IndexFunc(found, func(c wal.IntroducedCommit) bool { return !c.Held }); allHeld && i >= 0 {
+			return nil, fmt.Errorf("push: git listed commit %s but didn't find it", found[i].OID)
 		}
 		reached, err := reachedBy(ctx, req, old.Bytes(), found)
 		if err != nil {

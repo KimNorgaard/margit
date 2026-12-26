@@ -128,7 +128,7 @@ func Commit(ctx context.Context, req Request) error {
 func review(req Request) wal.Review {
 	return wal.Review{
 		Introduced: func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
-			return introducedCommits(ctx, req, m, updates)
+			return introducedCommits(ctx, req, m, updates, false)
 		},
 	}
 }

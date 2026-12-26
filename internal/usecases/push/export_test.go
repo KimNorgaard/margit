@@ -1,10 +1,17 @@
 package push
 
-import "github.com/KimNorgaard/margit/internal/wal"
+import (
+	"context"
 
-// IntroducedCommits is introducedCommits, for tests that need the cache and the
-// WAL.
-var IntroducedCommits = introducedCommits
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// IntroducedCommits is introducedCommits as a push calls it, for tests that need
+// the cache and the WAL.
+var IntroducedCommits = func(ctx context.Context, req Request, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+	return introducedCommits(ctx, req, m, updates, false)
+}
 
 // Review is what Commit passes to the WAL.
 var Review = review
