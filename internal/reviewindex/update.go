@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha512"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -15,8 +16,12 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// maxRequests is how many nodes Update, RecordedCommits or WalkParallel reads at
-// a time.
+// ErrRegistered means a record would replace the registration of a pull request
+// or a version, which never changes.
+var ErrRegistered = errors.New("reviewindex: already registered")
+
+// maxRequests is how many nodes Update, RecordedCommits, CountIntroducers or
+// WalkParallel reads at a time.
 const maxRequests = 32
 
 // NewNode is a node that isn't in the store yet. The caller uploads Bytes to the
@@ -28,10 +33,11 @@ type NewNode struct {
 
 // Update prepares the commit after throughSeq, which adds records to the index
 // of repoID or replaces those with the same keys. An introducer that the index
-// already holds keeps its sequence, which is that of the first push. Update
-// returns the new root and every new node, children before their parents. It
-// uploads nothing, and the nodes under root stay as they are. Without records, it
-// returns root itself and reads nothing.
+// already holds keeps its sequence, which is that of the first push, and a pull
+// request or version that it already holds is refused. Update returns the new root
+// and every new node, children before their parents. It uploads nothing, and the
+// nodes under root stay as they are. Without records, it returns root itself and
+// reads nothing.
 //
 // Update reads each node on the paths to the records once, up to maxRequests at
 // a time, so g must allow concurrent calls. The caller has authenticated root
@@ -40,6 +46,7 @@ type NewNode struct {
 // Any error means no nodes. ErrKey is for an invalid key or one given twice, and
 // ErrNode for an invalid record, a sequence other than throughSeq+1, a throughSeq
 // that no sequence can follow, or an index that would need a level over maxLevel.
+// ErrRegistered is for a pull request or a version that the index already holds.
 // A node that can't be read gives the same errors as in Lookup, and a canceled
 // ctx can give its cause.
 func Update(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, records []Record) (*margitv1.ObjectRef, []NewNode, error) { //nolint:revive // argument-limit: the arguments of Lookup, with records for the key
@@ -108,11 +115,17 @@ func (u *updater) apply(ctx context.Context, n *Node, records []Record) ([]*marg
 		// Only the sequence comes from the old record, so that Pack still checks
 		// the new one. records belongs to Update, not to its caller.
 		for i, r := range records {
-			if !IsIntroducerKey(r.Key) || r.Seq == 0 {
+			j, found := slices.BinarySearchFunc(n.Records, r, compareRecords)
+			if !found {
 				continue
 			}
-			if j, found := slices.BinarySearchFunc(n.Records, r, compareRecords); found {
-				records[i].Seq = n.Records[j].Seq
+			switch r.Key[0] {
+			case kindPullRequest, kindVersion:
+				return nil, nil, ErrRegistered
+			case kindIntroducer:
+				if r.Seq != 0 {
+					records[i].Seq = n.Records[j].Seq
+				}
 			}
 		}
 

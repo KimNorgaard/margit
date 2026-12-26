@@ -430,6 +430,13 @@ The rules above apply to every node it reads, and one refused node means no answ
 A commit without a record can be new, or the repository can have had it before review was enabled.
 The index can't tell which.
 
+A reader can also count the introducer records that a set of commits has together, up to a limit.
+One record for each commit is not enough here, so the reader follows every child whose range can hold a key with one of the prefixes.
+It reads each node once, sends at most 32 requests at a time, and counts a commit that it was given twice only once.
+Once the count is over the limit, the reader stops and knows only that there are more records than the limit.
+A refused node on the way to a count within the limit means no count, because a record in it would be missing from the number.
+No operation counts records yet.
+
 #### 3.5.4. Splitting a node
 
 A node outgrows its size limit when a commit adds records or children to it.
@@ -470,7 +477,7 @@ It does not show that `root` is still the current one, and it leaves every `valu
 
 #### 3.5.6. Changing records
 
-A commit adds records to the index and replaces those whose key it already holds, except introducers.
+A commit adds records to the index and replaces those whose key it already holds, except introducers, pull requests and versions.
 It never removes one.
 A push can introduce 1,000 commits, and their records often share leaves and always share the root.
 The writer therefore applies all records of a commit together.
@@ -506,6 +513,8 @@ With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and l
 - A writer MUST keep the `seq` of an introducer record that the index already holds.
   An account can introduce the same commit twice, if every branch that reaches it is deleted in between.
   The record names the first push that recorded the account as an introducer, so a later push doesn't change it ([ADR 0087](../adr/0087-review-storage.md#index)).
+- A writer MUST refuse a change that would replace a pull request or version record, even with the same values.
+  An approval counts for the registered commits and excludes the registered opener, so neither can change afterwards.
 - A writer MUST refuse a change with records if the current `through_seq` is `18446744073709551615`, the largest `uint64`.
   No later `seq` exists for the commit, and a pull request record has no `seq` of its own that would show it.
 
