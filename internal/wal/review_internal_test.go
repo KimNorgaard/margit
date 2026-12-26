@@ -479,6 +479,13 @@ const (
 func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Snapshot {
 	t.Helper()
 	m = proto.CloneOf(m)
+
+	// The guard checks only the signed root, so it would accept a broken index.
+	r := m.GetReview()
+	if err := reviewindex.Walk(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
 	state, err := StateHash(m)
 	if err != nil {
 		t.Fatal(err)
@@ -910,15 +917,15 @@ func TestSettingsAdvanceReview(t *testing.T) {
 		},
 	}
 	for name, tc := range map[string]struct {
-		marker  string
-		through uint64 // of the snapshot at seq 2
-		want    uint64 // through_seq after the commit at seq 3, 0 for a refusal
+		marker string
+		seq    uint64 // of the snapshot, whose through_seq is 2
+		want   uint64 // through_seq after the commit, 0 for a refusal
 	}{
 		"complete index":            {podMarker, 2, 3},
-		"gap":                       {podMarker, 1, 1},
-		"gap, no marker":            {"", 1, 1},
+		"gap":                       {podMarker, 3, 2},
+		"gap, no marker":            {"", 3, 2},
 		"restored marker":           {restored, 2, 2},
-		"restored marker and gap":   {restored, 1, 1},
+		"restored marker and gap":   {restored, 3, 2},
 		"no marker":                 {"", 2, 0},
 		"other marker":              {"initial-01ARYZ6S41TSV4RRFFQ69G5FAX", 2, 0},
 		"malformed restored marker": {"restored-", 2, 0},
@@ -930,7 +937,7 @@ func TestSettingsAdvanceReview(t *testing.T) {
 					w = w.WithReviewMarkers(podMarkers(tc.marker))
 					gets := &countedGets{Getter: s, gets: map[string]int{}}
 					w.guard.g = gets
-					snap.Manifest.Review.ThroughSeq = tc.through
+					snap.Manifest.Seq = tc.seq
 					snap = storeReview(t, s.Store, snap.Manifest)
 					before := proto.CloneOf(snap.Manifest)
 
@@ -1234,7 +1241,7 @@ func TestPushPreparesReviewFirst(t *testing.T) {
 		want       error
 	}{
 		"complete index":    {marker: podMarker, account: alice, introduced: found, calls: 1, nodes: true},
-		"gap":               {account: alice, introduced: found, edit: func(m *margitv1.Manifest) { m.Review.ThroughSeq = 1 }},
+		"gap":               {account: alice, introduced: found, edit: func(m *margitv1.Manifest) { m.Seq++ }},
 		"no marker":         {account: alice, introduced: found, want: errReviewBatch},
 		"malformed account": {marker: podMarker, account: "alice", introduced: found, calls: 1, want: errReviewBatch},
 		"missing node":      {marker: podMarker, account: alice, introduced: found, fault: new(fake.Fail(objectstore.ErrNotFound)), calls: 1, want: objectstore.ErrNotFound},

@@ -724,7 +724,8 @@ The record format in the [review index](adr/0089-review-index.md) and its valida
 - The value also holds the state, the ID of the report, the `seq` of the result it replaced, the token ID, and an optional description and link.
 - Readers refuse the whole record if a value is invalid, a field is unknown or the stored state doesn't fit in 32 bits.
   A cut-down state could read as a success.
-- Only a manifest with review state can name an index, and every pod refuses the schema versions that hold one, 3 and 4.
+- Only a manifest with review state, in schema version 3 or 4, can name an index.
+  Pods read a valid version 3 manifest and maintain its index, and they refuse version 4.
   No production code writes or reads a check result.
 
 [Spec 4](spec/04-formats.md#3512-check-result-records) defines the format.
