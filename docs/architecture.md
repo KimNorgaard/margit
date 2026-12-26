@@ -698,6 +698,22 @@ The format, its validation, its hash, the manifest version that holds it and the
 
 [Spec 4](spec/04-formats.md#36-ref-policy) defines the format.
 
+### Check result format
+
+A check result records what a service account reported about one commit ([ADR 0098](adr/0098-required-status-checks.md)).
+The record format in the [review index](adr/0089-review-index.md) and its validation exist (`internal/reviewindex`), but nothing accepts a report or requires a check yet ([planned design](planned-design.md#ref-policy)).
+
+- The index holds one result for each commit, check name and reporter, so two reporters that use one name can't replace each other's result.
+- The key holds the commit and a digest of the name and the reporter, and the value holds both in full.
+  Readers refuse a value that doesn't match its key, because one result could otherwise pass for another.
+- The value also holds the state, the ID of the report, the `seq` of the result it replaced, the token ID, and an optional description and link.
+- Readers refuse the whole record if a value is invalid, a field is unknown or the stored state doesn't fit in 32 bits.
+  A cut-down state could read as a success.
+- Only a manifest with review state can name an index, and every pod refuses the schema versions that hold one, 3 and 4.
+  No production code writes or reads a check result.
+
+[Spec 4](spec/04-formats.md#3512-check-result-records) defines the format.
+
 ## Audit
 
 - A change to a repository is a WAL entry that names its actor, the actor's token ID and the request ID.

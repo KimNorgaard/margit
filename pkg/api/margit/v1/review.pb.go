@@ -75,6 +75,66 @@ func (ReviewOutcome) EnumDescriptor() ([]byte, []int) {
 	return file_margit_v1_review_proto_rawDescGZIP(), []int{0}
 }
 
+// CheckState is what a reporter said about a check. Only success passes a
+// required check.
+type CheckState int32
+
+const (
+	CheckState_CHECK_STATE_UNSPECIFIED CheckState = 0
+	CheckState_CHECK_STATE_PENDING     CheckState = 1
+	CheckState_CHECK_STATE_SUCCESS     CheckState = 2
+	CheckState_CHECK_STATE_FAILURE     CheckState = 3
+	CheckState_CHECK_STATE_ERROR       CheckState = 4
+	CheckState_CHECK_STATE_SKIPPED     CheckState = 5
+)
+
+// Enum value maps for CheckState.
+var (
+	CheckState_name = map[int32]string{
+		0: "CHECK_STATE_UNSPECIFIED",
+		1: "CHECK_STATE_PENDING",
+		2: "CHECK_STATE_SUCCESS",
+		3: "CHECK_STATE_FAILURE",
+		4: "CHECK_STATE_ERROR",
+		5: "CHECK_STATE_SKIPPED",
+	}
+	CheckState_value = map[string]int32{
+		"CHECK_STATE_UNSPECIFIED": 0,
+		"CHECK_STATE_PENDING":     1,
+		"CHECK_STATE_SUCCESS":     2,
+		"CHECK_STATE_FAILURE":     3,
+		"CHECK_STATE_ERROR":       4,
+		"CHECK_STATE_SKIPPED":     5,
+	}
+)
+
+func (x CheckState) Enum() *CheckState {
+	p := new(CheckState)
+	*p = x
+	return p
+}
+
+func (x CheckState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CheckState) Descriptor() protoreflect.EnumDescriptor {
+	return file_margit_v1_review_proto_enumTypes[1].Descriptor()
+}
+
+func (CheckState) Type() protoreflect.EnumType {
+	return &file_margit_v1_review_proto_enumTypes[1]
+}
+
+func (x CheckState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CheckState.Descriptor instead.
+func (CheckState) EnumDescriptor() ([]byte, []int) {
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{1}
+}
+
 // ReviewNode is one node of a repository's review index, at most 16 KiB
 // encoded. Nodes are written once and never change. Readers refuse unknown
 // fields anywhere in a node. See docs/adr/0089-review-index.md.
@@ -914,6 +974,116 @@ func (x *WithdrawOperation) GetWithdrawal() *ReviewWithdrawal {
 	return nil
 }
 
+// ReviewCheckResult is the value of a check result record, whose key names the
+// commit and holds a digest of the context and the reporter. Readers refuse
+// unknown fields. See docs/adr/0098-required-status-checks.md.
+type ReviewCheckResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The name of the check, 1 to 255 bytes without control characters.
+	Context string     `protobuf:"bytes,1,opt,name=context,proto3" json:"context,omitempty"`
+	State   CheckState `protobuf:"varint,2,opt,name=state,proto3,enum=margit.v1.CheckState" json:"state,omitempty"`
+	// Made by the client for this report, a ULID.
+	Id string `protobuf:"bytes,3,opt,name=id,proto3" json:"id,omitempty"`
+	// The sequence of the result that this one replaced, or 0 for none.
+	After uint64 `protobuf:"varint,4,opt,name=after,proto3" json:"after,omitempty"`
+	// Optional, at most 255 bytes.
+	Description string `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
+	// Optional, an http or https URL of at most 1,024 bytes.
+	TargetUrl string `protobuf:"bytes,6,opt,name=target_url,json=targetUrl,proto3" json:"target_url,omitempty"`
+	// The service account that reported it, serviceaccount:<name>.
+	ReporterSubject string `protobuf:"bytes,7,opt,name=reporter_subject,json=reporterSubject,proto3" json:"reporter_subject,omitempty"`
+	// The ID of the token that authenticated the report, a ULID.
+	TokenId       string `protobuf:"bytes,8,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReviewCheckResult) Reset() {
+	*x = ReviewCheckResult{}
+	mi := &file_margit_v1_review_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewCheckResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewCheckResult) ProtoMessage() {}
+
+func (x *ReviewCheckResult) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_review_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewCheckResult.ProtoReflect.Descriptor instead.
+func (*ReviewCheckResult) Descriptor() ([]byte, []int) {
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ReviewCheckResult) GetContext() string {
+	if x != nil {
+		return x.Context
+	}
+	return ""
+}
+
+func (x *ReviewCheckResult) GetState() CheckState {
+	if x != nil {
+		return x.State
+	}
+	return CheckState_CHECK_STATE_UNSPECIFIED
+}
+
+func (x *ReviewCheckResult) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ReviewCheckResult) GetAfter() uint64 {
+	if x != nil {
+		return x.After
+	}
+	return 0
+}
+
+func (x *ReviewCheckResult) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *ReviewCheckResult) GetTargetUrl() string {
+	if x != nil {
+		return x.TargetUrl
+	}
+	return ""
+}
+
+func (x *ReviewCheckResult) GetReporterSubject() string {
+	if x != nil {
+		return x.ReporterSubject
+	}
+	return ""
+}
+
+func (x *ReviewCheckResult) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
 // ReviewChild names a node one level below the branch that holds it.
 type ReviewChild struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -926,7 +1096,7 @@ type ReviewChild struct {
 
 func (x *ReviewChild) Reset() {
 	*x = ReviewChild{}
-	mi := &file_margit_v1_review_proto_msgTypes[10]
+	mi := &file_margit_v1_review_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -938,7 +1108,7 @@ func (x *ReviewChild) String() string {
 func (*ReviewChild) ProtoMessage() {}
 
 func (x *ReviewChild) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_review_proto_msgTypes[10]
+	mi := &file_margit_v1_review_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -951,7 +1121,7 @@ func (x *ReviewChild) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewChild.ProtoReflect.Descriptor instead.
 func (*ReviewChild) Descriptor() ([]byte, []int) {
-	return file_margit_v1_review_proto_rawDescGZIP(), []int{10}
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ReviewChild) GetFirstKey() []byte {
@@ -990,7 +1160,7 @@ type ReviewObservation struct {
 
 func (x *ReviewObservation) Reset() {
 	*x = ReviewObservation{}
-	mi := &file_margit_v1_review_proto_msgTypes[11]
+	mi := &file_margit_v1_review_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1002,7 +1172,7 @@ func (x *ReviewObservation) String() string {
 func (*ReviewObservation) ProtoMessage() {}
 
 func (x *ReviewObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_margit_v1_review_proto_msgTypes[11]
+	mi := &file_margit_v1_review_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1015,7 +1185,7 @@ func (x *ReviewObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewObservation.ProtoReflect.Descriptor instead.
 func (*ReviewObservation) Descriptor() ([]byte, []int) {
-	return file_margit_v1_review_proto_rawDescGZIP(), []int{11}
+	return file_margit_v1_review_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ReviewObservation) GetSchemaVersion() uint64 {
@@ -1128,7 +1298,17 @@ const file_margit_v1_review_proto_rawDesc = "" +
 	"\x13reviewer_account_id\x18\x04 \x01(\tR\x11reviewerAccountId\x12;\n" +
 	"\n" +
 	"withdrawal\x18\x05 \x01(\v2\x1b.margit.v1.ReviewWithdrawalR\n" +
-	"withdrawal\"T\n" +
+	"withdrawal\"\x87\x02\n" +
+	"\x11ReviewCheckResult\x12\x18\n" +
+	"\acontext\x18\x01 \x01(\tR\acontext\x12+\n" +
+	"\x05state\x18\x02 \x01(\x0e2\x15.margit.v1.CheckStateR\x05state\x12\x0e\n" +
+	"\x02id\x18\x03 \x01(\tR\x02id\x12\x14\n" +
+	"\x05after\x18\x04 \x01(\x04R\x05after\x12 \n" +
+	"\vdescription\x18\x05 \x01(\tR\vdescription\x12\x1d\n" +
+	"\n" +
+	"target_url\x18\x06 \x01(\tR\ttargetUrl\x12)\n" +
+	"\x10reporter_subject\x18\a \x01(\tR\x0freporterSubject\x12\x19\n" +
+	"\btoken_id\x18\b \x01(\tR\atokenId\"T\n" +
 	"\vReviewChild\x12\x1b\n" +
 	"\tfirst_key\x18\x01 \x01(\fR\bfirstKey\x12(\n" +
 	"\x04node\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x04node\"\x93\x01\n" +
@@ -1140,7 +1320,15 @@ const file_margit_v1_review_proto_rawDesc = "" +
 	"\rReviewOutcome\x12\x1e\n" +
 	"\x1aREVIEW_OUTCOME_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18REVIEW_OUTCOME_COMMITTED\x10\x01\x12\x1c\n" +
-	"\x18REVIEW_OUTCOME_CANCELLED\x10\x02B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x18REVIEW_OUTCOME_CANCELLED\x10\x02*\xa4\x01\n" +
+	"\n" +
+	"CheckState\x12\x1b\n" +
+	"\x17CHECK_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13CHECK_STATE_PENDING\x10\x01\x12\x17\n" +
+	"\x13CHECK_STATE_SUCCESS\x10\x02\x12\x17\n" +
+	"\x13CHECK_STATE_FAILURE\x10\x03\x12\x15\n" +
+	"\x11CHECK_STATE_ERROR\x10\x04\x12\x17\n" +
+	"\x13CHECK_STATE_SKIPPED\x10\x05B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_review_proto_rawDescOnce sync.Once
@@ -1154,43 +1342,46 @@ func file_margit_v1_review_proto_rawDescGZIP() []byte {
 	return file_margit_v1_review_proto_rawDescData
 }
 
-var file_margit_v1_review_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_margit_v1_review_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_margit_v1_review_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_margit_v1_review_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_margit_v1_review_proto_goTypes = []any{
 	(ReviewOutcome)(0),            // 0: margit.v1.ReviewOutcome
-	(*ReviewNode)(nil),            // 1: margit.v1.ReviewNode
-	(*ReviewRecord)(nil),          // 2: margit.v1.ReviewRecord
-	(*ReviewPullRequest)(nil),     // 3: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),         // 4: margit.v1.ReviewVersion
-	(*ReviewApproval)(nil),        // 5: margit.v1.ReviewApproval
-	(*ReviewWithdrawal)(nil),      // 6: margit.v1.ReviewWithdrawal
-	(*MergeBinding)(nil),          // 7: margit.v1.MergeBinding
-	(*ReviewOperation)(nil),       // 8: margit.v1.ReviewOperation
-	(*ApproveOperation)(nil),      // 9: margit.v1.ApproveOperation
-	(*WithdrawOperation)(nil),     // 10: margit.v1.WithdrawOperation
-	(*ReviewChild)(nil),           // 11: margit.v1.ReviewChild
-	(*ReviewObservation)(nil),     // 12: margit.v1.ReviewObservation
-	(*timestamppb.Timestamp)(nil), // 13: google.protobuf.Timestamp
-	(*ObjectRef)(nil),             // 14: margit.v1.ObjectRef
-	(*ReviewState)(nil),           // 15: margit.v1.ReviewState
+	(CheckState)(0),               // 1: margit.v1.CheckState
+	(*ReviewNode)(nil),            // 2: margit.v1.ReviewNode
+	(*ReviewRecord)(nil),          // 3: margit.v1.ReviewRecord
+	(*ReviewPullRequest)(nil),     // 4: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),         // 5: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),        // 6: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),      // 7: margit.v1.ReviewWithdrawal
+	(*MergeBinding)(nil),          // 8: margit.v1.MergeBinding
+	(*ReviewOperation)(nil),       // 9: margit.v1.ReviewOperation
+	(*ApproveOperation)(nil),      // 10: margit.v1.ApproveOperation
+	(*WithdrawOperation)(nil),     // 11: margit.v1.WithdrawOperation
+	(*ReviewCheckResult)(nil),     // 12: margit.v1.ReviewCheckResult
+	(*ReviewChild)(nil),           // 13: margit.v1.ReviewChild
+	(*ReviewObservation)(nil),     // 14: margit.v1.ReviewObservation
+	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
+	(*ObjectRef)(nil),             // 16: margit.v1.ObjectRef
+	(*ReviewState)(nil),           // 17: margit.v1.ReviewState
 }
 var file_margit_v1_review_proto_depIdxs = []int32{
-	2,  // 0: margit.v1.ReviewNode.records:type_name -> margit.v1.ReviewRecord
-	11, // 1: margit.v1.ReviewNode.children:type_name -> margit.v1.ReviewChild
-	13, // 2: margit.v1.ReviewApproval.credential_issued_at:type_name -> google.protobuf.Timestamp
-	7,  // 3: margit.v1.ReviewOperation.merge:type_name -> margit.v1.MergeBinding
-	9,  // 4: margit.v1.ReviewOperation.approve:type_name -> margit.v1.ApproveOperation
-	10, // 5: margit.v1.ReviewOperation.withdraw:type_name -> margit.v1.WithdrawOperation
+	3,  // 0: margit.v1.ReviewNode.records:type_name -> margit.v1.ReviewRecord
+	13, // 1: margit.v1.ReviewNode.children:type_name -> margit.v1.ReviewChild
+	15, // 2: margit.v1.ReviewApproval.credential_issued_at:type_name -> google.protobuf.Timestamp
+	8,  // 3: margit.v1.ReviewOperation.merge:type_name -> margit.v1.MergeBinding
+	10, // 4: margit.v1.ReviewOperation.approve:type_name -> margit.v1.ApproveOperation
+	11, // 5: margit.v1.ReviewOperation.withdraw:type_name -> margit.v1.WithdrawOperation
 	0,  // 6: margit.v1.ReviewOperation.outcome:type_name -> margit.v1.ReviewOutcome
-	5,  // 7: margit.v1.ApproveOperation.approval:type_name -> margit.v1.ReviewApproval
-	6,  // 8: margit.v1.WithdrawOperation.withdrawal:type_name -> margit.v1.ReviewWithdrawal
-	14, // 9: margit.v1.ReviewChild.node:type_name -> margit.v1.ObjectRef
-	15, // 10: margit.v1.ReviewObservation.review:type_name -> margit.v1.ReviewState
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	6,  // 7: margit.v1.ApproveOperation.approval:type_name -> margit.v1.ReviewApproval
+	7,  // 8: margit.v1.WithdrawOperation.withdrawal:type_name -> margit.v1.ReviewWithdrawal
+	1,  // 9: margit.v1.ReviewCheckResult.state:type_name -> margit.v1.CheckState
+	16, // 10: margit.v1.ReviewChild.node:type_name -> margit.v1.ObjectRef
+	17, // 11: margit.v1.ReviewObservation.review:type_name -> margit.v1.ReviewState
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_review_proto_init() }
@@ -1204,8 +1395,8 @@ func file_margit_v1_review_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_review_proto_rawDesc), len(file_margit_v1_review_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   12,
+			NumEnums:      2,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

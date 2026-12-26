@@ -17,7 +17,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can only list themselves, renew and withdraw.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
-- Required checks have an accepted ADR, [0098], but nothing of it is built.
+- Required checks have an accepted ADR, [0098], but only the format of a result in the review index is built, and nothing writes one.
 
 ## How to update
 
@@ -205,6 +205,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       A decision has no tests of its own, and C2 to C5, R7 and R8 own those that the ADR lists.
 - [ ] **C4. Check formats.** The entry body `ReportCheck`, record kind 9 in the review index and `required_checks` in a rule.
     - Needs C1 and P1.
+    - Merged so far: record kind 9 in the review index, with a fuzz target for its decoder (`FuzzDecodeCheckResult`).
     - Done when `ref_policy_sha384` covers the checks and a rule without any keeps its byte form, the limits on pairs hold, the record decoder has a fuzz target, and WAL read and `verify` handle the body.
 - [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
     - Needs C4, P2 and S14.

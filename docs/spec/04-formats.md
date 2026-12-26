@@ -261,7 +261,7 @@ An entry signs a hash of the review state (Section 4.2), and only valid review s
 A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
 
 Version `3` is not specified yet.
-Sections 3.5.8, 3.5.9 and 3.5.11 define the values of the records that have one.
+Sections 3.5.8, 3.5.9, 3.5.11 and 3.5.12 define the values of the records that have one.
 
 #### 3.5.1. Index keys
 
@@ -279,11 +279,17 @@ Keys sort in ascending byte order, so all records of one kind are adjacent, and 
 | `0x06` | Withdrawal | Pull request ID, version ID, account ID of the reviewer | 79 |
 | `0x07` | Account operation | Account ID of the caller, operation ID | 53 |
 | `0x08` | Forge operation | Forge client ID, one zero byte, operation ID | 29 to 92 |
+| `0x09` | Check result | Commit OID, then raw SHA-384 digest of the context, one zero byte and the reporter's subject | 89 |
 
 An OID is its 40 ASCII characters (Section 1), and every ID except the forge client ID is a ULID as 26 ASCII characters.
 A ULID here is uppercase Crockford base32 with a first character from `0` to `7`, so each ID has one spelling.
 A forge client ID is 1 to 64 characters from `a-z`, `0-9` and `-`.
-It is the only value of variable length with another value after it, and it can't hold the zero byte that ends it.
+It is the only value of variable length with another value after it in the key, and it can't hold the zero byte that ends it.
+
+The context of a check result is the name of the check, 1 to 255 bytes of UTF-8 without control characters (U+0000 to U+001F and U+007F to U+009F).
+Names are compared byte for byte.
+The reporter is the subject of a service account, `serviceaccount:<name>` ([Spec 9, Authentication and authorization](09-auth.md), section 3).
+Neither can hold a zero byte, so two different pairs never give the same input to the digest.
 
 The literal `unattributed` is 12 lowercase ASCII characters, and no account ID can equal it.
 It records that an introducer of the commit is unknown, which rules out independent review of that commit.
@@ -303,6 +309,7 @@ A writer therefore checks each value before it joins them.
 - A reader MUST refuse a key with an unknown first byte, a value that breaks the rules above, or bytes missing or left over.
 
 A reader can't tell which ref name a digest came from, so it accepts any 48 bytes after `0x02`.
+It also accepts any 48 bytes after the OID of a check result key, and compares them once it has decoded the value (Section 3.5.12).
 
 #### 3.5.2. Index nodes
 
@@ -328,7 +335,7 @@ Version 4,294,967,297 would then read as `1`, so `schema_version` and `level` ar
 | --- | --- | --- | --- |
 | 1 | `key` | `bytes` | The key (Section 3.5.1). |
 | 2 | `seq` | `uint64` | The WAL sequence number of the record. |
-| 3 | `value` | `bytes` | An encoded message with the rest of the record (Sections 3.5.8, 3.5.9 and 3.5.11). |
+| 3 | `value` | `bytes` | An encoded message with the rest of the record (Sections 3.5.8, 3.5.9, 3.5.11 and 3.5.12). |
 
 The kind of record decides which of these fields it has.
 An introducer or a ref is only a sequence number, so it has no `value`.
@@ -876,6 +883,67 @@ A valid record shows only that its fields are well formed and agree with each ot
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
 How storage answers a retry is not specified yet, and no commit writes these records yet.
+
+#### 3.5.12. Check result records
+
+A check result says what a CI system found for one commit.
+A branch that requires a check will move only if the named service account reported success for the commit ([ADR 0098](../adr/0098-required-status-checks.md)).
+The index holds one record for each commit, check name and reporter, and a newer report replaces the older one.
+Two reporters that use the same name for a check therefore have separate records, and neither can replace the result of the other.
+
+`ReviewCheckResult` is the `value` of a check result record.
+The `seq` of that record is the commit that recorded the report.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `context` | `string` | Name of the check, such as `ci/build`. |
+| 2 | `state` | `CheckState` | What the reporter said about the check. |
+| 3 | `id` | `string` | ID that the client chose for this report. |
+| 4 | `after` | `uint64` | The `seq` of the result that this one replaced, or `0` if there was none. |
+| 5 | `description` | `string` | Optional text about the result. |
+| 6 | `target_url` | `string` | Optional link to the CI run. |
+| 7 | `reporter_subject` | `string` | The service account that reported the result. |
+| 8 | `token_id` | `string` | ID of the token that authenticated the report. |
+
+| Value | Name | Meaning |
+| --- | --- | --- |
+| 0 | `CHECK_STATE_UNSPECIFIED` | Never stored. |
+| 1 | `CHECK_STATE_PENDING` | The check has not finished. |
+| 2 | `CHECK_STATE_SUCCESS` | The check passed. |
+| 3 | `CHECK_STATE_FAILURE` | The check failed. |
+| 4 | `CHECK_STATE_ERROR` | The check could not finish. |
+| 5 | `CHECK_STATE_SKIPPED` | The check did not run. |
+
+The commit is in the key, and the value doesn't repeat it.
+The key holds only a digest of `context` and `reporter_subject`, so the value has both in full.
+
+These rules apply to a record and its value.
+Every field is required except `description` and `target_url`, and an `after` of `0` counts as present.
+
+- `context` and `reporter_subject` follow the rules of Section 3.5.1, and the digest in the key is the one of these two values.
+- `state` is `1` to `5`.
+- `id` and `token_id` are ULIDs as Section 3.5.1 spells them.
+- `after` is less than the `seq` of the record, because the result it names was recorded by an earlier commit.
+- `description` is at most 255 bytes.
+- `target_url` is at most 1,024 bytes, and it is an absolute URL with a host and the scheme `http` or `https`.
+  It has no raw control characters, as defined for the context in Section 3.5.1, in any part, including the fragment.
+  Another scheme, such as `javascript`, could run code in the browser of whoever follows the link.
+
+A writer that encodes each field once, with the shortest varint for every tag and length, produces at most 1,668 bytes for a value.
+As in Section 3.5.8, this size is not a limit for a reader.
+
+- A writer MUST refuse to build a check result record that breaks these rules or has an unknown field.
+- A reader MUST refuse a check result record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field or breaks these rules.
+  A value under the key of another check or reporter would let one result pass for another.
+- A reader MUST refuse a check result record whose encoded `state` is outside the range of an `int32`, even if the field occurs again with a valid value.
+  Decoders cut such a value down to its low 32 bits (Section 3.5.2), so a `state` of 4,294,967,298 would read as `2`, a success.
+
+The rule of Section 3.5.8 for a key of another kind applies here too.
+
+A valid record shows only that its fields are well formed and agree with the key.
+It doesn't show that the repository has the commit, that the reporter was allowed to report or that `after` names the result that was replaced.
+A refused record is not an absent one.
+How storage accepts, orders and limits reports, and how a rule requires a check, are not specified yet, and no commit writes these records yet.
 
 ### 3.6. Ref policy
 
@@ -2759,6 +2827,38 @@ message WithdrawOperation {
   string reviewer_account_id = 4;
   // As in the withdrawal record. Its account is the one in the key.
   ReviewWithdrawal withdrawal = 5;
+}
+
+// ReviewCheckResult is the value of a check result record, whose key names the
+// commit and holds a digest of the context and the reporter. Readers refuse
+// unknown fields. See docs/adr/0098-required-status-checks.md.
+message ReviewCheckResult {
+  // The name of the check, 1 to 255 bytes without control characters.
+  string context = 1;
+  CheckState state = 2;
+  // Made by the client for this report, a ULID.
+  string id = 3;
+  // The sequence of the result that this one replaced, or 0 for none.
+  uint64 after = 4;
+  // Optional, at most 255 bytes.
+  string description = 5;
+  // Optional, an http or https URL of at most 1,024 bytes.
+  string target_url = 6;
+  // The service account that reported it, serviceaccount:<name>.
+  string reporter_subject = 7;
+  // The ID of the token that authenticated the report, a ULID.
+  string token_id = 8;
+}
+
+// CheckState is what a reporter said about a check. Only success passes a
+// required check.
+enum CheckState {
+  CHECK_STATE_UNSPECIFIED = 0;
+  CHECK_STATE_PENDING = 1;
+  CHECK_STATE_SUCCESS = 2;
+  CHECK_STATE_FAILURE = 3;
+  CHECK_STATE_ERROR = 4;
+  CHECK_STATE_SKIPPED = 5;
 }
 
 // ReviewChild names a node one level below the branch that holds it.

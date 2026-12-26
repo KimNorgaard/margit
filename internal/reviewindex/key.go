@@ -33,6 +33,7 @@ const (
 	kindWithdrawal       = 6
 	kindAccountOperation = 7
 	kindForgeOperation   = 8
+	kindCheckResult      = 9
 )
 
 const (
@@ -111,7 +112,8 @@ func ForgeOperationKey(clientID, operationID string) ([]byte, error) {
 }
 
 // CheckKey returns ErrKey unless one of the functions above can return key. It
-// can't tell whether the digest in a ref key is that of a valid ref name.
+// can't tell whether the digest in a ref or check result key is that of valid
+// values.
 func CheckKey(key []byte) error {
 	if len(key) == 0 {
 		return fmt.Errorf("%w: empty", ErrKey)
@@ -138,6 +140,8 @@ func CheckKey(key []byte) error {
 	case kindForgeOperation:
 		client, operation, found := bytes.Cut(rest, []byte{0})
 		ok = found && ValidClientID(string(client)) && ulid.Valid(string(operation))
+	case kindCheckResult:
+		ok = len(rest) == oidSize+sha512.Size384 && validOID(string(rest[:oidSize]))
 	default:
 		return fmt.Errorf("%w: unknown kind %d", ErrKey, key[0])
 	}
