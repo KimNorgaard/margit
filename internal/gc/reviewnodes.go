@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -39,17 +41,60 @@ func (r nodeRange) has(node string) bool {
 // the current tree nor the newest observation older than the window names. After
 // an error it starts no other batch, and what it deleted before stays deleted.
 // A pass without an error ends with retireObservations, also if no node was old
-// enough to judge.
+// enough to judge. A repository without review state goes to abandonedNodes.
 func (g *GC) reviewNodes(ctx context.Context, id string) error {
 	marker, ok := g.reviewMarker(id)
 	if !ok {
 		return nil
 	}
+	snap, err := g.observations.Read(ctx, id)
+	if err != nil {
+		return fmt.Errorf("gc: review nodes of %s: %w", id, err)
+	}
+	if snap.Manifest.GetReview() == nil {
+		return g.abandonedNodes(ctx, id, snap.Manifest)
+	}
+	if g.observations.Seal == nil {
+		return nil
+	}
+
 	seen, err := g.oldObservation(ctx, id, marker)
 	if err != nil || seen == nil {
 		return err
 	}
-	ranges, err := g.nodeRanges(ctx, id, seen)
+	log := g.log.With("repo", id, "observation", seen.id)
+	err = g.deleteBatches(ctx, log, id, seen.before(), func(r nodeRange) (map[[26]byte]bool, error) {
+		return g.unreferenced(ctx, id, seen, r)
+	})
+	if err != nil {
+		return err
+	}
+	return g.retireObservations(ctx, id, seen)
+}
+
+// abandonedNodes deletes the review nodes of repository id that are older than
+// the window. m is its manifest, which Observations.Read accepted without review
+// state, so only a review enable that never committed can have left them.
+//
+// Run fixed the window before m was read. An enable sends its CAS at most
+// wal.MaxCommitDelay after its first upload, but the store can apply it later.
+// The nodes of one that commits after the read are still younger than the window
+// if that delay and the clock difference together stay below the other 6 days.
+func (g *GC) abandonedNodes(ctx context.Context, id string, m *margitv1.Manifest) error {
+	if !manifest.Checked(m) {
+		return fmt.Errorf("gc: review nodes of %s: %w", id, errUnchecked)
+	}
+	log := g.log.With("repo", id, "reason", "abandoned enable")
+	return g.deleteBatches(ctx, log, id, g.cutoff, func(r nodeRange) (map[[26]byte]bool, error) {
+		return g.rangeCandidates(ctx, id, g.cutoff, r)
+	})
+}
+
+// deleteBatches splits the review nodes of repository id from before the given
+// time into ranges, and deletes those that judge returns for each. It stops at
+// the first range with an error.
+func (g *GC) deleteBatches(ctx context.Context, log *slog.Logger, id string, before time.Time, judge func(nodeRange) (map[[26]byte]bool, error)) error {
+	ranges, err := g.nodeRanges(ctx, id, before)
 	if err != nil {
 		return err
 	}
@@ -63,16 +108,16 @@ func (g *GC) reviewNodes(ctx context.Context, id string) error {
 	for i := range ranges {
 		r := ranges[(start+i)%len(ranges)]
 		deleted := 0
-		dead, err := g.unreferenced(ctx, id, seen, r)
+		dead, err := judge(r)
 		if err == nil {
-			deleted, err = g.deleteNodes(ctx, id, seen, dead)
+			deleted, err = g.deleteNodes(ctx, id, before, dead)
 		}
 		if err != nil {
 			return fmt.Errorf("gc: review nodes of %s: %w", id, err)
 		}
-		g.log.InfoContext(ctx, "gc: finished batch of review nodes", "repo", id, "observation", seen.id, "first", r.first, "deleted", deleted)
+		log.InfoContext(ctx, "gc: finished batch of review nodes", "first", r.first, "deleted", deleted)
 	}
-	return g.retireObservations(ctx, id, seen)
+	return nil
 }
 
 // retireObservations deletes seen and the observations of repository id with a
@@ -145,10 +190,10 @@ func (g *GC) oldObservation(ctx context.Context, id, marker string) (*observatio
 
 // nodeRanges splits the candidates of repository id into ranges of g.reviewBatch.
 // The ranges stay fixed for the pass, so a delete in one moves no other.
-func (g *GC) nodeRanges(ctx context.Context, id string, seen *observation) ([]nodeRange, error) {
+func (g *GC) nodeRanges(ctx context.Context, id string, before time.Time) ([]nodeRange, error) {
 	var ranges []nodeRange
 	n := 0
-	err := g.nodeCandidates(ctx, id, seen, func(node string) {
+	err := g.nodeCandidates(ctx, id, before, func(node string) {
 		if n%g.reviewBatch == 0 {
 			if len(ranges) > 0 {
 				ranges[len(ranges)-1].end = node
@@ -177,12 +222,7 @@ func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r n
 		return nil, fmt.Errorf("the current review state ends at seq %d, before observation %s", current.GetThroughSeq(), seen.id)
 	}
 
-	dead := map[[26]byte]bool{}
-	err = g.nodeCandidates(ctx, id, seen, func(node string) {
-		if r.has(node) {
-			dead[[26]byte([]byte(node))] = false
-		}
-	})
+	dead, err := g.rangeCandidates(ctx, id, seen.before(), r)
 	if err != nil {
 		return nil, err
 	}
@@ -199,12 +239,27 @@ func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r n
 	return dead, nil
 }
 
+// rangeCandidates returns the candidates of repository id in r, each with the
+// value false.
+func (g *GC) rangeCandidates(ctx context.Context, id string, before time.Time, r nodeRange) (map[[26]byte]bool, error) {
+	nodes := map[[26]byte]bool{}
+	err := g.nodeCandidates(ctx, id, before, func(node string) {
+		if r.has(node) {
+			nodes[[26]byte([]byte(node))] = false
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
 // deleteNodes lists the review nodes again, deletes those in dead that are still
 // candidates and returns how many it deleted. An operator may have restored one
 // since the first listing. If the listing fails, it deletes nothing, and the pass
 // ends even if dead is empty. It sets the value of each node it finds to true.
-func (g *GC) deleteNodes(ctx context.Context, id string, seen *observation, dead map[[26]byte]bool) (int, error) {
-	err := g.nodeCandidates(ctx, id, seen, func(node string) {
+func (g *GC) deleteNodes(ctx context.Context, id string, before time.Time, dead map[[26]byte]bool) (int, error) {
+	err := g.nodeCandidates(ctx, id, before, func(node string) {
 		n := [26]byte([]byte(node))
 		if _, ok := dead[n]; ok {
 			dead[n] = true
@@ -243,14 +298,14 @@ func (g *GC) deleteNodes(ctx context.Context, id string, seen *observation, dead
 }
 
 // nodeCandidates lists the review nodes of repository id and calls visit with
-// the ID of each that is old enough to judge by seen.
-func (g *GC) nodeCandidates(ctx context.Context, id string, seen *observation, visit func(node string)) error {
+// the ID of each that the store took before the given time.
+func (g *GC) nodeCandidates(ctx context.Context, id string, before time.Time, visit func(node string)) error {
 	prefix := nodePrefix(id)
 	for e, err := range g.listDated(ctx, prefix) {
 		if err != nil {
 			return err
 		}
-		if node := strings.TrimPrefix(e.Key, prefix); ulid.Valid(node) && e.LastModified.Before(seen.before()) {
+		if node := strings.TrimPrefix(e.Key, prefix); ulid.Valid(node) && e.LastModified.Before(before) {
 			visit(node)
 		}
 	}

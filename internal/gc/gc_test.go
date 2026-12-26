@@ -66,12 +66,12 @@ type hidden struct {
 	onPut  func(key string)
 
 	// onDelete runs before each Delete.
-	onDelete func()
+	onDelete func(key string)
 }
 
 func (h *hidden) Delete(ctx context.Context, key string) error {
 	if h.onDelete != nil {
-		h.onDelete()
+		h.onDelete(key)
 	}
 	return h.Store.Delete(ctx, key)
 }
@@ -375,7 +375,7 @@ func TestCanceledStopsDeleting(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	deletes := 0
-	e.s.onDelete = func() {
+	e.s.onDelete = func(string) {
 		deletes++
 		cancel()
 	}

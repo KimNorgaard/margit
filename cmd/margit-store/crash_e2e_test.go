@@ -601,6 +601,7 @@ func TestCrash(t *testing.T) {
 	crashObserve(t, seed)
 	crashReviewNodes(t, seed)
 	crashRetire(t, seed)
+	crashAbandoned(t, seed)
 	crashReviewRestore(t, seed)
 }
 
@@ -776,7 +777,7 @@ const crashMarker = "initial-01JF000000000000000000000M"
 // crashObserveCmd runs GC once for a repository with review state, with a clock
 // that is ahead by a duration. No writer commits review state yet, so it adds
 // the given root, an encoded ObjectRef in hex, to the manifest that the guard
-// accepted.
+// accepted. Without a root, the repository has no review state.
 func crashObserveCmd(args []string) error {
 	st, err := crashStore(args)
 	if err != nil {
@@ -810,7 +811,7 @@ func crashObserveCmd(args []string) error {
 		Markers: map[string]string{args[2]: crashMarker},
 		Read: func(ctx context.Context, repoID string) (manifest.Snapshot, error) {
 			snap, err := guard.Read(ctx, repoID)
-			if err != nil {
+			if err != nil || args[3] == "" {
 				return snap, err
 			}
 			snap.Manifest.Review = &margitv1.ReviewState{Marker: crashMarker, ThroughSeq: snap.Manifest.GetSeq(), Root: root}
@@ -1269,6 +1270,59 @@ func crashRetire(t *testing.T, seed *crashSeed) {
 			nodesGone()
 			if n := e.observations(); n != 0 {
 				t.Fatalf("the next run left %d observations, want none", n)
+			}
+			e.recover(seed.base)
+		})
+	}
+}
+
+// crashAbandoned kills a GC run in a repository without review state at each
+// listing of the nodes that an abandoned enable left, and before and after the
+// store applied each delete. The next run deletes the rest and nothing else.
+func crashAbandoned(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	const nodes = 3
+	type point struct {
+		rule    faultproxy.Rule
+		applied bool
+		deleted int
+	}
+	list := faultproxy.Rule{Op: faultproxy.OpList, Key: "repos/" + seed.repoID + "/review/"}
+	points := map[string]point{
+		"range listing":  {rule: list, applied: true},
+		"batch listing":  {rule: skip(list, 1), applied: true},
+		"second listing": {rule: skip(list, 2), applied: true},
+	}
+	for n := range nodes {
+		del := faultproxy.Rule{Op: faultproxy.OpDelete, Key: "repos/*/review/*", Skip: n}
+		points[fmt.Sprintf("before delete %d", n+1)] = point{rule: del, deleted: n}
+		points[fmt.Sprintf("after delete %d", n+1)] = point{rule: del, applied: true, deleted: n + 1}
+	}
+	for name, p := range points {
+		t.Run("gc abandoned "+name, func(t *testing.T) {
+			t.Parallel()
+			e := newCrashEnv(t, seed, "")
+			before := e.keys()
+			for range nodes {
+				key := "repos/" + seed.repoID + "/review/" + ulid.New(time.Now())
+				if _, err := e.store.Put(t.Context(), key, strings.NewReader("x"), 1, objectstore.CreateOnly()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.crashCommand([]faultproxy.Rule{e.hold(p.rule, p.applied)}, "crash-observe", seed.repoID, "", reviewAhead.String())
+			after := e.keys()
+			if got, want := len(after)-len(before), nodes-p.deleted; got != want {
+				t.Fatalf("the killed run left %d nodes, want %d", got, want)
+			}
+			for k := range before {
+				if !after[k] {
+					t.Fatalf("the killed run deleted %s", k)
+				}
+			}
+
+			e.command("crash-observe", seed.repoID, "", reviewAhead.String())
+			if got := e.keys(); !maps.Equal(got, before) {
+				t.Fatalf("the next run left %q, want %q", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(before)))
 			}
 			e.recover(seed.base)
 		})

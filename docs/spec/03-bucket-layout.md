@@ -732,7 +732,7 @@ No reader discovers packs, WAL entries or checkpoints by listing the bucket.
 - Enumerating repositories by listing `names/` for the whole deployment, or `names/<org>/` for a single organization.
   The webhook sweep ([Spec 10, Webhooks](10-webhooks.md)) and compaction ([Spec 5, The write-ahead log and commit protocol](05-wal.md)) enumerate repositories this way.
   A repository exists only while a `NameClaim` points to it, so code that enumerates repositories MUST list `names/` and MUST NOT list `repos/`.
-- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window, `repos/<id>/review-observations/` to find observations, and `repos/<id>/review/` to find review nodes named by neither the current tree nor the tree of the one observation that Section 7.2 selects (Section 7).
+- Garbage collection, which lists `names/`, `repos/`, `probe/` and `sessions/` to find unreferenced objects older than the retention window, `repos/<id>/review-observations/` to find observations, and `repos/<id>/review/` to find review nodes named by neither the current tree nor the tree of the one observation that Section 7.2 selects, or left by an abandoned enable (Section 7).
 - Reading the audit log, which lists `audit/` because nothing else names an event ([Spec 11, Audit log](11-audit-log.md)).
   Garbage collection MUST NOT delete under `audit/`.
 - Revoking a signing key, which lists `names/` to enumerate repositories, lists `repos/<id>/wal/` only to read the `LastModified` of entries it found through the manifest and its checkpoints, lists `audit/` to find audit events and read their `LastModified`, and lists `auth/endorsements/<key-id>/` to find earlier endorsements ([Spec 7, Signatures](07-signatures.md)).
@@ -791,7 +791,8 @@ Correctness does not depend on the lease, because two runs at once delete only w
 | `repos/<id>/checkpoints/<ulid>`, not on the chain | The object is older than the window |
 | `repos/<id>/manifest` and every key above under `repos/<id>/`, when no `NameClaim` names `<id>` | Every object under the prefix, of any form, is older than the window |
 | `probe/<hex>` | The object is older than the window |
-| `repos/<id>/review/<ulid>`, in a named repository | An observation older than the window shows it as unreferenced, and the current tree doesn't name it either (Section 7.2) |
+| `repos/<id>/review/<ulid>`, in a named repository whose manifest has `review` | An observation older than the window shows it as unreferenced, and the current tree doesn't name it either (Section 7.2) |
+| `repos/<id>/review/<ulid>`, in a named repository without review state | The object is older than the window, and the pod holds an `initial-` marker for the repository (Section 7.4) |
 | `repos/<id>/review-observations/<ulid>`, in a named repository | A pass over the review nodes that judged by this observation or one with a higher ULID ended without an error, and the object is older than the window (Section 7.3) |
 | `sessions/<id>/ended` | The session has expired and the object is older than the window |
 | `sessions/<id>/record` | The session has expired, the object is older than the window, and `sessions/<id>/ended` is gone |
@@ -803,7 +804,7 @@ A pod that read the previous manifest just before the compaction may still downl
 The checkpoint is uploaded up to 60 seconds before the compare-and-swap that retires the pack is sent, and the store may apply that write later still.
 A replaced pack therefore stays readable for 7 days less those 60 seconds, the delivery delay and the clock difference.
 
-Nodes of a review index have further rules in Section 7.2.
+Nodes of a review index have further rules in Sections 7.2 and 7.4.
 No checkpoint names a node, but the rule below that skips a repository covers nodes too.
 In a repository whose manifest or checkpoint chain it can't read, garbage collection deletes nothing ([ADR 0072](../adr/0072-gc-memory.md)).
 
@@ -878,8 +879,14 @@ A node that a commit replaced may still be needed by a backup that copied the ma
 Its own age says nothing about that, because a node can be live for months and be replaced a minute ago.
 Garbage collection therefore judges nodes by an observation that is itself older than the retention window.
 A node that the observed tree doesn't name was unreferenced when the observation was made, or a commit had not named it yet.
-The second case is ruled out by age, because a commit names only nodes of the tree it replaces and nodes uploaded at most 1 day before.
+The second case is ruled out by age, because a commit names only nodes of the tree it replaces and nodes it uploaded itself.
+It sends its compare-and-swap at most 1 day after its first upload ([Spec 5, section 4](05-wal.md#4-time-bounds)), but the store can apply it later, and nothing in the protocol bounds that delivery delay.
+The age also compares the store's clock with the clock of the pod that made the observation.
+If the delivery delay and the clock difference together stay below the other 6 days of the window, a node uploaded by a commit that lands after the observation was less than 7 days old at the time of the observation, or not uploaded yet.
 So a node that is old enough, and that neither the observed tree nor the current one names, never becomes live again.
+
+The rules below are for a repository whose manifest has `review`.
+Section 7.4 has those for a repository without it.
 
 - Garbage collection MUST judge nodes by the newest valid observation whose `LastModified` is older than the window, and MUST NOT judge any without one.
   The newest is the one with the highest ULID.
@@ -919,9 +926,7 @@ An operator therefore restores a node only while no pod runs and no earlier requ
 Two runs at once can judge by different observations.
 The one with the newer observation can delete nodes that only the older one names, and the other run then fails to read its observed tree and ends its pass.
 
-Garbage collection keeps all nodes in a repository whose manifest has no `review`, which a failed attempt to add it can leave behind.
-Deleting them is not specified yet.
-No manifest that this specification recognizes has `review`, so it deletes no node yet either.
+No manifest that this specification recognizes has `review`, so garbage collection deletes no node under these rules yet.
 
 ### 7.3. Used observations
 
@@ -957,6 +962,28 @@ A run that stops partway leaves the observation it judged by, so the next run re
 Two runs at once can delete the same observations, which is harmless, because a `DELETE` of a missing key succeeds and no ULID is used twice.
 A run can also find an observation in a listing that another run deletes before the GET.
 It then counts as unread, and the next run tries again.
+
+### 7.4. Nodes of an abandoned enable
+
+The commit that adds `review` to a manifest uploads its nodes first, like every commit.
+If it then fails, the nodes stay and no manifest ever named them.
+No backup can need them either, so their own age is enough to judge them by, and garbage collection needs no observation and no token key ([ADR 0094](../adr/0094-review-node-retention.md#deletion)).
+The danger is a repository that only looks as if review was never enabled, because someone restored or changed its manifest.
+
+- Garbage collection MUST NOT delete a node under this section unless the checksum of the manifest is valid, neither the manifest nor the signed entry at its `seq` has review state, and the marker it holds for the repository is `initial-<ulid>` with a valid ULID.
+  A manifest that lost its `review` still has an entry that signs `review_sha384`, and that mismatch keeps the nodes.
+  An older manifest from before review was enabled passes that check, so after a restore only the `restored-` marker keeps the nodes.
+  A repository without a marker keeps them too, because the marker may be missing by mistake, and an enable needs one anyway.
+- It MUST NOT delete such a node unless the node's `LastModified` is older than the window, measured from the clock reading that the run took before it read the manifest.
+  An enable sends its compare-and-swap at most 1 day after its first upload ([Spec 5, section 4](05-wal.md#4-time-bounds)), but the store can apply it later.
+  If that delivery delay and the clock difference together stay below the other 6 days of the window, the nodes of an enable that commits after the read are younger than the window, however long the run takes.
+  Nothing in the protocol enforces that margin ([ADR 0094](../adr/0094-review-node-retention.md#deletion)).
+- It splits the nodes into batches, starts at a random one, lists the nodes again before the deletes of each batch, and handles a failed listing or delete as Section 7.2 says.
+  It reads the manifest once for all batches, because, within the same margin, no later commit can name a node that was older than the window when the run started.
+- The rules of Section 7.2 for a skipped and for an unnamed repository apply here too.
+
+Two runs at once can delete the same nodes, which is harmless.
+A run that stops partway leaves the rest to the next one.
 
 ## References
 

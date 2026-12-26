@@ -299,7 +299,7 @@ func TestObservationsRetireStopped(t *testing.T) {
 				if deletes == 0 {
 					cancel()
 				}
-				x.s.onDelete = func() { sent++ }
+				x.s.onDelete = func(string) { sent++ }
 			})
 
 			// GC logs a delete once the store has confirmed it.

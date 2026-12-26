@@ -281,7 +281,7 @@ func resign(t *testing.T, s *fake.Store, edit func(e *margitv1.Entry)) {
 }
 
 // putEntry stores b as a WAL object at seq and returns its descriptor.
-func putEntry(t *testing.T, s *fake.Store, seq uint64, b []byte) *margitv1.ObjectRef {
+func putEntry(t *testing.T, s objectstore.Putter, seq uint64, b []byte) *margitv1.ObjectRef {
 	t.Helper()
 	key := fmt.Sprintf("repos/%s/wal/%020d-01JF0000000000000000000009", repo, seq)
 	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {

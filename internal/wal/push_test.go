@@ -35,7 +35,7 @@ var clock = func() time.Time { return time.Unix(1_800_000_000, 0) }
 
 // setup stores a manifest at seq 1 with refs/heads/main at oidA and a signed
 // entry for that state, and returns its snapshot.
-func setup(t *testing.T, s *fake.Store) manifest.Snapshot {
+func setup(t *testing.T, s writerStore) manifest.Snapshot {
 	t.Helper()
 	m := &margitv1.Manifest{
 		SchemaVersion: manifest.SchemaVersion,
@@ -62,7 +62,7 @@ func setup(t *testing.T, s *fake.Store) manifest.Snapshot {
 
 // put writes m as the manifest, as another writer would. A schema version that
 // this release doesn't know is kept.
-func put(t *testing.T, s *fake.Store, m *margitv1.Manifest, cond objectstore.Condition) {
+func put(t *testing.T, s objectstore.Putter, m *margitv1.Manifest, cond objectstore.Condition) {
 	t.Helper()
 	encode := manifest.Encode
 	if m.GetSchemaVersion() > manifest.SchemaVersion {
