@@ -566,7 +566,8 @@ func (e *crashEnv) clone(addr, want string) {
 }
 
 // checkRepo checks that the repository in gitDir, which came from from, has
-// every object, main at want and exactly the refs of the manifest.
+// every object, main at want, and exactly the refs and the default branch of the
+// manifest.
 func (e *crashEnv) checkRepo(from, gitDir, want string) {
 	e.Helper()
 	mustGit(e.T, gitDir, "fsck", "--full")
@@ -578,7 +579,11 @@ func (e *crashEnv) checkRepo(from, gitDir, want string) {
 		name, oid, _ := strings.Cut(strings.TrimSpace(line), " ")
 		got[name] = oid
 	}
-	for _, r := range e.manifest().Manifest.GetRefs() {
+	m := e.manifest().Manifest
+	if head := mustGit(e.T, gitDir, "symbolic-ref", "HEAD"); head != string(m.GetDefaultBranch()) {
+		e.Fatalf("%s has HEAD at %s, want %s", from, head, m.GetDefaultBranch())
+	}
+	for _, r := range m.GetRefs() {
 		refs[string(r.GetName())] = r.GetOid()
 	}
 	if !maps.Equal(got, refs) {
@@ -764,10 +769,41 @@ func (e *crashEnv) recover(want string) {
 	e.clone(e.second, want)
 	e.point = ""
 	e.start()
+	e.resume(want)
+}
+
+// resume checks that the restarted pod serves main at want, and pushes to it.
+func (e *crashEnv) resume(want string) {
+	e.Helper()
 	e.clone(e.addr, want)
 	mustGit(e.T, e.seed.work, "push", "-q", e.seed.url(e.addr), e.seed.last+":refs/heads/main")
 	e.verify(e.seed.last)
 	e.clone(e.second, e.seed.last)
+}
+
+// checkAnonymous checks that the pod at addr serves the repository without
+// credentials if it is public, and answers 401 if it isn't.
+func (e *crashEnv) checkAnonymous(addr string, public bool) {
+	e.Helper()
+	url, want := "http://"+addr+"/acme/widgets.git", http.StatusUnauthorized
+	if public {
+		want = http.StatusOK
+	}
+	req, err := http.NewRequestWithContext(e.Context(), http.MethodGet, url+"/info/refs?service=git-upload-pack", nil)
+	if err != nil {
+		e.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != want {
+		e.Fatalf("anonymous read from %s = %d, want %d", addr, resp.StatusCode, want)
+	}
+	if public {
+		mustGit(e.T, e.seed.work, "ls-remote", url)
+	}
 }
 
 // nodeLevel returns the level of an encoded review node, 0 for a leaf.
@@ -825,8 +861,9 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 	return r
 }
 
-// TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md
-// and checks that readers see a whole state and that a restart recovers.
+// TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
+// and around the writes of a settings change, and checks that readers see a whole
+// state and that a restart recovers.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -839,6 +876,7 @@ func TestCrash(t *testing.T) {
 	reviewed := seed.review(t)
 	crashPush(t, reviewed)
 	crashLostReply(t, reviewed)
+	crashSettings(t, reviewed)
 	crashCompact(t, reviewed)
 	crashObserve(t, reviewed)
 	crashReviewNodes(t, reviewed)
@@ -1063,6 +1101,134 @@ func crashLostReply(t *testing.T, seed *crashSeed) {
 			e.checkCache(want)
 			e.recover(want)
 		})
+	}
+}
+
+// crashSettings kills a pod before and after the store applied the entry and the
+// manifest CAS of a settings change. The change uploads no review node and keeps
+// the root of the index.
+func crashSettings(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	settings := map[string]struct {
+		body  string
+		apply func(m *margitv1.Manifest)
+
+		// entry has the body that the WAL entry must have.
+		entry *margitv1.Entry
+	}{
+		"default branch": {
+			body:  `{"default_branch": "refs/heads/topic"}`,
+			apply: func(m *margitv1.Manifest) { m.DefaultBranch = []byte("refs/heads/topic") },
+			entry: &margitv1.Entry{Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{
+				Old: []byte("refs/heads/main"), New: []byte("refs/heads/topic"),
+			}}},
+		},
+
+		// The seed never set a visibility, which an entry records as private.
+		"visibility": {
+			body:  `{"visibility": "public"}`,
+			apply: func(m *margitv1.Manifest) { m.Visibility = margitv1.Visibility_VISIBILITY_PUBLIC },
+			entry: &margitv1.Entry{Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{
+				Old: margitv1.Visibility_VISIBILITY_PRIVATE, New: margitv1.Visibility_VISIBILITY_PUBLIC,
+			}}},
+		},
+	}
+	points := map[string]struct {
+		rule    faultproxy.Rule
+		applied bool
+
+		// uploaded is how many entries the killed pod leaves, and landed says
+		// that the manifest names the last one.
+		uploaded int
+		landed   bool
+	}{
+		"before entry":    {rule: entryPut},
+		"after entry":     {rule: entryPut, applied: true, uploaded: 1},
+		"before manifest": {rule: manifestCAS, uploaded: 1},
+		"after manifest":  {rule: manifestCAS, applied: true, uploaded: 1, landed: true},
+	}
+	for setting, change := range settings {
+		for name, p := range points {
+			t.Run(seed.name("settings "+setting+" "+name), func(t *testing.T) {
+				t.Parallel()
+				e := newCrashEnv(t, seed, "")
+				e.startFilled()
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://"+e.addr+"/-/api/v1/repos/acme/widgets", strings.NewReader(change.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", "Bearer "+storeToken(t, e.bucket, "admin", "acme/*:admin"))
+				req.Header.Set("Content-Type", "application/json")
+				before, keys := e.manifest(), e.keys()
+
+				e.proxy.Add(e.hold(p.rule, p.applied))
+				e.crashDuring(func() {
+					// The pod answers only if it never reached the crash point.
+					if resp, err := http.DefaultClient.Do(req); err == nil {
+						_ = resp.Body.Close()
+						t.Errorf("the pod answered %s", resp.Status)
+					}
+				})
+
+				after := e.manifest()
+				got, want := after.Manifest, proto.CloneOf(before.Manifest)
+				if !p.landed && after.Version != before.Version {
+					t.Fatal("the manifest changed without a commit")
+				}
+				uploaded := slices.DeleteFunc(slices.Sorted(maps.Keys(e.keys())), func(k string) bool { return keys[k] })
+				if len(uploaded) != p.uploaded || p.uploaded == 1 && !strings.HasPrefix(uploaded[0], "repos/"+seed.repoID+"/wal/") {
+					t.Fatalf("the killed pod uploaded %q, want %d entries and nothing else", uploaded, p.uploaded)
+				}
+				var ref *margitv1.ObjectRef
+				if p.uploaded == 1 {
+					b := getObject(t, e.store, uploaded[0])
+					sum := sha512.Sum384(b)
+					ref = &margitv1.ObjectRef{Key: uploaded[0], Size: uint64(len(b)), Sha384: sum[:]}
+					_, entry, err := wal.Read(t.Context(), e.store, signing.NewVerifier(e.store, trustedIDs(t), nil), seed.repoID, ref)
+					if err != nil {
+						t.Fatalf("entry: %v", err)
+					}
+					if body := (&margitv1.Entry{Body: entry.GetBody()}); !proto.Equal(body, change.entry) {
+						t.Fatalf("the entry has body %v, want %v", body, change.entry)
+					}
+				}
+				if p.landed {
+					change.apply(want)
+					want.Seq++
+					want.Review.ThroughSeq = want.GetSeq()
+					want.Entries = append(want.Entries, ref)
+
+					// Every write has its own token and checksum.
+					want.WriterToken, want.Sha384 = got.GetWriterToken(), got.GetSha384()
+				}
+				if !proto.Equal(got, want) {
+					// Without the refs, which are too many to print.
+					sameRefs := slices.EqualFunc(got.GetRefs(), want.GetRefs(), func(a, b *margitv1.Ref) bool { return proto.Equal(a, b) })
+					got.Refs, want.Refs = nil, nil
+					t.Fatalf("the manifest after the crash is %v with the same refs %t, want %v", got, sameRefs, want)
+				}
+				e.checkCache(seed.base)
+				e.verify(seed.base)
+
+				// Each pod gets the anonymous read first, so no clone or push has
+				// refreshed its state.
+				public := manifest.Public(want.GetVisibility())
+				e.checkAnonymous(e.second, public)
+				e.clone(e.second, seed.base)
+				e.start()
+				e.checkAnonymous(e.addr, public)
+				e.resume(seed.base)
+
+				// The push to the restarted pod keeps the settings.
+				got = e.manifest().Manifest
+				if !bytes.Equal(got.GetDefaultBranch(), want.GetDefaultBranch()) || got.GetVisibility() != want.GetVisibility() {
+					t.Fatalf("the manifest has default branch %s and visibility %v after a push, want %s and %v", got.GetDefaultBranch(), got.GetVisibility(), want.GetDefaultBranch(), want.GetVisibility())
+				}
+				for _, addr := range []string{e.second, e.addr} {
+					e.checkAnonymous(addr, public)
+				}
+			})
+		}
 	}
 }
 
