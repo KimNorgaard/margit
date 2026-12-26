@@ -24,8 +24,8 @@ func CheckReview(repoID string, m *margitv1.Manifest) error {
 	if len(r.ProtoReflect().GetUnknown())+len(root.ProtoReflect().GetUnknown()) > 0 {
 		return errors.New("unknown field")
 	}
-	if id, ok := strings.CutPrefix(r.GetMarker(), "initial-"); !ok || !ulid.Valid(id) {
-		return errors.New("marker isn't initial-<ulid>")
+	if err := CheckMarker(r.GetMarker()); err != nil {
+		return err
 	}
 
 	// A through_seq below seq is valid. It stays behind after a restore, see
@@ -35,6 +35,16 @@ func CheckReview(repoID string, m *margitv1.Manifest) error {
 	}
 	if err := reviewindex.CheckRef(root, repoID); err != nil {
 		return fmt.Errorf("root: %w", err)
+	}
+	return nil
+}
+
+// CheckMarker returns an error unless marker may stand in a manifest, which is
+// initial-<ulid>. A restored- marker never does. See
+// docs/adr/0087-review-storage.md.
+func CheckMarker(marker string) error {
+	if id, ok := strings.CutPrefix(marker, "initial-"); !ok || !ulid.Valid(id) {
+		return errors.New("marker isn't initial-<ulid>")
 	}
 	return nil
 }

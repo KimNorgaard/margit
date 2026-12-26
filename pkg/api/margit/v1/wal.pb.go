@@ -166,6 +166,7 @@ type Entry struct {
 	//	*Entry_CreateRepository
 	//	*Entry_SetDefaultBranch
 	//	*Entry_SetVisibility
+	//	*Entry_EnableReview
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -307,6 +308,15 @@ func (x *Entry) GetSetVisibility() *SetVisibility {
 	return nil
 }
 
+func (x *Entry) GetEnableReview() *EnableReview {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_EnableReview); ok {
+			return x.EnableReview
+		}
+	}
+	return nil
+}
+
 type isEntry_Body interface {
 	isEntry_Body()
 }
@@ -327,6 +337,10 @@ type Entry_SetVisibility struct {
 	SetVisibility *SetVisibility `protobuf:"bytes,19,opt,name=set_visibility,json=setVisibility,proto3,oneof"`
 }
 
+type Entry_EnableReview struct {
+	EnableReview *EnableReview `protobuf:"bytes,20,opt,name=enable_review,json=enableReview,proto3,oneof"`
+}
+
 func (*Entry_Push) isEntry_Body() {}
 
 func (*Entry_CreateRepository) isEntry_Body() {}
@@ -334,6 +348,8 @@ func (*Entry_CreateRepository) isEntry_Body() {}
 func (*Entry_SetDefaultBranch) isEntry_Body() {}
 
 func (*Entry_SetVisibility) isEntry_Body() {}
+
+func (*Entry_EnableReview) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -618,6 +634,53 @@ func (x *SetVisibility) GetNew() Visibility {
 	return Visibility_VISIBILITY_UNSPECIFIED
 }
 
+// EnableReview turns on review storage for the repository. No release writes it
+// yet. See docs/adr/0087-review-storage.md.
+type EnableReview struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The marker the entry puts in Manifest.review, initial-<ulid>.
+	Marker        string `protobuf:"bytes,1,opt,name=marker,proto3" json:"marker,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnableReview) Reset() {
+	*x = EnableReview{}
+	mi := &file_margit_v1_wal_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnableReview) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnableReview) ProtoMessage() {}
+
+func (x *EnableReview) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnableReview.ProtoReflect.Descriptor instead.
+func (*EnableReview) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *EnableReview) GetMarker() string {
+	if x != nil {
+		return x.Marker
+	}
+	return ""
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
@@ -631,7 +694,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xba\x04\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xfa\x04\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -646,7 +709,8 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x04push\x18\x10 \x01(\v2\x0f.margit.v1.PushH\x00R\x04push\x12J\n" +
 	"\x11create_repository\x18\x11 \x01(\v2\x1b.margit.v1.CreateRepositoryH\x00R\x10createRepository\x12K\n" +
 	"\x12set_default_branch\x18\x12 \x01(\v2\x1b.margit.v1.SetDefaultBranchH\x00R\x10setDefaultBranch\x12A\n" +
-	"\x0eset_visibility\x18\x13 \x01(\v2\x18.margit.v1.SetVisibilityH\x00R\rsetVisibilityB\x06\n" +
+	"\x0eset_visibility\x18\x13 \x01(\v2\x18.margit.v1.SetVisibilityH\x00R\rsetVisibility\x12>\n" +
+	"\renable_review\x18\x14 \x01(\v2\x17.margit.v1.EnableReviewH\x00R\fenableReviewB\x06\n" +
 	"\x04body\"[\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
@@ -664,7 +728,9 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x03new\x18\x02 \x01(\fR\x03new\"a\n" +
 	"\rSetVisibility\x12'\n" +
 	"\x03old\x18\x01 \x01(\x0e2\x15.margit.v1.VisibilityR\x03old\x12'\n" +
-	"\x03new\x18\x02 \x01(\x0e2\x15.margit.v1.VisibilityR\x03newB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x03new\x18\x02 \x01(\x0e2\x15.margit.v1.VisibilityR\x03new\"&\n" +
+	"\fEnableReview\x12\x16\n" +
+	"\x06marker\x18\x01 \x01(\tR\x06markerB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -678,7 +744,7 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
 	(*Signature)(nil),             // 1: margit.v1.Signature
@@ -688,26 +754,28 @@ var file_margit_v1_wal_proto_goTypes = []any{
 	(*CreateRepository)(nil),      // 5: margit.v1.CreateRepository
 	(*SetDefaultBranch)(nil),      // 6: margit.v1.SetDefaultBranch
 	(*SetVisibility)(nil),         // 7: margit.v1.SetVisibility
-	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 9: margit.v1.Pack
-	(Visibility)(0),               // 10: margit.v1.Visibility
+	(*EnableReview)(nil),          // 8: margit.v1.EnableReview
+	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	(*Pack)(nil),                  // 10: margit.v1.Pack
+	(Visibility)(0),               // 11: margit.v1.Visibility
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	8,  // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	9,  // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
 	7,  // 5: margit.v1.Entry.set_visibility:type_name -> margit.v1.SetVisibility
-	4,  // 6: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	9,  // 7: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	10, // 8: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	10, // 9: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	8,  // 6: margit.v1.Entry.enable_review:type_name -> margit.v1.EnableReview
+	4,  // 7: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	10, // 8: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	11, // 9: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	11, // 10: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -721,6 +789,7 @@ func file_margit_v1_wal_proto_init() {
 		(*Entry_CreateRepository)(nil),
 		(*Entry_SetDefaultBranch)(nil),
 		(*Entry_SetVisibility)(nil),
+		(*Entry_EnableReview)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -728,7 +797,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

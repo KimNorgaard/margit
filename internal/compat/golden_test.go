@@ -237,6 +237,9 @@ func (g *golden) checkSeen() {
 		"margit.v1.SessionGrant":           previousRelease == "v0.1.0-rc.1",
 		"margit.v1.SessionEndRequested":    previousRelease == "v0.1.0-rc.1",
 		"margit.v1.AccountDirectoryIntent": previousRelease == "v0.1.0-rc.1",
+
+		// No release writes it before `margit-store review enable` exists.
+		"margit.v1.EnableReview": true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()

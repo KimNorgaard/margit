@@ -26,6 +26,9 @@ func TestReplayUndo(t *testing.T) {
 	create := func(br string) *margitv1.Entry {
 		return &margitv1.Entry{Seq: 1, Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{DefaultBranch: []byte(br)}}}
 	}
+	enable := func(seq uint64) *margitv1.Entry {
+		return &margitv1.Entry{Seq: seq, Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{}}}
+	}
 	const priv, pub = margitv1.Visibility_VISIBILITY_PRIVATE, margitv1.Visibility_VISIBILITY_PUBLIC
 	start := &margitv1.Manifest{
 		Refs:          []*margitv1.Ref{{Name: []byte("refs/heads/main"), Oid: b}},
@@ -48,15 +51,19 @@ func TestReplayUndo(t *testing.T) {
 			push(5, "refs/heads/main", a, b), vis(4, priv, pub), push(3, "refs/heads/main", "", a),
 			branch(2, "refs/heads/old", "refs/heads/main"), create("refs/heads/old"),
 		}},
-		"ref elsewhere":       {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", a)}, problem: `"refs/heads/main" is at ` + b},
-		"ref absent":          {entries: []*margitv1.Entry{push(3, "refs/heads/dev", a, b)}, problem: "is at absent"},
-		"visibility":          {entries: []*margitv1.Entry{vis(3, pub, priv)}, problem: "the repository is public"},
-		"default branch":      {entries: []*margitv1.Entry{branch(3, "refs/heads/a", "refs/heads/b")}, problem: "the default branch is"},
-		"refs at creation":    {entries: []*margitv1.Entry{vis(2, priv, pub), create("refs/heads/main")}, problem: "1 refs are left"},
-		"branch at creation":  {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/dev")}, problem: "at creation, which set"},
-		"public at creation":  {entries: []*margitv1.Entry{push(2, "refs/heads/main", "", b), create("refs/heads/main")}, problem: "public at creation"},
-		"unknown, no hash":    {entries: []*margitv1.Entry{{Seq: 3}, vis(2, pub, priv)}, stoppedAt: 3},
-		"unknown at creation": {entries: []*margitv1.Entry{hashed(&margitv1.Entry{Seq: 1}, start)}, stoppedAt: 1},
+		"enable review, no hash": {entries: []*margitv1.Entry{
+			enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
+		}},
+		"enable review signs another state": {entries: []*margitv1.Entry{hashed(enable(4), &margitv1.Manifest{})}, problem: "the state differs"},
+		"ref elsewhere":                     {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", a)}, problem: `"refs/heads/main" is at ` + b},
+		"ref absent":                        {entries: []*margitv1.Entry{push(3, "refs/heads/dev", a, b)}, problem: "is at absent"},
+		"visibility":                        {entries: []*margitv1.Entry{vis(3, pub, priv)}, problem: "the repository is public"},
+		"default branch":                    {entries: []*margitv1.Entry{branch(3, "refs/heads/a", "refs/heads/b")}, problem: "the default branch is"},
+		"refs at creation":                  {entries: []*margitv1.Entry{vis(2, priv, pub), create("refs/heads/main")}, problem: "1 refs are left"},
+		"branch at creation":                {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/dev")}, problem: "at creation, which set"},
+		"public at creation":                {entries: []*margitv1.Entry{push(2, "refs/heads/main", "", b), create("refs/heads/main")}, problem: "public at creation"},
+		"unknown, no hash":                  {entries: []*margitv1.Entry{{Seq: 3}, vis(2, pub, priv)}, stoppedAt: 3},
+		"unknown at creation":               {entries: []*margitv1.Entry{hashed(&margitv1.Entry{Seq: 1}, start)}, stoppedAt: 1},
 		"unknown, below unhashed": {entries: []*margitv1.Entry{
 			hashed(&margitv1.Entry{Seq: 3}, start), push(2, "refs/heads/main", "", b),
 		}, stoppedAt: 3},

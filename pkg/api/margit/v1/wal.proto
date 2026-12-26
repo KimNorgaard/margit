@@ -48,6 +48,7 @@ message Entry {
     CreateRepository create_repository = 17;
     SetDefaultBranch set_default_branch = 18;
     SetVisibility set_visibility = 19;
+    EnableReview enable_review = 20;
   }
 }
 
@@ -83,4 +84,11 @@ message SetDefaultBranch {
 message SetVisibility {
   Visibility old = 1;
   Visibility new = 2;
+}
+
+// EnableReview turns on review storage for the repository. No release writes it
+// yet. See docs/adr/0087-review-storage.md.
+message EnableReview {
+  // The marker the entry puts in Manifest.review, initial-<ulid>.
+  string marker = 1;
 }

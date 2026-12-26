@@ -234,6 +234,26 @@ func TestWALDamage(t *testing.T) {
 	}
 }
 
+func TestWALEnableReview(t *testing.T) {
+	v := newVerifyEnv(t)
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	m.Seq++
+	const marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	m.Entries = append(m.GetEntries(), v.putEntry(t, &margitv1.Entry{
+		Seq: m.GetSeq(), StateSha384: stateHash(t, m), Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: marker}},
+	}))
+	v.putManifest(t, m)
+
+	var en storageapiv1.WALEntry
+	v.do("GET", fmt.Sprintf("/-/api/v1/repos/acme/app/wal/%d", m.GetSeq()), "appreader", "").decode(t, http.StatusOK, &en)
+	if en.EnableReview == nil || en.EnableReview.Marker != marker || en.Push != nil || en.CreateRepository != nil || en.SetDefaultBranch != nil || en.SetVisibility != nil {
+		t.Errorf("entry = %v, want only enable_review with %s", en, marker)
+	}
+	if rep := v.report(t); len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
+		t.Errorf("verify = %v, stopped at %v, want no problem and a whole replay", rep.Problems, rep.ReplayStoppedAt)
+	}
+}
+
 // An entry whose body is a case no release defines is listed with none of
 // the body fields set, and the entries below it still list.
 func TestListWALUnknownBody(t *testing.T) {
@@ -273,7 +293,7 @@ func TestListWALUnknownBody(t *testing.T) {
 	if len(list.Entries) != 2 || list.Entries[0].Seq != 7 || list.Entries[1].Seq != 6 || list.Entries[1].SetVisibility == nil {
 		t.Fatalf("entries = %v, want 7 and 6", list.Entries)
 	}
-	if en := list.Entries[0]; en.Push != nil || en.CreateRepository != nil || en.SetDefaultBranch != nil || en.SetVisibility != nil || len(en.KeyIds) != 2 {
+	if en := list.Entries[0]; en.Push != nil || en.CreateRepository != nil || en.SetDefaultBranch != nil || en.SetVisibility != nil || en.EnableReview != nil || len(en.KeyIds) != 2 {
 		t.Errorf("entry 7 = %v, want no body and two keys", en)
 	}
 	var one storageapiv1.WALEntry
