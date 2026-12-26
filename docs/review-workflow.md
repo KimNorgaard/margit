@@ -50,7 +50,7 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S12 | S13, S14, B1 | Policy, in `wal.proto` |
+| Review messages | S13, S15, B1 | S14 after S13 | Policy, in `wal.proto` |
 | Ref policy | None until R1 or S14 | P3 after R1, C3 after S14 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
@@ -176,37 +176,35 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - `verify`: `TestReplayUndo`, `TestVerifyRegisterCorrupt` and `TestVerifyReviewWithoutCreation` in `internal/transport/storageapi`.
         - Request digest of [Spec 13](spec/13-storage-api.md#17-review-request-digest): `TestVectors` in `pkg/api/reviewdigest`.
 
-      Nothing writes these records or entries or calls the digest until S9 and S12 to S14.
+      The routes of S12 write `RegisterPullRequest` and `RegisterVersion` entries with their pull request and version records.
+      Nothing writes the item's other entries and records, sets `Push.merge` or calls the digest until S9, S13 and S14.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
     - Evidence: PR 922.
       `TestAuthenticate`, `TestRotation`, `TestNotAnAccessToken` and `TestParseRefused` in `internal/authn/forgeclient`, and `TestForgeClientsFlag` and `TestForgeClientSecretReused` in `cmd/margit-store`.
       The first route that accepts it is the one of S12 that reads a registration.
-- [ ] **S12. Registration.** Register a pull request, register a version and get a registration.
+- [x] **S12. Registration.** Register a pull request, register a version and get a registration.
   ADRs [0076] and [0087].
-    - Needs S8, S10 and S11.
-    - Built so far: the review index refuses to replace a registered pull request or version (`TestUpdateRegistered`), and can count the introducer records of a set of commits (`TestCountIntroducersBoundaries`, `TestCountIntroducersTree` and `TestCountIntroducersConcurrency`), all in `internal/reviewindex`.
-      `internal/wal` can commit both registrations with their index records and holds them to the manifest cap of [ADR 0102](adr/0102-registration-manifest-cap.md) (`TestRegister`, `TestRegisterRefusedBeforeUpload`, `TestRegisterReusesLookup`, `TestRegisterLookupsBounded`, `TestCheckReview`, `TestReviewReadsLookupError`, `TestRegisterManifestSize`, `TestRegisterAfterRefusal`, `TestRegisterManifestSizeAfterConflict`, `TestRegisteredAtManifestSize` and `TestRegisterManifestSizeAfterUnknown`).
-      `TestRegisterLinearizable` and `TestRegisterCrash` race first and later registrations against the fake store, lose replies, kill a writer at each kind of upload and start a new one, and check the history and that the signed entries and the index agree.
-      `internal/usecases/register` registers a pull request, registers a later version and reads a registration, and checks the caller, the tips, the merge base and the limits on every CAS attempt.
-        - Values and refusals: `TestRegister`, `TestMismatch`, `TestRefused`, `TestLimits`, `TestAfterRestore` and `TestUnreadableIndex`.
-        - Races and lost replies: `TestLostCAS`, `TestVersionLostCAS`, `TestConcurrentOpeners`, `TestLostReply` and `TestRetryWindow`.
-        - Access: `TestReauthorized`, `TestReplayAuthorized` and `TestRefsCopied`.
-        - Manifest cap: `TestManifestCap`, `TestManifestCapLostCAS`, `TestManifestCapOverlap` and `TestManifestCapLostReply`.
-        - Bounded work: `TestReadsNodesOnce`, `TestLongRefs`, `TestGitDeadline` and `TestCommitDeadline`, and `TestProposedMissingCommit`, `TestProposedMergeBaseAnswer` and `TestProposedCanceled` in `internal/usecases/push`.
+    - Evidence: PRs 986, 993, 995, 997, 999 and 1000, and the crash tests in this pull request.
+      The tests use fixtures for the review state, because nothing can enable review before S9.
+        - Opener and author: `TestRegister` and `TestRefused` in `internal/usecases/register` take them from the caller and refuse a caller without a human account.
+          `TestRegisterBody` in `internal/transport/storageapi` refuses a request that names a person.
+        - Tips and merge base: `TestRefused`, `TestLostCAS` and `TestVersionLostCAS` in `internal/usecases/register`.
+          The last two move a branch before the CAS and expect the retry to refuse the registration.
+          `TestProposedMergeBaseAnswer` in `internal/usecases/push` covers git's answer.
+        - Unregistered pull request: `TestRefused` in `internal/usecases/register` and `TestRegisterRefused` in `internal/transport/storageapi` refuse a later version of one.
+        - Existing registrations: `TestMismatch` and `TestConcurrentOpeners` in `internal/usecases/register`, and `TestUpdateRegistered` in `internal/reviewindex`.
+        - Limits: `TestLimits` in `internal/usecases/register` and `TestCountIntroducersBoundaries` in `internal/reviewindex`.
+          `TestRegisterManifestSize` in `internal/wal`, and `TestManifestCapLostCAS` and `TestManifestCapOverlap` in `internal/usecases/register`, cover the storage side of [ADR 0102](adr/0102-registration-manifest-cap.md).
+        - Access: `TestReauthorized` and `TestReplayAuthorized` in `internal/usecases/register`, `TestGetRegistrationPermissions`, `TestRegisterPermissions` and `TestRegisterReauthorized` in `internal/transport/storageapi`, and `TestForgeClientRegistration` in `cmd/margit-store`.
+        - Reads and outcomes: `TestGetRegistration`, `TestGetRegistrationAbsent`, `TestGetRegistrationDamagedIndex`, `TestRegisterRoutes` and `TestRegisterUnknownOutcome` in `internal/transport/storageapi`.
+        - Restored marker and gap: `TestAfterRestore` in `internal/usecases/register`.
+        - Races and crashes, against the fake store: `TestRegisterLinearizable` and `TestRegisterCrash` in `internal/wal`.
+        - Crashes and lost replies, against a real store: the `register first` and `register later` cases of `TestCrash` in `cmd/margit-store`, with and without a ref policy.
+          They kill a pod before and after each write of a registration, or lose the store's reply to it.
+          Then they look the registration up and send it again, and check that it exists once and matches its signed entry.
 
-      The Storage API route that reads a registration needs the forge credential and `Read`, and tells an absent registration from an index that can't answer ([Spec 13](spec/13-storage-api.md#45-registrations)).
-        - Answers: `TestGetRegistration`, `TestGetRegistrationAbsent`, `TestGetRegistrationUnavailable`, `TestGetRegistrationUnverifiedManifest`, `TestGetRegistrationDamagedIndex`, `TestGetRegistrationQuery`, `TestGetRegistrationBody` and `FuzzRegistrationID` in `internal/transport/storageapi`.
-        - Access: `TestGetRegistrationPermissions`, `TestGetRegistrationNeedsBearer`, `TestGetRegistrationTurnedPrivate` and `TestGetRegistrationNoLeaks` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
-
-      The two routes that register need the forge credential, `Write` and a human account, and repeat the access check in every attempt ([Spec 13](spec/13-storage-api.md#451-registering)).
-        - Values and bodies: `TestRegisterRoutes`, `TestRegisterBody` and `FuzzRegisterBody` in `internal/transport/storageapi`.
-        - Access: `TestRegisterPermissions`, `TestRegisterNeedsBearer`, `TestRegisterReauthorized`, `TestRegisterTurnedPrivate` and `TestRegisterNoLeaks` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
-        - Outcomes: `TestRegisterRefused`, `TestRegisterConflict`, `TestRegisterUnknownOutcome`, `TestRegisterCommitDelay`, `TestRegisterManifestTooLarge` and `TestRegisteredErrors` there.
-        - Read slots: `TestRegisterTakesReadSlot` there, and `TestSlot` in `internal/usecases/register`.
-
-      Crash tests of a pod against a real store are missing.
-    - Done when storage takes the opener or author from the caller, checks both tips and the merge base on every CAS attempt, and refuses a version of an unregistered pull request.
+      `just e2e` runs `TestCrash` in `cmd/margit-store`.
 - [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].
     - Needs S12.
@@ -291,9 +289,24 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 ### Forge and browser
 
 - [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
-  [#50], [#51], ADRs [0076] and [0090].
+  [#50], [#51], ADRs [0076], [0090] and [0102](adr/0102-registration-manifest-cap.md).
     - Needs S12.
-    - Done when a lost reply resumes only on an exact match, `independent_review_eligible` is true only for registered pull requests, and the API works as before where storage can't register.
+    - Done when `independent_review_eligible` is true only for registered pull requests, the API works as before where storage can't register, and the forge handles the outcome of each send as [ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome) requires.
+        - Exact match: after an unknown outcome, a retry gets the registration by its exact IDs first, and the forge publishes only if every registered value matches.
+          If the lookup finds nothing, the registration stays pending, and the retry can send the same IDs and values again.
+        - Send accounting: the forge adds each send to the pending registration in PostgreSQL before it makes it, and only while the attempt is pending.
+          One transaction locks the pending registration, records a send's definite result once and ends the attempt if ADR 0102 allows it.
+        - Refusal: `manifest_too_large` ends the attempt only if every other send is resolved and none registered.
+          A send that is still running, has an unknown outcome or lost its forge pod is unresolved.
+    - Also done only when these forge tests of ADR 0102 pass, for a first and a later version.
+        - A refusal ends the attempt if no other send exists, but leaves the registration pending after an earlier unknown outcome.
+        - Two pods send the same registration, and the first is refused after the second registered.
+          The test runs once with the second send's result recorded before the refusal, and once with it recorded after the refusal.
+          In both orders the registration stays pending or published, and a retry returns it with one entry in the WAL.
+        - The first send is refused while the second is held before its CAS.
+          A lookup finds nothing and the registration stays pending.
+          After the release a retry finds the registration, or, if the manifest was filled first, the second refusal ends the attempt.
+        - An attempt ends while another pod is about to record a send, and that pod sends no request to storage.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.
